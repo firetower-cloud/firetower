@@ -336,6 +336,46 @@ fn home_of(command: &Command) -> Option<PathBuf> {
     named(command, ft_core::Agent::Pi.home_var()?)
 }
 
+/// Point the command at this session's directory and this session's
+/// configuration socket.
+///
+/// **Said on the command rather than left to be inherited**, so that what
+/// [`pin`] resets and what pi reads are the same string rather than two
+/// derivations of one rule — and so a test can stand a session up without
+/// being at the mercy of the environment the test runner happens to carry.
+/// [`serve`] reads both back off the command, through [`home_of`] and
+/// [`config_of`].
+///
+/// `from` is the session's environment, which is where `prepare_agent_home`
+/// and `Worker::arrange_key` put these. The home's fallback is
+/// `prepare_agent_home`'s own rule, named once, for a pi started outside a
+/// prepared session — where the alternative is pi quietly using `~/.pi/agent`
+/// and sharing it with every other session on the account. There is no
+/// fallback for the socket: a session with no connection is one pi runs on
+/// whatever the host itself carries.
+///
+/// **Every variable `serve` reads has to be put here.** The socket was in the
+/// session's environment and not on the command, so `pin` wrote no
+/// `models.json`, the session reported Ready, and the first turn came back
+/// `No API key found for the selected model` — found by running one, because
+/// every test set it on the command itself.
+fn point_at(
+    command: &mut Command,
+    session: &str,
+    workspace: &Path,
+    from: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) {
+    if let Some(variable) = ft_core::Agent::Pi.home_var() {
+        let home = from(variable)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::agentd::agent_home(workspace, session));
+        command.env(variable, home);
+    }
+    if let Some(socket) = from(crate::keyserver::SOCKET_ENV) {
+        command.env(crate::keyserver::SOCKET_ENV, socket);
+    }
+}
+
 /// What `command` says a variable is, ignoring the process environment.
 fn named(command: &Command, variable: &str) -> Option<PathBuf> {
     command
@@ -404,19 +444,9 @@ pub async fn run(session: &str, workspace: &Path) -> Result<()> {
     // which is written before Claude Code starts for the same reason.
     command.arg("-e").arg(gate(session, workspace).await?);
     command.envs(agent.env().iter().copied());
-    // Said on the command rather than left to be inherited, so that the
-    // directory [`pin`] resets and the directory pi reads are the same string
-    // and not two derivations of one rule. The environment is where
-    // `prepare_agent_home` puts it; the fallback is that same rule, named
-    // once, for a pi started outside a prepared session — where the
-    // alternative is pi quietly using `~/.pi/agent` and sharing it with every
-    // other session on the account.
-    if let Some(variable) = agent.home_var() {
-        let home = std::env::var_os(variable)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| crate::agentd::agent_home(workspace, session));
-        command.env(variable, home);
-    }
+    point_at(&mut command, session, workspace, &|name| {
+        std::env::var_os(name)
+    });
     // What this person last chose for pi, off the session's own environment —
     // see `ft_core::PREFERRED_ENV`. Read here rather than inside the
     // connection so the settings are an argument like everything else, and a
@@ -1393,7 +1423,50 @@ async fn apply<W: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use super::set_model;
+    use super::{home_of, named, point_at, set_model};
+    use std::path::Path;
+
+    /// **What the launch puts on the command is what the connection reads back
+    /// off it**, for both of them.
+    ///
+    /// This is the seam a live run found and nothing else could: the socket
+    /// was in the session's environment, `pin` looked for it on the command,
+    /// and the two never met. The session started, said Ready, and failed at
+    /// its first turn with `No API key found for the selected model` — because
+    /// every test until this one set the variable on the command itself.
+    #[test]
+    fn a_launch_puts_the_directory_and_the_socket_where_the_connection_reads_them() {
+        let session = std::env::temp_dir().join("agent-home-s_live");
+        let socket = std::env::temp_dir().join("firetower-cred-x/sock");
+        let env = |name: &str| match name {
+            "PI_CODING_AGENT_DIR" => Some(session.clone().into_os_string()),
+            "FIRETOWER_PI_CONFIG" => Some(socket.clone().into_os_string()),
+            _ => None,
+        };
+
+        let mut command = tokio::process::Command::new("pi");
+        point_at(&mut command, "s_live", Path::new("/workspace"), &env);
+
+        assert_eq!(home_of(&command).as_deref(), Some(session.as_path()));
+        assert_eq!(
+            named(&command, crate::keyserver::SOCKET_ENV).as_deref(),
+            Some(socket.as_path()),
+            "`pin` would write no models.json, and the first turn would have no key"
+        );
+    }
+
+    /// A session with no connection is served nothing, and nothing is claimed
+    /// on its behalf: the directory still falls back to this session's own.
+    #[test]
+    fn no_connection_names_no_socket() {
+        let mut command = tokio::process::Command::new("pi");
+        point_at(&mut command, "s_live", Path::new("/workspace"), &|_| None);
+        assert_eq!(named(&command, crate::keyserver::SOCKET_ENV), None);
+        assert_eq!(
+            home_of(&command),
+            Some(crate::agentd::agent_home(Path::new("/workspace"), "s_live"))
+        );
+    }
 
     /// **The pair pi takes, and the slash that is not a doubled prefix.**
     ///

@@ -37,6 +37,18 @@ use utoipa::ToSchema;
 /// it does write the way `askpass::quoted` does.
 pub const KEY_COMMAND_ENV: &str = "FIRETOWER_PI_KEY_COMMAND";
 
+/// What pi reads its provider configuration out of.
+///
+/// **Named once because three places have to agree on it, in two crates.**
+/// `ft_server::api::agents` composes this file, `ft_worker` takes it out of
+/// the start frame by this name, and `ft_worker::pi::pin` writes it under
+/// this name in the directory it resets. A rename in any one of them would
+/// not fail to build: the worker would simply find no configuration, write
+/// none, and the session would start clean and fail at its first turn with
+/// `No API key found for the selected model`. That is a measured failure,
+/// not a hypothetical one.
+pub const MODELS_FILE: &str = "models.json";
+
 /// The only thing a provider's `apiKey` is ever allowed to be.
 ///
 /// One function rather than two spellings, because two sides have to agree on

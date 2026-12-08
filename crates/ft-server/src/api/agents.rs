@@ -219,7 +219,10 @@ pub(super) async fn agent_config(
     };
     let models = serde_json::to_string_pretty(&connection.models_json())
         .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
-    Ok(vec![("models.json".to_string(), models)])
+    Ok(vec![(
+        ft_core::connections::MODELS_FILE.to_string(),
+        models,
+    )])
 }
 
 /// Start this session on the connection's default, if nothing else said.

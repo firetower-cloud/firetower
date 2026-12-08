@@ -51,8 +51,10 @@ pub const SOCKET_ENV: &str = "FIRETOWER_PI_CONFIG";
 /// What the key is asked for by.
 const KEY: &str = "key";
 
-/// What the provider configuration is asked for by.
-pub const PROVIDER_CONFIG: &str = "models.json";
+/// What the provider configuration is asked for by, which is also the name it
+/// is written under. One constant, because two crates have to agree — see
+/// [`ft_core::connections::MODELS_FILE`].
+pub const PROVIDER_CONFIG: &str = ft_core::connections::MODELS_FILE;
 
 /// This session's provider key and provider configuration, served for as long
 /// as this is held.
