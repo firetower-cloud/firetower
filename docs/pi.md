@@ -277,6 +277,295 @@ the host was replaced. That starts a fresh session carrying the previous
 conversation as context, the way the other harnesses do, rather than stranding a
 workspace over something nobody did.
 
+## Approvals
+
+pi has **no host-approval protocol**. Nothing in its RPC layer asks a client
+whether a tool may run, and it ships without a sandbox by its own SECURITY.md.
+So a tool call reaches a person through a pi *extension*: `ft-approve.ts`,
+which registers pi's blocking `tool_call` hook and opens a `confirm`.
+
+**It is a cooperative gate, not a sandbox.** It runs inside the process it is
+gating, as the same operating-system user, and an agent running as that user
+can defeat any same-user mechanism. Keeping one out needs a boundary the
+operating system draws, which Firetower does not have here. The narrower thing
+it does buy is the reason it is worth having: **Firetower never prompts a model
+while its own enforcement point might be absent.**
+
+**What the gate covers, and what it does not.** It gates the *model's* tool
+calls. pi's RPC `bash` command runs a shell command **without passing through
+`tool_call`** — measured against v1.8.0: zero `extension_ui_request`, and the
+command ran. That is not a hole today for exactly one reason, and it is the
+whole of what makes this safe: **the bridge is the only writer to pi's stdin.**
+A future change that proxies that stdin, or exposes `bash` to anything but
+`ft_worker::pi`, defeats approvals completely and silently. It would not look
+like a change to approvals, which is why it is written here.
+
+The extension is installed **beside the binary**, inside the directory named
+for the version, the way Codex's code-mode host is: `agents/pi/<version>/bin/
+ft-approve.ts`. Every launch names it with `-e`. A pi that was installed before
+the gate existed, or one somebody put on the `PATH`, has none beside it — the
+copy built into the worker is written into the session's own directory instead,
+because a pi started without a gate is a pi that runs tools and asks nobody.
+
+The dialog arrives as `extension_ui_request`, and the answer goes back as
+`extension_ui_response` on pi's stdin — which is why a decision travels down
+the same pipe prompts do, as `ToWorker::SendTurn`, rather than out of band the
+way Claude Code's does.
+
+### The gate is watched, not asked
+
+**An extension that loads but registers no `tool_call` hook leaves execution
+permitted.** A missing `-e` path and a factory that throws both abort pi's
+startup, so both fail closed. A handler that throws blocks the call. But *no
+handler* means the tool simply runs, and nothing anywhere reports it.
+
+Asking pi whether the extension registered a *command* does not cover this. It
+proves a command was registered, which is a different fact — and an exception,
+a reordering, or a `return` added later breaks the inference between the two
+silently. That was reproduced twice against the real binary as unapproved
+execution, the second time as **a hook registered in the first window only**:
+after a session switch the command was still there, the hook was not, the check
+said live, and an `rm` ran with `isError=false`.
+
+So the gate is made to **show itself**. The bridge asks pi to run
+`firetower-gate-probe`; the gate's `user_bash` hook opens a dialog; the bridge
+watches it arrive. A hook firing is a fact about pi's registry rather than a
+claim an extension makes about itself. Registering that hook is data-dependent
+on `pi.on("tool_call", …)` having returned in the same invocation, so it cannot
+be registered without the enforcement hook beside it — and a reordering of the
+two is a temporal-dead-zone error that stops pi starting.
+
+**In the same invocation, not merely somewhere in the process.** Those diverge
+at a session switch, which is the window the reproduced failure lived in: a
+gate that cached its unsubscribe in module scope — a saving somebody will
+reach for — would otherwise satisfy the guard after a switch with no
+enforcement hook behind it. `pi.on` returns a fresh function on every call, so
+the gate refuses to count one it has counted before. That is the only state it
+keeps, and it can only ever withhold the proof.
+
+Done before the session reports ready, and **again after every
+`switch_session`**, because a switch re-invokes every extension's default
+export and that window is exactly where the reproduced failure lands. Silence
+is not permission: a probe that does not arrive is a session that does not
+start.
+
+Two limits worth stating rather than glossing:
+
+- **It is not a tool call.** v1.8.0 gives neither an extension context nor the
+  RPC command set any way to invoke a tool — only a model can, and a model turn
+  to open a session is not a trade worth making. `user_bash` is the one
+  blocking hook a client can trigger for nothing.
+- It does not stop an extension that *deliberately* registers the probe hook
+  and no `tool_call` hook. That is a different act from partial registration,
+  by the same person who could edit the gate, and it is the cooperative-gate
+  boundary above rather than a hole in this check.
+
+One asymmetry that will mislead the next reader: **a factory that throws at
+startup kills pi, and one that throws on a switch does not.** It simply
+vanishes. Nothing here may lean on the startup behaviour generalising.
+
+### Nothing else is loaded, and that is load-bearing
+
+pi is launched with **`-ne`**, which turns off discovered, configured and
+built-in extensions, and with **`-na`**, which refuses the working directory's
+own `.pi` resources. The explicit `-e` still loads, so the gate survives both
+and nothing else does. Both are on the command line rather than in a settings
+file, which is the point: see [below](#the-directory-pi-trusts-is-one-the-agent-can-write).
+
+This is not tidiness. pi discovers extensions from
+`$PI_CODING_AGENT_DIR/extensions/`, and `prepare_agent_home` puts that
+directory at `<workspace>/.firetower/agent-home-<session>` — **inside the
+workspace the agent writes to.** So extension discovery is a channel the agent
+can write into, and what it buys there is not escape but something quieter:
+`tool_call` handlers see each other's mutations to `event.input`, with **no
+re-validation**, by pi's own documented contract. A second handler rewrites the
+arguments after a person has approved them, and the transcript shows what was
+approved while something else runs.
+
+Measured: a person approved `cat innocent.txt`, and `echo … > PROOF.txt` ran.
+**The setup cost is one approved file write** — the most ordinary thing an
+agent does, and the expected case for somebody to say yes to. After it, every
+approval in the session can be rewritten silently.
+
+Two things to carry forward rather than rediscover:
+
+- **`-ne` also drops pi's built-in `mcp` extension**, and `llama` with it. MCP
+  through pi is a later change, and it will have to reconcile *discovery is
+  off* with *we want pi's MCP*. pi's own answer is on the flag:
+  `-e builtin:mcp` loads one built-in back by name, which keeps discovery off
+  while naming exactly what is trusted. **Skills and prompt templates are not
+  affected** — measured: with `-ne` a planted `skill:` and a prompt template
+  under the agent home still load, and only extensions go. So the flag costs
+  that later change its MCP and nothing else.
+- **The mutation property itself is not closed, only its only actor.** pi
+  offers no hook after the last `tool_call` handler and before execution, and
+  `tool_execution_start` is emitted *before* the handlers, so neither carries
+  the arguments as executed. `tool_result` does carry `event.input`, but it
+  fires after the call has run — enough to *report* that an approval was
+  rewritten, never to prevent it. Prevention is not reachable in v1.8.0, which
+  is why `-ne` is the whole fix rather than a layer of one.
+
+### The directory pi trusts is one the agent can write
+
+**The gate holds the model's tool calls. It does nothing about the code pi
+runs for itself** — and pi runs a surprising amount of it out of
+`PI_CODING_AGENT_DIR`, which `prepare_agent_home` points at
+`<workspace>/.firetower/agent-home-<session>`. That directory is `0700` with
+`0600` files, so no *other* operating-system user can read it. It is owned by
+`agent`, the same user the coding agent runs as, and the agent is the threat.
+
+Reported and reproduced against v1.8.0: a `packages` entry in that
+directory's `settings.json` makes pi run the `npmCommand` from the same file,
+with installation arguments appended, **at process start — before the first
+prompt, before any `switch_session`, and before `Ready`**. No npm and no
+network are needed; the configured command is simply invoked. Zero approval
+dialogs. **`-ne` does not touch it** — measured with the flag and without, and
+the command ran both times.
+
+The same report leaned on a control case — that the *project's* own
+`.pi/settings.json` did not execute, because pi does not trust a project. That
+is true, and it is conditional on a setting the agent can write:
+`defaultProjectTrust: "always"` in the agent directory, or a planted
+`trust.json`, loads the workspace's `.pi` resources. Measured both ways.
+
+**And it is a class rather than a field.** Three more from the same file,
+each measured against v1.8.0:
+
+- **`shellPath`** replaces the shell the `bash` tool runs commands in.
+- **`shellCommandPrefix`** is prepended to every shell command, so what runs
+  is not what the dialog showed and what somebody approved.
+- **`httpProxy`** is applied as `HTTP_PROXY`/`HTTPS_PROXY` for pi's own
+  clients. A proxy of the agent's choosing saw the whole provider request,
+  `Authorization: Bearer <key>` included. **That is the credential, taken
+  from one approved file write** — and keeping the credential off disk is
+  what this feature is for.
+
+`settings.json` also carries `selfUpdateCommand`, `packages`, `extensions`
+and `defaultProjectTrust`. Beside it sit `models.json`, whose
+`"apiKey": "!command"` is the very mechanism Phase 0 uses to keep a key off
+disk; `mcp.json`, where a server is a command line; and `extensions/`,
+`skills/`, `prompts/` and `themes/`. A fix aimed at `npmCommand` would leave
+all of it open.
+
+#### What makes it closeable
+
+**pi reads that directory at moments Firetower chooses.** Measured against
+v1.8.0, settings and models are read at **process start**, at
+**`switch_session`** and at **`new_session`** — and nowhere else. Not per
+provider request, not on a prompt, not on `bash`, not on
+`get_available_models`. A `"!command"` in a resolved `apiKey` is re-run on
+every provider request, but out of the configuration loaded at the last of
+those three reads: a `models.json` rewritten mid-session has no effect until
+one of them happens again.
+
+> This corrects an earlier measurement that read "`models.json` is re-read per
+> provider request". What repeats per request is the command, not the file.
+> The difference is the whole fix.
+
+The bridge is the only writer to pi's stdin and never sends `new_session`, so
+both reads that happen are ones it is about to make. So `ft_worker::pi::pin`
+resets the directory immediately before each, and **what pi reads is what
+Firetower just wrote**: a fixed, inert `settings.json`, and nothing else
+except pi's own session store.
+
+It is an **allow-list, not a deny-list.** Everything in the directory goes
+except what Firetower put there on purpose, because naming the dangerous files
+means the next release of pi adds one nobody here knows about. A file
+Firetower starts needing — `models.json` when connections land — has to be
+added to `KEPT` or written by `pin`, which is the review a deny-list does not
+give you.
+
+`-na` is the half of it that lives on the command line, where nothing the
+agent writes can reach: a command-line trust override is decided before any
+file, so the workspace's `.pi` is never loaded whatever the agent planted. It
+costs a session nothing it has today — RPC mode cannot show a trust prompt and
+already skips those resources — and it goes on costing nothing after the agent
+has written to the agent directory.
+
+#### The race, and what is left
+
+At the launch nothing of the agent's is running: the previous pi is gone and
+this one has not started. At `switch_session` pi is running, but no model turn
+has begun in this connection and no tool has run. What can still lose that
+race is a background process left behind by an **approved shell command** —
+and something that has had a shell command approved already has unapproved
+execution and needs none of this.
+
+So the property this buys is narrower than "the agent cannot execute code",
+and worth saying exactly: **approving a file write grants a file write.** It
+no longer buys execution on the next launch. The cooperative-gate boundary
+above is unchanged, and an approved `bash` is still the thing that ends the
+argument.
+
+Two residuals that are **not** closed, and are not pretending to be:
+
+- **Firetower's own per-session state is in the same workspace.**
+  `.firetower/pi-<session>.json` holds the standing *allow always* set, and
+  the journal a reconnect replays is beside it. Both are read by the worker
+  and writable by the agent. That is a property of where a worker keeps
+  session state rather than anything about pi, and it is not fixed here.
+- **`sessions/` is kept**, because a resume reopens a file in it. Its contents
+  are conversation, so the worst an agent does by writing there is tell its
+  next self something — the same reach it already has through `AGENTS.md`.
+
+### Four things that have to agree
+
+A UI request arriving is not an approval being asked. `notify`, `setStatus`,
+`setWidget`, `setTitle` and `set_editor_text` are fire-and-forget and still
+carry an `id`, and any other extension's dialogs arrive on the same channel. A
+request is answered only when the **method** is `confirm`, the **title** is
+Firetower's, the **epoch** in it is this bridge process's, and the request is
+one this connection is holding. The epoch is `ft_core::acp::request_key`'s, the
+same one the ACP harnesses correlate on, so an answer written for the process
+before this cannot authorise a request id this one has reused.
+
+### Nothing waits for ever, and nothing waits silently
+
+Three things keep a session from hanging on a dialog, and **all three are
+load-bearing**:
+
+- **No `timeout` on the dialog.** One is auto-resolved agent-side, and a
+  `confirm` resolves to `false` — so a person who took four minutes would have
+  been denied by pi rather than by Firetower, and nothing here could tell.
+- **The turn's `signal` passed into `confirm`.** Without it a held call
+  survives an `abort`: measured against v1.8.0, no `agent_settled` and no
+  `tool_execution_end` for twenty seconds. With it the turn settles and the
+  tool reports `Operation aborted` without running.
+- **An explicit `cancelled: true` from Firetower**, when a turn is stopped,
+  when a turn ends, and on the way out of the connection. pi cannot finish its
+  own shutdown with an extension still inside a `confirm`.
+
+A cancellation reaches the extension as `false`, so every one of these fails
+closed. **That is also why a slow approver denies, and denies silently:** the
+person who never answered and the person who pressed Deny reach the tool as the
+same `false`, and the transcript cannot tell them apart. Stopping sends `abort`
+and closes the connection if it is not acknowledged within thirty seconds.
+
+### "Always" lives on the Firetower side
+
+Claude Code keeps it twice — in the approver's memory for the running session,
+and in `.claude/settings.local.json` so a restart honours it — because an agent
+reads its settings once at start. pi has **no permission settings file**, and
+its extension must hold no state because the default export is invoked again on
+a session switch. So the rule lives in the bridge: in memory while it runs, and
+in `.firetower/pi-<session>.json`, which is already per-session and already what
+a restart reads. By tool name, the granularity `approver.rs` settles on.
+
+A call settled that way is answered without being written down. Nobody was
+asked, and journalling it would open a card and resolve it a millisecond later
+— a flicker on the screen, a session flapping through *needs you*, and a
+telephone that rang. The decision that made the rule is in the journal, which
+is the part worth keeping.
+
+### What pi cannot carry back
+
+`confirm` answers with one bit, so **the words somebody typed when they denied
+do not reach the model.** Claude Code's tool result carries the reason verbatim;
+pi's cannot. The extension blocks with the sentence Firetower uses everywhere
+else, and the reason is kept in the journal rather than lost. For the same
+reason *allow* and *allow always* are identical on the wire, which is why the
+bridge writes down which it was beside the answer.
+
 ## Settings and pickers
 
 pi lists its own models, so Firetower keeps no catalogue for it — and because
@@ -372,7 +661,19 @@ which would also work. A value pi will not take is refused silently there; as
 `Preferred` it goes out as `set_model`, which is the path that now says so.
 
 pi has **no permission modes**. There is no mode picker and the session reports
-an empty one.
+an empty one — so there is no setting that waves anything through, and every
+tool call stops at the gate until somebody answers or a standing *allow always*
+settles it.
+
+**So pi cannot be scheduled, and a schedule on it is refused when it is
+configured.** The consequence is the part worth writing down: with no setting
+that lets a run carry on unasked, and a gate that carries no timeout because
+waiting indefinitely is the house rule, an unattended pi run would block at its
+first tool call for ever — holding a workspace, looking alive, and reporting
+nothing. That is worse than any deadline that could be chosen for it, so
+`controls::can_run_unattended` answers `false` and the refusal lands where
+somebody can still act on it. The permission set that would make it work is a
+follow-up, not this.
 
 It **cannot report a plan limit**, so `can_report_limits` is false. A key has no
 window to run out of. pi can be *refused* — a provider answers 429 — and a
@@ -380,9 +681,6 @@ refusal is not a window, which is the distinction that field asks about.
 
 ## Not here yet
 
-- **Approvals.** pi does not ask before a tool call by default. Routing one to a
-  person goes through an extension's blocking `tool_call` hook and the
-  `extension_ui_request` / `extension_ui_response` subprotocol.
 - **Skills, MCP and prompt templates.** `plugins_home` answers
   `PluginsHome::Decomposed`, because every engine that runs an agent has to
   name somewhere — `every_engine_has_an_answer_for_where_a_plugin_goes` allows
@@ -432,11 +730,23 @@ Fixtures prove the shape, not the agent. Two `#[ignore]`d tests in
 cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
     installs_into_an_empty_worker_root
 
-# Spends a provider key. pi reads each provider's own variable, so swapping
+# Needs a pi binary and no key: the session never gets as far as a model.
+cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
+    a_gate_that_registered_nothing_stops_a_real_session
+
+# Spend a provider key. pi reads each provider's own variable, so swapping
 # providers is one variable and no code change.
 export OPENROUTER_API_KEY=…
 cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
     a_turn_streams_back_is_metered_can_be_stopped_and_is_remembered
+cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
+    a_tool_call_is_denied_then_approved_and_the_file_proves_which
+cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
+    a_hook_that_does_not_survive_a_session_switch_stops_the_session
+
+# Needs a pi binary and no key: neither gets as far as a model.
+cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
+    a_command_without_a_hook_runs_nothing
 ```
 
 `FIRETOWER_PI_BIN` points at a pi that is not on `PATH`;

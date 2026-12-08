@@ -454,6 +454,27 @@ async fn pins_for(
 ) -> ApiResult<serde_json::Value> {
     let mut settings = req.settings.clone();
 
+    // **A harness that cannot run with nobody there is refused here**, where
+    // somebody is still looking at it, rather than at the first tool call
+    // half an hour into a run. pi stops and asks before every tool call and
+    // has nothing that turns that off, so a scheduled pi run would hold a
+    // workspace for ever, look alive and report nothing.
+    //
+    // Refused rather than given a deadline. The approval gate carries no
+    // timeout on purpose — somebody may be asleep — and inventing one here
+    // for unattended runs would be choosing silently to deny whatever a
+    // scheduled agent asked about.
+    if !ft_core::controls::can_run_unattended(agent) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            format!(
+                "{} cannot run unattended: it asks before every tool call, and no setting \
+                 turns that off.",
+                agent.label()
+            ),
+        ));
+    }
+
     // **The permission mode, per engine.** It refuses anything not already
     // allowed rather than asking, because an unattended run has nobody to
     // ask — and the *word* for that differs: Claude Code spells it `dontAsk`
