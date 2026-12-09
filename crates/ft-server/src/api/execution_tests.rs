@@ -466,6 +466,9 @@ async fn frames_fixture() -> (
         mail: Default::default(),
         public_url: "http://localhost".into(),
         api_url: "http://localhost".into(),
+        // Nothing here rents a machine. `None` is what every installation
+        // that is not Firetower Cloud's customer has.
+        machines: None,
     };
     state
         .db
@@ -602,6 +605,7 @@ async fn watched_fixture() -> (
         mail: Default::default(),
         public_url: "http://localhost".into(),
         api_url: "http://localhost".into(),
+        machines: None,
     };
     (state, principal, host, ready, owner, launched)
 }
@@ -711,9 +715,13 @@ async fn a_retired_machine_is_readable_and_unreachable() {
             .any(|h| h.id == retired.id),
         "nothing supervises or sweeps it"
     );
-    let Json(listed) = hosts::list_hosts(Acting(state.clone()), Extension(principal.clone()))
-        .await
-        .unwrap();
+    let Json(listed) = hosts::list_hosts(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Default::default(),
+    )
+    .await
+    .unwrap();
     assert!(
         !listed.iter().any(|h| h.id == retired.id),
         "and no picker offers it"
@@ -931,9 +939,13 @@ async fn an_address_that_is_an_ssh_option_is_refused_at_the_api() {
     }
 
     assert!(!proof.exists(), "nothing was run");
-    let Json(listed) = hosts::list_hosts(Acting(state.clone()), Extension(principal))
-        .await
-        .unwrap();
+    let Json(listed) = hosts::list_hosts(
+        Acting(state.clone()),
+        Extension(principal),
+        Default::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(listed.len(), 1, "and nothing was written down");
 
     state.fleet.stop_supervising(&host.id).await;
@@ -2213,9 +2225,10 @@ async fn a_machine_is_not_every_members_to_change() {
 
     // And it is not even in their list, which is what `list_hosts` has always
     // said. The two answers have to agree.
-    let seen = super::hosts::list_hosts(Acting(state.clone()), Extension(member))
-        .await
-        .unwrap();
+    let seen =
+        super::hosts::list_hosts(Acting(state.clone()), Extension(member), Default::default())
+            .await
+            .unwrap();
     assert!(
         seen.0.is_empty(),
         "a member sees none of the administrator's machines"
@@ -4112,6 +4125,20 @@ async fn says_it_has(state: &AppState, host: &Host, found: &[(Agent, bool)]) {
 /// host is selectable — and that property belongs to the connection, not to
 /// the map.
 async fn says_its_disk(state: &AppState, host: &Host, total_mb: u64, used_mb: u64) {
+    // No `measured`, which is what a worker already installed in somebody's
+    // fleet sends. Every existing caller of this helper is therefore a test
+    // about an old worker, and is left alone on purpose.
+    says_its_disk_as(state, host, total_mb, used_mb, ft_core::Measured::default()).await
+}
+
+/// The same, from a worker new enough to say whether its probe answered.
+async fn says_its_disk_as(
+    state: &AppState,
+    host: &Host,
+    total_mb: u64,
+    used_mb: u64,
+    measured: ft_core::Measured,
+) {
     // **Wait for the old connection's death certificate before issuing a new
     // one.** A serve loop's last act, when it ends, is
     // `mark_host_unreachable` — `Fleet::connect`, after it has emptied the
@@ -4164,6 +4191,7 @@ async fn says_its_disk(state: &AppState, host: &Host, total_mb: u64, used_mb: u6
                 capacity: Some(ft_core::Capacity {
                     disk_total_mb: total_mb,
                     disk_used_mb: used_mb,
+                    measured,
                     ..Default::default()
                 }),
                 created: Default::default(),
@@ -4211,6 +4239,7 @@ async fn says_its_disk(state: &AppState, host: &Host, total_mb: u64, used_mb: u6
     let want = ft_core::Capacity {
         disk_total_mb: total_mb,
         disk_used_mb: used_mb,
+        measured,
         ..Default::default()
     };
     for _ in 0..250 {
@@ -4379,6 +4408,88 @@ async fn a_machine_whose_disk_probe_failed_still_takes_work() {
         .await
         .expect("a reading nobody could take is not a refusal");
 
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **The two tests above are the self-hosting gate, and they are unchanged.**
+///
+/// Both go through `says_its_disk`, which sends no `measured` — the payload
+/// a worker already installed in somebody's fleet puts on the wire. They
+/// passed before `Measured` existed and they pass after it, which is the
+/// whole of what "nothing changed at all" means for row 3. The three below
+/// are the new half: a worker that *does* say.
+///
+/// A worker that read its disk and found it low is refused, as it always
+/// was — the flag changes which arm answers, not the answer.
+#[tokio::test]
+async fn a_new_worker_that_measured_a_low_disk_is_still_refused() {
+    let (state, _, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_its_disk_as(
+        &state,
+        &host,
+        60_000,
+        59_000,
+        ft_core::Measured {
+            disk: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let refused = launch_on(&state, &owner, Some(&host))
+        .await
+        .expect_err("a measured reading below the floor refuses");
+    assert!(matches!(refused.code, ErrorCode::NoCapacity));
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// A worker that says its probe failed is unknown, and unknown takes work.
+///
+/// Same outcome as the old worker's zero above, reached by being told rather
+/// than by inferring it from a sentinel — which is the point of the field.
+#[tokio::test]
+async fn a_new_worker_that_says_its_probe_failed_still_takes_work() {
+    let (state, _, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    says_its_disk_as(&state, &host, 0, 0, ft_core::Measured::default()).await;
+
+    launch_on(&state, &owner, None)
+        .await
+        .expect("a probe that did not answer is not a refusal");
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **The floor must not quietly stop working for a fleet of old workers.**
+///
+/// The failure this guards is one line: reading `measured.disk` as the only
+/// gate. Every worker already installed sends `false`, so every one of them
+/// would become "unmeasured", fail open, and a self-hoster's full machine
+/// would start accepting work it has no room for — a regression that looks
+/// like nothing at all until a build dies.
+#[tokio::test]
+async fn an_old_workers_real_reading_is_not_discarded_as_unmeasured() {
+    let (state, _, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    // An old worker — no `measured` — whose `df` worked perfectly well and
+    // found 1 GB free of 60.
+    says_its_disk(&state, &host, 60_000, 59_000).await;
+    assert!(
+        !state
+            .fleet
+            .capacity_of(&host.id)
+            .await
+            .expect("a reading")
+            .measured
+            .disk,
+        "this test is about a worker that says nothing, and it said something"
+    );
+
+    let refused = launch_on(&state, &owner, Some(&host))
+        .await
+        .expect_err("an old worker's real low reading still refuses");
+    assert!(matches!(refused.code, ErrorCode::NoCapacity));
     state.fleet.stop_supervising(&host.id).await;
 }
 

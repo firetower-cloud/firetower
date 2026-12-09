@@ -974,6 +974,7 @@ mod tests {
             state: ft_core::HostState::Online,
             path: ft_core::ResourcePath::personal("kevin", "localhost"),
             compute,
+            lease: None,
             drained: false,
             cpus: None,
             memory_mb: None,

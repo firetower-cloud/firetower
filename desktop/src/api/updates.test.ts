@@ -93,7 +93,7 @@ const status = (over: Partial<UpdateStatus> = {}): UpdateStatus => ({
   },
   hosts: [
     host(),
-    host({ hostId: "h_2", name: "hetzner-2", sessions: ["web"] }),
+    host({ hostId: "h_2", name: "builder-2", sessions: ["web"] }),
     host({ hostId: "h_3", name: "gcp-old", upgradable: false, reason: "up to date" }),
   ],
   activeRun: null,
@@ -138,7 +138,7 @@ describe("what a run would end", () => {
     const ended = wouldEnd(status(), { controlPlane: true, hostIds: ["h_1", "h_2"] });
     // The control plane is not in it: nothing runs in its container, so
     // recreating it ends nothing.
-    expect(ended).toEqual([{ where: "hetzner-2", sessions: ["web"] }]);
+    expect(ended).toEqual([{ where: "builder-2", sessions: ["web"] }]);
     expect(countEnded(ended)).toBe(1);
   });
 

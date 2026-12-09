@@ -29,7 +29,25 @@ type Ask = {
    */
   testId?: string;
 };
-type Question = Ask & { field?: { placeholder?: string; initial?: string } };
+type Question = Ask & {
+  field?: {
+    placeholder?: string;
+    initial?: string;
+    /**
+     * The exact text that unlocks the action.
+     *
+     * **For the one question where a yes is too cheap.** Destroying a
+     * rented machine takes its disk with it and nothing on it is
+     * recoverable — no snapshot, no console, no undo — so the gate is
+     * typing its name, which is what GitHub and Stripe ask for before the
+     * same class of thing. A pointer cannot do it by accident and a muscle
+     * memory cannot do it at all.
+     *
+     * Absent on an ordinary prompt, where any non-empty answer will do.
+     */
+    mustMatch?: string;
+  };
+};
 
 type Pending = Question & { resolve: (answer: string | boolean | null) => void };
 
@@ -69,10 +87,45 @@ export function usePrompt() {
   );
 }
 
+/**
+ * Yes, but only once they have typed the thing's name.
+ *
+ * **For an action with no way back.** It is `useConfirm` with the button
+ * dead until the field matches exactly — the shape GitHub and Stripe use
+ * before deleting a repository or an account, and the reason is the same:
+ * the cost of being wrong is unbounded and a yes is one pointer movement.
+ */
+export function useConfirmByName() {
+  const ctx = useContext(Ctx);
+  return useCallback(
+    async (q: Ask & { name: string; placeholder?: string }) => {
+      if (!ctx) return false;
+      const answer = await ctx.ask({
+        ...q,
+        /* The instruction lives in the field rather than in a sentence above
+           it: a line telling somebody to type a name, directly above the box
+           to type it in, narrates the control beside it and costs the dialog
+           a row. */
+        field: { placeholder: q.placeholder ?? q.name, mustMatch: q.name },
+      });
+      return answer === q.name;
+    },
+    [ctx],
+  );
+}
+
 function Dialog({ q, onSettle }: { q: Pending; onSettle: (answer: string | boolean | null) => void }) {
   const [value, setValue] = useState(q.field?.initial ?? "");
   const go = useRef<HTMLButtonElement>(null);
-  const yes = () => onSettle(q.field ? value.trim() || null : true);
+  /* **A name that has to match, matches exactly.** Trimmed, because a
+     trailing space from a paste is not a different answer — but not
+     case-folded: two machines called `build` and `Build` are two machines,
+     and the whole point of this gate is that the right one is named. */
+  const unlocked = q.field?.mustMatch === undefined || value.trim() === q.field.mustMatch;
+  const yes = () => {
+    if (!unlocked) return;
+    onSettle(q.field ? value.trim() || null : true);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -97,6 +150,9 @@ function Dialog({ q, onSettle }: { q: Pending; onSettle: (answer: string | boole
               value={value}
               onChange={(e) => setValue(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && yes()}
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
               placeholder={q.field.placeholder}
               className="mt-4 h-11 w-full rounded-xl bg-ground px-4 text-ui text-bone placeholder:text-mute focus:outline-none focus:ring-[1.5px] focus:ring-bone focus:ring-inset"
             />
@@ -106,7 +162,7 @@ function Dialog({ q, onSettle }: { q: Pending; onSettle: (answer: string | boole
             is a second surface and a rule, for a box with four lines in it. */}
         <div className="dlgfoot">
           <button onClick={() => onSettle(q.field ? null : false)} className="btn quiet">{q.cancel ?? "Cancel"}</button>
-          <button ref={go} onClick={yes} disabled={!!q.field && !value.trim()} data-testid={q.testId && `${q.testId}-go`} className={`btn ${q.tone === "danger" ? "harm" : "primary"} disabled:opacity-50`}>
+          <button ref={go} onClick={yes} disabled={(!!q.field && !value.trim()) || !unlocked} data-testid={q.testId && `${q.testId}-go`} className={`btn ${q.tone === "danger" ? "harm" : "primary"} disabled:opacity-50`}>
             {q.action}
           </button>
         </div>

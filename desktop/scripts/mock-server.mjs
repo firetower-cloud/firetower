@@ -147,6 +147,86 @@ const HOSTS = [
    account and a tailnet address. It is first in the list because the
    composer falls back to `all[0]`, so the state needs no interaction to
    reach. */
+/* **The scenes where this installation rents machines.** Named rather than
+   inferred, so that adding a scene does not quietly turn the verb on: the
+   default everywhere is a Firetower whose machines are its operator's own. */
+const RENTS = ["rents", "rents-empty", "rents-nothing", "rents-coming-up", "member"];
+
+/* The ladder, as the catalogue answers it. Memory leads, the top shape stops
+   sharing silicon — 8 cores where the column trained you to read 16 — and it
+   is sold by the month, which is what makes it unresizable and what puts a
+   date on its Destroy dialog. */
+/* What the golden snapshot really has on it — and about to gain Go, Node,
+   npm, pnpm and the GitHub CLI. Published by the catalogue rather than
+   written as a sentence in the client, which is how the old line came to
+   claim things that were not there. */
+const IMAGE = {
+  name: "Ubuntu 24.04",
+  includes: ["Docker", "git", "tmux", "Go", "Node.js", "npm", "pnpm", "GitHub CLI", "Claude Code", "Codex"],
+};
+
+const SHAPES = [
+  { code: "standard-2x4", region: "eu", kind: "general", image: IMAGE, displayName: "A repository or two", cpus: 2, memoryMb: 4096, diskGb: 40, pricePerMonth: { cents: 2900, currency: "USD" }, term: "prorated", inStock: true },
+  { code: "standard-4x8", region: "eu", kind: "general", image: IMAGE, displayName: "Node and Rust builds", cpus: 4, memoryMb: 8192, diskGb: 80, pricePerMonth: { cents: 3900, currency: "USD" }, term: "prorated", inStock: true },
+  { code: "standard-8x16", region: "eu", kind: "general", image: IMAGE, displayName: "Two or three builds at once", cpus: 8, memoryMb: 16384, diskGb: 160, pricePerMonth: { cents: 6900, currency: "USD" }, term: "prorated", inStock: true },
+  { code: "standard-16x32", region: "eu", kind: "general", image: IMAGE, displayName: "Monorepos, and a dev database", cpus: 16, memoryMb: 32768, diskGb: 320, pricePerMonth: { cents: 9900, currency: "USD" }, term: "prorated", inStock: true },
+  { code: "dedicated-8x64", region: "eu", kind: "general", image: IMAGE, displayName: "Heavy builds", cpus: 8, memoryMb: 65536, diskGb: 2000, pricePerMonth: { cents: 17900, currency: "USD" }, term: "monthly", inStock: true },
+  { code: "mac-m4-16", region: "par", kind: "apple", image: { name: "macOS 15", includes: ["Xcode", "git", "tmux", "Homebrew", "Claude Code", "Codex"] }, displayName: "M4 · Xcode and one simulator", cpus: 10, memoryMb: 16384, diskGb: 256, pricePerMonth: { cents: 24900, currency: "EUR" }, term: "monthly", inStock: true },
+  { code: "mac-m4-32", region: "par", kind: "apple", image: { name: "macOS 15", includes: ["Xcode", "git", "tmux", "Homebrew", "Claude Code", "Codex"] }, displayName: "M4 · Simulators, more than one app", cpus: 12, memoryMb: 32768, diskGb: 1000, pricePerMonth: { cents: 34900, currency: "EUR" }, term: "monthly", inStock: false },
+  { code: "mac-m4pro-64", region: "par", kind: "apple", image: { name: "macOS 15", includes: ["Xcode", "git", "tmux", "Homebrew", "Claude Code", "Codex"] }, displayName: "M4 Pro · Device builds and archives", cpus: 14, memoryMb: 65536, diskGb: 2000, pricePerMonth: { cents: 54900, currency: "EUR" }, term: "monthly", inStock: true },
+];
+
+/* A fleet with two of ours in it. **One list, no grouping** — the price is
+   the only difference between a machine we made and one somebody attached,
+   and it is a fact rather than a label. */
+const RENTED_HOSTS = [
+  ...HOSTS.filter((h) => h.id !== "localhost"),
+  {
+    id: "h_rented",
+    name: "standard-4x8",
+    state: "Online",
+    compute: { type: "Server", host: "203.0.113.14", user: "firetower", port: 22 },
+    cpus: 4,
+    memoryMb: 8192,
+    docker: { status: "Running", detail: "28.1.1" },
+    drained: false,
+    reconnecting: false,
+    workerVersion: "0.34.1",
+    lease: { reference: "l_1", shape: "standard-4x8", region: "eu", state: "ready" },
+  },
+  {
+    id: "h_coming",
+    name: "mac-m4-32",
+    state: "Unreachable",
+    compute: { type: "Server", host: "203.0.113.0", user: null, port: null },
+    drained: false,
+    reconnecting: false,
+    lease: { reference: "l_2", shape: "mac-m4-32", region: "par", state: "awaiting_stock" },
+  },
+  /* **The fifty-five seconds.** A real create is `provisioning` with the
+     placeholder address for the first forty, then `installing` with a real
+     one until the worker says hello. Both are drawn here because this is
+     the window the whole feature is experienced through and it was blank. */
+  {
+    id: "h_making",
+    name: "standard-8x16",
+    state: "Unreachable",
+    compute: { type: "Server", host: "203.0.113.0", user: null, port: null },
+    drained: false,
+    reconnecting: false,
+    lease: { reference: "l_3", shape: "standard-8x16", region: "eu", state: "provisioning" },
+  },
+  {
+    id: "h_installing",
+    name: "standard-16x32",
+    state: "Unreachable",
+    compute: { type: "Server", host: "203.0.113.17", user: "firetower", port: 22 },
+    drained: false,
+    reconnecting: false,
+    lease: { reference: "l_4", shape: "standard-16x32", region: "eu", state: "installing" },
+  },
+];
+
 const LONG_HOSTS = [
   {
     id: "h_long",
@@ -1176,7 +1256,26 @@ const server = createServer(async (req, res) => {
     "/api/v1/auth/me": {
       user: { ...USER, mustChangePassword: scene === "locked", role: scene === "member" ? "member" : "admin" },
       organization: ORG,
+      /* **The capability gate, and the default is off.** Every scene that
+         does not say otherwise is a self-hosted Firetower with no machine
+         supplier — which is the ordinary product and the state the
+         no-regression gate is about. `rents` and its variants are the only
+         ones where a second verb exists at all. */
+      canRentMachines: RENTS.includes(scene) && scene !== "member",
     },
+    /* The catalogue. Two currencies on purpose: the provider prices this
+       account in USD and every figure in the scoping documents was written
+       with a euro sign, so a fixture in one currency would let a hard-coded
+       symbol through the whole harness. */
+    /* **Absent, not empty, when there is no supplier.** `api::router_for`
+       does not mount this route at all without one, so the honest fixture is
+       a path that is not there — which is also the assertion that the app
+       never asks: `useCanRent` only enables the query once `/auth/me` has
+       said yes, so a scene without renting must never reach this and a 404
+       here would be a real bug surfacing. */
+    ...(RENTS.includes(scene)
+      ? { "/api/v1/machines/shapes": scene === "rents-nothing" ? [] : SHAPES }
+      : {}),
     /* `publicUrl` was missing from all three, and it is required on
        `SetupState` — so the one screen that reads it, the password handed over
        once, drew *Sign in at* with nothing after it. The address is the
@@ -1241,7 +1340,14 @@ const server = createServer(async (req, res) => {
       id: r.id, slug: r.slug, remote: r.remote, defaultBranch: r.defaultBranch, private: false,
     })),
     "/api/v1/repos": ["no-repos", "no-hosts", "fresh-install", "host-needs-app"].includes(scene) ? [] : REPOS,
-    "/api/v1/hosts": scene === "no-machines" ? [] : scene === "long-machine" ? LONG_HOSTS : HOSTS,
+    "/api/v1/hosts":
+      scene === "no-machines" || scene === "rents-empty" || scene === "rents-nothing"
+        ? []
+        : scene === "long-machine"
+          ? LONG_HOSTS
+          : scene === "rents" || scene === "rents-coming-up"
+            ? RENTED_HOSTS
+            : HOSTS,
     "/api/v1/agents": AGENTS,
     "/api/v1/agent-accounts": ACCOUNTS,
     /* What `GitHosts` actually reads. The stub here was four fields, so the

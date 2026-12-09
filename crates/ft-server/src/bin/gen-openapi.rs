@@ -6,7 +6,11 @@ use utoipa::OpenApi;
 
 fn main() -> anyhow::Result<()> {
     let doc = ft_server::ApiDoc::openapi();
-    let (_, api) = ft_server::api::router().split_for_parts();
+    // `contract`, not `router`: the rented-machine routes are published even
+    // though almost no installation serves them. `api::machines` carries the
+    // argument, and `api::tests` asserts both halves — in the document, and
+    // still not mounted without a supplier.
+    let (_, api) = ft_server::api::contract().split_for_parts();
 
     // Merge the paths discovered from the handlers into the document.
     let mut merged = doc;

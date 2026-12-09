@@ -11,6 +11,7 @@ import {
   machines,
   type Machine,
 } from "~/api/environments";
+import * as copy from "~/ui/config/machines-copy";
 
 export type Where = {
   /** Which machine, by the key `machineKey` gives it. Empty means "not yet". */
@@ -34,12 +35,16 @@ export function WhereItRuns({
   where,
   onChange,
   onAddMachine,
+  onCreate,
+  canRent = false,
 }: {
   hosts: Host[];
   agents: AgentView[];
   where: Where;
   onChange: (where: Where) => void;
   onAddMachine: () => void;
+  onCreate?: () => void;
+  canRent?: boolean;
 }) {
   const all = machines(hosts);
 
@@ -51,7 +56,7 @@ export function WhereItRuns({
       <div className="flex flex-col gap-1.5">
         <span className="text-meta font-medium text-dim">Where it runs</span>
         <div className="overflow-hidden rounded-md border border-line bg-raise">
-          <NoMachine onAddMachine={onAddMachine} />
+          <NoMachine onAddMachine={onAddMachine} onCreate={onCreate} canRent={canRent} />
         </div>
       </div>
     );
@@ -173,20 +178,68 @@ export function WhereItRuns({
  * registered its own container as a machine and the state was unreachable. It
  * is what every fresh install opens on now, so there is one of it, and it
  * carries the one thing to do.
+ *
+ * ## This is the entry point that matters
+ *
+ * Nothing is included with any plan, so a new Cloud customer arrives at
+ * *New workspace* with nowhere to run. Somebody in Machines came looking;
+ * somebody here is **stuck**. One verb leading to a key, an address and an
+ * account is a dead end dressed as an action for a customer who has none of
+ * those.
+ *
+ * ## Which verb is filled, and why that was not obvious
+ *
+ * **The rent verb carries the weight.** The prototype left this open,
+ * worrying that filling *Create a cloud machine* reads as upselling on a
+ * self-hosted install where most people own a build box. The answer is that
+ * on a self-hosted install **the verb does not exist** — `canRent` is false
+ * and this draws one button, exactly as it did before — so the only people
+ * who ever see both are Cloud tenants with no hardware, for whom the create
+ * verb is the one that works. The upsell concern was about an audience that
+ * cannot reach the screen.
+ *
+ * ## And one verb is still one verb
+ *
+ * With no supplier this is what it has always been: the heading, the
+ * sentence, and **Add a machine**. The sentence stays here, unlike on the
+ * Machines screen, because with one verb the question it answers is still
+ * being asked.
  */
-export function NoMachine({ onAddMachine }: { onAddMachine: () => void }) {
+export function NoMachine({
+  onAddMachine,
+  onCreate,
+  canRent = false,
+}: {
+  onAddMachine: () => void;
+  /** Open the create sheet. Required when `canRent`, unused otherwise. */
+  onCreate?: () => void;
+  canRent?: boolean;
+}) {
   return (
     <div className="px-3 py-3">
-      <p className="text-ui text-bone">No machine to run on</p>
-      <p className="mt-1 max-w-[46ch] text-meta text-dim">
-        Agents run on a machine you add over ssh. Firetower does not run them on itself.
-      </p>
-      <button
-        onClick={onAddMachine}
-        className="control mt-2.5 border border-line bg-panel text-ui text-bone hover:bg-overlay"
-      >
-        Add a machine
-      </button>
+      <p className="text-ui text-bone">{copy.NO_MACHINE_TO_RUN_ON}</p>
+      {/* It was explaining the product, and two verbs now say what the
+          options are. The ssh fact belongs inside the path that needs it. */}
+      {!canRent && <p className="mt-1 max-w-[46ch] text-meta text-dim">{copy.AGENTS_RUN_OVER_SSH}</p>}
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        {canRent ? (
+          <>
+            <button onClick={() => onCreate?.()} className="btn primary" data-testid="create-cloud-machine-verb">
+              {copy.CREATE_A_CLOUD_MACHINE}
+            </button>
+            <button onClick={onAddMachine} className="btn plain">
+              {copy.CONNECT_ONE_YOU_OWN}
+            </button>
+          </>
+        ) : (
+          <button
+            onClick={onAddMachine}
+            className="control border border-line bg-panel text-ui text-bone hover:bg-overlay"
+          >
+            Add a machine
+          </button>
+        )}
+      </div>
     </div>
   );
 }

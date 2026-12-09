@@ -11,6 +11,7 @@ export * from './events/events.zod';
 export * from './hosts/hosts.zod';
 export * from './library/library.zod';
 export * from './limits/limits.zod';
+export * from './machines/machines.zod';
 export * from './mail/mail.zod';
 export * from './marketplaces/marketplaces.zod';
 export * from './meta/meta.zod';

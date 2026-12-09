@@ -167,6 +167,17 @@ export const http = async <T>(url: string, init: Aimed = {}): Promise<T> => {
   const headers = new Headers(rest.headers);
   if (!headers.has("content-type")) headers.set("content-type", "application/json");
   headers.set("authorization", `Bearer ${tokenFor(server.serverId)}`);
+  /* **Which client this is, so the control plane can tell a phone from a
+     desk.** One header, one value, no identifiers.
+
+     It is here for one question the product otherwise cannot answer:
+     a customer whose only device is a phone arrives with nothing to run on,
+     cannot add a machine from here — the phone writes no access of any kind —
+     and leaves. That bounce raises no support ticket, so "it never came up"
+     and "it quietly cost us signups" look identical from the inside.
+     `api::hosts::list_hosts` notes an empty fleet answered to a phone, which
+     is exactly that moment, and nothing else is recorded. */
+  headers.set("x-firetower-client", "mobile");
 
   const res = await fetch(`${server.url}${url}`, { ...rest, headers });
   if (!res.ok) throw await ApiError.from(res);

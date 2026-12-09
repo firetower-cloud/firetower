@@ -16,6 +16,7 @@ pub mod controls;
 pub mod dotenv;
 pub mod grants;
 mod ids;
+pub mod lease;
 pub mod normalise;
 pub mod path;
 pub mod quota;
@@ -32,6 +33,7 @@ pub use ids::{
     MarketId, OrgId, PositionId, ProjectId, RepoId, RoleId, ScheduleId, ScheduleRunId, SessionId,
     SkillId, SkillVersionId, TeamId, TriggerId, UserId, WorkspaceId,
 };
+pub use lease::{ImageManifest, Lease, LeaseRef, LeaseState, ShapeKind};
 pub use path::{slug, ResourcePath};
 pub use session::{
     sanitize_branch, slugify, title_from, workspace_name, NamedBy, NewSession, Session, Share,
@@ -707,6 +709,20 @@ pub struct Host {
     /// `d/shared/fire-01` once it has been handed to the organisation.
     pub path: ResourcePath,
     pub compute: Compute,
+    /// What this machine is being rented under, when it is rented.
+    ///
+    /// **`None` is the ordinary case**, and on a self-hosted Firetower it is
+    /// the only case: nothing is configured, nothing is required, and nothing
+    /// warns. Every machine that existed before this field did reads `None`
+    /// and means exactly what it did.
+    ///
+    /// **Orthogonal to `compute`, deliberately.** `compute` is how we reach
+    /// this machine; a lease is where it came from and what it costs. A
+    /// rented machine is a `Compute::Server` like any other — same ssh, same
+    /// installer, same worker — and [`lease`] carries the argument for why a
+    /// `Compute` variant would have been a bug waiting to happen.
+    #[serde(default)]
+    pub lease: Option<Lease>,
     /// Finishing what it has, taking nothing new. Separate from being
     /// unreachable: a draining host is still online and still working.
     #[serde(default)]
@@ -804,6 +820,66 @@ pub struct Capacity {
     /// clearing it is a real choice: nothing is lost, but the next session
     /// wanting postgres waits for the pull again.
     pub disk_cached_images_mb: u64,
+    /// **Which of the figures above are readings, and which are a probe that
+    /// did not answer.**
+    ///
+    /// Every figure in this struct is a `u64` with no way to say *I do not
+    /// know*, so a probe that failed arrives as a zero and is read as a
+    /// measurement of nothing. For `disk_total_mb` that was survivable —
+    /// there is no machine whose disk is genuinely zero megabytes, so
+    /// `api::sessions` reads a zero total as unknown and fails open. For the
+    /// three Docker figures it is not: a machine with no Docker on it
+    /// genuinely is using none, so zero is a **true answer there** and the
+    /// sentinel cannot tell the two apart. `disk_reclaimable_mb` is the one
+    /// that matters — it is the figure an interface would offer as *space
+    /// you can get back*, and today it means both "nothing to reclaim" and
+    /// "the daemon did not answer".
+    ///
+    /// **Absent means unknown, and unknown behaves exactly as it does
+    /// today.** A worker from before this field omits it, [`Measured`]
+    /// defaults to all-false, and every reader falls back to the behaviour
+    /// it already had — see `api::sessions`, which keeps the zero sentinel
+    /// underneath this for exactly that reason. Nothing about this reaches a
+    /// worker already installed in somebody's fleet: `PROTOCOL_VERSION` is
+    /// untouched, an old worker is never asked for it, and an old control
+    /// plane ignores it.
+    ///
+    /// The same move [`DockerState`] made, for the same reason, and its note
+    /// carries the long version of the argument.
+    #[serde(default)]
+    pub measured: Measured,
+}
+
+/// Which of [`Capacity`]'s probes answered.
+///
+/// Three flags because there are three probes — the kernel's memory
+/// counters, `df` on the daemon's disk, and `docker system df` — and any one
+/// of them can fail while the other two succeed. One flag for the lot would
+/// make a wedged Docker daemon discard a memory reading that is fine.
+///
+/// **All false is the default and means "nothing said".** That is what a
+/// worker too old to send this produces, and it is the value that keeps
+/// every reader on the behaviour it had before this existed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Measured {
+    /// `df` answered: [`Capacity::disk_total_mb`] and
+    /// [`Capacity::disk_used_mb`] are a reading of a real filesystem.
+    #[serde(default)]
+    pub disk: bool,
+    /// `docker system df` answered: [`Capacity::disk_firetower_mb`],
+    /// [`Capacity::disk_reclaimable_mb`] and
+    /// [`Capacity::disk_cached_images_mb`] are readings.
+    ///
+    /// **False on a machine with no Docker**, which is a working worker —
+    /// so this says the figures are not readings, not that the machine is
+    /// unwell.
+    #[serde(default)]
+    pub docker_disk: bool,
+    /// The kernel answered: [`Capacity::memory_mb`] and
+    /// [`Capacity::memory_used_mb`] are readings.
+    #[serde(default)]
+    pub memory: bool,
 }
 
 /// What one workspace is taking of its machine.
@@ -2829,5 +2905,126 @@ mod reachability_tests {
         // And the bucket for output nobody recognised, which is not evidence
         // of anything.
         assert!(!Cause::Unknown.reached_the_machine());
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    /// **The payload a worker already installed in somebody's fleet sends.**
+    ///
+    /// Written out as the literal JSON rather than built from the struct, so
+    /// that it is the bytes an old worker puts on the wire and not a
+    /// re-serialisation of whatever this build happens to think `Capacity`
+    /// is. The one test in this change that a self-hoster's fleet depends on.
+    ///
+    /// Seven numbers, no `measured`. It has to parse, every figure has to
+    /// arrive unchanged, and every probe has to read as **not measured** —
+    /// which is what puts `api::sessions` back on the zero sentinel it uses
+    /// today.
+    const WHAT_AN_OLD_WORKER_SENDS: &str = r#"{
+        "memoryMb": 16384,
+        "memoryUsedMb": 4096,
+        "diskTotalMb": 204800,
+        "diskUsedMb": 51200,
+        "diskFiretowerMb": 12000,
+        "diskReclaimableMb": 3000,
+        "diskCachedImagesMb": 8000
+    }"#;
+
+    #[test]
+    fn a_worker_from_before_this_field_still_parses_and_says_nothing_new() {
+        let old: Capacity = serde_json::from_str(WHAT_AN_OLD_WORKER_SENDS)
+            .expect("a worker already in somebody's fleet can still be read");
+
+        // Every figure arrives exactly as it was sent.
+        assert_eq!(old.memory_mb, 16384);
+        assert_eq!(old.memory_used_mb, 4096);
+        assert_eq!(old.disk_total_mb, 204_800);
+        assert_eq!(old.disk_used_mb, 51_200);
+        assert_eq!(old.disk_firetower_mb, 12_000);
+        assert_eq!(old.disk_reclaimable_mb, 3_000);
+        assert_eq!(old.disk_cached_images_mb, 8_000);
+
+        // And it claims nothing it did not say. Absent is unknown.
+        assert_eq!(old.measured, Measured::default());
+        assert!(!old.measured.disk);
+        assert!(!old.measured.docker_disk);
+        assert!(!old.measured.memory);
+    }
+
+    /// Unknown and zero are two different reports, and the point of the
+    /// field is that they stop looking alike.
+    ///
+    /// A worker that **read** the daemon and found nothing to reclaim sends
+    /// `diskReclaimableMb: 0` with `dockerDisk: true`. One that could not
+    /// reach the daemon at all sends the same zero with `dockerDisk: false`.
+    /// Before this field those two documents were identical.
+    #[test]
+    fn nothing_to_reclaim_is_not_the_same_document_as_nobody_asked() {
+        let measured: Capacity = serde_json::from_str(
+            r#"{"memoryMb":1,"memoryUsedMb":0,"diskTotalMb":1,"diskUsedMb":0,
+                "diskFiretowerMb":0,"diskReclaimableMb":0,"diskCachedImagesMb":0,
+                "measured":{"disk":true,"dockerDisk":true,"memory":true}}"#,
+        )
+        .expect("it parses");
+        let unknown: Capacity = serde_json::from_str(
+            r#"{"memoryMb":1,"memoryUsedMb":0,"diskTotalMb":1,"diskUsedMb":0,
+                "diskFiretowerMb":0,"diskReclaimableMb":0,"diskCachedImagesMb":0}"#,
+        )
+        .expect("it parses");
+
+        assert_eq!(measured.disk_reclaimable_mb, unknown.disk_reclaimable_mb);
+        assert_ne!(
+            measured, unknown,
+            "a daemon that answered zero and a daemon that did not answer are \
+             the same document again"
+        );
+        assert!(measured.measured.docker_disk);
+        assert!(!unknown.measured.docker_disk);
+    }
+
+    /// **The other direction: a new worker against an old control plane.**
+    ///
+    /// Nothing here can run that build, so what is asserted is the property
+    /// it turns on — the seven figures a new worker sends are still the
+    /// seven an old reader is looking for, with the same names and the same
+    /// meanings, and the new field is one an unknown-field-tolerant
+    /// deserialiser skips. Nothing in `ft-proto` sets `deny_unknown_fields`.
+    #[test]
+    fn a_new_worker_still_sends_everything_an_old_reader_reads() {
+        let now = serde_json::to_value(Capacity {
+            memory_mb: 1,
+            memory_used_mb: 2,
+            disk_total_mb: 3,
+            disk_used_mb: 4,
+            disk_firetower_mb: 5,
+            disk_reclaimable_mb: 6,
+            disk_cached_images_mb: 7,
+            measured: Measured {
+                disk: true,
+                docker_disk: true,
+                memory: true,
+            },
+        })
+        .expect("it serialises");
+
+        for key in [
+            "memoryMb",
+            "memoryUsedMb",
+            "diskTotalMb",
+            "diskUsedMb",
+            "diskFiretowerMb",
+            "diskReclaimableMb",
+            "diskCachedImagesMb",
+        ] {
+            assert!(
+                now[key].is_u64(),
+                "{key} is no longer a number a worker already installed would \
+                 have found"
+            );
+        }
+        assert!(now["measured"].is_object());
     }
 }

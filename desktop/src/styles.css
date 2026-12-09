@@ -2411,6 +2411,21 @@ html[data-shell="browser"] .panel-float {
     font-size: 0.875rem;
     color: var(--color-dim);
   }
+  /* **A machine being made says so in the word, not only in the dot.**
+     Seven pixels changing opacity is the whole of what *coming up* used to
+     look like, and on a screen somebody is watching for a minute it reads
+     as still. `.text-sheen` is the product's existing way of saying work is
+     happening — a band of light crossing the words, the same thing the
+     agents people already use say — so the row borrows it rather than
+     growing a spinner nobody else has.
+
+     Specificity, not a new idiom: `.r .said` sets a colour and would
+     otherwise beat `.text-sheen`'s transparent one and leave the gradient
+     clipped to nothing. The reduced-motion rule beside `.text-sheen`
+     already covers this, because it is the same animation. */
+  .r .said.text-sheen {
+    color: transparent;
+  }
   .r .chip3 {
     flex: none;
     padding: 3px 9px;
@@ -2470,6 +2485,33 @@ html[data-shell="browser"] .panel-float {
   }
   .st[data-s="bad"] {
     background: var(--color-brick);
+  }
+
+  /* ── A machine that is being made ─────────────────────────────────
+     **An outline of a machine, not a failed one.** The four above are
+     filled; these two are the same 7px with no fill and a slate ring,
+     which is already the product's "working" signal and is deliberately
+     not ember — nothing here is waiting on you.
+
+     Measured on a real create: ssh answers at 39 s, the worker says hello
+     at 54, Online at 55. So this holds for most of a minute and is the
+     whole of what creating a machine looks like. Before it existed the row
+     fell through to `bad` — a brick dot, meaning *failed*, on a machine
+     that was coming up perfectly normally.
+
+     **Motion is the second bit, and it carries the difference.** Breathing
+     means something is happening; still means nothing is. `making`
+     breathes and `queued` does not, which tells a machine on its way from
+     one waiting for stock without a word on either row. That is the
+     phone's own rule: the state that is stuck is the one that does not
+     move. */
+  .st[data-s="making"],
+  .st[data-s="queued"] {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--color-slate);
+  }
+  .st[data-s="making"] {
+    animation: breathe 1.9s var(--ease-swift) infinite;
   }
 
   /* A level, as a menu. Viewer / Editor / Admin — the words people use, with
@@ -2655,6 +2697,7 @@ html[data-shell="browser"] .panel-float {
     background: var(--color-overlay);
     animation: settling 1.6s ease-in-out infinite;
   }
+
   @keyframes settling {
     0%,
     100% {

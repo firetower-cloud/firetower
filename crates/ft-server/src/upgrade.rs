@@ -49,7 +49,14 @@ use sqlx::Executor;
 /// leaves a test that seeds nothing and proves nothing.
 const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 
-/// Every migration the programme added, by version.
+/// Every migration at or after [`PROGRAMME_STARTS_AT`], by version.
+///
+/// It began as "the migrations the multi-tenancy programme added" and is now
+/// simply every migration from that version up, because that is what
+/// [`the_programme_is_the_migrations_it_claims`] asserts and the useful
+/// property is the broader one: a file cannot join the set without joining
+/// an audit and the frozen-checksum lists. The last entry is not a
+/// multi-tenancy migration and says so.
 ///
 /// Written out rather than derived, because this is the list the audit in the
 /// pull request covers and a migration that joins the set without joining the
@@ -66,7 +73,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 45] = [
+const THE_PROGRAMME: [i64; 46] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -763,6 +770,29 @@ const THE_PROGRAMME: [i64; 45] = [
     // constraint needs the column, and the trigger and the constraint are
     // two halves of one claim.
     20261217120000, // a_password_once_set_is_never_unset   the one-way stamp
+    // ── not the multi-tenancy programme, and on this list anyway ────────
+    //
+    // `host_lease` has nothing to do with organisations. It is here because
+    // the list is not really "the programme" any more: it is **every
+    // migration at or after `PROGRAMME_STARTS_AT`**, which is what
+    // `the_programme_is_the_migrations_it_claims` actually asserts, and what
+    // makes a new file join an audit rather than slip past one. A migration
+    // that skipped it would skip the audit and the frozen-checksum list with
+    // it.
+    //
+    // **Can it refuse?** No. One `ADD COLUMN lease jsonb` — nullable, no
+    // default, no constraint, no backfill, no existing column read. There is
+    // nothing for it to find and object to.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `hosts`, catalogue-only:
+    // a nullable column with no default is a row in `pg_attribute` and no
+    // table rewrite. `hosts` holds one row per machine in the fleet — tens,
+    // on the largest installation anybody has — so the lock is held for the
+    // length of a catalogue write. `events` and `agent_lines` are untouched.
+    //
+    // **May it share a transaction?** With itself, and it is one statement.
+    // Nothing else is in the file.
+    20261218120000, // host_lease                    a machine somebody rents
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2489,6 +2519,48 @@ fn a_published_migration_is_never_edited() {
             "db02f19d8967539a77ddb047b213e05b6a533bfdaacbfd2ba6478a3b718f756f\
              564aa3fc224963753781d5c9785fab2f",
         ),
+        (
+            20261213120000,
+            "firetower-v0.78.0",
+            "1d652e675a9cd240c4850969bc1ac47835f263f2f1e5c8b65c59cfdc6bf9ded9\
+             0b9625b73d2bc7bfc444dfb30852eadc",
+        ),
+        (
+            20261213120100,
+            "firetower-v0.78.0",
+            "0833a0918cfea553380d6ecb29b617f81681f2e06e5bb72a9ca81c32eb070944\
+             b2dde2fab22c26fce93c4473efd99884",
+        ),
+        (
+            20261213120200,
+            "firetower-v0.78.0",
+            "1226fd314fa860ecd6e4b155a804c30f89ae797efa4960b6cb354193c436f985\
+             22b310955e8b5488972b41148030731f",
+        ),
+        (
+            20261214120000,
+            "firetower-v0.78.0",
+            "bedf09e4581f127d15d18e03b8e9c0eebdded4f4db6e8d5e6f85ae12b454328a\
+             3392f6b422166e32549a60fc2cc4024d",
+        ),
+        (
+            20261215120000,
+            "firetower-v0.78.0",
+            "e2fc20007e37eb8b741ab43396b9478126fa42db795ae1a7ad1ca9b21a090dae\
+             216ff493e2dc4c2d4c34c43b3cfe3797",
+        ),
+        (
+            20261216120000,
+            "firetower-v0.78.0",
+            "5ed74a137a1dbff15f45c018e47fb3baff7e32164af91ed4f20b64691c7fc36f\
+             32f39ca2ef658f2437fdc22960ab7517",
+        ),
+        (
+            20261217120000,
+            "firetower-v0.78.0",
+            "5f28f990a201b3cf73f297a2c09a048343efda47c3adfa279426182394ec5164\
+             a23d77c8065b9139d5f5297fd74ea1c2",
+        ),
     ];
 
     /// The programme's migrations that have **not** shipped, and so are still
@@ -2538,13 +2610,7 @@ fn a_published_migration_is_never_edited() {
     /// than done here, because a check that runs in one job on one platform
     /// is its own trap and deserves its own ticket.
     const UNPUBLISHED: &[(i64, &str)] = &[
-        (20261213120000, "0.77.0"), // the_mirror_comes_down
-        (20261213120100, "0.77.0"), // everyone_is_the_memberships
-        (20261213120200, "0.77.0"), // users_carry_no_organisation
-        (20261214120000, "0.77.0"), // invitations
-        (20261215120000, "0.77.0"), // a_principal_is_a_membership
-        (20261216120000, "0.77.0"), // a_grant_names_a_principal
-        (20261217120000, "0.77.0"), // a_password_once_set_is_never_unset
+        (20261218120000, "0.78.0"), // host_lease
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
@@ -4813,6 +4879,8 @@ async fn app_over(
         mail: Default::default(),
         public_url: "http://localhost:3000".into(),
         api_url: "http://localhost:4400".into(),
+        // Renting is off, as it is on almost every installation.
+        machines: None,
     };
     crate::build_router(state, true, policy, accounts)
 }

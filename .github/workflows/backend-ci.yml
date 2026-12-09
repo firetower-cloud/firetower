@@ -13,6 +13,13 @@ on:
       - "crates/**"
       - "migrations/**"
       - "install/**"
+      # The wire contracts two repositories share, and which Rust tests
+      # `include_str!`: `digest-v1.json` for the telemetry digest and
+      # `machines-v1.json` for `/v1/machines`. Without this, editing one of
+      # them is a change to what those tests assert that runs none of them —
+      # and the whole point of a fixture committed in two places is that each
+      # side's tests are what hold it.
+      - "fixtures/**"
       - "Dockerfile"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -130,6 +137,85 @@ jobs:
             useradd -m editor
             su editor -c "sh /install/worker.sh --from /dist/firetower-worker-linux-x86_64.tar.gz --skip-packages" >/dev/null
             su editor -c "~/.firetower/worker/bin/firetower-worker doctor"
+          '
+
+      # The image a cloud VM actually arrives as, which is not the image this
+      # is developed on: ubuntu:24.04 has tar and sh and none of the other four
+      # tools, no sudo, and you are root. Both halves of --skip-packages are
+      # here — the machine that is short of something, and the machine
+      # provisioned with everything already on it.
+      - name: a stock image is refused, with every tool it lacks and one command for them
+        run: |
+          docker run --rm -v "$PWD/install:/install:ro" ubuntu:24.04 sh -c '
+            set -e
+            ! sh /install/worker.sh --yes --skip-packages --version 9.9.9 2>/tmp/err
+            cat /tmp/err
+            # On stderr, because a command that failed over ssh gives the
+            # control plane only that, and naming every missing tool rather
+            # than curl alone, because one apt-get should fix the machine.
+            grep -q "cannot install the worker without curl" /tmp/err
+            grep -q "apt-get install -y git tmux curl" /tmp/err
+            # Already root on an image with no sudo on it, so none is named.
+            ! grep -q sudo /tmp/err
+          '
+      - name: a machine with the tools pre-baked installs and runs no package manager
+        run: |
+          docker run --rm -v "$PWD/install:/install:ro" -v "$PWD/dist:/dist:ro" ubuntu:24.04 sh -c '
+            set -e
+            apt-get update >/dev/null
+            apt-get install -y --no-install-recommends git tmux curl ca-certificates >/dev/null
+            # From here on, touching packages at all is the failure.
+            for pm in apt-get apt dpkg; do
+              printf "#!/bin/sh\ntouch /tmp/touched\nexit 99\n" > /usr/bin/$pm
+              chmod 755 /usr/bin/$pm
+            done
+            sh /install/worker.sh --yes --skip-packages --from /dist/firetower-worker-linux-x86_64.tar.gz
+            ~/.firetower/worker/bin/firetower-worker --version
+            [ ! -e /tmp/touched ]
+          '
+      - name: already root with no sudo installs what is missing rather than asking for sudo
+        run: |
+          docker run --rm -v "$PWD/install:/install:ro" -v "$PWD/dist:/dist:ro" ubuntu:24.04 sh -c '
+            set -e
+            sh /install/worker.sh --yes --from /dist/firetower-worker-linux-x86_64.tar.gz > /tmp/out 2>&1 \
+              || { cat /tmp/out; exit 1; }
+            grep -q "^To install: apt-get update" /tmp/out
+            command -v git tmux curl >/dev/null
+            ~/.firetower/worker/bin/firetower-worker --version
+          '
+      # The other side of that: an account that is not root is told sudo, the
+      # same sentence it has always been told.
+      - name: an account that is not root is still told sudo
+        run: |
+          docker run --rm -v "$PWD/install:/install:ro" debian:bookworm-slim sh -c '
+            set -e
+            useradd -m editor
+            ! su editor -c "sh /install/worker.sh --version 9.9.9" > /tmp/out 2>&1
+            cat /tmp/out
+            grep -q "^To install: sudo apt-get update && sudo apt-get install -y git tmux curl" /tmp/out
+          '
+      # No package manager at all, which is a Mac with no Homebrew on it; a
+      # container stands in for one by hiding apt-get. Two strings come out of
+      # that machine and both were wrong: a refusal has no command to offer so
+      # it has to name the tools instead, and the sshd warning had nothing at
+      # all in front of its `&&`.
+      - name: a machine with no package manager still gets a whole sentence
+        run: |
+          docker run --rm -v "$PWD/install:/install:ro" -v "$PWD/dist:/dist:ro" ubuntu:24.04 sh -c '
+            set -e
+            mv /usr/bin/apt-get /usr/bin/apt-get.hidden
+            ! sh /install/worker.sh --skip-packages --version 9.9.9 2>/tmp/err
+            cat /tmp/err
+            grep -q "Install git tmux curl and run this again" /tmp/err
+            # The tools, but still no package manager, so it gets as far as the
+            # sshd warning — the one that used to read " && systemctl enable".
+            mv /usr/bin/apt-get.hidden /usr/bin/apt-get
+            apt-get update >/dev/null
+            apt-get install -y --no-install-recommends git tmux curl ca-certificates >/dev/null
+            mv /usr/bin/apt-get /usr/bin/apt-get.hidden
+            sh /install/worker.sh --from /dist/firetower-worker-linux-x86_64.tar.gz > /tmp/out 2>&1
+            cat /tmp/out
+            grep -q "^warning: install openssh-server && systemctl enable --now ssh" /tmp/out
           '
       # The control plane's installer on the same bare machine: no Node, no
       # CLI, and afterwards `firetower --version` answers. Docker's installer

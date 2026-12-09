@@ -782,28 +782,34 @@ pub(crate) async fn create_session_as(
             .map(|c| c.disk_total_mb)
             .unwrap_or(0);
         let free = state.fleet.capacity_of(&h.id).await.and_then(|c| {
-            // **A total of zero is a probe that failed, not a disk with
-            // nothing left on it.** `capacity.rs` answers `(0, 0)` when `df`
-            // or `docker system df` cannot be read at all — a machine with no
-            // Docker, a wedged daemon, a command that is not there — so a
-            // failed reading arrives here looking exactly like a full disk.
+            // **Two readings of the same payload, and which one applies is
+            // decided by whether the worker said.**
             //
-            // Failing open on an *absent* report was never enough, because
-            // this is a *present* report of nothing. Read literally it refused
-            // every launch on that machine, interactive work as much as
-            // scheduled, which is the one direction this floor must never
-            // fail in: refusing a run that would have fitted costs one run,
-            // and refusing every run costs the machine.
+            // A worker that reports `measured.disk` has told us outright
+            // whether `df` answered, so it is believed either way. That is
+            // the fix the comment below used to ask for.
             //
-            // There is no machine whose disk is genuinely zero megabytes, so
-            // the sentinel is unambiguous. The better shape is for the worker
-            // to report an explicit unknown rather than a zero, and that is
-            // worth doing — it is a change to `Capacity`, which is a contract
-            // type three clients are generated from, and it does not belong
-            // inside a guard that has to stay revertible on its own.
-            match c.disk_total_mb {
-                0 => None,
-                total => Some(total.saturating_sub(c.disk_used_mb)),
+            // A worker that does not — which is every worker already
+            // installed in somebody's fleet, and will be for as long as they
+            // take to upgrade — gets exactly the reading it got before this
+            // field existed. **A total of zero is a probe that failed, not a
+            // disk with nothing left on it.** `capacity.rs` answered `(0, 0)`
+            // when `df` could not be read at all, so a failed reading arrived
+            // here looking exactly like a full disk; read literally it
+            // refused every launch on that machine, interactive work as much
+            // as scheduled, which is the one direction this floor must never
+            // fail in. There is no machine whose disk is genuinely zero
+            // megabytes, so the sentinel is unambiguous — on this field, and
+            // nowhere else. Three of `Capacity`'s figures have zero as a
+            // *true* answer and `Measured` exists because of them.
+            //
+            // Deleting the second arm is what breaks a self-hoster: every one
+            // of their machines would read as unmeasured, fail open, and the
+            // disk floor would stop refusing anything at all.
+            match (c.measured.disk, c.disk_total_mb) {
+                (true, total) => Some(total.saturating_sub(c.disk_used_mb)),
+                (false, 0) => None,
+                (false, total) => Some(total.saturating_sub(c.disk_used_mb)),
             }
         });
         room.insert(h.id.as_str().to_string(), Disk::of(free, total_mb));

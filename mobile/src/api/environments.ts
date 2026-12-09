@@ -29,10 +29,30 @@ export function machineKey(host: Host): string {
  * unreachable — the key worked, the address is right — and saying it was sent
  * people to check the wrong thing. The diagnosis already knows which; this
  * only says it.
+ *
+ * ## A rented machine is shown, and that is all
+ *
+ * Two more words, for a machine Firetower Cloud is still making: `Coming up`
+ * and `Waiting for stock`. **Reading, and nothing else.** `docs/mobile.md`
+ * and `docs/which-surface.md` both say the phone writes no access of any
+ * kind, and renting spends the organisation's money — so nothing on this
+ * surface offers to rent, resize or destroy one, and there is no verb
+ * anywhere in `mobile/` that could.
+ *
+ * `Could not be made` is deliberately **not** here. It is a state with a
+ * remedy — try again, try another region, remove — and every one of those is
+ * a write. A phone that named the failure and offered nothing would be
+ * telling somebody about a problem on a surface that cannot fix it; the
+ * machine reads `Unreachable`, which is true, and the desk says the rest.
  */
-export function stateLabel(host: Host): "Online" | "Draining" | "No worker" | "Unreachable" {
+export function stateLabel(
+  host: Host,
+): "Online" | "Draining" | "No worker" | "Unreachable" | "Coming up" | "Waiting for stock" {
+  if (host.lease?.state === "awaiting_stock") return "Waiting for stock";
+  if (host.lease?.state === "requested" || host.lease?.state === "provisioning") return "Coming up";
   if (host.drained || host.state === "Draining") return "Draining";
   if (host.state === "Online") return "Online";
+  if (host.lease?.state === "installing" && !reachedTheMachine(host)) return "Coming up";
   return reachedTheMachine(host) ? "No worker" : "Unreachable";
 }
 

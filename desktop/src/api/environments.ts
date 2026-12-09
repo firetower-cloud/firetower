@@ -1,5 +1,9 @@
 import { listHosts } from "./generated/hosts/hosts";
 import type { Host } from "./generated/model";
+/* The three words a machine being made wears come from the copy module
+   rather than being spelled again here — they were approved as a set and
+   are compared against the prototype character by character. */
+import * as copy from "~/ui/config/machines-copy";
 
 /**
  * Which machine this environment is on.
@@ -34,11 +38,178 @@ export function machineKey(host: Host): string {
  * drawing says `ready`, `needs setup`, `not answering` — what you would say
  * out loud. `Online` is a field name, and a row that reads "this Mac · Online"
  * is the wire showing through.
+ *
+ * ## Three more, for a machine that is still being made
+ *
+ * `coming up`, `waiting for stock` and `could not be made`. **The existing
+ * four are untouched**, and that is deliberate rather than incidental: a
+ * machine somebody added themselves has no lease, so it cannot reach any of
+ * the three, and every row on every self-hosted installation reads exactly
+ * what it read before this existed.
+ *
+ * **`needs setup` is reused rather than duplicated.** A machine we made
+ * whose worker did not take is in exactly the state an attached one is, with
+ * the same words and the same button beside it. Giving it its own recovery
+ * path is how one product becomes two.
  */
-export function stateLabel(host: Host): "ready" | "draining" | "needs setup" | "not answering" {
+export function stateLabel(
+  host: Host,
+): "ready" | "draining" | "needs setup" | "not answering" | "coming up" | "waiting for stock" | "could not be made" {
+  /* The lease first, and only while there is no machine behind it yet. From
+     `installing` onwards there is an address and the four existing answers
+     are the true ones — including `needs setup`, which is where a rented
+     machine whose worker did not install belongs. */
+  switch (host.lease?.state) {
+    case "awaiting_stock":
+      return copy.WAITING_FOR_STOCK;
+    case "requested":
+    case "provisioning":
+      return copy.COMING_UP;
+    case "failed":
+      return copy.COULD_NOT_BE_MADE;
+    default:
+      break;
+  }
   if (host.drained || host.state === "Draining") return "draining";
   if (host.state === "Online") return "ready";
+  /* Still being installed on, and not yet answering: that is coming up
+     rather than broken. A machine Firetower Cloud has handed over but that
+     has never said hello has not failed at anything yet.
+
+     **`isBeingMade` and deliberately not `isStillSettling`.** Once ssh
+     answers this falls through to `needs setup`, and that is the resting
+     place a machine whose worker never took has to reach: the install is
+     bounded, and when it gives up the lease is left `installing` rather
+     than moved to `failed` — see `provision.rs`. Reading the lease here
+     would leave a permanently dead machine breathing *coming up* for ever,
+     which is the one thing worse than a fault word fifteen seconds early. */
+  if (isBeingMade(host)) return copy.COMING_UP;
   return reachedTheMachine(host) ? "needs setup" : "not answering";
+}
+
+/**
+ * Whether this is a machine Firetower Cloud made, rather than one somebody
+ * added themselves.
+ *
+ * **`false` on every machine in every self-hosted installation**, because
+ * `lease` is null on every row that has ever existed and nothing but renting
+ * writes it.
+ */
+export function isRented(host: Host): boolean {
+  return host.lease != null;
+}
+
+/**
+ * Whether there is no machine behind this row yet.
+ *
+ * **Not the same question as "is it online".** A machine being made is
+ * `Unreachable` for most of a minute — measured at 55 seconds from create to
+ * Online on a real `cx23` — and reading that as a failure is what put a
+ * brick dot on a perfectly healthy provision.
+ *
+ * `installing` counts: Firetower Cloud has handed over an address and this
+ * control plane is running `install/worker.sh` on it. Nothing has gone
+ * wrong, and nothing will have until the worker fails to arrive.
+ *
+ * **`false` on every machine in a self-hosted installation**, because they
+ * have no lease.
+ */
+export function isBeingMade(host: Host): boolean {
+  switch (host.lease?.state) {
+    case "requested":
+    case "provisioning":
+    case "awaiting_stock":
+      return true;
+    case "installing":
+      return host.state !== "Online" && !reachedTheMachine(host);
+    default:
+      return false;
+  }
+}
+
+/**
+ * Whether this row is still settling and the list should keep asking.
+ *
+ * **Not the same question as [`isBeingMade`], and that is the bug this
+ * exists for.** `isBeingMade` answers *is there a machine behind this row
+ * yet*, which stops being true the moment ssh answers — and ssh answers
+ * about fifteen seconds before the worker does. The list polled on
+ * `isBeingMade`, so it went quiet in exactly that window: the row froze on
+ * *needs setup* and *worker not installed*, and nothing asked again until
+ * somebody reloaded the page. The machine was fine the whole time.
+ *
+ * So this asks the only question a poll should ask — **is anything still
+ * expected to change** — and reads it off the lease, which is the thing
+ * that knows. A lease leaves `installing` when the worker has said hello
+ * (`ready`) or when it has given up (`failed`), and both are the end of the
+ * story. Until then there is more coming, whether or not ssh is answering.
+ *
+ * **`false` on every machine in a self-hosted installation**, because they
+ * have no lease — so nothing starts polling anywhere that did not before.
+ */
+export function isStillSettling(host: Host): boolean {
+  switch (host.lease?.state) {
+    case "requested":
+    case "provisioning":
+    case "awaiting_stock":
+    case "installing":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Where the address Firetower Cloud handed over has not arrived yet.
+ *
+ * **A machine being made has a placeholder in `compute`** — TEST-NET-3,
+ * which nothing dials — until `provision::point_at` writes the real one.
+ * Drawing it would show somebody a documentation address for the machine
+ * they just bought, which is worse than showing nothing: an absence reads
+ * as *not yet*, and a wrong address reads as *this is where it is*.
+ */
+const NOWHERE_YET = "203.0.113.0";
+
+export function hasNoAddressYet(host: Host): boolean {
+  if (host.lease == null) return false;
+  const compute = host.compute;
+  return compute.type === "Server" && compute.host === NOWHERE_YET;
+}
+
+/**
+ * Whether a machine still has something to settle, so its readiness is
+ * worth asking about again.
+ *
+ * **The predicate that decides whether anything polls.** A machine that is
+ * Online with every required check answered is finished, and asking again
+ * is a request a minute for ever on a fleet nothing is happening to.
+ *
+ * `checks.length === 0` counts as unsettled on purpose: it is the state a
+ * panel is in before its first answer arrives, and before this existed that
+ * first answer was also the last one — `ssh` and `Worker` sat unanswered
+ * long after the machine was genuinely up.
+ */
+export function stillSettling(
+  host: Host,
+  checks: { required: boolean; available: boolean }[],
+): boolean {
+  if (host.state !== "Online") return true;
+  if (checks.length === 0) return true;
+  return checks.some((c) => c.required && !c.available);
+}
+
+/**
+ * Which mark the row wears: one of the four it always wore, or one of the
+ * two a machine being made wears.
+ *
+ * `making` breathes and `queued` does not — see `.st` in `styles.css`.
+ */
+export function stateMark(host: Host): "ok" | "warn" | "bad" | "making" | "queued" {
+  if (host.lease?.state === "awaiting_stock") return "queued";
+  if (isBeingMade(host)) return "making";
+  if (host.state === "Online") return "ok";
+  if (host.state === "Draining" || reachedTheMachine(host)) return "warn";
+  return "bad";
 }
 
 /** Whether the last attempt got onto the machine and failed only after that. */

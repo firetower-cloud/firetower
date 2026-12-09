@@ -110,6 +110,29 @@ pub struct Me {
     /// **Do not fall back to `organization` when this is absent.**
     /// That field is the installation's and answers a different question.
     pub current: Option<crate::accounts::Organization>,
+    /// Whether this person can rent a machine on this installation.
+    ///
+    /// **`false` on every self-hosted Firetower**, because there is no
+    /// machine supplier and never will be — and the interface answers that
+    /// by leaving the verb out entirely. Not greyed out with *available on
+    /// Firetower Cloud* beneath it, and no second line on the empty Compute
+    /// screen hinting machines can be bought: the AGPL build does not
+    /// advertise, and an interface that drew a control it could not honour
+    /// would be advertising at the one audience that cannot buy.
+    ///
+    /// **One field for two conditions, because the interface has one
+    /// question.** It is `true` when this installation has a supplier *and*
+    /// this person may spend the organisation's money on one. A member of a
+    /// Cloud tenant gets exactly what a self-hoster gets — no verb — which
+    /// is right: a control that is drawn and then refused teaches people
+    /// not to trust the controls.
+    ///
+    /// It is a capability and **not a security boundary**, which
+    /// `docs/which-surface.md` is explicit about. `machines::permission` is
+    /// the thing that actually refuses, on every one of the four routes,
+    /// and it would refuse just as hard if this field said `true`.
+    #[serde(default)]
+    pub can_rent_machines: bool,
 }
 
 /// Which organisation to move this session to.
@@ -373,11 +396,17 @@ pub(super) async fn me(
         None => None,
     };
 
+    // Both halves of the one question the interface asks. Nothing is read
+    // from the database for it: whether this deployment has a supplier is a
+    // field on the state, and the role is already on the principal.
+    let can_rent_machines = state.machines.is_some() && user.role == "admin";
+
     Ok(Json(Me {
         organizations: state.accounts.memberships_of(&user.id).await?,
         user,
         organization: state.accounts.organization().await?,
         current,
+        can_rent_machines,
     }))
 }
 
@@ -1929,6 +1958,7 @@ mod tests {
             mail: Default::default(),
             public_url: "http://localhost:3000".into(),
             api_url: "http://localhost:4400".into(),
+            machines: None,
         };
 
         Fixture {

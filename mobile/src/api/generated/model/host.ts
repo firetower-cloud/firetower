@@ -11,6 +11,7 @@ import type { Diagnosis } from './diagnosis';
 import type { DockerState } from './dockerState';
 import type { HostId } from './hostId';
 import type { HostState } from './hostState';
+import type { Lease } from './lease';
 import type { ResourcePath } from './resourcePath';
 
 /**
@@ -40,6 +41,7 @@ export interface Host {
      */
   drained?: boolean;
   id: HostId;
+  lease?: null | Lease;
   /**
      * Machine grouping; "local" means the machine hosting the control plane.
      * @nullable

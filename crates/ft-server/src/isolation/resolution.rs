@@ -241,6 +241,7 @@ impl Standing {
             mail: Default::default(),
             public_url: "http://localhost".into(),
             api_url: "http://localhost".into(),
+            machines: None,
         };
 
         let standing = Self {

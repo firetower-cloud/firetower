@@ -21,7 +21,9 @@
 #   --yes             install missing packages without asking
 #   --skip-packages   never install packages: report them and carry on with
 #                     the worker (the control plane uses this — it does not
-#                     run sudo on your machine)
+#                     run sudo on your machine). Stops, naming the command
+#                     that fixes it, if curl or tar is missing: those two are
+#                     what this script itself downloads and unpacks with.
 #
 # The same script runs over ssh when you press "Install the worker" in
 # Firetower, so what happens there is exactly what happens here.
@@ -67,7 +69,7 @@ while [ $# -gt 0 ]; do
         --agent)     [ $# -ge 2 ] || die "--agent needs a name"; AGENT="$2"; shift 2 ;;
         --yes|-y)    YES=1; shift ;;
         --skip-packages) SKIP_PACKAGES=1; shift ;;
-        -h|--help)   sed -n '2,25p' "$0" 2>/dev/null || say "see https://usefiretower.com/docs"; exit 0 ;;
+        -h|--help)   sed -n '2,27p' "$0" 2>/dev/null || say "see https://usefiretower.com/docs"; exit 0 ;;
         *)           die "unknown option: $1" ;;
     esac
 done
@@ -98,17 +100,30 @@ for candidate in brew apt-get dnf yum pacman apk zypper; do
     if command -v "$candidate" >/dev/null 2>&1; then PM="$candidate"; break; fi
 done
 
+# What goes in front of the package manager. Root already has the privilege
+# sudo would ask for, and a freshly created cloud VM is root with no sudo
+# installed at all, so naming one there is what killed the install. Anybody
+# who is not root gets `sudo`, exactly as before. The trailing space is part
+# of the value: empty leaves `apt-get`, set leaves `sudo apt-get`.
+SUDO="sudo "
+if [ "$(id -u)" -eq 0 ]; then SUDO=""; fi
+
 # How to install packages with whatever this machine has. Printed before it is
 # run, and never run without a yes.
 install_line() {
     case "$PM" in
         brew)    say "brew install $*" ;;
-        apt-get) say "sudo apt-get update && sudo apt-get install -y $*" ;;
-        dnf)     say "sudo dnf install -y $*" ;;
-        yum)     say "sudo yum install -y $*" ;;
-        pacman)  say "sudo pacman -S --noconfirm $*" ;;
-        apk)     say "sudo apk add $*" ;;
-        zypper)  say "sudo zypper install -y $*" ;;
+        apt-get) say "${SUDO}apt-get update && ${SUDO}apt-get install -y $*" ;;
+        dnf)     say "${SUDO}dnf install -y $*" ;;
+        yum)     say "${SUDO}yum install -y $*" ;;
+        pacman)  say "${SUDO}pacman -S --noconfirm $*" ;;
+        apk)     say "${SUDO}apk add $*" ;;
+        zypper)  say "${SUDO}zypper install -y $*" ;;
+        # Nothing to offer, and saying nothing at all is what printed the
+        # sshd warning as a bare " && systemctl enable --now ssh". A status
+        # the caller can test is the whole point: an empty `case` returns 0,
+        # so the `|| say` beside each call never fired.
+        *)       return 1 ;;
     esac
 }
 
@@ -145,7 +160,21 @@ ask() {
 if [ -n "$MISSING" ] && [ "$SKIP_PACKAGES" -eq 1 ]; then
     say "This machine is missing: $MISSING"
     if [ -n "$NEEDED_HERE" ]; then
-        die "cannot install the worker without${NEEDED_HERE}. Install it and run this again."
+        # A refusal, not an install: --skip-packages means never, and the
+        # caller that passes it is the control plane, which does not run sudo
+        # on your machine. So the refusal has to be enough to fix the machine
+        # in one go — every tool it is short of and the command for them, in
+        # the `die` itself, because a command that failed over ssh gives the
+        # control plane only its stderr, and whoever installs just the one
+        # tool named here is asked for git and tmux on the next run.
+        # shellcheck disable=SC2086 # one argument per package is the point
+        line="$(install_line $MISSING)" || line=""
+        if [ -n "$line" ]; then
+            fix="$(printf 'Install what this machine is missing, then run this again:\n  %s' "$line")"
+        else
+            fix="Install $MISSING and run this again."
+        fi
+        die "cannot install the worker without${NEEDED_HERE}, and --skip-packages installs nothing. $fix"
     fi
     say "Not installing packages; the worker will report them."
 elif [ -n "$MISSING" ]; then
@@ -266,7 +295,7 @@ if ! sshd_running; then
         warn "System Settings → General → Sharing → Remote Login, or: sudo systemsetup -setremotelogin on"
     else
         warn "no sshd is running, so Firetower cannot reach this machine."
-        warn "$(install_line openssh-server 2>/dev/null || say 'install openssh-server') && sudo systemctl enable --now ssh"
+        warn "$(install_line openssh-server 2>/dev/null || say 'install openssh-server') && ${SUDO}systemctl enable --now ssh"
     fi
 fi
 

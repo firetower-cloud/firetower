@@ -81,6 +81,8 @@ async fn fixture(provisioning: Provisioning) -> Fixture {
         mail: Default::default(),
         public_url: "http://localhost:3000".into(),
         api_url: "http://localhost:4400".into(),
+        // Renting is off, as it is on almost every installation.
+        machines: None,
     };
 
     // `dev: true`, so the router does not try to serve an interface bundle

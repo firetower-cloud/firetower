@@ -55,7 +55,11 @@ Run as the account agents should run as. The script:
 2. Checks for `git`, `tmux`, `curl` and `tar`. For each one missing it prints
    the package manager's own command and asks before running it. Pass `--yes`
    on a machine nobody is watching, or `--skip-packages` to leave them to you —
-   which is how the control plane runs it.
+   which is how the control plane runs it. That flag installs nothing, ever.
+   `git` and `tmux` can arrive afterwards, so it carries on without them and
+   leaves them to the worker to report; `curl` and `tar` are what it downloads
+   and unpacks the release with, so without either it stops, naming every tool
+   the machine is short of and the one command that installs them.
 3. Downloads the `firetower-worker` release built for that machine, checks it
    against the release's `SHA256SUMS`, and puts it in
    `~/.firetower/worker/bin`.

@@ -11,6 +11,7 @@ export * from './events/events';
 export * from './hosts/hosts';
 export * from './library/library';
 export * from './limits/limits';
+export * from './machines/machines';
 export * from './mail/mail';
 export * from './marketplaces/marketplaces';
 export * from './meta/meta';

@@ -6,6 +6,7 @@ import { useListSessions } from "~/api/generated/sessions/sessions";
 import { useListRepos } from "~/api/generated/repos/repos";
 import { useListTasks } from "~/api/generated/tasks/tasks";
 import { useListHosts } from "~/api/generated/hosts/hosts";
+import { isBeingMade, isStillSettling } from "~/api/environments";
 import { useListAgents } from "~/api/generated/agents/agents";
 import { useListProviders } from "~/api/generated/providers/providers";
 import { useListAccounts } from "~/api/generated/accounts/accounts";
@@ -258,8 +259,66 @@ function hostnameOf(remote: string): string {
  * ran on the retired machine resolves to no host, which is what
  * `machineGone` already exists to say.
  */
+/**
+ * How often to look again while a machine is being made.
+ *
+ * **Only while one is.** The client turns polling off globally — *the stream
+ * is the source of freshness* — and nothing pushes a host change down it, so
+ * a machine coming up sat at `provisioning` on screen while the server
+ * advanced it to Online behind the glass. The whole state was invisible: the
+ * ring, the checklist and the machine arriving all drawn and never
+ * repainted.
+ *
+ * One second. The watcher polls Firetower Cloud at two, so the client is
+ * never the slower half of the lag — which it was, and a machine that was
+ * up *way* before the screen said so is the whole complaint. Measured
+ * create-to-Online is 55 seconds, so this is about fifty-five requests for
+ * the whole of a purchase and **zero** at every other moment — including
+ * every moment on every installation that does not rent, where no host has
+ * a lease and the predicate is never true.
+ *
+ * A blanket interval would have been one line less and would have polled
+ * every fleet on every screen forever, which is the thing `backend.tsx`
+ * turned off on purpose.
+ */
+const WHILE_ONE_IS_COMING: number = 1_000;
+
+/**
+ * And the rate once ssh is answering and only the worker is outstanding.
+ *
+ * **Because that half has no upper bound.** The install is retried for about
+ * half an hour, and when it finally gives up the lease is left `installing`
+ * rather than moved on — so a machine whose key is genuinely wrong sits in
+ * this state for as long as somebody leaves the screen open. One second
+ * there is about thirty-six hundred requests an hour to watch something that
+ * has already stopped happening.
+ *
+ * Five, so the fast window stays fast and the long tail stops being
+ * expensive. The thing being waited on is a worker install measured at
+ * fifteen seconds, so five is still four readings inside it.
+ */
+const WHILE_THE_WORKER_LANDS: number = 5_000;
+
 export function useHosts() {
-  const q = useListHosts();
+  const q = useListHosts({
+    query: {
+      /* **Two questions, and they used to share one answer.** This polled on
+         `isBeingMade`, which goes false the moment ssh answers — about
+         fifteen seconds before the worker does. So the list stopped asking
+         mid-install and the row froze on *worker not installed* until
+         somebody reloaded the page. What a poll wants to know is whether
+         anything is still expected to change, which is a question about the
+         lease. */
+      refetchInterval: (query) => {
+        const every = query.state.data ?? [];
+        const settling = every.filter(isStillSettling);
+        if (settling.length === 0) return false;
+        /* Fast while a machine is still arriving, slower once every one of
+           them is only waiting on its worker. */
+        return settling.some(isBeingMade) ? WHILE_ONE_IS_COMING : WHILE_THE_WORKER_LANDS;
+      },
+    },
+  });
   const every = q.data ?? [];
   return {
     data: every.filter((h) => h.compute.type === "Server"),

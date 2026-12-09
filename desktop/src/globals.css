@@ -677,6 +677,26 @@
   animation: settling 1.6s ease-in-out infinite;
 }
 
+/* An answer that has not arrived yet, where a check mark will go — the
+   readiness list on a machine Firetower Cloud is still making. `.settling`
+   is a small-radius block because everywhere else it stands in for a line of
+   text; here it stands in for a mark, so it takes the mark's shape and the
+   list does not change geometry as its rows fill in.
+
+   **It is here rather than in `styles.css` for the reason that file's own
+   note at the top gives**: this rule is unlayered, and an unlayered
+   declaration beats a layered one however specific the layered one is. The
+   same rule written as `.settling.unanswered` over there lost to this
+   `.settling` and drew a rounded square — measured at `border-radius: 4px`
+   rather than guessed at, which is the only way this class of bug is ever
+   seen.
+
+   **Not `.unanswered.dot`**: `.dot` is taken, it is the agent-status dot,
+   and borrowing the name painted these brick. */
+.settling.unanswered {
+  border-radius: 99px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
