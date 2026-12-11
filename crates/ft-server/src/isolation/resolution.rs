@@ -214,6 +214,7 @@ impl Standing {
         let state = crate::AppState {
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
+            billing: Default::default(),
             invitations: crate::invitations::Invitations::new(db.pool().clone()),
             names: crate::preview::Names::from_vault(&vault, &here),
             updates: crate::updates::Updates::new(db.pool().clone()),
@@ -1230,6 +1231,20 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
         "The second half of the same door. It opens the session, which is \
          what *records* an organisation — so there is none to act in until \
          after it has run",
+    ),
+    (
+        "api/auth.rs",
+        "signup",
+        "**It is the request a person makes before they are anybody here**, \
+         so there is no principal, no session and no organisation — and the \
+         account it writes is deliberately in none either: a signup has no \
+         invitation, and the membership arrives later from billing. The one \
+         statement it runs is an insert into `users`, which carries no \
+         `org_id` and left the row-level-security perimeter in \
+         `20261213120200_users_carry_no_organisation.sql`, so there is no \
+         organisation's rows for it to be held to or to reach. An address \
+         that already has an account collides on `users_by_email` and \
+         nothing is written. `auth::require` lists the path beside `login`'s",
     ),
     (
         "api/auth.rs",

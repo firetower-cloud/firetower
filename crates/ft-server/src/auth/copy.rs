@@ -174,6 +174,24 @@ pub const ALREADY_HAS_A_PASSWORD: &str =
 pub const NO_FIRST_SIGNIN_HERE: &str =
     "This Firetower doesn't set up accounts with a code. Ask an administrator for a password.";
 
+/// Signing up asked for on a deployment that does not sign anybody up.
+///
+/// **Every self-hosted Firetower is one**, so this is the ordinary answer
+/// rather than a fault — and it is nearly unreachable, because a client only
+/// draws the way in when `/bootstrap` carries a `billingUrl`. What reaches it
+/// is a deployment that changed under an open door, a client that did not
+/// read `/bootstrap`, and a cloud deployment whose relay has stopped being
+/// proved.
+///
+/// **It points at a person, on [`NO_FIRST_SIGNIN_HERE`]'s reasoning**, and at
+/// a different one: there is nothing a stranger can do here on their own, and
+/// the remedy that works on a Firetower with no signup is an invitation from
+/// somebody already in it. "Somebody here" rather than "an administrator"
+/// because the reader has no account yet and no administrator to name —
+/// whoever told them about this Firetower is who they can ask.
+pub const NO_SIGNUP_HERE: &str =
+    "This Firetower doesn't sign anybody up. Ask somebody here to invite you.";
+
 /// An allowlist that permits only the first sign-in.
 ///
 /// **Read by an operator at start-up, and it refuses to come up**, which is

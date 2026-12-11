@@ -1691,6 +1691,168 @@ impl Accounts {
         bail!("could not find a free username for {email}")
     }
 
+    /// An account for a stranger who signed up, with **no membership**.
+    ///
+    /// [`Self::create_invited_user`] with the invitation taken away, which is
+    /// a smaller difference than it sounds and a bigger one in one place.
+    ///
+    /// ## The organisation this writes an identity in, and why there has to
+    /// be one
+    ///
+    /// **The ticket and the approved drawing both say this account has no
+    /// principal anywhere. The schema does not allow that**, and the
+    /// correction is here rather than in a comment on the ticket because it
+    /// is the kind of thing the next reader will re-derive from a failed
+    /// insert. `users_are_principals` is `users.id references
+    /// principals(id)` — written by
+    /// `20260929120000_people_teams_and_paths.sql` and deliberately kept by
+    /// `20261215120000_a_principal_is_a_membership.sql`, whose own header
+    /// records that dropping it "is the contract half and buys only
+    /// uniformity; it is deliberately not in this release". `principals.org_id`
+    /// is `not null`. So an account with no principal, and a principal with
+    /// no organisation, are both unrepresentable today.
+    ///
+    /// **And it is not only the constraint.** [`Self::session_holder`] and
+    /// [`Self::user_by_id`] resolve a person with no membership through
+    /// `of_installation` and join `principals` on that organisation, so an
+    /// account whose identity is filed anywhere else — or nowhere — is one
+    /// `auth::admit` refuses outright. A signup that skipped this would hand
+    /// somebody a session and then 401 every request they made with it.
+    ///
+    /// So the identity goes in **the installation's own organisation**,
+    /// which is the same place `create_invited_user` puts an invited
+    /// person's on every installation that has one organisation.
+    ///
+    /// **It is an identity, not a membership and not an entitlement.**
+    /// Nothing is written to `memberships`, so:
+    ///
+    /// * `principal.org` resolves to `None` on every request they make, and
+    ///   `api::access::acting_in` refuses it;
+    /// * they are in nobody's People pane — `users_of` and `list_colleagues`
+    ///   join on membership, not on the principal;
+    /// * they hold no grants, and are on no team.
+    ///
+    /// What the row does is take a slug in that organisation's namespace and
+    /// give `users.id` something to reference. When billing creates their
+    /// organisation, `adopt_organization` mints them a *second* principal
+    /// there through `Whose::PersonAlsoIn`, which is the one that carries
+    /// everything they can do.
+    ///
+    /// ## And the rest, which is `create_invited_user`'s
+    ///
+    /// No `password_hash` and `has_had_a_password` false, which is the one
+    /// state [`crate::auth::policy::Way::CodeThenPassword`] opens for.
+    /// `must_change_password` false, because nobody else has chosen them a
+    /// password — the first one this account holds is its own.
+    ///
+    /// **It does not say whether it made an account**, and that is a
+    /// security property rather than a convenience. [`SignedUp`] carries no
+    /// username and no address, so a caller holding the answer knows only
+    /// which of two words came back — and `api::auth::signup`, the only
+    /// caller, answers the same body, status and elapsed time for both.
+    ///
+    /// **Nothing is written for an address that already has an account.**
+    /// Not a password, not a username, not `disabled`, not the address.
+    /// `users_by_email` is unique across the installation and the insert
+    /// collides on it, so the existing row is untouched by construction
+    /// rather than by a check — which matters, because this is reached from
+    /// an unauthenticated endpoint and the row it would otherwise be able to
+    /// reach is somebody else's account.
+    pub async fn create_signup_user(&self, email: &str) -> Result<SignedUp> {
+        let email = check_address(email)?;
+        let id = UserId::new();
+        let org = self.org().await?;
+        let in_org = OrgId::from_stored(org.as_str().to_string());
+
+        // One transaction per attempt, for `create_invited_user`'s reason: a
+        // username collision has to roll the principal back with it rather
+        // than leave an identity filed under a slug no account uses.
+        for attempt in 0..20u32 {
+            let username = username_for(email, attempt);
+            let acting = self.acting_in(&org);
+            let mut tx = acting.pool().begin().await?;
+            crate::access::Access::provision_principal(
+                tx.tx(),
+                &in_org,
+                crate::access::Whose::Person(&id),
+                &username,
+            )
+            .await?;
+            // **`has_had_a_password` said out loud rather than left to the
+            // column default**, for `create_invited_user`'s reason: the
+            // default is `true`, the direction that shuts the door, so that
+            // a row nobody thought about cannot be walked into. This is the
+            // second statement in the product that means the other thing.
+            let done = sqlx::query(
+                "INSERT INTO users (id, username, email, must_change_password,
+                                    has_had_a_password)
+                 VALUES ($1, $2, $3, FALSE, FALSE)
+                 ON CONFLICT (username) DO NOTHING",
+            )
+            .bind(id.as_str())
+            .bind(&username)
+            .bind(email)
+            .execute(&mut *tx)
+            .await;
+            let done = match done {
+                // **The address is somebody's already.** Not an error and
+                // not a refusal — one of the two answers, said with no
+                // detail attached. The transaction is rolled back, so the
+                // principal this attempt wrote goes with it.
+                Err(e) if is_duplicate_email(&e) => {
+                    tx.rollback().await?;
+                    return Ok(SignedUp::AlreadyAnAccount);
+                }
+                // Anything else is a database that is not answering. The
+                // transaction rolls back when it drops, so the principal
+                // this attempt wrote goes with it either way.
+                other => other?,
+            };
+            if done.rows_affected() == 0 {
+                // Somebody else holds this username. Roll the principal back
+                // and try the next number.
+                tx.rollback().await?;
+                continue;
+            }
+            // **`DO NOTHING` rather than `DO UPDATE`, and the reason is
+            // sharper than taste.** `username_for` derives the username from
+            // the address, and `create_invited_user` already gives an invited
+            // person their address as their username — so somebody signing up
+            // at a colleague's address collides here as well as on
+            // `users_by_email`. A `DO UPDATE` written to make this
+            // "idempotent" would be an unauthenticated statement against a
+            // real account's row.
+            //
+            // Measured, because the measurement is the interesting part: with
+            // `ON CONFLICT (username) DO UPDATE SET password_hash = NULL`, the
+            // commit below **fails anyway** — `provision_principal` has
+            // written a principal whose `user_id` is this attempt's new id,
+            // no `users` row carries that id, and
+            // `principals_person_is_a_user` is `DEFERRABLE INITIALLY
+            // DEFERRED`, so the cycle is checked at commit and refuses. The
+            // account is safe by the schema rather than by this line.
+            //
+            // It is still written this way, and the note is here rather than
+            // left out, because that defence is a side effect of a foreign
+            // key added for another reason: it would stop holding the day
+            // `users_are_principals` is dropped, which
+            // `20261215120000_a_principal_is_a_membership.sql` already names
+            // as a later step.
+            // `api::auth::tests::signing_up_at_a_taken_address_changes_
+            // nothing_that_was_there` is what holds the property itself.
+            tx.commit().await?;
+            return Ok(SignedUp::Created(crate::invitations::Account {
+                id: id.as_str().to_string(),
+                username,
+                // Nobody at the address has shown they can read it yet. The
+                // code they are about to be sent is what does that.
+                email_proven: false,
+                made_now: true,
+            }));
+        }
+        bail!("could not find a free username for {email}")
+    }
+
     /// How many accounts here have no email address.
     ///
     /// Asked before a policy is stored that would send everybody a code: an
@@ -3316,6 +3478,27 @@ pub enum FirstPassword {
     /// has had one since the code went out, it has been switched off, its
     /// address has changed, or it has gone.
     NotTheirs,
+}
+
+/// What [`Accounts::create_signup_user`] did.
+///
+/// **Two outcomes and not a `Result`**, because the second is not a failure:
+/// an address that already has an account is an ordinary thing for a stranger
+/// to type, and on this path it is answered exactly as a new one is.
+///
+/// **Nothing hangs off [`Self::AlreadyAnAccount`]** — no username, no
+/// account, no hint about whether it has a password. That is what keeps the
+/// caller honest: a variant carrying a value is a variant somebody can be
+/// tempted to put in a response, and the one guarantee this endpoint rests on
+/// is that its answer does not depend on what was found.
+///
+/// `FirstPassword` above is the shape and the precedent.
+#[derive(Debug)]
+pub enum SignedUp {
+    /// A new account, with no password and no membership.
+    Created(crate::invitations::Account),
+    /// The address already has an account here. Nothing was written.
+    AlreadyAnAccount,
 }
 
 /// Stamp the proof, and complete whatever was waiting on it.

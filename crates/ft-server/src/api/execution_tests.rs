@@ -437,6 +437,7 @@ async fn frames_fixture() -> (
     let state = AppState {
         // Off, which is every deployment that has not set the variable.
         provisioning: Default::default(),
+        billing: Default::default(),
         invitations: crate::invitations::Invitations::new(db.pool().clone()),
         updates: crate::updates::Updates::new(db.pool().clone()),
         policy: crate::auth::Policy::open(),
@@ -576,6 +577,7 @@ async fn watched_fixture() -> (
     let state = AppState {
         // Off, which is every deployment that has not set the variable.
         provisioning: Default::default(),
+        billing: Default::default(),
         invitations: crate::invitations::Invitations::new(db.pool().clone()),
         updates: crate::updates::Updates::new(db.pool().clone()),
         policy: crate::auth::Policy::open(),

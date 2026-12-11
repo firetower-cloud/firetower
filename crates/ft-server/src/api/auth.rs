@@ -1651,6 +1651,168 @@ async fn first_signin_is_offered(state: &AppState, there: &Reachable) -> Result<
     ))
 }
 
+// ── Signing up ──────────────────────────────────────────────────────────
+//
+// One endpoint, and it is the shortest one on this path because it is the
+// only step of a signup that did not already exist. Somebody with no account
+// anywhere types their address; an account is made with no password and no
+// membership; and the three endpoints above — the shipped `code+password` —
+// finish it.
+//
+// **It is not a fourth step of the first sign-in**, and the distinction is
+// the one this ticket is most likely to be got wrong on. `code+password`'s
+// last step completes an *invitation*, which is what writes the membership;
+// a signup has no invitation, and the membership arrives later from billing
+// through `POST /api/v1/organizations/for-existing-account`. The two flows
+// share their first two screens and diverge at the third, which is why
+// nothing here reaches `invitations`.
+//
+// **Why an account has to be made at all**, rather than sending somebody
+// straight to pay: `for-existing-account` refuses an address with no account,
+// deliberately — it adopts an administrator rather than minting one, which is
+// what keeps a password from travelling through a third party. So the account
+// exists first, chooses its own password, and is adopted afterwards.
+
+/// Where to send the code. Nothing else identifies anybody.
+///
+/// The same one field as [`FirstSignIn`], and a type of its own rather than
+/// that one reused: these are two endpoints with two meanings, and a shared
+/// request type is how a field added for one of them turns up on the other.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SignUp {
+    pub email: String,
+}
+
+/// How long every answer from [`signup`] takes, at least.
+///
+/// **The timing half of answering identically.** The body and the status are
+/// the same for an address with no account, one with an account, and one with
+/// a password — but the work behind them is not: one writes a row and the
+/// others collide on a unique index and stop. Left alone, a caller with a
+/// stopwatch has the oracle back, on an endpoint that is on the open
+/// internet by design.
+///
+/// So every answer is held to a floor well above the spread between those
+/// paths. It is a floor rather than a fixed delay: a request that has already
+/// taken longer is answered at once, because padding past it would be waiting
+/// for a deadline that has gone.
+///
+/// **What it does not claim.** A database slow enough to push the write past
+/// this would widen the envelope again. The honest statement is that the
+/// difference a caller can measure is bounded by how much the *work* varies
+/// above this floor, which on any deployment that is answering at all is
+/// nothing. `signup_answers_the_same_way_whatever_it_finds` is where that is
+/// held.
+pub(crate) const SAME_ANSWER_FOR: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Hold an answer until [`SAME_ANSWER_FOR`] has passed since `started`.
+///
+/// Its own function, with its own test, because the mutation that matters is
+/// deleting it — and an endpoint test that only compared bodies would stay
+/// green through that.
+async fn same_answer_after(started: std::time::Instant) {
+    let spent = started.elapsed();
+    if let Some(left) = SAME_ANSWER_FOR.checked_sub(spent) {
+        tokio::time::sleep(left).await;
+    }
+}
+
+/// Make an account from an address, with no password and no organisation.
+///
+/// **Answers 202 whatever it finds**, including for an address that already
+/// has an account and for one that already has a password. See the note
+/// above this group, and [`SAME_ANSWER_FOR`] for the half of that which is
+/// not about the body.
+///
+/// 202 rather than 201: what the caller is told is that the request was
+/// accepted, and *whether a row was created* is precisely the thing this
+/// endpoint must not say. There is no body and no `Location`, for the same
+/// reason.
+#[utoipa::path(
+    post, path = "/api/v1/auth/signup", tag = "auth",
+    request_body = SignUp,
+    responses(
+        (status = 202, description = "Accepted. Walk `code+password` next, whatever was found here"),
+        (status = 400, body = ApiError, description = "Not an address, or this deployment does not sign anybody up"),
+    ),
+    security(()),
+)]
+pub(super) async fn signup(
+    State(state): State<AppState>,
+    Json(request): Json<SignUp>,
+) -> ApiResult<axum::http::StatusCode> {
+    // **Before the envelope, and that is safe.** This is a fact about the
+    // deployment rather than about the address — `/bootstrap` answers it
+    // already, through `billingUrl` and `authModes` — so it is identical for
+    // every caller and there is nothing here for the uniform answer below to
+    // protect.
+    let there = Reachable::of(&state).await;
+    signup_is_offered(&state, &there).await?;
+
+    // Shape next, and it is not an oracle either: it is a fact about the
+    // string that was typed, and the client can check it without asking.
+    // `first_signin` takes it in the same order for the same reason.
+    let email = crate::accounts::check_address(&request.email)
+        .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?
+        .to_string();
+
+    // **Everything from here answers the same way**, so the clock starts
+    // here — before the one statement whose cost depends on what is in the
+    // database.
+    let started = std::time::Instant::now();
+
+    // **The address is not logged, on either arm.** It is the one value a
+    // caller supplies, and a log that recorded which addresses already had
+    // accounts would be the oracle with a slower read path. `first_signin`
+    // writes its two lines the same way.
+    match state.accounts.create_signup_user(&email).await {
+        Ok(crate::accounts::SignedUp::Created(_)) => {
+            tracing::info!("an account was signed up for and has no organisation yet");
+        }
+        Ok(crate::accounts::SignedUp::AlreadyAnAccount) => {
+            tracing::info!("somebody signed up at an address that already has an account");
+        }
+        // **A failure is answered the same way too.** Anything else would be
+        // a refusal only reachable for some addresses, which is the oracle
+        // again — and there is nothing the person could do about it. The
+        // operator's copy of it is this line.
+        Err(e) => {
+            tracing::error!("signing somebody up failed: {e:#}");
+        }
+    }
+
+    same_answer_after(started).await;
+    Ok(axum::http::StatusCode::ACCEPTED)
+}
+
+/// Whether this deployment signs anybody up, as a refusal.
+///
+/// **Two conditions and both are necessary**, which is why this is not
+/// `billing.is_on()` on its own:
+///
+/// * the operator has said where somebody pays, which is what makes a
+///   signup lead anywhere;
+/// * `code+password` can actually be finished here — the administrator
+///   permits it and there is a proved relay — which is what makes the three
+///   steps after this one walkable.
+///
+/// The second is the per-request half of the refusal `billing::from_env`
+/// makes at boot. That one is about the operator's ceiling, which cannot
+/// change while the process runs; this one is about the stored policy and
+/// the relay, which can.
+///
+/// It discloses what `/bootstrap` already answers, on purpose.
+async fn signup_is_offered(state: &AppState, there: &Reachable) -> Result<(), ApiError> {
+    if state.billing.is_on() && state.sign_in.can_walk_a_first_signin(there).await {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        ErrorCode::InvalidRequest,
+        copy::NO_SIGNUP_HERE,
+    ))
+}
+
 fn bearer(headers: &axum::http::HeaderMap) -> Option<String> {
     let value = headers
         .get(axum::http::header::AUTHORIZATION)?
@@ -1933,6 +2095,7 @@ mod tests {
         let state = AppState {
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
+            billing: Default::default(),
             invitations: crate::invitations::Invitations::new(db.pool().clone()),
             skills: crate::skills::Skills::new(db.pool().clone()),
             roles: crate::roles::Roles::new(db.pool().clone()),
@@ -3310,5 +3473,588 @@ mod tests {
         // cost the rest of the afternoon.
         forget_failures(who);
         assert!(!locked_out(who));
+    }
+
+    /* ── Signing up ─────────────────────────────────────────────────── */
+
+    /// A deployment that sells organisations, with a relay that works.
+    ///
+    /// `setting_up`'s shape, with two differences that matter: the billing
+    /// URL is set, which is the whole of what turns signup on, and `sam` is
+    /// **not** invited — a signup has no invitation, and a fixture that
+    /// planted one would let a handler that reached `invitations` stay green.
+    async fn selling() -> (Fixture, Sink) {
+        let sink = Sink::open().await;
+        let mut f = fixture().await;
+        f.sends_through(&sink).await;
+        f.state.billing = crate::billing::Billing::at("https://firetower.com/new-organisation");
+
+        // The controls on everything below. Without the first, every case
+        // here is a test of `NO_SIGNUP_HERE`; without the second, the three
+        // steps after signup cannot be walked and the end-to-end case is
+        // asserting about a refusal.
+        assert!(
+            f.state.billing.is_on(),
+            "the fixture does not sell organisations, so nothing below reaches \
+             a signup at all"
+        );
+        assert!(
+            f.modes().await.contains(&"code+password"),
+            "the fixture does not offer the way a signed-up account walks"
+        );
+        (f, sink)
+    }
+
+    /// What a caller actually receives: the status, the bytes, and how long
+    /// it took.
+    ///
+    /// **Through `IntoResponse` rather than over the `Result`**, which is the
+    /// difference between comparing what two callers see and comparing two
+    /// values this test happened to pick. A handler that answered 202 on one
+    /// arm and 200 on another, or that grew a body on one of them, is
+    /// invisible to `assert_eq!(a.is_ok(), b.is_ok())`.
+    async fn signed_up(
+        f: &Fixture,
+        email: &str,
+    ) -> (axum::http::StatusCode, Vec<u8>, std::time::Duration) {
+        use axum::response::IntoResponse as _;
+
+        let began = std::time::Instant::now();
+        let answered = signup(
+            State(f.state.clone()),
+            Json(SignUp {
+                email: email.into(),
+            }),
+        )
+        .await;
+        let took = began.elapsed();
+
+        let response = match answered {
+            Ok(status) => status.into_response(),
+            Err(e) => e.into_response(),
+        };
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("a body small enough to read");
+        (status, body.to_vec(), took)
+    }
+
+    /// **The assertion this endpoint exists to satisfy.**
+    ///
+    /// `POST /auth/signup` is unauthenticated and on the open internet. If a
+    /// caller can tell an address with no account from one with an account
+    /// from one with a password, the endpoint is a way to read off which
+    /// addresses have accounts here, one guess at a time.
+    ///
+    /// **All three dimensions, because each is a separate way to leak it**:
+    /// the status, the body bytes, and the elapsed time. The third is the one
+    /// that is easy to leave off — the first case writes a row and the other
+    /// two collide on a unique index and stop, so without
+    /// [`SAME_ANSWER_FOR`] the work itself is the oracle.
+    #[tokio::test]
+    async fn signup_answers_the_same_way_whatever_it_finds() {
+        let (f, _sink) = selling().await;
+
+        // Somebody invited, who has an account and has never had a password.
+        let org = f.state.accounts.org().await.expect("the organisation");
+        f.state
+            .accounts
+            .create_invited_user(&org, "sam@westlabs.com", "member")
+            .await
+            .expect("somebody invited");
+
+        let cases = [
+            ("nobody@westlabs.com", "an address with no account"),
+            ("sam@westlabs.com", "an account that has never had a password"),
+            // `dan` is this fixture's administrator, with a password.
+            ("dan@westlabs.com", "an account that has a password"),
+        ];
+
+        let mut answers = Vec::new();
+        for (address, what) in cases {
+            let (status, body, took) = signed_up(&f, address).await;
+            assert_eq!(
+                status,
+                axum::http::StatusCode::ACCEPTED,
+                "{what} was not accepted"
+            );
+            assert!(
+                took >= SAME_ANSWER_FOR,
+                "{what} was answered in {took:?}, inside the envelope of \
+                 {SAME_ANSWER_FOR:?} — a caller with a stopwatch can tell it \
+                 from the others"
+            );
+            answers.push((what, status, body));
+        }
+
+        let (first_what, first_status, first_body) = &answers[0];
+        for (what, status, body) in &answers[1..] {
+            assert_eq!(status, first_status, "{what} differs from {first_what}");
+            assert_eq!(body, first_body, "{what} differs from {first_what}");
+        }
+
+        // **The control, and this case is worth little without it.** Three
+        // identical answers prove nothing unless the three cases were
+        // genuinely different underneath: one address had no account and now
+        // has one, one had an account that is untouched, one had a password
+        // and still does.
+        assert!(
+            f.state
+                .accounts
+                .account_at("nobody@westlabs.com")
+                .await
+                .expect("reading")
+                .is_some(),
+            "the stranger's account was not created, so the first case was \
+             not the case it claims to be"
+        );
+        assert_eq!(
+            f.state
+                .accounts
+                .account_at("dan@westlabs.com")
+                .await
+                .expect("reading")
+                .expect("the administrator")
+                .username,
+            "dan",
+            "the administrator's account was rewritten by somebody signing up \
+             at their address"
+        );
+        assert!(
+            f.sign_in("dan", "first-password").await.is_ok(),
+            "signing up at an address that already has an account took its \
+             password away"
+        );
+    }
+
+    /// The row a signup writes, and the two things that must not be on it.
+    ///
+    /// Each of the three is its own assertion with its own control, because
+    /// no single mutation can redden two of them: a handler that wrote a
+    /// password, one that wrote a membership, and one that wrote neither but
+    /// also no account are three different defects.
+    #[tokio::test]
+    async fn a_signup_writes_an_account_with_no_password_and_no_membership() {
+        let (f, _sink) = selling().await;
+
+        let (status, _, _) = signed_up(&f, "ana@acme.com").await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+        let account = f
+            .state
+            .accounts
+            .account_at("ana@acme.com")
+            .await
+            .expect("reading")
+            .expect("the account the signup made");
+        let who = ft_core::UserId::from_stored(account.id.clone());
+
+        // **It has never had a password**, which is the one fact that decides
+        // whether `code+password` will open for them. `account_without_a_
+        // password_at` is the product's own read of it rather than a query
+        // this test invented.
+        assert!(
+            f.state
+                .accounts
+                .account_without_a_password_at("ana@acme.com")
+                .await
+                .expect("reading")
+                .is_some(),
+            "the account cannot walk the way it was made for"
+        );
+
+        // **And no membership.** Bait, because a negative assertion holds
+        // against a fixture with nothing in it: `dan` is in an organisation
+        // in this fixture, so the read is known to find memberships when
+        // there are any.
+        assert!(
+            f.state
+                .accounts
+                .memberships_of(&who)
+                .await
+                .expect("reading")
+                .is_empty(),
+            "a signup made a membership, which is billing's to make"
+        );
+        assert!(
+            !f.state
+                .accounts
+                .memberships_of(&f.admin.user.as_ref().expect("the administrator").id)
+                .await
+                .expect("reading")
+                .is_empty(),
+            "the fixture has nobody in an organisation, so the assertion above \
+             holds for a database with no memberships in it at all"
+        );
+    }
+
+    /// **The whole of journey 1 up to the point billing takes over.**
+    ///
+    /// A stranger signs up, walks the shipped `code+password` on the bytes
+    /// that reached a mail server, holds a session — and is in no
+    /// organisation, which is the state the client answers with a door.
+    #[tokio::test]
+    async fn somebody_who_signed_up_gets_a_session_and_no_organisation() {
+        let (f, sink) = selling().await;
+
+        let (status, _, _) = signed_up(&f, "ana@acme.com").await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+        // The shipped first sign-in, unchanged and uncalled by `signup`: the
+        // client makes this request itself.
+        f.ask_to_set_up("ana@acme.com")
+            .await
+            .expect("asking is never refused");
+        let delivered = sink.only();
+        assert_eq!(delivered.rcpt_to, vec!["ana@acme.com".to_string()]);
+
+        let accepted = f
+            .confirm("ana@acme.com", &first_code_in(&delivered))
+            .await
+            .expect("the code that was sent");
+        let inside = f
+            .choose(&accepted.setup, "a-password-of-her-own")
+            .await
+            .expect("the first password this account has had");
+
+        assert!(!inside.token.is_empty(), "no session came back");
+        assert!(
+            !inside.user.must_change_password,
+            "she chose it, so there is nothing to replace"
+        );
+
+        // **In no organisation**, which is the part a signup does not share
+        // with an invitation: there was no invitation to complete, so
+        // `set_first_password` wrote a password and no membership.
+        let who = ft_core::UserId::from_stored(inside.user.id.as_str().to_string());
+        assert!(
+            f.state
+                .accounts
+                .memberships_of(&who)
+                .await
+                .expect("reading")
+                .is_empty(),
+            "finishing a signup put somebody in an organisation"
+        );
+
+        // And the session is real: `/auth/me` answers it, with an empty list
+        // and no current organisation, which is what the door is drawn from.
+        let session = f
+            .state
+            .accounts
+            .session_user(&inside.token)
+            .await
+            .expect("reading")
+            .expect("the session the first sign-in opened");
+        assert_eq!(session.id.as_str(), who.as_str());
+        assert!(f
+            .state
+            .accounts
+            .current_org_of_session(&inside.token)
+            .await
+            .expect("reading")
+            .is_none());
+    }
+
+    /// A deployment that sells nothing signs nobody up, and says so.
+    ///
+    /// **Every self-hosted Firetower is one**, so this is the standing
+    /// default rather than an edge: the fixture turns billing *on*, and this
+    /// turns it back off to assert what every installation that upgrades into
+    /// this release does.
+    #[tokio::test]
+    async fn a_deployment_that_sells_nothing_signs_nobody_up() {
+        let (mut f, _sink) = selling().await;
+        f.state.billing = Default::default();
+
+        let (status, body, _) = signed_up(&f, "ana@acme.com").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(
+            String::from_utf8_lossy(&body).contains(copy::NO_SIGNUP_HERE),
+            "the refusal is not the one written for it: {}",
+            String::from_utf8_lossy(&body)
+        );
+
+        // **And nothing was written**, which is the half that matters: a
+        // refusal that happened after the insert would be an unauthenticated
+        // way to make accounts on every self-hosted installation.
+        assert!(
+            f.state
+                .accounts
+                .account_at("ana@acme.com")
+                .await
+                .expect("reading")
+                .is_none(),
+            "a deployment that signs nobody up made an account anyway"
+        );
+    }
+
+    /// Billing set and the way in unwalkable is still a refusal.
+    ///
+    /// The boot check in `billing::from_env` holds the operator's ceiling,
+    /// which cannot move while the process runs. This holds the two things
+    /// that can: the administrator's stored policy, and a relay that stops
+    /// being proved. Without it, signup would take an address and create an
+    /// account that could never choose a password.
+    #[tokio::test]
+    async fn a_deployment_that_cannot_finish_a_first_sign_in_signs_nobody_up() {
+        let (f, sink) = selling().await;
+
+        // The relay goes away, which is the half an operator can produce
+        // without a restart.
+        drop(sink);
+        crate::mail::write(
+            f.state.db.pool(),
+            &f.state.vault,
+            &crate::mail::Written {
+                host: Some("127.0.0.1".into()),
+                port: Some(1),
+                security: Some(crate::mail::Security::None),
+                username: None,
+                from: Some("Westlabs Firetower <no-reply@westlabs.com>".into()),
+                public_url: Some("https://ft-e1.tail9c2b.ts.net".into()),
+            },
+            None,
+            "dan",
+        )
+        .await
+        .expect("an operator editing the relay");
+
+        assert!(
+            !Reachable::of(&f.state).await.mail,
+            "mail is still available, so this proves nothing"
+        );
+        assert!(
+            f.state.billing.is_on(),
+            "and billing is still on, or this is the case above"
+        );
+
+        let (status, body, _) = signed_up(&f, "ana@acme.com").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(String::from_utf8_lossy(&body).contains(copy::NO_SIGNUP_HERE));
+        assert!(f
+            .state
+            .accounts
+            .account_at("ana@acme.com")
+            .await
+            .expect("reading")
+            .is_none());
+    }
+
+    /// A string that is not an address is refused, and refused for everybody.
+    ///
+    /// **Not an oracle**, which is why it may answer differently from the
+    /// three cases above: it is a fact about what was typed rather than about
+    /// what this Firetower holds, and the client can decide it without
+    /// asking. `first_signin` takes the same order for the same reason.
+    #[tokio::test]
+    async fn a_string_that_is_not_an_address_is_refused() {
+        let (f, _sink) = selling().await;
+
+        let (status, _, _) = signed_up(&f, "not-an-address").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+
+        // The control: the same call with an address is accepted, so the
+        // refusal is about the string rather than about the endpoint.
+        let (status, _, _) = signed_up(&f, "ana@acme.com").await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+    }
+
+    /// **Signing up at an address that already has an account leaves that
+    /// account exactly as it was.**
+    ///
+    /// The sharpest thing on this path, because the collision is not only on
+    /// the address. `username_for` derives a username *from the address*, and
+    /// `create_invited_user` already gives an invited person their address as
+    /// their username — so somebody who signs up at a colleague's address
+    /// collides on `users_by_username` as well as on `users_by_email`. An
+    /// `ON CONFLICT (username) DO UPDATE` written to make the insert
+    /// "idempotent" would then clear a real account's password from an
+    /// unauthenticated endpoint.
+    ///
+    /// **The bait is the whole of why this can fail.** Sam walks his first
+    /// sign-in first, so by the time anybody signs up at his address he has a
+    /// password of his own and a proven address — two columns the tempting
+    /// change moves. A fixture that stopped at the invitation would hold
+    /// `password_hash` null and `has_had_a_password` false *already*, which
+    /// are exactly the values the attack would write, and the comparison
+    /// below would be satisfied by a build doing the thing it refuses.
+    /// `api::organizations::tests::adopting_writes_no_row_of_users` found
+    /// that shape by measurement and this is the same trap one door along.
+    #[tokio::test]
+    async fn signing_up_at_a_taken_address_changes_nothing_that_was_there() {
+        let (f, sink) = selling().await;
+        let org = f.state.accounts.org().await.expect("the organisation");
+        f.state
+            .accounts
+            .create_invited_user(&org, "sam@westlabs.com", "member")
+            .await
+            .expect("somebody invited");
+
+        // **The bait.** He finishes his first sign-in, so the account that is
+        // about to be signed up at holds a password he chose and an address
+        // he has proven.
+        f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
+        let accepted = f
+            .confirm("sam@westlabs.com", &first_code_in(&sink.only()))
+            .await
+            .expect("the code that was sent");
+        f.choose(&accepted.setup, "a-password-of-his-own")
+            .await
+            .expect("his own password");
+        assert_eq!(
+            f.state
+                .accounts
+                .account_at("sam@westlabs.com")
+                .await
+                .expect("reading")
+                .expect("his account")
+                .username,
+            "sam@westlabs.com",
+            "the fixture's username is not the one a signup at this address              would derive, so the username collision this is about never happens"
+        );
+
+        // **The second piece of bait, and it is a different column.** An
+        // account somebody switched off is the one a careless *make signup
+        // idempotent* change would most plausibly switch back on — and
+        // `disabled` is false on every other account in this fixture, so
+        // without a switched-off one here `disabled = FALSE` writes the value
+        // that was already there and the comparison below cannot see it.
+        // Measured: with this account absent, a signup that cleared
+        // `disabled` left this test green.
+        let (gone, _) = f
+            .state
+            .accounts
+            .create_user(&org, "gone", "gone@westlabs.com", "member")
+            .await
+            .expect("somebody who used to be here");
+        f.state
+            .accounts
+            .set_disabled(&org, &gone.id, true)
+            .await
+            .expect("switched off");
+
+        let before = everything(&f).await;
+
+        for (address, what) in [
+            ("sam@westlabs.com", "an account with a password of its own"),
+            ("gone@westlabs.com", "an account somebody switched off"),
+        ] {
+            let (status, _, _) = signed_up(&f, address).await;
+            assert_eq!(
+                status,
+                axum::http::StatusCode::ACCEPTED,
+                "{what} did not get the answer every other address gets"
+            );
+        }
+
+        // The switched-off account is still switched off, which is the one
+        // fact a `disabled = FALSE` would move and the diff below would miss
+        // if this fixture had no bait in it.
+        assert!(
+            f.state
+                .accounts
+                .user_by_id(&gone.id)
+                .await
+                .expect("reading")
+                .expect("the account")
+                .disabled,
+            "signing up at a switched-off account's address switched it on"
+        );
+
+        // **Behaviourally**: his password still signs him in, and the
+        // code-first door is still shut behind him.
+        f.sign_in("sam@westlabs.com", "a-password-of-his-own")
+            .await
+            .expect("his password stopped working");
+        assert!(
+            f.state
+                .accounts
+                .account_without_a_password_at("sam@westlabs.com")
+                .await
+                .expect("reading")
+                .is_none(),
+            "signing up at his address reopened the way in for an account              that has a password"
+        );
+
+        // **And structurally: nothing that already existed moved.**
+        // Additions are not asserted against — an attempt that collides may
+        // leave an identity behind, which grants nothing — but a row that was
+        // there before and is not there now, or is there with different
+        // values, is this endpoint reaching into somebody's account.
+        let after = everything(&f).await;
+        let gone: Vec<_> = before.difference(&after).collect();
+        assert!(
+            gone.is_empty(),
+            "signing up at a taken address changed or removed rows that were              already here: {gone:#?}"
+        );
+    }
+
+    /// Every row of every table in this schema, as a set.
+    ///
+    /// `api::organizations::tests::adopting_writes_no_row_of_users` is the
+    /// precedent and the shape is its: the claim worth making is not "one row
+    /// did not move" but *nothing that already existed moved*, so it is
+    /// `before ⊆ after` over the whole database rather than a column list
+    /// somebody has to keep current.
+    async fn everything(f: &Fixture) -> std::collections::BTreeSet<(String, String)> {
+        let pool = f.state.db.pool().unguarded();
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT c.relname::text FROM pg_class c
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = current_schema() AND c.relkind = 'r'
+              ORDER BY c.relname",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("the tables in this schema");
+        // The control on the diff: no tables is an empty set that equals
+        // another empty set, which is a check that cannot fail.
+        assert!(
+            tables.len() > 30,
+            "{} tables were found, which is not this schema",
+            tables.len()
+        );
+        let mut rows = std::collections::BTreeSet::new();
+        for table in tables {
+            let found: Vec<serde_json::Value> =
+                sqlx::query_scalar(&format!("SELECT row_to_json(t) FROM {table} t"))
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap_or_else(|e| panic!("reading {table}: {e}"));
+            for row in found {
+                rows.insert((table.clone(), row.to_string()));
+            }
+        }
+        rows
+    }
+
+    /// The envelope is a floor, and it holds.
+    ///
+    /// **Its own case, because the mutation that matters is deleting the
+    /// sleep** — and the endpoint cases above would survive that on a fast
+    /// enough database, which is the kind of green that reads as safety.
+    ///
+    /// The second half is the control: an answer that has already taken
+    /// longer is not held any further, so this is a floor rather than a delay
+    /// added to every request.
+    #[tokio::test]
+    async fn the_envelope_holds_an_answer_until_its_floor() {
+        let began = std::time::Instant::now();
+        same_answer_after(began).await;
+        assert!(
+            began.elapsed() >= SAME_ANSWER_FOR,
+            "answered after {:?}, inside the {SAME_ANSWER_FOR:?} envelope",
+            began.elapsed()
+        );
+
+        let long_ago = std::time::Instant::now() - SAME_ANSWER_FOR * 4;
+        let began = std::time::Instant::now();
+        same_answer_after(long_ago).await;
+        assert!(
+            began.elapsed() < SAME_ANSWER_FOR,
+            "a request that had already run past the floor was held anyway"
+        );
     }
 }

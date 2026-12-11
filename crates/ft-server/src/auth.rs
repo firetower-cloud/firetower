@@ -485,6 +485,20 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
     // answer, the code is `challenge.rs`'s with `challenge.rs`'s limits, and
     // nothing opens a session until a password has been chosen.
     //
+    // `auth/signup` is the step in front of those three, and it is a hole for
+    // their reason: it is reached by somebody who has no account anywhere, so
+    // requiring one would be requiring the thing it exists to create. **It is
+    // the narrowest of the four.** It writes one `users` row with no password
+    // and no membership — an account that can do nothing at all until the
+    // three steps above give it a password — and it reaches no existing
+    // account: the insert collides on `users_by_email` and stops, so an
+    // address that is already somebody's is untouched by construction.
+    // Everything it answers is the same answer, in body, status and elapsed
+    // time alike, because an endpoint on the open internet that varied would
+    // say which addresses have accounts here. `api::auth::signup` has the
+    // rest, and a deployment that has not set `FIRETOWER_BILLING_URL` refuses
+    // every call.
+    //
     // `organizations` because creating one is the operator's act and there is
     // no account to make it as — it is the request that *produces* the first
     // one. **It is not unauthenticated**, and it is the same shape as
@@ -508,6 +522,7 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
         "/api/v1/auth/login"
             | "/api/v1/auth/challenge"
             | "/api/v1/auth/challenge/answer"
+            | "/api/v1/auth/signup"
             | "/api/v1/auth/first-signin"
             | "/api/v1/auth/first-signin/answer"
             | "/api/v1/auth/first-signin/password"
