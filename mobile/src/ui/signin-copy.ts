@@ -342,24 +342,32 @@ export const SIGNUP_LINK = "New here? Set up an account";
 export const WHERE_TO_SEND_NEW = "Firetower sends a code to this address.";
 
 /**
- * What the server will say about a code it **has** sent.
+ * What the signup path says about the code.
  *
- * **The unhedged sibling of [`codeMaybeSent`], and the difference is not a
- * change of mind.** That sentence is conditional because the invitation path
- * must not say which addresses have accounts waiting. This path has just
- * created the account, so a code genuinely goes — there is nothing left to
- * protect by hedging, and a conditional would be the screen being evasive
- * about something it knows.
+ * **It carries the one case where no code goes**, and that clause is the
+ * whole of this sentence's correctness. Signing up at an address that
+ * already has a password answers exactly as signing up at a new one does —
+ * `api::auth::signup` is built so it cannot differ — and in that case
+ * `first_signin` finds no account without a password and sends nothing. The
+ * sentence that shipped promised a send to everybody, so for those people it
+ * was simply untrue, and they would have waited for a code that was never
+ * coming.
  *
- * **What it still does not say** is whether the account is new. Signing up at
- * an address that already has one answers identically, and in that one case
- * the code goes to an account that was already there — or, where that account
- * has a password, no code goes at all. The sentence is about what this
- * Firetower did, not about what it found, and it is the strongest honest
- * thing the path can say.
+ * **Naming the case is not an oracle.** The oracle this flow guards against
+ * is a *difference* a caller can observe between two addresses; this is one
+ * constant sentence, shown identically to all of them. What leaks is nothing;
+ * what is gained is that somebody who has been here before learns why no mail
+ * arrived, and `BACK_TO_SIGN_IN` is already on this screen for them.
+ *
+ * **Still the unhedged sibling of [`codeMaybeSent`] where it matters.** That
+ * sentence hedges on whether the *address has an account*, which is a fact
+ * about this Firetower it must not disclose. This one does not: it says a
+ * code is going, and qualifies it with a rule that is the same for everyone.
  *
  * It names the address, which is the only feedback here that a typo can be
- * acted on: `codeMaybeSent` carries the whole of that argument.
+ * acted on: `codeMaybeSent` carries the whole of that argument. The expiry is
+ * read from the response rather than written down, so a server that changes
+ * how long a code lives changes this sentence with it.
  */
 export const codeSentTo = (email: string, minutes: number) =>
-  `A code is on its way to ${email}. It expires in ${minutes} minutes.`;
+  `A code is on its way to ${email}, unless that address already has a password. It expires in ${minutes} minutes.`;

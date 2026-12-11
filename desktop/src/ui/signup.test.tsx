@@ -242,17 +242,30 @@ describe("the address screen", () => {
 
 describe("the sentence under the code field", () => {
   /**
-   * **A signup has just made the account, so the code genuinely goes.**
+   * **A signup says a code is going, and names the one case where none is.**
    *
-   * The shipped sentence hedges — *if that address has an account waiting* —
-   * because the invitation path must not say which addresses it knows. There
-   * is nothing left for this path to protect by hedging, and a conditional
-   * would be the screen being evasive about something it knows.
+   * The shipped sentence promised a send to everybody. That is false for the
+   * person whose address already has a password: `signup` answers them
+   * identically by design, `first_signin` then finds no account *without* a
+   * password, and nothing is sent. They were told mail was coming and it
+   * never was.
+   *
+   * The qualification discloses nothing, because it is the same words for
+   * every address — the oracle this flow guards is a difference between two
+   * of them, and there is none here.
    */
-  it("says a code is on its way, after a signup", async () => {
+  it("says a code is on its way, and what would stop one", async () => {
     const html = draw(await afterSigningUp("ana@acme.com"));
     expect(html).toContain("Check your email");
-    expect(html).toContain("A code is on its way to ana@acme.com. It expires in 10 minutes.");
+    expect(html).toContain(
+      "A code is on its way to ana@acme.com, unless that address already has a password. It expires in 10 minutes.",
+    );
+    /* The property rather than the sentence: whatever this screen says, it
+       may not promise a send without naming the case in which there is
+       none. A rewrite that drops the clause is a rewrite that lies again. */
+    expect(html).toMatch(/unless that address already has a password/);
+    /* And it is still not the invitation path's hedge, which is about a
+       different fact and is the one this screen must not borrow. */
     expect(html).not.toContain("has an account waiting");
   });
 
@@ -295,7 +308,9 @@ describe("the sentence under the code field", () => {
       expiresInSeconds: 600,
       viaSignup: true,
     });
-    expect(draw(again)).toContain("A code is on its way to ana@acme.com.");
+    expect(draw(again)).toContain(
+      "A code is on its way to ana@acme.com, unless that address already has a password.",
+    );
   });
 
   /** And on the invitation path it stays the invitation path. */
