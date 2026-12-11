@@ -1443,7 +1443,25 @@ pub(super) async fn first_signin(
     // here — before the one read whose result decides how much work follows.
     let started = std::time::Instant::now();
 
-    let Some((who, address)) = state.accounts.account_without_a_password_at(&email).await? else {
+    // **No `?` on this read, and that is deliberate.** It is the one
+    // statement on this path whose outcome depends on the address, and a `?`
+    // here leaves through `IntoResponse` — a different status, *and* a fast
+    // one, because it skips `same_answer_after` below. An address can reach
+    // it: `check_address` passes `a\0b@acme.test`, and Postgres refuses a
+    // NUL in a text parameter, so a caller gets to choose which addresses
+    // fail. A read that did not answer is not a fact about this address, so
+    // it is answered exactly as "no account here" is.
+    // `a_first_sign_in_answers_the_same_way_when_the_read_itself_fails` is
+    // what holds it.
+    let found = match state.accounts.account_without_a_password_at(&email).await {
+        Ok(found) => found,
+        Err(e) => {
+            // The address is not in this line, for `signup`'s reason.
+            tracing::error!("looking for an account to send a first code to failed: {e:#}");
+            None
+        }
+    };
+    let Some((who, address)) = found else {
         tracing::info!("a first sign-in was asked for by an address with no account waiting");
         same_answer_after(started).await;
         return Ok(same_either_way);
@@ -3149,6 +3167,84 @@ mod tests {
                     .expect_err("wrong")
             ),
             copy::NOT_THE_FIRST_CODE
+        );
+    }
+
+    /// **A read that fails is answered exactly as a read that found
+    /// nothing** — and a caller gets to choose which addresses fail.
+    ///
+    /// `account_without_a_password_at` is the one statement on this path
+    /// whose outcome depends on the address, and it carried a `?`. A `?`
+    /// leaves through `IntoResponse`, so a failure is a **different status**,
+    /// and it leaves above `same_answer_after`, so it is also a **fast** one
+    /// — both channels this endpoint exists to close, at once.
+    ///
+    /// **Reachable, which is why this is a test and not a comment.** An
+    /// earlier pass called the same shape "a database that is down, not a
+    /// property of the address". It is a property of the address:
+    /// `check_address` is shaped rather than strict and passes a local part
+    /// holding a NUL, and PostgreSQL refuses a NUL in a text parameter. So
+    /// the caller, not the operator, decides which addresses make that read
+    /// fail.
+    ///
+    /// The control is the first half of the assertion: the probe address
+    /// really does fail the read. Without it a build that quietly accepted
+    /// NUL would pass this while saying nothing about the `?` at all.
+    #[tokio::test]
+    async fn a_first_sign_in_answers_the_same_way_when_the_read_itself_fails() {
+        let (f, _sink, _) = setting_up().await;
+
+        // A NUL in the local part. `check_address` asks for a non-empty
+        // local part, an `@`, and a dot after it — all true here.
+        let refused = "a\u{0}b@westlabs.com";
+        assert!(
+            crate::accounts::check_address(refused).is_ok(),
+            "the address is refused before the read, so this case is about \
+             nothing"
+        );
+        assert!(
+            f.state
+                .accounts
+                .account_without_a_password_at(refused)
+                .await
+                .is_err(),
+            "the read answered, so there is no failure here to be answered \
+             uniformly and this case is vacuous"
+        );
+
+        let answer = |email: &str| {
+            let state = f.state.clone();
+            let email = email.to_string();
+            async move {
+                use axum::response::IntoResponse as _;
+                let began = std::time::Instant::now();
+                let answered = first_signin(State(state), Json(FirstSignIn { email })).await;
+                let took = began.elapsed();
+                let response = match answered {
+                    Ok(it) => it.into_response(),
+                    Err(e) => e.into_response(),
+                };
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("a body small enough to read");
+                (status, body.to_vec(), took)
+            }
+        };
+
+        let (failed, failed_body, failed_took) = answer(refused).await;
+        let (ordinary, ordinary_body, _) = answer("nobody@westlabs.com").await;
+
+        assert_eq!(
+            (failed, &failed_body),
+            (ordinary, &ordinary_body),
+            "an address the read fails on is told apart from one with no \
+             account, which is the oracle this endpoint exists to close"
+        );
+        assert!(
+            failed_took >= SAME_ANSWER_FOR,
+            "it was answered in {failed_took:?}, inside the envelope of \
+             {SAME_ANSWER_FOR:?} — a caller with a stopwatch has it back"
         );
     }
 
