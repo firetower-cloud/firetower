@@ -487,12 +487,20 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
     //
     // `auth/signup` is the step in front of those three, and it is a hole for
     // their reason: it is reached by somebody who has no account anywhere, so
-    // requiring one would be requiring the thing it exists to create. **It is
-    // the narrowest of the four.** It writes one `users` row with no password
-    // and no membership — an account that can do nothing at all until the
-    // three steps above give it a password — and it reaches no existing
-    // account: the insert collides on `users_by_email` and stops, so an
-    // address that is already somebody's is untouched by construction.
+    // requiring one would be requiring the thing it exists to create.
+    //
+    // **What one call can write, exactly.** A `users` row with no password,
+    // and the `principals` row `users_are_principals` requires beside it, in
+    // the installation's own organisation. **No membership** — so
+    // `principal.org` is `None` on every request that account ever makes and
+    // `api::access::acting_in` refuses it, which is the whole of what the
+    // account can do until the three steps above give it a password.
+    // `Accounts::create_signup_user` is where that model is argued.
+    //
+    // **And it reaches no account that already exists.** The insert collides
+    // on `users_by_email` and stops, so an address that is already
+    // somebody's is untouched by construction rather than by a check.
+    //
     // Everything it answers is the same answer, in body, status and elapsed
     // time alike, because an endpoint on the open internet that varied would
     // say which addresses have accounts here. `api::auth::signup` has the
