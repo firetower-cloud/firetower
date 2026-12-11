@@ -3738,23 +3738,67 @@ mod tests {
             "finishing a signup put somebody in an organisation"
         );
 
-        // And the session is real: `/auth/me` answers it, with an empty list
-        // and no current organisation, which is what the door is drawn from.
-        let session = f
-            .state
-            .accounts
-            .session_user(&inside.token)
-            .await
-            .expect("reading")
-            .expect("the session the first sign-in opened");
-        assert_eq!(session.id.as_str(), who.as_str());
-        assert!(f
-            .state
-            .accounts
-            .current_org_of_session(&inside.token)
-            .await
-            .expect("reading")
-            .is_none());
+        // **And the session is real, through the shipped gate.**
+        //
+        // This is the guarantee the approved drawing calls *the risky one*:
+        // every read in the product is organisation-scoped and resolves
+        // through a `principals` row, so the question is whether a session
+        // against an account with no membership is **admitted cleanly** or
+        // refused outright. Driven through `auth::admit` with a bearer token
+        // rather than by building a `Principal`, which would be a test about
+        // the struct.
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", inside.token)
+                .parse()
+                .expect("a header value"),
+        );
+        let gate = crate::auth::Gate {
+            policy: f.state.policy.clone(),
+            accounts: f.state.accounts.clone(),
+        };
+        let principal = crate::auth::admit(
+            &gate,
+            &headers,
+            None,
+            std::net::IpAddr::from([203, 0, 113, 9]),
+        )
+        .await
+        .expect("the gate answered")
+        .expect("somebody with no membership is still somebody");
+        assert_eq!(
+            principal.user.as_ref().expect("an account").id.as_str(),
+            who.as_str()
+        );
+        // **And acting in nothing**, which is what makes every scoped read
+        // refuse and what the client answers with a door.
+        assert!(
+            principal.org.is_none(),
+            "a signed-up account resolved an organisation it is not in"
+        );
+
+        // `/auth/me` answers rather than erroring, with an empty list and no
+        // current organisation. It is the one read the door is drawn from.
+        let answered = me(
+            State(f.state.clone()),
+            headers.clone(),
+            Extension(principal.clone()),
+        )
+        .await
+        .expect("/auth/me is what tells somebody they are nowhere")
+        .0;
+        assert!(answered.organizations.is_empty());
+        assert!(answered.current.is_none());
+        assert_eq!(answered.user.id.as_str(), who.as_str());
+
+        // **And nothing they could reach answers.** `setup` is the read the
+        // gate used to make on their behalf; it is refused at the extractor
+        // the moment anything org-scoped is asked for.
+        assert!(
+            crate::api::access::acting_in(&principal).is_err(),
+            "a request acting in no organisation was let through"
+        );
     }
 
     /// A deployment that sells nothing signs nobody up, and says so.
