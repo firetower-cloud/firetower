@@ -1231,7 +1231,7 @@
           "auth"
         ],
         "summary": "Email a code to an account that has never had a password.",
-        "description": "**Answers 200 whatever it finds**, including for an address this\nFiretower has never heard of. See the note above this group.",
+        "description": "**Answers 200 whatever it finds**, including for an address this\nFiretower has never heard of, and takes the same time over it either\nway. See the note above this group.",
         "operationId": "first_signin",
         "requestBody": {
           "content": {
@@ -1631,6 +1631,16 @@
           },
           "400": {
             "description": "Not an address, or this deployment does not sign anybody up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No username was left for that address. Another address will work",
             "content": {
               "application/json": {
                 "schema": {

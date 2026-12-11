@@ -88,7 +88,8 @@ export const ChangeEmailResponse = zod.object({
 
 /**
  * **Answers 200 whatever it finds**, including for an address this
- * Firetower has never heard of. See the note above this group.
+ * Firetower has never heard of, and takes the same time over it either
+ * way. See the note above this group.
  * @summary Email a code to an account that has never had a password.
  */
 export const FirstSigninBody = zod.object({

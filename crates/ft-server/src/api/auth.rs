@@ -1404,10 +1404,13 @@ pub struct FirstPasswordChoice {
 /// Email a code to an account that has never had a password.
 ///
 /// **Answers 200 whatever it finds**, including for an address this
-/// Firetower has never heard of. See the note above this group, and
-/// [`SAME_ANSWER_FOR`] for the half of that which is not about the body —
-/// the send itself is posted rather than awaited, which is
-/// [`post_a_first_signin_code`].
+/// Firetower has never heard of, and takes the same time over it either
+/// way. See the note above this group.
+// Not in the doc comment, because utoipa publishes that as the endpoint's
+// description and these are two private names: [`SAME_ANSWER_FOR`] is the
+// floor every answer here is held to, and [`post_a_first_signin_code`] is
+// why the floor is enough — the send is handed to a task rather than
+// awaited, so no part of the relay's cost is on this request's clock.
 #[utoipa::path(
     post, path = "/api/v1/auth/first-signin", tag = "auth",
     request_body = FirstSignIn,
