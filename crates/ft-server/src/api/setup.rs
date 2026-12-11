@@ -72,7 +72,11 @@ pub struct SetupState {
     /// `/bootstrap`'s `serverId` and `/auth/me`'s `organization`; both are
     /// read from the `installation` row and neither is this one.
     ///
-    /// `None` on a first boot, before there is any organisation at all.
+    /// `None` on a first boot, before there is any organisation at all —
+    /// **and `None` for a request that is acting in none**, which is not the
+    /// same state and used to answer the installation's name. See the
+    /// handler: a signed-in account with no membership must not be told what
+    /// somebody else's organisation is called.
     pub organization: Option<crate::accounts::Organization>,
 }
 
@@ -99,14 +103,28 @@ pub(super) async fn setup_state(
     let named = state.accounts.organization().await?;
 
     // **And the request's, which is what the screen labels.** The two were
-    // one value until an organisation could be created. Falls back to the
-    // installation's where a request has no organisation — first boot, and
-    // the three other states `Principal::org` can be `None` in — because
-    // there is nothing else to answer with and the client draws the naming
-    // step there anyway.
+    // one value until an organisation could be created.
+    //
+    // **`None` where a request has no organisation, and the fallback that
+    // used to be here was a disclosure.** It answered the *installation's*
+    // organisation — which on a cloud control plane belongs to somebody else
+    // entirely — so a signed-in account with no membership was shown
+    // *"{another tenant's name} is set up"* on the first screen it ever saw,
+    // over a button that could only ever refuse. It was reachable before
+    // signup existed: `create_invited_user` writes a principal and no
+    // membership, so anybody whose invitation was withdrawn between the code
+    // and the password landed here.
+    //
+    // **Nothing is lost on the path the fallback was written for.** On a
+    // first boot `named` is `None` too — the installation has not been named,
+    // which is what `needs_organization` is about — so the two answers were
+    // already the same value there, and the setup wizard asks for a name
+    // rather than printing one. `setup::tests` holds both halves: the
+    // memberless account is told nothing, and the first administrator's
+    // wizard is unchanged.
     let organization = match &principal.org {
         Some(org) => state.accounts.organization_of(org).await?,
-        None => named.clone(),
+        None => None,
     };
 
     Ok(Json(SetupState {
@@ -184,4 +202,295 @@ pub(super) async fn name_organization(
 
     tracing::info!(organization = %organization.name, "set up");
     Ok(Json(organization))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::Accounts;
+    use crate::auth::{Policy, Via};
+    use crate::db::Db;
+    use std::sync::Arc;
+
+    /// A deployment with a first administrator, and the wizard still to walk.
+    struct Fresh {
+        state: AppState,
+        accounts: Accounts,
+        /// The first administrator, acting in the installation's own
+        /// organisation — which is what `auth::admit` builds for them.
+        admin: Principal,
+        org: crate::org::Org,
+    }
+
+    async fn fresh() -> Fresh {
+        let db = Db::open_for_test().await.expect("a test database");
+        let accounts = Accounts::new(db.pool().clone());
+        let admin_user = accounts
+            .create_first_admin("dan", "first-password")
+            .await
+            .expect("the first administrator");
+        let org = crate::org::of_installation(db.pool())
+            .await
+            .expect("the installation's organisation");
+        let vault = Arc::new(crate::vault::Vault::new(
+            db.pool().clone(),
+            crate::vault::crypto::RootKey::generate(),
+        ));
+        let names = crate::preview::Names::from_vault(&vault, &org);
+        let state = AppState {
+            provisioning: Default::default(),
+            billing: Default::default(),
+            invitations: crate::invitations::Invitations::new(db.pool().clone()),
+            updates: crate::updates::Updates::new(db.pool().clone()),
+            policy: Policy::signing_in(),
+            sign_in: crate::auth::SignIn::new(Policy::signing_in(), db.pool().clone()),
+            access: crate::access::Access::new(db.pool().clone()),
+            skills: crate::skills::Skills::new(db.pool().clone()),
+            roles: crate::roles::Roles::new(db.pool().clone()),
+            agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+            projects: crate::projects::Projects::new(db.pool().clone()),
+            limits: crate::limits::Limits::new(db.pool().clone()),
+            connections: crate::providers::Connections::opened(db.pool().clone())
+                .await
+                .expect("the git hosts"),
+            accounts: accounts.clone(),
+            fleet: crate::fleet::Fleet::new(db.clone()),
+            db,
+            vault,
+            names,
+            key_source: "test".into(),
+            home: std::env::temp_dir(),
+            pending: Default::default(),
+            renewals: Default::default(),
+            forwards: Default::default(),
+            previews: Default::default(),
+            mail: Default::default(),
+            public_url: "http://localhost:3000".into(),
+            api_url: "http://localhost:4400".into(),
+            machines: None,
+        };
+        Fresh {
+            admin: Principal {
+                subject: "dan".into(),
+                via: Via::Session,
+                user: Some(admin_user),
+                org: Some(org.clone()),
+            },
+            state,
+            accounts,
+            org,
+        }
+    }
+
+    impl Fresh {
+        async fn asked_by(&self, principal: &Principal) -> SetupState {
+            setup_state(State(self.state.clone()), Extension(principal.clone()))
+                .await
+                .expect("reading what is left to do")
+                .0
+        }
+
+        /// Somebody with an account here and no membership anywhere.
+        ///
+        /// **The state a signup produces**, and the one
+        /// `create_invited_user` has produced since invitations shipped: a
+        /// principal and no membership. `auth::admit` builds exactly this
+        /// principal for them, because `org::of_membership` finds nothing to
+        /// resolve.
+        async fn with_nobody_s_membership(&self, email: &str) -> Principal {
+            let made = self
+                .accounts
+                .create_signup_user(email)
+                .await
+                .expect("an account for somebody who signed up");
+            let crate::accounts::SignedUp::Created(account) = made else {
+                panic!("the fixture's address already had an account");
+            };
+            let who = ft_core::UserId::from_stored(account.id);
+            assert!(
+                self.accounts
+                    .memberships_of(&who)
+                    .await
+                    .expect("reading")
+                    .is_empty(),
+                "the fixture put them in an organisation, so nothing below is \
+                 about a memberless account"
+            );
+            Principal {
+                subject: account.username.clone().into(),
+                via: Via::Session,
+                user: self.accounts.user_by_id(&who).await.expect("reading"),
+                // What `auth::admit` resolves for a session whose
+                // `current_org_id` names nothing they are a member of, which
+                // with no memberships at all is every session they open.
+                org: None,
+            }
+        }
+    }
+
+    /// **The disclosure, as a regression test.**
+    ///
+    /// `setup_state` used to answer the *installation's* organisation to a
+    /// request acting in none, so a memberless account was shown
+    /// *"{somebody else's name} is set up"* on the first screen it ever saw.
+    /// On a cloud control plane that name belongs to another tenant.
+    ///
+    /// **The fixture names the installation first**, which is the whole of
+    /// what makes this able to fail: with an unnamed installation the old
+    /// fallback answered `None` too, and the assertion would have held
+    /// against the defect it is written for.
+    #[tokio::test]
+    async fn a_memberless_account_is_told_no_organisation_name() {
+        let f = fresh().await;
+        f.accounts
+            .finish_setup(&f.org, "Westlabs")
+            .await
+            .expect("the installation named");
+
+        // The bait, and the control on the assertion below: the installation
+        // *has* a name, and somebody who is in it is told it.
+        let member = f.asked_by(&f.admin).await;
+        assert_eq!(
+            member.organization.as_ref().map(|o| o.name.as_str()),
+            Some("Westlabs"),
+            "the fixture has no name to leak, so the next assertion holds for \
+             a handler that answers nothing to everybody"
+        );
+
+        let stranger = f.with_nobody_s_membership("ana@acme.com").await;
+        let answered = f.asked_by(&stranger).await;
+        assert!(
+            answered.organization.is_none(),
+            "a memberless account was told the installation's organisation is \
+             called {:?}",
+            answered.organization.map(|o| o.name)
+        );
+    }
+
+    /// And nothing else about the installation travels with it.
+    ///
+    /// Its own case because it is a different mutation: a handler that
+    /// cleared `organization` and left the name somewhere else on the
+    /// response would pass the one above. Whole-body, so a field added later
+    /// that carries a name is this going red rather than a review catching
+    /// it.
+    #[tokio::test]
+    async fn nothing_in_the_answer_names_an_organisation_they_are_not_in() {
+        let f = fresh().await;
+        f.accounts
+            .finish_setup(&f.org, "Westlabs")
+            .await
+            .expect("the installation named");
+
+        let stranger = f.with_nobody_s_membership("ana@acme.com").await;
+        let answered = f.asked_by(&stranger).await;
+        let printed = serde_json::to_string(&answered).expect("a response");
+        assert!(
+            !printed.contains("Westlabs"),
+            "the installation's organisation is named in what a memberless \
+             account is sent: {printed}"
+        );
+
+        // The control: the same rendering of the *administrator's* answer
+        // does carry it, so the assertion above is about this response rather
+        // than about `to_string`.
+        let member = serde_json::to_string(&f.asked_by(&f.admin).await).expect("a response");
+        assert!(member.contains("Westlabs"), "{member}");
+    }
+
+    /// **The self-hosted regression, which is the one most likely to break.**
+    ///
+    /// A first administrator's wizard, end to end and in order: name the
+    /// organisation, be told it is set up, finish. Every answer here is what
+    /// this endpoint gave before the disclosure fix, and the fix is in the
+    /// branch this path never takes.
+    #[tokio::test]
+    async fn the_first_administrators_wizard_is_unchanged() {
+        let f = fresh().await;
+
+        // Before anything: the wizard has a step, nothing is onboarded, and
+        // there is no name to print because nobody has chosen one.
+        let first = f.asked_by(&f.admin).await;
+        assert!(first.needs_organization, "the wizard has nothing to ask");
+        assert!(!first.completed);
+        // **The placeholder, and it is the administrator's own.**
+        // `create_first_admin` writes the organisation with the name
+        // *Firetower* "so an interface that renders it before then has
+        // something to render", and this request is acting in it — so this
+        // comes from `organization_of`, not from the fallback that was
+        // removed. Pinned because it is the answer a self-hosted wizard has
+        // always had at this step.
+        assert_eq!(
+            first.organization.as_ref().map(|o| o.name.as_str()),
+            Some("Firetower"),
+            "the first administrator's own organisation stopped answering"
+        );
+        assert_eq!(first.public_url, "http://localhost:3000");
+
+        // The name, through the endpoint the screen calls.
+        let named = name_organization(
+            crate::api::Acting(f.state.clone()),
+            Extension(f.admin.clone()),
+            Json(NameOrganization {
+                name: "Westlabs".into(),
+            }),
+        )
+        .await
+        .expect("naming the installation")
+        .0;
+        assert_eq!(named.name, "Westlabs");
+
+        // **The screen that carried the disclosure, drawn for the person it
+        // was written for.** *"Westlabs is set up"*, where Westlabs is the
+        // organisation this request is acting in and the administrator is in
+        // it.
+        let after = f.asked_by(&f.admin).await;
+        assert!(!after.needs_organization);
+        assert_eq!(
+            after.organization.as_ref().map(|o| o.name.as_str()),
+            Some("Westlabs"),
+            "the first administrator is no longer told what they just named"
+        );
+        assert!(!after.completed, "nothing has finished the wizard yet");
+
+        // And the button under it works, which is the half that refuses for
+        // ever on a memberless account.
+        let done = complete_setup(
+            crate::api::Acting(f.state.clone()),
+            Extension(f.admin.clone()),
+        )
+        .await
+        .expect("finishing");
+        assert_eq!(done, axum::http::StatusCode::NO_CONTENT);
+        assert!(
+            f.asked_by(&f.admin).await.completed,
+            "the wizard comes back after it has been finished"
+        );
+    }
+
+    /// The button a memberless account was shown refuses, and says so.
+    ///
+    /// **Unchanged behaviour, pinned rather than fixed.** `complete_setup`
+    /// has always refused a request with no organisation, which is right —
+    /// there is nothing to mark. What was wrong was drawing the button at
+    /// all, and that is the client's half of this ticket.
+    #[tokio::test]
+    async fn finishing_setup_refuses_a_request_acting_in_no_organisation() {
+        let f = fresh().await;
+        let stranger = f.with_nobody_s_membership("ana@acme.com").await;
+
+        let refused = complete_setup(crate::api::Acting(f.state.clone()), Extension(stranger))
+            .await
+            .expect_err("there is nothing to finish");
+        assert_eq!(refused.code, ErrorCode::InvalidRequest);
+
+        // The control: the administrator's call succeeds, so the refusal is
+        // about having no organisation rather than about the endpoint.
+        assert!(complete_setup(
+            crate::api::Acting(f.state.clone()),
+            Extension(f.admin.clone())
+        )
+        .await
+        .is_ok());
+    }
 }
