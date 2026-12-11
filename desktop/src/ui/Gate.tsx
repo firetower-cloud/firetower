@@ -62,8 +62,20 @@ export function Gate({
 }) {
   const { setup, locked, unplaced, email, ready } = useGate();
   /* Unauthenticated, and about the deployment rather than about any
-     organisation — so it is the one read the door below may make. */
-  const boot = useBootstrap({ query: { staleTime: 60_000 } });
+     organisation — so it is the one read the door below may make.
+
+     **It keeps asking.** The door holds while this is failing rather than
+     guessing which half it is, so a read that stays failed is a screen that
+     stays blank — and the deployment default is one retry, which is a
+     handful of seconds. The backoff is what makes holding safe: the person
+     is not required to do anything for the door to arrive. */
+  const boot = useBootstrap({
+    query: {
+      staleTime: 60_000,
+      retry: 4,
+      retryDelay: (attempt: number) => Math.min(1_000 * 2 ** attempt, 30_000),
+    },
+  });
   const path = usePathname();
 
   if (ready && locked && !path.startsWith("/account")) {
@@ -84,8 +96,22 @@ export function Gate({
        different headings, and which one it is depends on a field nothing
        seeds — in a browser this read starts on every page load. Drawn
        eagerly it says *You are not in an organisation* and then changes its
-       mind, which is worse than the blink. */
-    if (boot.isPending) return null;
+       mind, which is worse than the blink.
+
+       **Failed is not answered, and that distinction is the whole of this
+       line.** `boot.data` is undefined either way, so a guard that asks only
+       whether the read is still in flight lets an *error* through with
+       `billingUrl` reading null — which is not "this deployment sells
+       nothing", it is "we could not find out". The screen that comes out of
+       it tells somebody who is paying for Firetower Cloud to go and ask an
+       administrator for an invitation, with no way to buy, on the one
+       surface whose entire job is to offer that.
+
+       `9caa6d4f` is this line, written for the pending half and stopping
+       there, so this is the same bug class twice on the same guard. The
+       empty-handed states a read has are *pending* and *failed*, and a door
+       that cannot be drawn without a field must hold for both. */
+    if (boot.isPending || boot.isError) return null;
     return (
       <NoOrganisation
         email={email}

@@ -84,8 +84,31 @@ const me = (orgs: typeof ACME[]) => ({
  * `/setup` is seeded with the answer that used to draw the wizard — not
  * finished, and naming an organisation. See the header.
  */
-function cache(orgs: typeof ACME[], billingUrl: string | null, bootstrapped = true) {
-  const c = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnMount: false } } });
+/**
+ * What `/bootstrap` has done by the time the gate decides.
+ *
+ * Three states, because a read has three and the door has to tell them
+ * apart: it **answered**, it is still **asking**, or it **failed**. The third
+ * is not a variant of the second — `data` is undefined in both, which is
+ * exactly how the failure used to be drawn as an answer.
+ */
+type Bootstrap = "answered" | "asking" | "failed";
+
+async function cache(
+  orgs: typeof ACME[],
+  billingUrl: string | null,
+  bootstrap: Bootstrap = "answered",
+) {
+  /* `retryOnMount: false` is what makes the failed case reach the component
+     at all, and it is worth knowing why rather than copying. While
+     react-query is still *retrying* a failed read it reports `isPending`,
+     not `isError` — so the old guard held, correctly, for as long as the
+     retries ran. The wrong half was drawn only once the read had settled
+     into a failure nobody was retrying, which is the state this reproduces
+     and the state a browser reaches a few seconds in. */
+  const c = new QueryClient({
+    defaultOptions: { queries: { retry: false, refetchOnMount: false, retryOnMount: false } },
+  });
   c.setQueryData(getMeQueryKey(), me(orgs));
   c.setQueryData(getSetupStateQueryKey(), {
     needsPassword: false,
@@ -97,7 +120,7 @@ function cache(orgs: typeof ACME[], billingUrl: string | null, bootstrapped = tr
   });
   /* Deliberately left unseeded for one case: in a browser this read starts
      on every page load, and nothing in the app seeds it. */
-  if (bootstrapped) {
+  if (bootstrap === "answered") {
     c.setQueryData(getBootstrapQueryKey(), {
       version: "0.78.0",
       eventsPath: "/events",
@@ -105,6 +128,21 @@ function cache(orgs: typeof ACME[], billingUrl: string | null, bootstrapped = tr
       organization: WESTLABS,
       billingUrl,
     });
+  }
+  /* **A real failed read, through the client's own path**, rather than a
+     hand-built cache entry. The product reads this with `useBootstrap`, and
+     what it branches on is the status react-query derives — so a fixture
+     that set the status itself would be asserting against a shape this test
+     invented. Letting a rejecting `queryFn` run leaves the query in the
+     state a refused request leaves it in. */
+  if (bootstrap === "failed") {
+    await c
+      .fetchQuery({
+        queryKey: getBootstrapQueryKey(),
+        queryFn: () => Promise.reject(new Error("the control plane did not answer")),
+        retry: false,
+      })
+      .catch(() => {});
   }
   return c;
 }
@@ -114,8 +152,8 @@ async function gate(
   orgs: typeof ACME[],
   {
     billingUrl = BILLING as string | null,
-    bootstrapped = true,
-  }: { billingUrl?: string | null; bootstrapped?: boolean } = {},
+    bootstrap = "answered" as Bootstrap,
+  }: { billingUrl?: string | null; bootstrap?: Bootstrap } = {},
 ): Promise<{ html: string; client: QueryClient }> {
   vi.resetModules();
   stubWindow();
@@ -123,7 +161,7 @@ async function gate(
     import("~/ui/Gate"),
     import("~/ui/orgs"),
   ]);
-  const client = cache(orgs, billingUrl, bootstrapped);
+  const client = await cache(orgs, billingUrl, bootstrap);
   const html = renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <OrgProvider backendId={BACKEND.id} reach="live">
@@ -287,7 +325,7 @@ describe("the door", () => {
    * the mark in the rail and for the same reason.
    */
   it("draws nothing rather than the wrong half of itself", async () => {
-    const { html } = await gate([], { bootstrapped: false });
+    const { html } = await gate([], { bootstrap: "asking" });
     expect(html).not.toContain("You are not in an organisation");
     expect(html).not.toContain("Set up an organisation");
     expect(html).not.toContain('data-testid="org-unplaced"');
@@ -295,6 +333,65 @@ describe("the door", () => {
        have drawn. */
     expect(html).not.toContain("is set up");
     expect(html).not.toContain('data-testid="the-work"');
+  });
+
+  /**
+   * **And nothing when it has failed, which is the same guard's other half.**
+   *
+   * `boot.data` is undefined while a read is in flight *and* after it has
+   * been refused, so `billingUrl` reads null for both — and null is not a
+   * missing answer here, it is a specific one: *this deployment sells no
+   * organisations*. A guard that asked only whether the read was still
+   * pending therefore drew the **self-hosted** half over a failed read, and
+   * told somebody paying for Firetower Cloud to go and ask an administrator
+   * for an invitation, on the one screen whose job is to let them buy.
+   *
+   * It is the same bug class as the case above and on the same line:
+   * `9caa6d4f` added that guard for pending and stopped there.
+   *
+   * The sentence asserted is the self-hosted one in particular, not merely
+   * the absence of a door. A test that only checked `org-unplaced` was gone
+   * would pass against a build that drew the *buying* half on a failed read,
+   * which is wrong in the other direction and just as untrue.
+   */
+  it("draws nothing rather than the self-hosted half when /bootstrap fails", async () => {
+    const { html } = await gate([], { bootstrap: "failed" });
+    expect(html).not.toContain("Ask an administrator to invite ana@acme.com.");
+    expect(html).not.toContain("You are not in an organisation");
+    expect(html).not.toContain("Set up an organisation");
+    expect(html).not.toContain('data-testid="org-unplaced"');
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
+  /**
+   * **The control, and the case above is worth nothing without it.**
+   *
+   * The deployment in that fixture genuinely is a cloud one — `billingUrl`
+   * is set — so what the failed read cost somebody was the half of the door
+   * that lets them buy. Without this, the assertion above would hold for a
+   * fixture that never had anything to sell, and for a `Gate` that had
+   * stopped drawing the door at all.
+   */
+  it("still draws the buying half once the same read answers", async () => {
+    const { html } = await gate([]);
+    expect(html).toContain(">Set up an organisation<");
+    expect(html).toContain('data-testid="org-unplaced-create"');
+    expect(html).not.toContain("Ask an administrator to invite ana@acme.com.");
+  });
+
+  /**
+   * **A self-hoster sees no change, which is the standing constraint.**
+   *
+   * The half that is correct for an installation that sells nothing is
+   * reached from an **answered** read saying so, and it still is. What the
+   * fix removed is only the path to it from a read that said nothing at all.
+   */
+  it("leaves the self-hosted half exactly where it was", async () => {
+    const { html } = await gate([], { billingUrl: null });
+    expect(html).toContain(">You are not in an organisation<");
+    expect(html).toContain("Ask an administrator to invite ana@acme.com.");
+    expect(html).not.toContain('data-testid="org-unplaced-create"');
   });
 
   /**
