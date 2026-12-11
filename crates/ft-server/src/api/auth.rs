@@ -1838,13 +1838,27 @@ async fn same_answer_after(started: std::time::Instant) {
 /// accepted, and *whether a row was created* is precisely the thing this
 /// endpoint must not say. There is no body and no `Location`, for the same
 /// reason.
+// Not in the doc comment, for the reason written on `first_signin`: utoipa
+// publishes that as the endpoint's description, and this paragraph is about
+// private Rust names an API consumer cannot see.
+//
+// **One answer and not two**, which is a stronger claim than it was for one
+// commit. A 409 lived here, for an address no username could be found for —
+// held to the same envelope, and still a second status that some addresses
+// reached and others did not. A caller could fill nineteen of the twenty
+// names under a prefix and let somebody else's row decide the twentieth,
+// which read back as *an address beginning with these characters is
+// registered here*. [`crate::accounts::username_with_own_id`] removes the
+// condition rather than the status: there is no address a username cannot be
+// found for, so there is nothing for a second answer to be about, and
+// `no_row_the_caller_did_not_write_changes_what_signup_answers` is what
+// holds it.
 #[utoipa::path(
     post, path = "/api/v1/auth/signup", tag = "auth",
     request_body = SignUp,
     responses(
         (status = 202, description = "Accepted. Walk `code+password` next, whatever was found here"),
         (status = 400, body = ApiError, description = "Not an address, or this deployment does not sign anybody up"),
-        (status = 409, body = ApiError, description = "No username was left for that address. Another address will work"),
     ),
     security(()),
 )]
@@ -1872,35 +1886,23 @@ pub(super) async fn signup(
     // database.
     let started = std::time::Instant::now();
 
-    // **The address is not logged, on either arm.** It is the one value a
-    // caller supplies, and a log that recorded which addresses already had
-    // accounts would be the oracle with a slower read path. `first_signin`
-    // writes its two lines the same way.
+    // **The address is not logged, on any arm — including the error one.**
+    // It is the one value a caller supplies, and a log that recorded which
+    // addresses already had accounts would be the oracle with a slower read
+    // path. `first_signin` writes its lines the same way.
+    //
+    // The third arm is the one that needed saying out loud. `{e:#}` is
+    // whatever came back from below, and `Access::provision_principal_on`
+    // used to end `could not find a free name for ana@acme.com` — the
+    // address, in the operator's log, ten lines under this sentence, and
+    // reachable in twenty-one requests. Every error raised on this path now
+    // names the installation's own values and none of the caller's.
     match state.accounts.create_signup_user(&email).await {
         Ok(crate::accounts::SignedUp::Created(_)) => {
             tracing::info!("an account was signed up for and has no organisation yet");
         }
         Ok(crate::accounts::SignedUp::AlreadyAnAccount) => {
             tracing::info!("somebody signed up at an address that already has an account");
-        }
-        // **The one outcome that is told apart, because 202 here was a
-        // lie.** No account exists and none can be made at this address, so
-        // *accepted* would send somebody off to walk three steps that each
-        // refuse them with nothing on screen to say why. See
-        // `copy::NO_ACCOUNT_COULD_BE_MADE` for why saying so is not the
-        // oracle coming back: it discloses that a name space is full, not
-        // whether this address has an account.
-        //
-        // **Still inside the envelope.** The refusal is held to the same
-        // floor as the two answers above, so a caller cannot tell it from
-        // them by the clock either — only by the status, which is the one
-        // channel this outcome is allowed to use.
-        Ok(crate::accounts::SignedUp::NoUsernameFree) => {
-            same_answer_after(started).await;
-            return Err(ApiError::new(
-                ErrorCode::ActionFailed,
-                copy::NO_ACCOUNT_COULD_BE_MADE,
-            ));
         }
         // **A failure is answered the same way too.** Anything else would be
         // a refusal only reachable for some addresses, which is the oracle
@@ -4316,75 +4318,184 @@ mod tests {
         assert_eq!(status, axum::http::StatusCode::ACCEPTED);
     }
 
-    /// **A signup that made no account does not answer 202.**
+    /// **The two-universe probe: somebody else's row never decides a
+    /// caller's answer.**
     ///
-    /// `username_for` truncates to the column's 64 characters, so addresses
-    /// differing only after the sixty-fourth resolve to one username.
-    /// `create_signup_user` numbers twenty of them and then has nowhere left
-    /// to put the next — and that `bail!` was caught in the same arm as a
-    /// database that is not answering, which the handler deliberately
-    /// swallows. So the twenty-first person was told *accepted* with no
-    /// account behind it, and the three steps after this one would each
-    /// refuse them for a reason no screen could name.
+    /// This is the shape of the HIGH finding the 409 was, written down so it
+    /// cannot come back under another status. Two installations, identical
+    /// but for one thing the caller does not control — whether an address it
+    /// cannot see has an account — and in each the caller signs up addresses
+    /// **of its own** that share that address's first sixty-four characters,
+    /// which is what `username_for` cuts them all down to.
     ///
-    /// **Driven through the product rather than seeded.** The twenty
-    /// accounts in the way are made by `create_signup_user` itself, at
-    /// twenty addresses that share a sixty-four-character prefix — which is
-    /// the only way to be sure they occupy exactly the usernames the
-    /// twenty-first attempt will ask for. Writing the rows by hand would be
-    /// asserting against a collision this test invented.
+    /// Under the twenty-attempt loop the two universes answered differently
+    /// and the difference was readable: twenty accepted then a 409 with no
+    /// victim, nineteen then a 409 with one. The caller filled nineteen of
+    /// twenty and **somebody else's row decided the twentieth**, which reads
+    /// back as *an address beginning with these characters is registered
+    /// here*.
+    ///
+    /// **Compared as whole vectors rather than as counts.** A count can be
+    /// equal while the fifth answer differs; the status and the body bytes
+    /// of every request, in order, is the thing the acceptance criterion
+    /// actually says — *answers identically, body and status, for every
+    /// address*.
+    ///
+    /// **And whether an account was made, in the same vector**, which was
+    /// found by mutation rather than reasoned out: a build whose fallback
+    /// name is not unique answers 202 to everything in *both* universes and
+    /// makes nothing, so a probe comparing only what the caller is told
+    /// stays green over the lie this endpoint's other case is about. Two
+    /// universes that agree about a falsehood are not what is being claimed
+    /// here.
     #[tokio::test]
-    async fn a_signup_that_can_make_no_account_refuses_rather_than_accepting() {
-        let (f, _sink) = selling().await;
-
-        // Sixty-four characters in common, and different after them.
+    async fn no_row_the_caller_did_not_write_changes_what_signup_answers() {
+        // Sixty-four characters in common, and different after them, so
+        // every one of these — and the victim's address — reduces to the
+        // same username.
         let at = |n: usize| format!("{}{}@westlabs.com", "a".repeat(64), "b".repeat(n));
+        let victim = format!("{}@westlabs.com", "a".repeat(64));
 
+        // **Past the old cliff.** Twenty was the number of names the loop
+        // tried, so a probe that stopped at twenty would be green against
+        // the build this test exists to refuse.
+        const PROBES: usize = 22;
+
+        async fn probe(
+            victim: Option<&str>,
+            at: &dyn Fn(usize) -> String,
+        ) -> Vec<(u16, Vec<u8>, bool)> {
+            let (f, _sink) = selling().await;
+            if let Some(victim) = victim {
+                // **Out of band**: invited by somebody already here, which
+                // is a door the caller has no hand in and cannot observe.
+                let org = f.state.accounts.org().await.expect("the organisation");
+                f.state
+                    .accounts
+                    .create_invited_user(&org, victim, "member")
+                    .await
+                    .expect("a victim with an account");
+            }
+            let mut answers = Vec::new();
+            for n in 1..=PROBES {
+                let (status, body, took) = signed_up(&f, &at(n)).await;
+                assert!(
+                    took >= SAME_ANSWER_FOR,
+                    "request {n} was answered in {took:?}, inside the envelope \
+                     of {SAME_ANSWER_FOR:?} — the clock is a channel too"
+                );
+                let made = f
+                    .state
+                    .accounts
+                    .account_at(&at(n))
+                    .await
+                    .expect("reading")
+                    .is_some();
+                answers.push((status.as_u16(), body, made));
+            }
+            answers
+        }
+
+        let without = probe(None, &at).await;
+        let with = probe(Some(&victim), &at).await;
+
+        assert_eq!(
+            without, with,
+            "the caller's own requests were answered differently depending on \
+             a row somebody else wrote, so signup reads back whether an \
+             address beginning with those characters is registered here"
+        );
+
+        // **The control, and the probe is worth nothing without it.** Two
+        // runs of nothing but refusals would also be equal. Every answer has
+        // to be the accepted one.
+        assert!(
+            without
+                .iter()
+                .all(|(status, body, made)| *status == 202 && body.is_empty() && *made),
+            "a signup answered something other than an empty 202, or answered \
+             202 and made no account: {without:?}"
+        );
+    }
+
+    /// **A name space a caller can fill is not an answer it can reach.**
+    ///
+    /// The cheap half of the same defect, and the one that needed no
+    /// sixty-four-character contrivance. `username_for` keeps
+    /// `[alnum] . _ - @` and drops everything else while `check_address`
+    /// accepts any local part, so `ana+@acme.com`, `ana++@acme.com` and as
+    /// many more as anybody likes are **distinct accounts asking for one
+    /// username**. Twenty-one of them ran the loop out, `provision_principal`
+    /// `bail!`ed, and `signup` swallowed the `Err` into 202 — *accepted*,
+    /// with no account behind it, in twenty-one ordinary requests.
+    ///
+    /// **The assertion is the account and not the status.** 202 was always
+    /// the right status here; what was wrong was that it was not true. So
+    /// this reads the row back.
+    #[tokio::test]
+    async fn a_signup_past_the_end_of_a_shared_name_makes_an_account_anyway() {
+        let (f, _sink) = selling().await;
+        let at = |n: usize| format!("ana{}@westlabs.com", "+".repeat(n));
+
+        // The twenty in the way, through the product rather than seeded —
+        // writing the rows by hand would be asserting against a collision
+        // this test invented. Direct, because what is being set up is the
+        // collision and not the handler's answer.
         for n in 1..=20 {
             match f.state.accounts.create_signup_user(&at(n)).await {
                 Ok(crate::accounts::SignedUp::Created(_)) => {}
-                other => panic!("filling username {n} of 20: {other:?}"),
+                other => panic!("filling name {n} of 20: {other:?}"),
             }
         }
 
-        let (status, body, took) = signed_up(&f, &at(21)).await;
+        // The control on the fixture: they really do all want one username.
         assert_eq!(
-            status,
-            axum::http::StatusCode::CONFLICT,
-            "a signup that made no account answered {status} — the person is \
-             told to walk three steps that will each refuse them"
+            crate::accounts::username_for(&at(1)),
+            crate::accounts::username_for(&at(20)),
+            "these addresses do not collide, so nothing below is the case it \
+             claims to be"
         );
+
+        let (status, body, took) = signed_up(&f, &at(21)).await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
         assert!(
-            String::from_utf8_lossy(&body).contains(copy::NO_ACCOUNT_COULD_BE_MADE),
-            "the refusal does not say what happened: {}",
+            body.is_empty(),
+            "a body appeared: {:?}",
             String::from_utf8_lossy(&body)
         );
+        assert!(took >= SAME_ANSWER_FOR, "answered in {took:?}");
 
-        // **The refusal is inside the envelope too.** A short answer here
-        // would be a new way to tell this address from every other one, by
-        // the clock rather than by the status.
+        // **The cost of the retries stays under the envelope**, which is
+        // what makes the names before the last one affordable. This request
+        // walks all twenty-one names and an ordinary one takes the first, so
+        // if those twenty round trips were expensive the clock would be a
+        // channel again — the floor hides a difference only while the
+        // difference fits underneath it.
+        let (_, _, ordinary) = signed_up(&f, "nobody@westlabs.com").await;
         assert!(
-            took >= SAME_ANSWER_FOR,
-            "the refusal was answered in {took:?}, inside the envelope of \
-             {SAME_ANSWER_FOR:?}"
+            took < SAME_ANSWER_FOR * 2,
+            "the contested address took {took:?} and an ordinary one \
+             {ordinary:?}, against an envelope of {SAME_ANSWER_FOR:?} — the \
+             names before the last one are no longer free"
         );
 
-        // **The control, and this case is worth nothing without it**: no
-        // account exists at that address, which is what makes 202 a lie
-        // rather than a quibble about status codes.
+        // **The whole of it.** *Accepted* means an account exists to walk
+        // `code+password` with; without this the case passes against the
+        // build that told somebody their signup was accepted and made them
+        // nothing.
         assert!(
             f.state
                 .accounts
                 .account_at(&at(21))
                 .await
                 .expect("reading")
-                .is_none(),
-            "an account was made after all, so this is not the case it claims"
+                .is_some(),
+            "signup answered 202 and made no account, which is the sentence \
+             this endpoint must never say"
         );
 
-        // And the twenty before it are untouched and still signed up, so the
-        // refusal is about the twenty-first rather than about the fixture
-        // having broken the endpoint.
+        // And the twenty before it are untouched, so the collision was the
+        // one this test set up rather than the fixture having broken.
         assert!(
             f.state
                 .accounts
@@ -4392,8 +4503,156 @@ mod tests {
                 .await
                 .expect("reading")
                 .is_some(),
-            "the twentieth account went missing, so the collision was not the \
-             one this test set up"
+            "the twentieth account went missing"
+        );
+    }
+
+    /// **The other name space, which is cheaper still.**
+    ///
+    /// Two derivations stand between an address and an account, and fixing
+    /// one would have left the other: `username_for` makes a username, and
+    /// `ft_core::slug` makes the principal's slug *out of that username*.
+    /// `slug` keeps only `[a-z0-9]` and turns every run of anything else
+    /// into one `_`, so it is far lossier than the username ever was —
+    /// `ana.-_bob@x.test` and `ana...bob@x.test` are **different usernames
+    /// with one slug**.
+    ///
+    /// So `Access::provision_principal` had its own twenty and its own
+    /// `bail!`, reachable without the sixty-four-character contrivance and
+    /// without a repeated username. This drives twenty-seven addresses that
+    /// differ only in which punctuation they use, which is as contrived as
+    /// an attacker needs to be.
+    ///
+    /// **It is the same `bail!` whose message carried the address into the
+    /// operator's log**, so the other half of this is
+    /// `an_address_is_never_in_what_signup_hands_back`.
+    #[tokio::test]
+    async fn a_signup_whose_slug_is_already_taken_twenty_times_still_makes_an_account() {
+        let (f, _sink) = selling().await;
+
+        // Twenty-seven addresses, one slug. Distinct usernames — `.`, `-`
+        // and `_` are all characters a username may hold — so this is the
+        // slug space running out and not the username one.
+        let marks = ['.', '-', '_'];
+        let at = |n: usize| {
+            format!(
+                "ana{}{}{}bob@x.test",
+                marks[n % 3],
+                marks[(n / 3) % 3],
+                marks[(n / 9) % 3]
+            )
+        };
+
+        // The controls on the fixture: one slug, twenty-seven names.
+        assert_eq!(
+            ft_core::slug(&crate::accounts::username_for(&at(0))),
+            ft_core::slug(&crate::accounts::username_for(&at(26))),
+            "these addresses do not share a slug, so nothing below is the \
+             case it claims to be"
+        );
+        assert_ne!(
+            crate::accounts::username_for(&at(0)),
+            crate::accounts::username_for(&at(26)),
+            "these addresses share a username, so this is the other name \
+             space over again"
+        );
+
+        for n in 0..20 {
+            match f.state.accounts.create_signup_user(&at(n)).await {
+                Ok(crate::accounts::SignedUp::Created(_)) => {}
+                other => panic!("filling slug {n} of 20: {other:?}"),
+            }
+        }
+
+        let (status, body, took) = signed_up(&f, &at(20)).await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+        assert!(
+            body.is_empty(),
+            "a body appeared: {:?}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(took >= SAME_ANSWER_FOR, "answered in {took:?}");
+        assert!(
+            f.state
+                .accounts
+                .account_at(&at(20))
+                .await
+                .expect("reading")
+                .is_some(),
+            "signup answered 202 and made no account — the slug space ran \
+             out where the username space no longer does"
+        );
+    }
+
+    /// **Nothing a caller typed comes back out of `signup`**, in the answer
+    /// or in the operator's log.
+    ///
+    /// The handler states on every arm that the address is not logged, and
+    /// the error arm logs `{e:#}` — so the claim is only as good as what the
+    /// paths underneath put in an error. One of them put the address in:
+    /// `provision_principal_on` ended `could not find a free name for
+    /// ana@acme.com`, where the name is the username a signup derives from
+    /// the address. Twenty-one requests reached it.
+    ///
+    /// **Driven to the one error that path can still raise** rather than
+    /// grepped for: the slug space filled as above *and* the name carrying
+    /// the principal's own id planted in front of it, which is the only way
+    /// left to make that `bail!` fire.
+    #[tokio::test]
+    async fn an_address_is_never_in_what_a_filled_name_space_says() {
+        let (f, _sink) = selling().await;
+        let org = f.state.accounts.org().await.expect("the organisation");
+        let in_org = ft_core::OrgId::from_stored(org.as_str().to_string());
+
+        let address = "ana+probe@westlabs.com";
+        let id = ft_core::UserId::new();
+        let name = crate::accounts::username_for(address);
+        let base = ft_core::slug(&name);
+
+        // Every numbered slug, and the one carrying this principal's own id.
+        let mut taken: Vec<String> = (0..20u32)
+            .map(|n| {
+                if n == 0 {
+                    base.clone()
+                } else {
+                    format!("{base}_{}", n + 1)
+                }
+            })
+            .collect();
+        taken.push(format!("{base}_{id}"));
+
+        let pool = f.state.accounts.pool();
+        for slug in &taken {
+            sqlx::query(
+                "INSERT INTO principals (id, org_id, kind, slug, name)
+                 VALUES ($1, $2, 'team', $3, $3)",
+            )
+            .bind(ft_core::TeamId::new().as_str())
+            .bind(org.as_str())
+            .bind(slug)
+            .execute(pool)
+            .await
+            .expect("planting a slug");
+        }
+
+        let mut tx = pool.begin().await.expect("a transaction");
+        let refused = crate::access::Access::provision_principal(
+            tx.tx(),
+            &in_org,
+            crate::access::Whose::Person(&id),
+            &name,
+        )
+        .await
+        .expect_err("every name it can ask for is taken");
+
+        let said = format!("{refused:#}");
+        assert!(
+            !said.contains("ana"),
+            "the address reaches the operator's log through this error: {said}"
+        );
+        assert!(
+            !said.contains(&name),
+            "the username derived from the address is in it: {said}"
         );
     }
 

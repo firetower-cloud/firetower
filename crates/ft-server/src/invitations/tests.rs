@@ -1204,15 +1204,86 @@ async fn an_account_in_two_organisations_cannot_be_removed() {
 #[test]
 fn a_username_is_built_from_the_address() {
     use crate::accounts::username_for;
-    assert_eq!(username_for("ana@westlabs.com", 0), "ana@westlabs.com");
-    assert_eq!(username_for("Ana@Westlabs.com", 0), "ana@westlabs.com");
-    assert_eq!(username_for("ana@westlabs.com", 1), "ana@westlabs.com_2");
-    // Longer than a username may be, numbered, and still inside the limit.
+    assert_eq!(username_for("ana@westlabs.com"), "ana@westlabs.com");
+    assert_eq!(username_for("Ana@Westlabs.com"), "ana@westlabs.com");
+    // Longer than a username may be, and cut to the limit.
     let long = format!("{}@westlabs.com", "a".repeat(80));
-    assert_eq!(username_for(&long, 0).chars().count(), 64);
-    assert_eq!(username_for(&long, 1).chars().count(), 64);
+    assert_eq!(username_for(&long).chars().count(), 64);
     // Every character a username may hold survives; the rest do not.
-    assert_eq!(username_for("a+b.c_d-e@x.test", 0), "ab.c_d-e@x.test");
+    assert_eq!(username_for("a+b.c_d-e@x.test"), "ab.c_d-e@x.test");
+}
+
+/// **The numbered names, which are unchanged**, and the one after them.
+///
+/// Numbering is the readable answer to the collision it was written for —
+/// somebody holding `ana@westlabs.com` as a username with a different
+/// address on their account — and a self-hoster's second Ana must still get
+/// `ana@westlabs.com_2`. What this pass changed is only what comes after the
+/// twentieth.
+#[test]
+fn the_names_an_account_is_tried_under_are_numbered_and_then_its_own_id() {
+    use crate::accounts::usernames_for;
+    let id = ft_core::UserId::new();
+    let names: Vec<String> = usernames_for("ana@westlabs.com", &id).collect();
+
+    assert_eq!(names[0], "ana@westlabs.com");
+    assert_eq!(names[1], "ana@westlabs.com_2");
+    assert_eq!(names[19], "ana@westlabs.com_20");
+    assert_eq!(names.len(), 21, "{names:?}");
+    assert_eq!(names[20], format!("ana@westlabs.com_{id}"));
+
+    // Numbering a long address still fits the column, which is what the
+    // room left for the suffix is for.
+    let long = format!("{}@westlabs.com", "a".repeat(80));
+    for name in usernames_for(&long, &id) {
+        assert!(
+            name.chars().count() <= 64,
+            "{name} is too long for the column"
+        );
+    }
+}
+
+/// **The second name, which is the one that cannot be taken.**
+///
+/// `username_for` is lossy in two ways that matter — it drops `+` and cuts
+/// at sixty-four — so the names it makes are a space a caller can fill by
+/// choosing addresses. This is what the loops fall back to instead of
+/// giving up, and the two properties it has to have are that the id
+/// survives whole and that the result still fits the column.
+#[test]
+fn the_name_an_account_falls_back_to_carries_its_own_id() {
+    use crate::accounts::{username_for, username_with_own_id};
+    let id = ft_core::UserId::new();
+
+    let ordinary = username_with_own_id("ana@westlabs.com", &id);
+    assert_eq!(ordinary, format!("ana@westlabs.com_{id}"));
+
+    // **The whole of the id is present even when the address is not.** A
+    // truncation that ate the id would hand back a name two addresses can
+    // share, which is the defect this exists to close rather than a
+    // cosmetic one.
+    let long = format!("{}@westlabs.com", "a".repeat(200));
+    let fallback = username_with_own_id(&long, &id);
+    assert!(
+        fallback.ends_with(&format!("_{id}")),
+        "the id did not survive: {fallback}"
+    );
+    assert!(
+        fallback.chars().count() <= 64,
+        "{} characters, which `create_user` will not take",
+        fallback.chars().count()
+    );
+
+    // **Two addresses that `username_for` cannot tell apart**, which is the
+    // pair the twenty-attempt loop used to run out on.
+    assert_eq!(username_for("ana+@x.test"), username_for("ana++@x.test"));
+    let one = ft_core::UserId::new();
+    let two = ft_core::UserId::new();
+    assert_ne!(
+        username_with_own_id("ana+@x.test", &one),
+        username_with_own_id("ana++@x.test", &two),
+        "two accounts asked for one name, so the space can still be filled"
+    );
 }
 
 /// **An inviter whose principal id is not their account id still has a name.**

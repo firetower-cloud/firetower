@@ -1639,8 +1639,12 @@ impl Accounts {
         // a slug no account uses. `provision_principal` numbers a colliding
         // *slug* and cannot help with a colliding *username*, which is a
         // different index on a different table.
-        for attempt in 0..20u32 {
-            let username = username_for(email, attempt);
+        //
+        // **[`usernames_for`] ends in a name that cannot be taken**, so an
+        // administrator inviting somebody is never told "no" by a name
+        // space either. `create_signup_user` has the argument for why that
+        // matters more there than here.
+        for username in usernames_for(email, &id) {
             let acting = self.acting_in(org);
             let mut tx = acting.pool().begin().await?;
             crate::access::Access::provision_principal(
@@ -1688,7 +1692,7 @@ impl Accounts {
                 made_now: true,
             });
         }
-        bail!("could not find a free username for {email}")
+        bail!("could not find a free username, including the one carrying the account's own id")
     }
 
     /// An account for a stranger who signed up, with **no membership**.
@@ -1767,8 +1771,13 @@ impl Accounts {
         // One transaction per attempt, for `create_invited_user`'s reason: a
         // username collision has to roll the principal back with it rather
         // than leave an identity filed under a slug no account uses.
-        for attempt in 0..MOST_USERNAMES {
-            let username = username_for(email, attempt);
+        //
+        // **A list with no reachable end, which is the fix for an oracle.**
+        // This used to number twenty names derived from the address and give
+        // up, and giving up was an answer this endpoint is not allowed to
+        // give. [`usernames_for`] has the whole of why, and the numbers are
+        // still there — what changed is what comes after them.
+        for username in usernames_for(email, &id) {
             let acting = self.acting_in(&org);
             let mut tx = acting.pool().begin().await?;
             crate::access::Access::provision_principal(
@@ -1850,18 +1859,18 @@ impl Accounts {
                 made_now: true,
             }));
         }
-        // **An outcome, not an error, and that is the whole of the fix.**
-        // This used to `bail!`, which the handler caught in the same arm as a
-        // database that is not answering and answered 202 to — so somebody
-        // whose account was never created was told their signup was accepted.
-        // The two are not the same thing: a database that is not answering is
-        // transient and address-independent, and swallowing it is deliberate;
-        // this is permanent for this address and retrying will never help.
-        // `api::auth::signup` is where they part.
-        tracing::warn!(
-            "a signup found no free username after {MOST_USERNAMES} tries;              the address's first 64 characters are taken"
-        );
-        Ok(SignedUp::NoUsernameFree)
+        // **Not reachable by any sequence of requests**, and it is an error
+        // rather than an outcome for that reason. Both names above were
+        // taken, and the second one holds an id minted a moment ago for a
+        // row nobody else has written — so this is a database doing
+        // something other than what it was asked, which is exactly the
+        // address-independent, transient class `api::auth::signup`
+        // deliberately swallows into the same answer as everything else.
+        //
+        // It names nothing the caller supplied. An error on this path
+        // reaches `tracing::error!` in a handler whose standing claim is
+        // that the address is never logged.
+        bail!("no username was free for a signup, including the one carrying the account's own id")
     }
 
     /// How many accounts here have no email address.
@@ -3491,16 +3500,6 @@ pub enum FirstPassword {
     NotTheirs,
 }
 
-/// How many numbered usernames a signup will try before giving up.
-///
-/// Named because [`SignedUp::NoUsernameFree`] is reachable and a test has to
-/// be able to fill exactly this many. The number itself is
-/// `create_invited_user`'s, unchanged — **the loop is not the thing to
-/// lengthen.** Twenty-one addresses sharing sixty-four characters is already
-/// a contrivance, and a longer loop only moves the number at which the same
-/// answer has to be given; what was wrong was giving it as a 202.
-const MOST_USERNAMES: u32 = 20;
-
 /// What [`Accounts::create_signup_user`] did.
 ///
 /// **Two outcomes and not a `Result`**, because the second is not a failure:
@@ -3513,18 +3512,19 @@ const MOST_USERNAMES: u32 = 20;
 /// tempted to put in a response, and the one guarantee this endpoint rests on
 /// is that its answer does not depend on what was found.
 ///
+/// **Two and not three.** A `NoUsernameFree` lived here for one commit,
+/// carrying "this address can have no account" to a 409 — and a third
+/// outcome on this endpoint is a third *answer*, which is a channel for
+/// telling one address from another whatever the sentence attached to it
+/// says. It is gone because the condition behind it is gone:
+/// `username_with_own_id` cannot be taken, so there is no address a username
+/// cannot be found for.
+///
 /// `FirstPassword` above is the shape and the precedent.
 #[derive(Debug)]
 pub enum SignedUp {
     /// A new account, with no password and no membership.
     Created(crate::invitations::Account),
-    /// Twenty usernames derived from this address are taken, so there was
-    /// none left to give. Nothing was written.
-    ///
-    /// **The one outcome a caller may answer differently**, and
-    /// `auth::copy::NO_ACCOUNT_COULD_BE_MADE` has the argument for why that
-    /// does not reopen the oracle the other two close.
-    NoUsernameFree,
     /// The address already has an account here. Nothing was written.
     AlreadyAnAccount,
 }
@@ -3571,23 +3571,19 @@ async fn prove_email_in(
     })
 }
 
-/// A username for somebody who was invited by address, on the `attempt`th
-/// try.
+/// What `create_user` allows a username to be, in characters.
+const USERNAME_LIMIT: usize = 64;
+
+/// The readable part of a username: the address, cleaned of what a username
+/// may not hold and cut to what the column will take.
 ///
-/// **The address itself, where it fits.** `users.username` allows `@` and
-/// `.` — `20260929120000_people_teams_and_paths.sql` says in as many words
-/// that usernames "may yet become email addresses" — and `users_by_username`
-/// and `users_by_email` are both unique across the installation, so using
-/// the address makes the two constraints coincide and there is normally no
-/// collision to number at all.
-///
-/// Numbering is still here, because the two indexes can disagree: somebody
-/// may have taken `kevin@example.com` as a username with a different address
-/// on their account.
-///
-/// Truncated to 64 characters, which is what `create_user` allows, with room
-/// left for the suffix so that numbering a long address cannot push it over.
-pub(crate) fn username_for(address: &str, attempt: u32) -> String {
+/// **Lossy, and that is the whole of why [`username_with_own_id`] exists.**
+/// It drops `+` and everything else outside the set below, and it truncates
+/// — so `ana+@acme.com` and `ana++@acme.com` reduce to one string, and so do
+/// two addresses that differ only after the sixty-fourth character. It is a
+/// readable label derived from the address, not an identity: nothing may
+/// depend on two addresses reducing to two names, because they do not.
+fn readable_part_of(address: &str, room: usize) -> String {
     let cleaned: String = address
         .trim()
         .to_lowercase()
@@ -3598,18 +3594,102 @@ pub(crate) fn username_for(address: &str, attempt: u32) -> String {
     // a local part. `member` is for the one that filtered down to nothing —
     // an address made entirely of characters a username may not hold.
     let base = if cleaned.is_empty() {
-        "member".to_string()
+        "member"
     } else {
-        cleaned
+        &cleaned
     };
-    let suffix = if attempt == 0 {
-        String::new()
-    } else {
-        format!("_{}", attempt + 1)
-    };
-    let room = 64 - suffix.chars().count();
-    let base: String = base.chars().take(room).collect();
-    format!("{base}{suffix}")
+    base.chars().take(room).collect()
+}
+
+/// A username for somebody known by address: **the address itself, where it
+/// fits.**
+///
+/// `users.username` allows `@` and `.` — `20260929120000_people_teams_and_paths.sql`
+/// says in as many words that usernames "may yet become email addresses" —
+/// and `users_by_username` and `users_by_email` are both unique across the
+/// installation, so using the address makes the two constraints coincide and
+/// there is normally no collision at all.
+///
+/// **It is a first choice and not the only one.** It can be taken: the two
+/// indexes disagree when somebody holds `kevin@example.com` as a username
+/// with a different address on their account, and
+/// [`readable_part_of`] is lossy besides. [`username_with_own_id`] is where
+/// a caller goes when it is, and it is the one that cannot be.
+pub(crate) fn username_for(address: &str) -> String {
+    readable_part_of(address, USERNAME_LIMIT)
+}
+
+/// How many **numbered** usernames come before the one that cannot be taken.
+///
+/// Numbering is what makes a second person at a taken username
+/// `ana@acme.com_2` rather than `ana@acme.com_u_01k…`, and it is worth
+/// keeping for the ordinary collision — somebody holding `kevin@example.com`
+/// as a username with a different address on their account, which is why
+/// numbering was written in the first place. What it may not be is the *end*
+/// of the list: see [`usernames_for`].
+const MOST_NUMBERED: u32 = 20;
+
+/// The names an account may be filed under, in the order they are tried.
+///
+/// **The readable ones, and then one that cannot be taken.** This is the
+/// whole of the fix for an oracle, so it is worth being exact about which
+/// part does the work. The first twenty-one are derived from the address and
+/// a caller can fill every one of them: `readable_part_of` drops `+` and
+/// truncates, so as many addresses as anybody likes reduce to one name. The
+/// loops that used to run on them answered differently once they ran out,
+/// and "ran out" is a fact about **rows the caller did not write** — fill
+/// nineteen of the twenty and somebody else's row decides the twentieth,
+/// which reads back as *an address beginning with these characters is
+/// registered here*.
+///
+/// The last name carries `id`, which is minted for the row about to be
+/// written and held by nothing else. So there is no sequence of requests
+/// that reaches the end of this list, and no exhaustion for a status to
+/// disclose. `api::auth::tests::no_row_the_caller_did_not_write_changes_what_signup_answers`
+/// is what holds it.
+///
+/// `Access::provision_principal_on` does the same thing to the *slug* for
+/// the same reason, and the two have to be fixed together: `ft_core::slug`
+/// is lossier than this, so fixing one would leave the other reachable on a
+/// cheaper class of address.
+pub(crate) fn usernames_for<'a>(
+    address: &'a str,
+    id: &'a UserId,
+) -> impl Iterator<Item = String> + 'a {
+    let numbered = (1..MOST_NUMBERED).map(move |attempt| {
+        let suffix = format!("_{}", attempt + 1);
+        let room = USERNAME_LIMIT.saturating_sub(suffix.chars().count());
+        format!("{}{suffix}", readable_part_of(address, room))
+    });
+    std::iter::once(username_for(address))
+        .chain(numbered)
+        // Lazily: the ordinary signup never reaches it, and the point of it
+        // is the id rather than the string.
+        .chain(std::iter::once_with(move || {
+            username_with_own_id(address, id)
+        }))
+}
+
+/// The same label with **this account's own id** where a number used to be.
+///
+/// **A username no second request can be asking for, which is the property
+/// the numbered loop this replaces did not have.** `id` is minted by the
+/// caller for the row it is about to write and nothing else in the
+/// installation holds it, so this name is free unless the same id is
+/// written twice — and the alternative, a counter, gives up after a fixed
+/// number of tries at names a caller *can* fill, which is an outcome a
+/// caller can reach by choosing addresses.
+///
+/// What it costs is the readable half: a person who lands here is known by
+/// `ana@acme.com_u_01k…` rather than by their address. That is the price of
+/// a name that is always available, and it is paid only by the addresses
+/// that previously had no name at all.
+pub(crate) fn username_with_own_id(address: &str, id: &UserId) -> String {
+    let id = id.as_str();
+    // The id, whole, is what carries the guarantee — so the readable part
+    // takes what is left rather than the other way round.
+    let room = USERNAME_LIMIT.saturating_sub(id.chars().count() + 1);
+    format!("{}_{}", readable_part_of(address, room), id)
 }
 
 /// An address, trimmed, or the sentence saying what is wrong with it.
