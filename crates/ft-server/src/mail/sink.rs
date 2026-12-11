@@ -92,15 +92,31 @@ impl Drop for Sink {
 impl Sink {
     /// A relay that takes everything.
     pub async fn open() -> Self {
-        Self::serving(Answer::Accept).await
+        Self::serving(Answer::Accept, std::time::Duration::ZERO).await
     }
 
     /// A relay that refuses the credential, in its own words.
     pub async fn refusing(response: &str) -> Self {
-        Self::serving(Answer::Refuse(response.to_string())).await
+        Self::serving(Answer::Refuse(response.to_string()), std::time::Duration::ZERO).await
     }
 
-    async fn serving(answer: Answer) -> Self {
+    /// A relay that takes everything, **after sitting on the greeting**.
+    ///
+    /// Somebody else's mail server having a slow day, which is the ordinary
+    /// case rather than an exotic one: a relay is a third party over a
+    /// network, and nothing in this product bounds how long it takes to say
+    /// `220`. What it is for is making the cost of sending visible to a test
+    /// — a handler that waits for this is one whose answer is as slow as the
+    /// relay, and a caller with a stopwatch can read that.
+    ///
+    /// The delay is before the greeting rather than inside the session so
+    /// that it lands on every send whatever the client does with it, and
+    /// `lettre`'s connection pool cannot amortise it away.
+    pub async fn slow(greeting_after: std::time::Duration) -> Self {
+        Self::serving(Answer::Accept, greeting_after).await
+    }
+
+    async fn serving(answer: Answer, greeting_after: std::time::Duration) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let delivered: Arc<Mutex<Vec<Delivered>>> = Default::default();
@@ -117,6 +133,9 @@ impl Sink {
                 // one — which `lettre`'s pool does — is not held behind the
                 // first.
                 tokio::spawn(async move {
+                    if !greeting_after.is_zero() {
+                        tokio::time::sleep(greeting_after).await;
+                    }
                     let _ = session(socket, &answer, &kept).await;
                 });
             }
@@ -136,6 +155,51 @@ impl Sink {
     /// The one message handed over, or a failure naming how many there were.
     pub fn only(&self) -> Delivered {
         let all = self.delivered();
+        assert_eq!(all.len(), 1, "expected one message, got {}", all.len());
+        all.into_iter().next().unwrap()
+    }
+
+    /// Everything handed over, once there are at least `n` of them.
+    ///
+    /// **For a send the handler posted rather than awaited.** When the
+    /// request is answered before the relay has been spoken to — which is
+    /// what [`crate::api::auth`]'s first sign-in does, so that how long an
+    /// answer takes says nothing about the address — the message arrives
+    /// after the call that caused it has returned. Reading [`delivered`]
+    /// straight away is then a race the test loses on a fast machine and
+    /// wins on a slow one.
+    ///
+    /// Waiting for the message is not weaker than asserting it synchronously:
+    /// the thing being established is that it reaches a mailbox, and
+    /// *eventually* is what a posted send promises. What this must never
+    /// become is a wait used to assert that something was **not** sent —
+    /// absence does not settle — so `delivered().is_empty()` stays the way to
+    /// say that, and it is checked after something else has been waited for.
+    ///
+    /// [`delivered`]: Sink::delivered
+    pub async fn settled(&self, n: usize) -> Vec<Delivered> {
+        let began = std::time::Instant::now();
+        let give_up_after = std::time::Duration::from_secs(20);
+        loop {
+            let all = self.delivered();
+            if all.len() >= n {
+                return all;
+            }
+            assert!(
+                began.elapsed() < give_up_after,
+                "waited {:?} for {n} message(s) and {} arrived",
+                began.elapsed(),
+                all.len()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// [`only`], for a send that was posted rather than awaited.
+    ///
+    /// [`only`]: Sink::only
+    pub async fn only_settled(&self) -> Delivered {
+        let all = self.settled(1).await;
         assert_eq!(all.len(), 1, "expected one message, got {}", all.len());
         all.into_iter().next().unwrap()
     }

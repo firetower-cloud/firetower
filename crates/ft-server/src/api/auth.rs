@@ -1404,7 +1404,10 @@ pub struct FirstPasswordChoice {
 /// Email a code to an account that has never had a password.
 ///
 /// **Answers 200 whatever it finds**, including for an address this
-/// Firetower has never heard of. See the note above this group.
+/// Firetower has never heard of. See the note above this group, and
+/// [`SAME_ANSWER_FOR`] for the half of that which is not about the body —
+/// the send itself is posted rather than awaited, which is
+/// [`post_a_first_signin_code`].
 #[utoipa::path(
     post, path = "/api/v1/auth/first-signin", tag = "auth",
     request_body = FirstSignIn,
@@ -1433,8 +1436,13 @@ pub(super) async fn first_signin(
         expires_in_seconds: challenge::good_for().as_secs(),
     });
 
+    // **Everything from here answers the same way**, so the clock starts
+    // here — before the one read whose result decides how much work follows.
+    let started = std::time::Instant::now();
+
     let Some((who, address)) = state.accounts.account_without_a_password_at(&email).await? else {
         tracing::info!("a first sign-in was asked for by an address with no account waiting");
+        same_answer_after(started).await;
         return Ok(same_either_way);
     };
 
@@ -1444,53 +1452,122 @@ pub(super) async fn first_signin(
     // this address out.
     let Ok(opened) = challenge::open(who.as_str(), &address) else {
         tracing::info!("a first-sign-in code was asked for too many times in one window");
+        same_answer_after(started).await;
         return Ok(same_either_way);
     };
 
-    let Some(config) = crate::mail::configured(state.db.pool(), &state.vault, &state.mail).await?
-    else {
-        // `first_signin_is_offered` already asked `mail::available`, which is
-        // the stricter question. Reaching here means the settings changed
-        // between the two reads.
-        challenge::forget(who.as_str());
-        tracing::error!("a first-sign-in code was asked for and this Firetower cannot send email");
-        return Ok(same_either_way);
-    };
+    // **Handed over, not awaited.** See [`post_a_first_signin_code`] for why
+    // the rest of this path cannot be on the clock this answer is measured
+    // against.
+    post_a_first_signin_code(state.clone(), who, address, opened);
 
-    let organization = state.accounts.organization().await?;
-    let written = crate::mail::copy::first_signin_code(
-        organization.as_ref().map(|o| o.name.as_str()),
-        &opened.code,
-        opened.good_for.as_secs() / 60,
-    );
-    let message = address.parse().ok().and_then(|to| {
-        lettre::Message::builder()
-            .from(config.from.clone())
-            .to(to)
-            .subject(written.subject)
-            .body(written.body)
-            .ok()
-    });
-    let Some(message) = message else {
-        challenge::forget(who.as_str());
-        tracing::error!("could not build a first-sign-in code message");
-        return Ok(same_either_way);
-    };
-
-    if let Err(e) = crate::mail::send(&config, message).await {
-        // **The challenge goes with it**, for `open_challenge`'s reason:
-        // nothing reached a mailbox, so nothing was spent.
-        challenge::forget(who.as_str());
-        // At `error` rather than `warn`, and with the relay's own answer,
-        // because this is the one failure on this path that nobody is told
-        // about. The person is looking at *a code is on its way*; the only
-        // place the truth appears is here.
-        tracing::error!("a first-sign-in code could not be sent: {e}");
-        return Ok(same_either_way);
-    }
-
-    tracing::info!("a first-sign-in code was sent");
+    same_answer_after(started).await;
     Ok(same_either_way)
+}
+
+/// Build a first-sign-in code and hand it to the relay, **off the request's
+/// clock**.
+///
+/// ## The envelope is not enough on its own, and this is why
+///
+/// [`SAME_ANSWER_FOR`] is a floor, so it hides a difference only while the
+/// difference is smaller than the floor. The three things [`first_signin`]
+/// could do cost wildly different amounts: an address with no account is one
+/// indexed `SELECT`; one over its allowance is that plus a lookup in a map;
+/// an address with an account waiting was that plus a vault decrypt, a second
+/// read for the organisation's name, and **a live SMTP round trip to somebody
+/// else's relay**. A floor above the third would have to be seconds, which is
+/// not a floor, it is an outage.
+///
+/// So the work moves instead of the floor. What stays on the request is one
+/// `SELECT` and one map lookup whatever the address turns out to be, and the
+/// floor covers the rest — which is the same bargain [`signup`] makes, and
+/// the reason [`same_answer_after`] now has two call sites rather than one.
+///
+/// **It closes a second oracle on the way**, which the old shape had and the
+/// contract never admitted to: `mail::configured` and `organization` were
+/// reached with `?`, so a vault or database failure answered 500 for an
+/// address with an account waiting and 200 for every other one. A refusal
+/// only some addresses can provoke is the same leak as a slow one. Nothing in
+/// here can change what the caller is told, because by the time it runs the
+/// caller has already been told.
+///
+/// **What it costs.** Nobody is waiting on the relay any more, so nobody
+/// learns that it failed — which was already true of this endpoint, whose
+/// answer never depended on the send. The operator's copy is still the
+/// `error` line, and it is still the only place the truth appears.
+fn post_a_first_signin_code(
+    state: AppState,
+    who: ft_core::UserId,
+    address: String,
+    opened: challenge::Opened,
+) {
+    tokio::spawn(async move {
+        // **The challenge goes with every failure below**, for
+        // `open_challenge`'s reason: nothing reached a mailbox, so nothing
+        // was spent, and somebody retrying against a relay that has just been
+        // fixed should not find their allowance used up by sends that never
+        // happened.
+        let config = match crate::mail::configured(state.db.pool(), &state.vault, &state.mail).await
+        {
+            Ok(Some(config)) => config,
+            // `first_signin_is_offered` already asked `mail::available`,
+            // which is the stricter question. Reaching here means the
+            // settings changed between the two reads.
+            Ok(None) => {
+                challenge::forget(who.as_str());
+                tracing::error!(
+                    "a first-sign-in code was asked for and this Firetower cannot send email"
+                );
+                return;
+            }
+            Err(e) => {
+                challenge::forget(who.as_str());
+                tracing::error!("a first-sign-in code could not read the mail settings: {e:#}");
+                return;
+            }
+        };
+
+        let organization = match state.accounts.organization().await {
+            Ok(organization) => organization,
+            Err(e) => {
+                challenge::forget(who.as_str());
+                tracing::error!("a first-sign-in code could not read the organisation: {e:#}");
+                return;
+            }
+        };
+
+        let written = crate::mail::copy::first_signin_code(
+            organization.as_ref().map(|o| o.name.as_str()),
+            &opened.code,
+            opened.good_for.as_secs() / 60,
+        );
+        let message = address.parse().ok().and_then(|to| {
+            lettre::Message::builder()
+                .from(config.from.clone())
+                .to(to)
+                .subject(written.subject)
+                .body(written.body)
+                .ok()
+        });
+        let Some(message) = message else {
+            challenge::forget(who.as_str());
+            tracing::error!("could not build a first-sign-in code message");
+            return;
+        };
+
+        if let Err(e) = crate::mail::send(&config, message).await {
+            challenge::forget(who.as_str());
+            // At `error` rather than `warn`, and with the relay's own answer,
+            // because this is the one failure on this path that nobody is
+            // told about. The person is looking at *a code is on its way*;
+            // the only place the truth appears is here.
+            tracing::error!("a first-sign-in code could not be sent: {e}");
+            return;
+        }
+
+        tracing::info!("a first-sign-in code was sent");
+    });
 }
 
 /// Answer a first-sign-in code, and earn the right to set a password.
@@ -1684,7 +1761,8 @@ pub struct SignUp {
     pub email: String,
 }
 
-/// How long every answer from [`signup`] takes, at least.
+/// How long every answer from [`signup`] and [`first_signin`] takes, at
+/// least.
 ///
 /// **The timing half of answering identically.** The body and the status are
 /// the same for an address with no account, one with an account, and one with
@@ -1692,6 +1770,13 @@ pub struct SignUp {
 /// others collide on a unique index and stop. Left alone, a caller with a
 /// stopwatch has the oracle back, on an endpoint that is on the open
 /// internet by design.
+///
+/// **Both endpoints or neither.** They are unauthenticated, they sit next to
+/// each other, and they partition the same set of addresses — so an envelope
+/// on one of them is worth nothing while the other answers at the speed of
+/// what it found. Probing `first-signin`, then `signup`, then `first-signin`
+/// again separated all three classes for exactly as long as this had one call
+/// site. [`post_a_first_signin_code`] is what made the second one affordable.
 ///
 /// So every answer is held to a floor well above the spread between those
 /// paths. It is a floor rather than a fixed delay: a request that has already
@@ -2831,8 +2916,18 @@ mod tests {
     /// about a real account rather than about an empty database.
     async fn setting_up() -> (Fixture, Sink, String) {
         let sink = Sink::open().await;
+        let (f, invited) = setting_up_through(&sink).await;
+        (f, sink, invited)
+    }
+
+    /// [`setting_up`], over a relay the caller chose.
+    ///
+    /// Split out for the one case that needs a **slow** one — see
+    /// `a_first_sign_in_does_not_wait_for_the_relay`. Everything else takes
+    /// the sink that answers at once.
+    async fn setting_up_through(sink: &Sink) -> (Fixture, String) {
         let f = fixture().await;
-        f.sends_through(&sink).await;
+        f.sends_through(sink).await;
 
         let org = f.state.accounts.org().await.expect("the organisation");
         let invited = f
@@ -2847,7 +2942,7 @@ mod tests {
             "the fixture has to actually offer the way or nothing below is \
              testing one"
         );
-        (f, sink, invited.id)
+        (f, invited.id)
     }
 
     /// **The whole way in, end to end, on the bytes that reached a mail
@@ -2871,7 +2966,7 @@ mod tests {
             "the code's life is `challenge.rs`'s, not a number this path chose"
         );
 
-        let delivered = sink.only();
+        let delivered = sink.only_settled().await;
         assert_eq!(delivered.rcpt_to, vec!["sam@westlabs.com".to_string()]);
         let code = first_code_in(&delivered);
         assert!(
@@ -2943,29 +3038,61 @@ mod tests {
     /// heard of. A caller who can tell any two of them apart can read off
     /// which addresses have been invited here, and which exist at all.
     ///
-    /// Both halves are checked, because each is a separate way to leak it:
-    /// the **body** of the first step, and the **refusal** of the second.
+    /// **Three halves, because each is a separate way to leak it**: the
+    /// **body** of the first step, the **refusal** of the second, and how
+    /// long the first one took.
+    ///
+    /// The third is the one that was missing, and it is the one the work
+    /// makes hardest: this endpoint's paths do wildly different amounts of
+    /// it. [`SAME_ANSWER_FOR`] is half the answer and
+    /// [`post_a_first_signin_code`] is the other — a floor cannot hide a
+    /// live SMTP round trip, so the send moved off the clock rather than the
+    /// floor moving over it. `a_first_sign_in_does_not_wait_for_the_relay`
+    /// is where that half is held; this one holds the floor.
     #[tokio::test]
     async fn the_first_step_says_the_same_thing_about_every_address() {
         let (f, sink, _) = setting_up().await;
 
-        let invited = f.ask_to_set_up("sam@westlabs.com").await.expect("200");
-        // `dan` is the administrator in this fixture, with a password.
-        let has_one = f.ask_to_set_up("dan@westlabs.com").await.expect("200");
-        let stranger = f
-            .ask_to_set_up("nobody@westlabs.com")
-            .await
-            .expect("200, and that is the point");
+        let cases = [
+            ("sam@westlabs.com", "an account that has never had a password"),
+            // `dan` is the administrator in this fixture, with a password.
+            ("dan@westlabs.com", "an account that has a password"),
+            ("nobody@westlabs.com", "an address with no account"),
+        ];
 
-        assert_eq!(invited.expires_in_seconds, has_one.expires_in_seconds);
-        assert_eq!(invited.expires_in_seconds, stranger.expires_in_seconds);
+        let mut answers = Vec::new();
+        for (address, what) in cases {
+            let began = std::time::Instant::now();
+            let said = f.ask_to_set_up(address).await.expect("200");
+            let took = began.elapsed();
+            assert!(
+                took >= SAME_ANSWER_FOR,
+                "{what} was answered in {took:?}, inside the envelope of \
+                 {SAME_ANSWER_FOR:?} — a caller with a stopwatch can tell it \
+                 from the others"
+            );
+            answers.push((what, said.expires_in_seconds));
+        }
+
+        let (first_what, first_said) = &answers[0];
+        for (what, said) in &answers[1..] {
+            assert_eq!(said, first_said, "{what} differs from {first_what}");
+        }
 
         // The control on all three: exactly one message went, and it went to
         // the one address that has an account waiting. An endpoint that
         // answered the same and *sent* the same would be a different defect.
+        //
+        // **Waited for, then counted.** The send is posted rather than
+        // awaited, so it lands after the call that caused it has returned —
+        // and an empty list would satisfy a count read straight away for
+        // precisely the wrong reason. Nothing else can still be in flight:
+        // the other two addresses returned without reaching
+        // `post_a_first_signin_code` at all, and both of those calls have
+        // already been awaited.
+        let sent = sink.settled(1).await;
         assert_eq!(
-            sink.delivered()
-                .iter()
+            sent.iter()
                 .flat_map(|d| d.rcpt_to.clone())
                 .collect::<Vec<_>>(),
             vec!["sam@westlabs.com".to_string()],
@@ -2973,7 +3100,7 @@ mod tests {
 
         // And the second step: a code is refused with one sentence whatever
         // was behind the address.
-        let code = first_code_in(&sink.only());
+        let code = first_code_in(&sent[0]);
         for (address, what) in [
             ("dan@westlabs.com", "an account that has a password"),
             ("nobody@westlabs.com", "an address with no account"),
@@ -2996,6 +3123,130 @@ mod tests {
         );
     }
 
+    /// **The answer does not wait for the relay**, which is the half of
+    /// answering identically that a floor cannot buy.
+    ///
+    /// [`SAME_ANSWER_FOR`] hides a difference only while the difference fits
+    /// underneath it, and this endpoint's paths did not fit: an address with
+    /// an account waiting paid for a vault decrypt, a second read, and a
+    /// **live SMTP round trip to somebody else's machine**, which is bounded
+    /// by nothing this product controls. The floor could not be raised over
+    /// that without being seconds long, so the work moved instead —
+    /// [`post_a_first_signin_code`].
+    ///
+    /// The relay here holds its greeting for two seconds, which is an
+    /// ordinary bad day for a mail server and eight times the envelope.
+    ///
+    /// **Both halves, because either one alone is green for the wrong
+    /// reason.** An endpoint that answered quickly by never sending would
+    /// pass the first; one that sent and waited would pass the second.
+    /// Together they say the message is genuinely on its way *and* that
+    /// nobody was held while it went.
+    ///
+    /// The assertion is the **gap** rather than either figure, because the
+    /// gap is what a caller can actually measure: two addresses, one
+    /// stopwatch, and the difference between them is the whole oracle.
+    #[tokio::test]
+    async fn a_first_sign_in_does_not_wait_for_the_relay() {
+        const SLOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+        let sink = Sink::slow(SLOW).await;
+        let (f, _) = setting_up_through(&sink).await;
+
+        let began = std::time::Instant::now();
+        f.ask_to_set_up("sam@westlabs.com")
+            .await
+            .expect("an account waiting");
+        let waiting = began.elapsed();
+
+        let began = std::time::Instant::now();
+        f.ask_to_set_up("nobody@westlabs.com")
+            .await
+            .expect("no account at all");
+        let stranger = began.elapsed();
+
+        let gap = waiting.saturating_sub(stranger);
+        assert!(
+            gap < SLOW / 2,
+            "the address with an account waiting was answered {gap:?} later \
+             than the one with none, against a relay that takes {SLOW:?} — \
+             the send is on the request's clock, so a caller with a \
+             stopwatch can read which addresses have accounts here"
+        );
+
+        // And it is not the other, worse way of closing the gap: neither
+        // answer may have grown to the relay's size.
+        assert!(
+            waiting < SLOW && stranger < SLOW,
+            "answered in {waiting:?} and {stranger:?} against a {SLOW:?} \
+             relay — the gap closed by making every answer as slow as the \
+             send, which is an outage rather than a mitigation"
+        );
+
+        // **The other half.** Answering quickly is worth nothing if it was
+        // bought by not sending, so the message has to turn up — late, which
+        // is what posting it promises, and to the one address that has an
+        // account.
+        let delivered = sink.only_settled().await;
+        assert_eq!(delivered.rcpt_to, vec!["sam@westlabs.com".to_string()]);
+        assert!(
+            !first_code_in(&delivered).is_empty(),
+            "a message reached the relay with no code in it"
+        );
+    }
+
+    /// The third class of address, which is the one nothing else times.
+    ///
+    /// An account that has already had its window's worth of codes is a
+    /// **fourth** answer in the body's terms and a third in the clock's: it
+    /// does the `SELECT`, finds the account, and then stops at an in-memory
+    /// map without ever reaching a relay. Left outside the envelope that is
+    /// a short answer that means *this address has an account and has been
+    /// asked about before*, which is more than the other two leak together.
+    #[tokio::test]
+    async fn a_first_sign_in_over_its_allowance_costs_what_the_others_cost() {
+        let (f, sink, _) = setting_up().await;
+
+        // `challenge::ISSUED`, which is five and is private to that module.
+        for _ in 0..5 {
+            f.ask_to_set_up("sam@westlabs.com")
+                .await
+                .expect("inside the window");
+        }
+        let spent = sink.settled(5).await.len();
+
+        let began = std::time::Instant::now();
+        let over = f
+            .ask_to_set_up("sam@westlabs.com")
+            .await
+            .expect("200, and that is the point");
+        let took = began.elapsed();
+
+        assert!(
+            took >= SAME_ANSWER_FOR,
+            "an address over its allowance was answered in {took:?}, inside \
+             the envelope of {SAME_ANSWER_FOR:?}"
+        );
+        assert_eq!(
+            over.expires_in_seconds,
+            challenge::good_for().as_secs(),
+            "and it said something different in the body too"
+        );
+
+        // **The control, and the case is worth nothing without it**: the
+        // sixth request has to have been genuinely refused a code rather
+        // than quietly sending a seventh. The `{SAME_ANSWER_FOR:?}` that
+        // request spent in its own envelope is already longer than this
+        // in-process relay takes to record a message, so anything it posted
+        // has landed by now.
+        assert_eq!(
+            sink.delivered().len(),
+            spent,
+            "the request over the allowance sent a code anyway, so this case \
+             is not the case it claims to be"
+        );
+    }
+
     /// **The guessing limits are `challenge.rs`'s**, and this is the one
     /// that would be easy to leave off a second door.
     ///
@@ -3006,7 +3257,7 @@ mod tests {
     async fn a_first_sign_in_code_gets_five_guesses_and_no_more() {
         let (f, sink, _) = setting_up().await;
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
-        let code = first_code_in(&sink.only());
+        let code = first_code_in(&sink.only_settled().await);
         let wrong = if code == "00000000" {
             "11111111"
         } else {
@@ -3039,7 +3290,7 @@ mod tests {
     async fn asking_for_another_first_code_does_not_buy_more_guesses() {
         let (f, sink, _) = setting_up().await;
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
-        let first = first_code_in(&sink.delivered()[0]);
+        let first = first_code_in(&sink.settled(1).await[0]);
 
         for _ in 1..5 {
             let _ = f.confirm("sam@westlabs.com", "00000000").await;
@@ -3048,7 +3299,7 @@ mod tests {
         f.ask_to_set_up("sam@westlabs.com")
             .await
             .expect("another code");
-        let second = first_code_in(&sink.delivered()[1]);
+        let second = first_code_in(&sink.settled(2).await[1]);
         assert_ne!(first, second, "a new code, not the same one again");
 
         let _ = f.confirm("sam@westlabs.com", "11111111").await;
@@ -3065,7 +3316,7 @@ mod tests {
         let (f, sink, _) = setting_up().await;
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
         let accepted = f
-            .confirm("sam@westlabs.com", &first_code_in(&sink.only()))
+            .confirm("sam@westlabs.com", &first_code_in(&sink.only_settled().await))
             .await
             .expect("the code");
 
@@ -3096,7 +3347,7 @@ mod tests {
         let (f, sink, _) = setting_up().await;
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
         let accepted = f
-            .confirm("sam@westlabs.com", &first_code_in(&sink.only()))
+            .confirm("sam@westlabs.com", &first_code_in(&sink.only_settled().await))
             .await
             .expect("the code");
 
@@ -3735,7 +3986,7 @@ mod tests {
         f.ask_to_set_up("ana@acme.com")
             .await
             .expect("asking is never refused");
-        let delivered = sink.only();
+        let delivered = sink.only_settled().await;
         assert_eq!(delivered.rcpt_to, vec!["ana@acme.com".to_string()]);
 
         let accepted = f
@@ -3970,7 +4221,7 @@ mod tests {
         // he has proven.
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
         let accepted = f
-            .confirm("sam@westlabs.com", &first_code_in(&sink.only()))
+            .confirm("sam@westlabs.com", &first_code_in(&sink.only_settled().await))
             .await
             .expect("the code that was sent");
         f.choose(&accepted.setup, "a-password-of-his-own")
