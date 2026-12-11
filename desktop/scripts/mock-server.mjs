@@ -1255,6 +1255,19 @@ const server = createServer(async (req, res) => {
        be *forbidden* is the one surface nothing in the harness could reach. */
     "/api/v1/auth/me": {
       user: { ...USER, mustChangePassword: scene === "locked", role: scene === "member" ? "member" : "admin" },
+      /* **Where this session is, which `organization` below does not answer.**
+         Three fields here name an organisation and they answer three
+         questions: `current` is the one being looked at, `organizations` is
+         every one this person belongs to, and `organization` is the
+         installation's own. `Me` makes `organizations` required and this
+         fixture sent neither of the first two, so a client that reads them
+         saw somebody signed in and a member of nothing — which is a real
+         state now that signing up exists, and the phone draws the
+         no-organisation door over the tabs for it. One membership, because
+         one organisation is every installation today, and the role tracks
+         `user.role` above so the `member` scene stays one person throughout. */
+      current: ORG,
+      organizations: [{ ...ORG, role: scene === "member" ? "member" : "admin" }],
       organization: ORG,
       /* **The capability gate, and the default is off.** Every scene that
          does not say otherwise is a self-hosted Firetower with no machine
