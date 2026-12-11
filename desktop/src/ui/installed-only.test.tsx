@@ -802,9 +802,11 @@ describe("the shortcuts, where they are listened for", () => {
     expect(terminalKey("f", false)).toBe("find");
     expect(terminalKey("k", true)).toBe("clear");
     expect(terminalKey("k", false)).toBeNull();
-    // Copy and paste are the browser's before they are anybody's.
+    /* Copy is claimed in both, and that is not an installed-only decision: no
+       platform can copy an xterm selection, because xterm never makes a DOM
+       one. Paste still is the browser's — it needs no help in either. */
     for (const installed of [true, false]) {
-      expect(terminalKey("c", installed)).toBeNull();
+      expect(terminalKey("c", installed)).toBe("copy");
       expect(terminalKey("v", installed)).toBeNull();
     }
   });

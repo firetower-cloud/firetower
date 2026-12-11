@@ -11,6 +11,15 @@
  * scrollback, `⌘K` clears, and `⌘C`/`⌘V` are copy and paste rather than
  * anything the pty would see.
  *
+ * **Copy is this file's, paste is the browser's**, and the asymmetry is
+ * measured rather than tidy. xterm keeps its own selection and never makes a
+ * DOM one, so the platform's copy — which is what `⌘C` is in a WebKit view,
+ * and what the Edit menu's Copy sends — finds nothing selected and copies
+ * nothing. Chrome fires a `copy` event regardless and xterm fills it in,
+ * which is why this read as working for as long as the desktop app went
+ * unchecked. Paste needs none of that: xterm's textarea really is editable,
+ * so the platform pastes into it and xterm turns the event into input.
+ *
  * It stays mounted behind a hidden panel. The worker ends the shell when its
  * viewer detaches, so hiding must never detach — only closing does.
  */
@@ -39,13 +48,52 @@ import { isMac } from "~/platform";
  * `renderToStaticMarkup` cannot reach. `Inspector.tsx`'s `tabsFor` is the
  * precedent; `installed-only.test.tsx` asserts both answers.
  *
- * Copy and paste are not here. They are the browser's before they are
- * anybody's, and the caller returns them to it above this.
+ * **Copy is claimed in both**, because no platform can do it here: xterm's
+ * selection is its own and a native copy finds an empty document selection.
+ * Paste is still the browser's — it works without help, and asking for the
+ * clipboard to read it would put a permission prompt in front of `⌘V`.
  */
-export function terminalKey(k: string, installed: boolean): "find" | "clear" | null {
+export function terminalKey(k: string, installed: boolean): "find" | "clear" | "copy" | null {
   if (k === "f") return "find";
+  if (k === "c") return "copy";
   if (k === "k" && installed) return "clear";
   return null;
+}
+
+/**
+ * The selection, on the clipboard.
+ *
+ * **A textarea first, and the clipboard API only if that fails**, which is the
+ * opposite of the usual order and is measured rather than preferred. In the
+ * desktop app's WebKit view `navigator.clipboard.writeText` is present and
+ * rejects — *"not allowed by the user agent … in the current context"* —
+ * because WebKit will only write the clipboard while a keypress is still being
+ * handled. A rejection is a promise, and by the time it arrives the keypress
+ * is over, so a fallback hanging off `.catch` is a fallback that cannot run.
+ * The textarea does the whole thing inside the keydown, where every engine
+ * allows it.
+ *
+ * Focus goes back where it was. The textarea has to take it to be copied from,
+ * and the terminal not getting it back is the next keystroke going nowhere.
+ */
+export function copyOut(text: string) {
+  const had = document.activeElement as HTMLElement | null;
+  const held = document.createElement("textarea");
+  held.value = text;
+  held.setAttribute("aria-hidden", "true");
+  held.style.cssText = "position:fixed;top:-9999px;opacity:0";
+  document.body.append(held);
+  held.select();
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch {
+    copied = false;
+  }
+  held.remove();
+  had?.focus();
+  // A browser that has retired the old command. The API is what is left.
+  if (!copied) void navigator.clipboard?.writeText(text);
 }
 
 type State = "connecting" | "live" | "closed";
@@ -86,7 +134,7 @@ export function Shell({
     let cleanup = () => {};
 
     (async () => {
-      const [{ Terminal: Xterm }, { FitAddon }, { SearchAddon }] = await Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit"), import("@xterm/addon-search")]);
+      const [{ Terminal: Xterm }, { FitAddon }, { SearchAddon }, { WebglAddon }] = await Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit"), import("@xterm/addon-search"), import("@xterm/addon-webgl")]);
       if (disposed || !host.current) return;
 
       const mono = paint("--font-jetbrains");
@@ -109,12 +157,29 @@ export function Shell({
       term.loadAddon(fit);
       term.loadAddon(search);
       term.open(host.current);
+      /* On the GPU, because xterm 6 draws into the DOM when nothing says
+         otherwise: a span per run of cells, laid out again every repaint.
+         Measured in this panel at ~200×30 over 400 full-screen repaints,
+         that laying out is a second of main thread — 1000ms of layout and
+         style against 0ms here, and a third off the whole frame's work.
+
+         A machine with no WebGL to give (a remote desktop, a driver on the
+         blocklist) throws on construction, and a context lost later takes
+         the addon down with it. Both leave the DOM renderer underneath,
+         which is what xterm goes back to on its own. */
+      try {
+        const gpu = new WebglAddon();
+        gpu.onContextLoss(() => gpu.dispose());
+        term.loadAddon(gpu);
+      } catch {
+        // The DOM renderer stays. Slower, and it draws the same thing.
+      }
       fit.fit();
       instance.current = term;
       searcher.current = search;
 
-      /* ⌘ is the app's, not the pty's. Copy and paste are left to the browser
-         (xterm turns a paste event into input); the rest are handled here and
+      /* ⌘ is the app's, not the pty's. Paste is left to the browser (xterm
+         turns a paste event into input); the rest are handled here and
          swallowed so the workbench never sees them either. */
       term.attachCustomKeyEventHandler((e) => {
         /* On macOS ⌘ is the app's and Ctrl is the pty's. Elsewhere Ctrl is
@@ -123,16 +188,21 @@ export function Shell({
         const ours = isMac ? e.metaKey : e.ctrlKey && e.shiftKey;
         if (!ours || e.type !== "keydown") return true;
         const k = e.key.toLowerCase();
-        // Copy and paste: the browser's, and nobody else's business.
-        if (k === "c" || k === "v") return false;
+        // Paste: the browser's, and nobody else's business.
+        if (k === "v") return false;
         /* Ours — and stopped here, so the palette's ⌘K and the rest of the
            app's shortcuts never hear them. ⌘J goes on up: it is the panel's.
-           Which of the two is ours is `terminalKey` above. */
+           Which of the three is ours is `terminalKey` above. */
         const claimed = terminalKey(k, installedApp());
+        /* Copy with nothing selected is not a copy. Handing it back means the
+           app's own ⌘C still reaches whatever else on the page has a
+           selection, which is where it went before this file claimed it. */
+        if (claimed === "copy" && !term.getSelection()) return false;
         if (claimed) {
           e.preventDefault();
           e.stopPropagation();
           if (claimed === "clear") term.clear();
+          else if (claimed === "copy") copyOut(term.getSelection());
           else setFinding("");
           return false;
         }
