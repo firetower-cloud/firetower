@@ -84,7 +84,7 @@ const me = (orgs: typeof ACME[]) => ({
  * `/setup` is seeded with the answer that used to draw the wizard — not
  * finished, and naming an organisation. See the header.
  */
-function cache(orgs: typeof ACME[], billingUrl: string | null) {
+function cache(orgs: typeof ACME[], billingUrl: string | null, bootstrapped = true) {
   const c = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnMount: false } } });
   c.setQueryData(getMeQueryKey(), me(orgs));
   c.setQueryData(getSetupStateQueryKey(), {
@@ -95,20 +95,27 @@ function cache(orgs: typeof ACME[], billingUrl: string | null) {
     completed: false,
     organization: { id: "o_west", name: WESTLABS },
   });
-  c.setQueryData(getBootstrapQueryKey(), {
-    version: "0.78.0",
-    eventsPath: "/events",
-    authModes: ["password", "code+password"],
-    organization: WESTLABS,
-    billingUrl,
-  });
+  /* Deliberately left unseeded for one case: in a browser this read starts
+     on every page load, and nothing in the app seeds it. */
+  if (bootstrapped) {
+    c.setQueryData(getBootstrapQueryKey(), {
+      version: "0.78.0",
+      eventsPath: "/events",
+      authModes: ["password", "code+password"],
+      organization: WESTLABS,
+      billingUrl,
+    });
+  }
   return c;
 }
 
 /** The gate, inside the providers the window draws it in. */
 async function gate(
   orgs: typeof ACME[],
-  { billingUrl = BILLING as string | null }: { billingUrl?: string | null } = {},
+  {
+    billingUrl = BILLING as string | null,
+    bootstrapped = true,
+  }: { billingUrl?: string | null; bootstrapped?: boolean } = {},
 ): Promise<{ html: string; client: QueryClient }> {
   vi.resetModules();
   stubWindow();
@@ -116,7 +123,7 @@ async function gate(
     import("~/ui/Gate"),
     import("~/ui/orgs"),
   ]);
-  const client = cache(orgs, billingUrl);
+  const client = cache(orgs, billingUrl, bootstrapped);
   const html = renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <OrgProvider backendId={BACKEND.id} reach="live">
@@ -268,6 +275,26 @@ describe("the door", () => {
     expect(html).not.toContain('data-testid="org-unplaced-where"');
     expect(html).not.toContain("Set up an organisation");
     expect(html).not.toContain("You pay for it on");
+  });
+
+  /**
+   * **Nothing at all until `/bootstrap` has answered.**
+   *
+   * Which of the two doors this is depends on `billingUrl`, and in a browser
+   * that read starts on every page load — nothing seeds it. Drawn eagerly it
+   * says *You are not in an organisation*, with no way to set one up, and
+   * changes its mind a round trip later. `orgs.tsx` takes the same line about
+   * the mark in the rail and for the same reason.
+   */
+  it("draws nothing rather than the wrong half of itself", async () => {
+    const { html } = await gate([], { bootstrapped: false });
+    expect(html).not.toContain("You are not in an organisation");
+    expect(html).not.toContain("Set up an organisation");
+    expect(html).not.toContain('data-testid="org-unplaced"');
+    /* And it is not the wizard either, which is what falling through would
+       have drawn. */
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain('data-testid="the-work"');
   });
 
   /**

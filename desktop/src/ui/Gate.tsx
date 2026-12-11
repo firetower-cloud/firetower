@@ -61,9 +61,8 @@ export function Gate({
   children: React.ReactNode;
 }) {
   const { setup, locked, unplaced, email, ready } = useGate();
-  /* Unauthenticated, cached, and about the deployment rather than about any
-     organisation — so it is the one read the door below may make. It is
-     already warm: `Connect` asks it before anybody types a password. */
+  /* Unauthenticated, and about the deployment rather than about any
+     organisation — so it is the one read the door below may make. */
   const boot = useBootstrap({ query: { staleTime: 60_000 } });
   const path = usePathname();
 
@@ -79,6 +78,14 @@ export function Gate({
      signing out and forgetting the server live there, and both are
      legitimate answers to being stuck here. */
   if (ready && unplaced && !path.startsWith("/account")) {
+    /* **Nothing until `/bootstrap` has answered**, which is `orgs.tsx`'s
+       rule for the mark one surface along: *drawing it would be a wrong name
+       corrected a moment later*. The two halves of this door are two
+       different headings, and which one it is depends on a field nothing
+       seeds — in a browser this read starts on every page load. Drawn
+       eagerly it says *You are not in an organisation* and then changes its
+       mind, which is worse than the blink. */
+    if (boot.isPending) return null;
     return (
       <NoOrganisation
         email={email}
