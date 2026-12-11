@@ -427,9 +427,19 @@ describe("the same assertions on a Windows checkout", () => {
 });
 
 /* The door states the screen must handle are the ones the type declares, so
-   a ninth added later without a branch is caught rather than drawn blank. */
+   a tenth added later without a branch is caught rather than drawn blank. */
 describe("the door's states", () => {
-  it("are the eight this screen knows about", () => {
+  /**
+   * **`signup-address` is declared here and unreachable on this client.**
+   *
+   * This file is a verbatim port of `desktop/src/signin.ts` —
+   * `signin-copy-port.test.ts` compares the two whole — so every state the
+   * desk's door can be in is declared here whether or not the phone can
+   * reach it. Signing up is web-only for now and `app/connect.tsx` draws no
+   * way into it, so nothing here ever produces this state. The day the phone
+   * offers one, the sequencer already has it.
+   */
+  it("are the nine this screen knows about", () => {
     const flow = readFileSync(new URL("./signin.ts", import.meta.url), "utf8");
     const declared = [...flow.matchAll(/^\s+\|?\s*\{\s*\n?\s*at: "([a-z-]+)"/gm)].map((m) => m[1]);
     expect(new Set(declared)).toEqual(
@@ -439,11 +449,24 @@ describe("the door's states", () => {
         "no-address",
         "cannot-send",
         "first-address",
+        "signup-address",
         "first-code",
         "first-password",
         "in",
       ]),
     );
+  });
+
+  /* And the phone draws no way into it, which is what makes the note above
+     true rather than merely written down. */
+  it("offers no way into signing up", () => {
+    const door = readFileSync(new URL("../../app/connect.tsx", import.meta.url), "utf8");
+    expect(door).not.toContain("AT_THE_SIGNUP");
+    expect(door).not.toContain("signUp(");
+    expect(door).not.toContain("SIGNUP_LINK");
+    // The control: the way into the *first sign-in* is drawn, so this is a
+    // fact about signing up rather than about the file being unread.
+    expect(door).toContain("AT_THE_ADDRESS");
   });
 });
 

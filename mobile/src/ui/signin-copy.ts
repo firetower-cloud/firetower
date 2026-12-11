@@ -316,3 +316,50 @@ export const CHOOSE_THIS_PASSWORD = "Choose this password";
 
 /** The way out of setting up, back to the password form. */
 export const BACK_TO_SIGN_IN = "Sign in with a password";
+
+/* ── Signing up, where the deployment sells organisations ─────────────── */
+
+/**
+ * The way in to signing up, under the password form.
+ *
+ * **The shape of the line beside it**, which already ships: *First time here?
+ * Set up your account*. Asking the question before offering the answer is
+ * what lets the people it is not for read past it — most of whom have a
+ * password.
+ *
+ * Only drawn where `/bootstrap` carries a `billingUrl`, which is no
+ * self-hosted installation. See `canSignUp` in `signin.ts`.
+ */
+export const SIGNUP_LINK = "New here? Set up an account";
+
+/**
+ * Which address, on the signup screen rather than the invitation one.
+ *
+ * [`WHERE_TO_SEND`] says *the address you were invited at*, which is false
+ * for a stranger: nobody invited them. This says what the button does and
+ * nothing else.
+ */
+export const WHERE_TO_SEND_NEW = "Firetower sends a code to this address.";
+
+/**
+ * What the server will say about a code it **has** sent.
+ *
+ * **The unhedged sibling of [`codeMaybeSent`], and the difference is not a
+ * change of mind.** That sentence is conditional because the invitation path
+ * must not say which addresses have accounts waiting. This path has just
+ * created the account, so a code genuinely goes — there is nothing left to
+ * protect by hedging, and a conditional would be the screen being evasive
+ * about something it knows.
+ *
+ * **What it still does not say** is whether the account is new. Signing up at
+ * an address that already has one answers identically, and in that one case
+ * the code goes to an account that was already there — or, where that account
+ * has a password, no code goes at all. The sentence is about what this
+ * Firetower did, not about what it found, and it is the strongest honest
+ * thing the path can say.
+ *
+ * It names the address, which is the only feedback here that a typo can be
+ * acted on: `codeMaybeSent` carries the whole of that argument.
+ */
+export const codeSentTo = (email: string, minutes: number) =>
+  `A code is on its way to ${email}. It expires in ${minutes} minutes.`;

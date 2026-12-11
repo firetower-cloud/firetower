@@ -42,6 +42,16 @@ export type Org = Membership;
 /** What the chrome draws, as one value. See the desktop's `OrgChrome`. */
 export type OrgChrome =
   | { at: "nothing" }
+  /**
+   * Signed in, and a member of nothing. See the desktop's `OrgChrome`.
+   *
+   * **Its own state here too, even though signing up is web-only.** It used
+   * to be `nothing`, which is also what a Firetower that is not answering
+   * returns — so the chip drew the *Firetower's* name as though it were an
+   * organisation and the five tabs below it each asked a question the server
+   * refuses. `OrgGate` draws the door for it now.
+   */
+  | { at: "unplaced" }
   | { at: "settling" }
   | { at: "here"; here: Org; orgs: Org[] }
   | { at: "gone"; lost: Org; others: Org[] };
@@ -74,6 +84,10 @@ export function orgChrome(read: OrgRead): OrgChrome {
   if (read.lastSeen && !orgs.some((o) => o.id === read.lastSeen!.id)) {
     return { at: "gone", lost: read.lastSeen, others: orgs };
   }
+  /* After `gone`, which is the order the desk takes and for its reason:
+     somebody whose last membership was revoked under this app is owed the
+     surface that names what went. */
+  if (orgs.length === 0) return { at: "unplaced" };
   return { at: "nothing" };
 }
 
@@ -95,6 +109,10 @@ export function chipFace(
   firetower: string,
 ): { name: string | null; mark: "monogram" | "initial"; organisations: boolean } {
   if (chrome.at === "settling") return { name: null, mark: "initial", organisations: false };
+  /* **No name at all**, where the fall-through below would draw the
+     Firetower's. With no membership that is a name for a place this person
+     is not in, on the one surface that is supposed to say where they are. */
+  if (chrome.at === "unplaced") return { name: null, mark: "initial", organisations: false };
   if (chrome.at === "here") return { name: chrome.here.name, mark: "monogram", organisations: true };
   if (chrome.at === "gone") return { name: chrome.lost.name, mark: "monogram", organisations: true };
   return { name: firetower, mark: "initial", organisations: false };

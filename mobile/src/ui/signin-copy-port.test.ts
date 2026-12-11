@@ -26,6 +26,14 @@
  * phone's is a verbatim port of the desk's bar two lines, both of which are
  * named here.
  *
+ * **Three of these strings are declared by both clients and drawn only by
+ * the desk**: `SIGNUP_LINK`, `WHERE_TO_SEND_NEW` and `codeSentTo`. Signing
+ * up is web-only for now, so the phone's door has no way in to it — but the
+ * two copy modules are one set, so a name on one is a name on the other.
+ * `org-copy-port.test.ts` makes the same call about `YOU_ARE_HERE` in the
+ * other direction and has the reasoning. Nothing checks which client draws
+ * what; this sentence is the whole of the enforcement.
+ *
  * **It is the same test in both suites, and that is the path filters'
  * doing.** `desktop.yml` runs on `desktop/**` and `mobile.yml` on
  * `mobile/**`, so a change to one client never runs the other's suite. Both

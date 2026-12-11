@@ -374,6 +374,7 @@ export * from './shelf';
 export * from './signedIn';
 export * from './signIn';
 export * from './signInPolicy';
+export * from './signUp';
 export * from './skill';
 export * from './skillDetail';
 export * from './skillFile';
