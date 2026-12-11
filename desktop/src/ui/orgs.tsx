@@ -69,8 +69,34 @@ export type Org = Membership;
  * corner of the rail.
  */
 export type OrgChrome =
-  /** No account, or nothing answering yet. No mark, no rule, nothing new. */
+  /**
+   * No account, nothing answering yet, or a state nothing is drawn for. No
+   * mark, no rule, nothing new.
+   *
+   * **It used to carry a fourth meaning and that was the defect.** A session
+   * with no membership at all landed here, where it is indistinguishable
+   * from a Firetower that is not answering — so the screens above could not
+   * tell *you are in no organisation* from *this Firetower cannot be
+   * reached*, which want opposite surfaces. [`OrgChrome.unplaced`] is that
+   * meaning, given a name of its own.
+   */
   | { at: "nothing" }
+  /**
+   * Signed in, and a member of nothing.
+   *
+   * **What a signup produces**, and what an invitation withdrawn between the
+   * code and the password has always produced:
+   * `api::auth::choose_first_password` logs *"chose a first password, and
+   * belongs to no organisation"* for it.
+   *
+   * It is **not** [`at: "gone"`](OrgChrome), and the difference is the one
+   * this state exists to keep: that one is a membership this page watched
+   * end, and it can name what went. This one has nothing to name — there was
+   * never anything here — so the surface for it is a door rather than an
+   * explanation. `Gate` draws it, which is why no control in the rail has a
+   * case for it: with no organisation the rail is not drawn at all.
+   */
+  | { at: "unplaced" }
   /** `/auth/me` has not answered. A settling block where the mark goes. */
   | { at: "settling" }
   /**
@@ -132,6 +158,16 @@ export function orgChrome(read: OrgRead): OrgChrome {
   if (read.lastSeen && !orgs.some((o) => o.id === read.lastSeen!.id)) {
     return { at: "gone", lost: read.lastSeen, others: orgs };
   }
+
+  /* **Before the catch-all, and after `gone`**, which is the order that
+     keeps the invitation screens where they are: somebody whose last
+     membership was revoked under them has seen the organisation and is owed
+     the surface that names it. Somebody who never had one is owed the door.
+
+     `orgs.length === 0` rather than `!current`, because a caller a trusted
+     proxy identified has no session row to hold a current organisation and
+     is a member of one all the same. */
+  if (orgs.length === 0) return { at: "unplaced" };
   return { at: "nothing" };
 }
 

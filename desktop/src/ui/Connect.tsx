@@ -22,16 +22,20 @@ import { remember, servers } from "~/servers";
 import { holdTemporary } from "~/ui/NewPassword";
 import { SecondStep } from "~/ui/SignInCode";
 import { FirstStep } from "~/ui/FirstSignIn";
-import { FIRST_TIME_HERE } from "~/ui/signin-copy";
+import { FIRST_TIME_HERE, SIGNUP_LINK } from "~/ui/signin-copy";
 import {
   again,
   answer,
   answerFirstCode,
+  anotherFirstCode,
   askForAFirstCode,
   AT_THE_ADDRESS,
+  AT_THE_SIGNUP,
   canSetUpAnAccount,
+  canSignUp,
   chooseFirstPassword,
   settingUp,
+  signUp,
   AT_THE_PASSWORD,
   knock,
   onward,
@@ -558,6 +562,19 @@ export function Who({
   };
 
   /**
+   * Into signing up, from the line under that one.
+   *
+   * The same three fields cleared for the same reason, and a different door:
+   * the first press from here makes an account before it asks for a code.
+   */
+  const toSigningUp = () => {
+    setCode("");
+    setChosen("");
+    setChosenAgain("");
+    setDoor(AT_THE_SIGNUP);
+  };
+
+  /**
    * Ask for a code, and ask again.
    *
    * One handler for both controls, because they are one request. `sending`
@@ -566,10 +583,19 @@ export function Who({
    */
   const sendAFirstCode = async () => {
     const asking = door.at === "first-code";
-    const typed = door.at === "first-code" ? door.email : email;
     if (asking) setSending(true);
     else setBusy(true);
-    const next = await askForAFirstCode(url, typed);
+    /* **Three requests behind two controls, and the sequencer decides
+       which.** From the signup screen the first press makes the account and
+       then asks; from the invitation screen it only asks; and *Send another
+       code* from either never signs anybody up again — `anotherFirstCode`
+       is what carries which door this was across the resend, so the
+       sentence under the field does not change when somebody asks twice. */
+    const next = asking
+      ? await anotherFirstCode(url, door)
+      : door.at === "signup-address"
+        ? await signUp(url, email)
+        : await askForAFirstCode(url, email);
     setSending(false);
     setBusy(false);
     if (next.at === "first-code") setCode("");
@@ -743,6 +769,26 @@ export function Who({
               className="alt block w-full hover:text-bone"
             >
               {FIRST_TIME_HERE}
+            </button>
+          )}
+          {/* **And the line for somebody with no account at all.** Only
+              where this deployment sells organisations, which is no
+              self-hosted installation — `canSignUp` asks the same two
+              questions `api::auth::signup_is_offered` refuses on, so the
+              control is drawn only where pressing it leads somewhere.
+
+              Below the invitation line rather than above it: most people who
+              read this part of the screen have a password, the next most have
+              an invitation, and a stranger is the one who has come furthest
+              to be here. */}
+          {canSignUp(boot) && (
+            <button
+              type="button"
+              onClick={toSigningUp}
+              data-testid="signup"
+              className="alt block w-full hover:text-bone"
+            >
+              {SIGNUP_LINK}
             </button>
           )}
         </>

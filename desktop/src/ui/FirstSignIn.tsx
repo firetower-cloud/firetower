@@ -37,7 +37,19 @@
  * is in `codeMaybeSent`'s own sentence rather than in a line of its own: it
  * is the subject of what that sentence is promising.
  *
- * **No promise that a code was sent.** See `codeMaybeSent`.
+ * **No promise that a code was sent** — on the invitation path. See
+ * `codeMaybeSent`. A signup made the account a moment ago, so that path says
+ * the plain sentence; `door.viaSignup` is what chooses, and `codeSentTo` has
+ * the argument.
+ *
+ * ## Signing up draws the first screen too
+ *
+ * `signup-address` and `first-address` are one branch below. They are the
+ * same three controls asking the same thing, and what differs is one sentence
+ * and two `data-testid`s — `signup-email` and `signup-send` against
+ * `first-email` and `first-send`, which is how QA and the approved drawing
+ * name them. Writing them as two branches would be this screen twice to
+ * change a line.
  */
 import { Loader2 } from "lucide-react";
 import { DIGITS, digits, minutes, type Door } from "~/signin";
@@ -58,7 +70,9 @@ import {
   WHERE_TO_SEND,
   ANOTHER_CODE,
   SENDING,
+  WHERE_TO_SEND_NEW,
   codeMaybeSent,
+  codeSentTo,
 } from "~/ui/signin-copy";
 
 export function FirstStep({
@@ -104,11 +118,17 @@ export function FirstStep({
   busy: boolean;
   sending: boolean;
 }) {
-  if (door.at === "first-address") {
+  if (door.at === "signup-address" || door.at === "first-address") {
+    /* **Two screens, one branch**, because they are the same three controls
+       asking the same thing. What differs is the sentence under the heading
+       — the invitation path says *the address you were invited at*, which is
+       false for a stranger — and the two `data-testid`s, which is what QA
+       tells them apart by and what the approved drawing names them as. */
+    const up = door.at === "signup-address";
     return (
       <>
         <h1 className="mt-6">{SET_UP_YOUR_ACCOUNT}</h1>
-        <p>{WHERE_TO_SEND}</p>
+        <p>{up ? WHERE_TO_SEND_NEW : WHERE_TO_SEND}</p>
 
         <label className="in !mt-4">
           <input
@@ -119,7 +139,7 @@ export function FirstStep({
             onKeyDown={(e) => e.key === "Enter" && email.trim() && onSend()}
             placeholder={EMAIL_FIELD}
             aria-label={EMAIL_FIELD}
-            data-testid="first-email"
+            data-testid={up ? "signup-email" : "first-email"}
             spellCheck={false}
             autoCapitalize="off"
             autoComplete="email"
@@ -133,7 +153,7 @@ export function FirstStep({
           disabled={busy || !email.trim()}
           onClick={onSend}
           className="btn primary go"
-          data-testid="first-send"
+          data-testid={up ? "signup-send" : "first-send"}
         >
           {busy ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} /> : SEND_A_CODE}
         </button>
@@ -150,7 +170,16 @@ export function FirstStep({
     return (
       <>
         <h1 className="mt-6">{CHECK_YOUR_EMAIL}</h1>
-        <p>{codeMaybeSent(door.email, minutes(door.expiresInSeconds))}</p>
+        {/* **The one sentence that differs between the two paths.** A signup
+            has just made the account, so a code genuinely goes and there is
+            nothing to hedge about; an invitation must not say which addresses
+            it knows. See `codeSentTo`. */}
+        <p>
+          {(door.viaSignup ? codeSentTo : codeMaybeSent)(
+            door.email,
+            minutes(door.expiresInSeconds),
+          )}
+        </p>
 
         {/* Remounted when the attempt moves on, which is what puts the
             cursor back in the first box. `SecondStep` keys on the challenge

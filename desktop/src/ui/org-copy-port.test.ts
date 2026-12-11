@@ -36,6 +36,15 @@
  * which module declares a name and are checked below; this one is about which
  * client draws one, and nothing checks it. It is written here and in
  * `org-copy.ts` beside the export, which is the whole of the enforcement.
+ *
+ * `SET_UP_AN_ORGANISATION`, `orWait`, `SET_ONE_UP` and `paidOn` are the same
+ * shape the other way round: declared by both and **drawn only by the desk**.
+ * They are the half of the no-organisation door that offers to sell one, and
+ * buying an organisation is web-only for now — so the phone draws
+ * `NO_ORGANISATION` and `askForAnInvitation`, which both clients also
+ * declare, and nothing else. Declared on both rather than split into a
+ * desk-only module because the day the phone can buy one, the words it needs
+ * are already here and already held to the desk's.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";

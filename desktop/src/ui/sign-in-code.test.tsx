@@ -537,17 +537,19 @@ describe("the card's handlers", () => {
   });
 
   it("moves the door nowhere else", () => {
-    // `apply`, and the two moves that are not answers to anything: into the
-    // first sign-in, and back out of it to the password. Any fourth writer
-    // is a second idea about what the card is showing.
+    // `apply`, and the three moves that are not answers to anything: into
+    // the first sign-in, into signing up, and back out of either to the
+    // password. Any fifth writer is a second idea about what the card is
+    // showing.
     //
-    // **Both of the other two are named**, so a count that still says three
-    // cannot be three of something else. The rule they are an exception to
-    // is that a door the *server* moved goes through `apply`; these two move
-    // it without asking anybody.
-    expect([...source.matchAll(/setDoor\(/g)]).toHaveLength(3);
+    // **All three of the others are named**, so a count that still says four
+    // cannot be four of something else. The rule they are an exception to
+    // is that a door the *server* moved goes through `apply`; these three
+    // move it without asking anybody.
+    expect([...source.matchAll(/setDoor\(/g)]).toHaveLength(4);
     expect(source).toContain("setDoor(AT_THE_PASSWORD);");
     expect(source).toContain("setDoor(AT_THE_ADDRESS);");
+    expect(source).toContain("setDoor(AT_THE_SIGNUP);");
   });
 
   it("asks each endpoint through the sequencer, with the door it is holding", () => {

@@ -82,7 +82,12 @@ export function OrgControl() {
   const { chrome, stale } = useOrgs();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 
-  if (chrome.at === "nothing") return null;
+  /* `unplaced` beside `nothing` because the rail is not drawn at all when
+     there is no organisation — `Gate` has replaced the body with the door.
+     Named rather than left to the catch-all so that a surface which *does*
+     draw a rail in that state gets nothing here rather than a crash on
+     `chrome.here`. */
+  if (chrome.at === "nothing" || chrome.at === "unplaced") return null;
 
   if (chrome.at === "settling") {
     /* **On every page load in a browser**, not once per app launch.

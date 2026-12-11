@@ -19,6 +19,7 @@ import {
   useSkillDetail as useSkillDetailQuery,
 } from "~/api/generated/skills/skills";
 import { useMe } from "~/api/generated/auth/auth";
+import { useOrgs } from "~/ui/orgs";
 import { useSetupState } from "~/api/generated/setup/setup";
 import { useGetUpdates } from "~/api/generated/updates/updates";
 import { updatesRow } from "~/api/updates";
@@ -389,13 +390,59 @@ export function useProviders() {
  * stored user would still say everything is fine while every request was being
  * refused.
  */
-export function useGate(): { setup: boolean; locked: boolean; ready: boolean } {
+export function useGate(): {
+  setup: boolean;
+  locked: boolean;
+  unplaced: boolean;
+  email: string;
+  ready: boolean;
+} {
   const me = useMe({ query: { staleTime: 60_000 } });
-  const setup = useSetupState({ query: { staleTime: 60_000 } });
+  /**
+   * **Signed in, and a member of nothing — decided by `orgChrome` and not
+   * here.**
+   *
+   * That function is where every organisation-shaped state is told apart,
+   * and three of them look alike from `/auth/me` alone: a membership that
+   * ended under this page, a Firetower that is not answering, and never
+   * having been in one. A second reading of `organizations.length` in this
+   * file would be a fourth answer free to disagree with the three — and the
+   * one it would get wrong is the one that matters, because somebody whose
+   * last membership was just revoked is owed `OrgRevoked`, which names what
+   * went, rather than a door that says they were never anywhere.
+   *
+   * `useOrgs` answers `nothing` outside a provider, so this is false
+   * wherever there is no organisation context — which is every screen drawn
+   * before a Firetower resolves.
+   */
+  const unplaced = useOrgs().chrome.at === "unplaced";
+  /**
+   * **Not asked while the no-organisation door is up**, and that is a
+   * requirement rather than an optimisation.
+   *
+   * `GET /api/v1/setup` reads `state.connections`, which resolves the
+   * *installation's* organisation — so asking it on behalf of somebody who is
+   * in no organisation is an organisation-scoped read fired for a person with
+   * no claim on that organisation. The door exists so the client makes almost
+   * none of those; leaving this one in would be the one it does make, on
+   * every render of the screen that is about not making them.
+   *
+   * It is also what the answer would have been used for: `Gate` draws the
+   * door in place of `Setup`, so there is nothing left to decide.
+   */
+  const setup = useSetupState({ query: { staleTime: 60_000, enabled: !unplaced } });
   return {
     setup: !!setup.data && !setup.data.completed,
     locked: !!me.data?.user?.mustChangePassword,
-    ready: !me.isPending && !setup.isPending,
+    unplaced,
+    /* The address on this account, which both of the door's sentences name.
+       Empty where there is none — `create_first_admin` is the one path in the
+       product that makes an account without one. */
+    email: me.data?.user?.email ?? "",
+    /* A disabled query stays `isPending` for ever, so waiting on it would
+       mean the door never drew. What has to have answered is `/auth/me`,
+       which is what decides between the two. */
+    ready: !me.isPending && (unplaced || !setup.isPending),
   };
 }
 

@@ -24,6 +24,20 @@ export type Bootstrap = {
   serverId?: string | null;
   organization?: string | null;
   authModes: string[];
+  /**
+   * Where somebody pays for an organisation, where this deployment sells
+   * them.
+   *
+   * **Null on every self-hosted Firetower**, which is the default and what
+   * this is read for: with nothing here the door draws no signup line, the
+   * no-organisation screen offers to sell nothing, and there is no Billing
+   * row. One field decides all three deliberately — see `crates/ft-server/
+   * src/billing.rs`.
+   *
+   * Optional as well as nullable, because a control plane older than this
+   * release does not send the field at all.
+   */
+  billingUrl?: string | null;
 };
 
 /**
