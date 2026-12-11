@@ -170,10 +170,12 @@ export function FirstStep({
     return (
       <>
         <h1 className="mt-6">{CHECK_YOUR_EMAIL}</h1>
-        {/* **The one sentence that differs between the two paths.** A signup
-            has just made the account, so a code genuinely goes and there is
-            nothing to hedge about; an invitation must not say which addresses
-            it knows. See `codeSentTo`. */}
+        {/* **The one sentence that differs between the two paths**, and
+            neither of them claims a code was sent: a signup at an address
+            that already has a password gets no mail, so *a code genuinely
+            goes* was never true here. What differs is what each path must
+            not say — an invitation must not say which addresses it knows.
+            See `codeSentTo`. */}
         <p>
           {(door.viaSignup ? codeSentTo : codeMaybeSent)(
             door.email,

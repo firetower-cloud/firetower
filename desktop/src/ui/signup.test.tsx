@@ -242,28 +242,33 @@ describe("the address screen", () => {
 
 describe("the sentence under the code field", () => {
   /**
-   * **A signup says a code is going, and names the one case where none is.**
+   * **A signup says what is true of a code, and does not claim one was
+   * sent.**
    *
-   * The shipped sentence promised a send to everybody. That is false for the
-   * person whose address already has a password: `signup` answers them
-   * identically by design, `first_signin` then finds no account *without* a
-   * password, and nothing is sent. They were told mail was coming and it
-   * never was.
+   * The sentence that shipped promised a send to everybody. That is false
+   * for the person whose address already has a password: `signup` answers
+   * them identically by design, `first_signin` then finds no account
+   * *without* a password, and nothing is sent. They were told mail was
+   * coming and it never was.
    *
-   * The qualification discloses nothing, because it is the same words for
-   * every address — the oracle this flow guards is a difference between two
-   * of them, and there is none here.
+   * Naming the condition out loud was the next attempt and is also wrong
+   * here — it explains our state machine to somebody who can do nothing with
+   * it, and it tells every reader that *this address has a password* is a
+   * state worth probing for. What ships instead is a characterising
+   * statement: it says what holds **of** a code sent to that address without
+   * asserting that one was, which is true in all three cases with one
+   * constant string and no branch.
    */
-  it("says a code is on its way, and what would stop one", async () => {
+  it("characterises the code rather than claiming one was sent", async () => {
     const html = draw(await afterSigningUp("ana@acme.com"));
     expect(html).toContain("Check your email");
-    expect(html).toContain(
-      "A code is on its way to ana@acme.com, unless that address already has a password. It expires in 10 minutes.",
-    );
-    /* The property rather than the sentence: whatever this screen says, it
-       may not promise a send without naming the case in which there is
-       none. A rewrite that drops the clause is a rewrite that lies again. */
-    expect(html).toMatch(/unless that address already has a password/);
+    expect(html).toContain("A code sent to ana@acme.com expires in 10 minutes.");
+    /* The property rather than the sentence, and it is the one the three
+       rewrites were all reaching for: **nothing on this screen may assert
+       that mail went**, because for one of the three people looking at it
+       none did. A rewrite that puts the claim back is a rewrite that lies
+       again. */
+    expect(html).not.toMatch(/is on its way|has been sent|we(?:'ve| have) sent|we sent/i);
     /* And it is still not the invitation path's hedge, which is about a
        different fact and is the one this screen must not borrow. */
     expect(html).not.toContain("has an account waiting");
@@ -308,9 +313,7 @@ describe("the sentence under the code field", () => {
       expiresInSeconds: 600,
       viaSignup: true,
     });
-    expect(draw(again)).toContain(
-      "A code is on its way to ana@acme.com, unless that address already has a password.",
-    );
+    expect(draw(again)).toContain("A code sent to ana@acme.com expires in 10 minutes.");
   });
 
   /** And on the invitation path it stays the invitation path. */

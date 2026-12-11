@@ -344,25 +344,36 @@ export const WHERE_TO_SEND_NEW = "Firetower sends a code to this address.";
 /**
  * What the signup path says about the code.
  *
- * **It carries the one case where no code goes**, and that clause is the
- * whole of this sentence's correctness. Signing up at an address that
- * already has a password answers exactly as signing up at a new one does —
- * `api::auth::signup` is built so it cannot differ — and in that case
- * `first_signin` finds no account without a password and sends nothing. The
- * sentence that shipped promised a send to everybody, so for those people it
- * was simply untrue, and they would have waited for a code that was never
- * coming.
+ * **It characterises the code rather than claiming one was sent**, and that
+ * is the whole of its correctness. *A code sent to this address expires in
+ * so many minutes* is true of all three cases this screen is reached in — a
+ * brand-new account, an account that has never had a password, and an
+ * account that already has one and gets no mail at all — with one constant
+ * string, no branch, and no internal condition named to the reader.
  *
- * **Naming the case is not an oracle.** The oracle this flow guards against
- * is a *difference* a caller can observe between two addresses; this is one
- * constant sentence, shown identically to all of them. What leaks is nothing;
- * what is gained is that somebody who has been here before learns why no mail
- * arrived, and `BACK_TO_SIGN_IN` is already on this screen for them.
+ * **The premise the sentence before it rested on is false.** That one said a
+ * code goes either way. `api::auth::signup` answers 202 whatever it finds
+ * and sends nothing itself; the send comes from `first_signin`, which asks
+ * `account_without_a_password_at` and finds no row for an address that
+ * already has a password. So somebody who had been here before was promised
+ * mail that was never coming. The repair after that named the condition out
+ * loud — *unless that address already has a password* — which is true and
+ * still wrong for this screen: it explains our state machine to somebody who
+ * can do nothing with it, and it tells every reader that *this address has a
+ * password* is a state worth probing for, which is the one thing this flow
+ * is built not to reveal.
  *
- * **Still the unhedged sibling of [`codeMaybeSent`] where it matters.** That
- * sentence hedges on whether the *address has an account*, which is a fact
- * about this Firetower it must not disclose. This one does not: it says a
- * code is going, and qualifies it with a rule that is the same for everyone.
+ * **What did not rest on that premise, and still holds:** the answer is
+ * uniform. An address with an account waiting and one this Firetower has
+ * never heard of are answered identically, by this screen and by the
+ * endpoint behind it.
+ *
+ * **Separate from [`codeMaybeSent`], deliberately.** `door.viaSignup` still
+ * chooses between them. That one hedges on whether the address *has an
+ * account waiting*, which is a fact about this Firetower that
+ * `/auth/first-signin` must not disclose — a different guarantee from this
+ * one, carried by a screen reached from a different flow. Collapsing the two
+ * into one string would hide that difference.
  *
  * It names the address, which is the only feedback here that a typo can be
  * acted on: `codeMaybeSent` carries the whole of that argument. The expiry is
@@ -370,4 +381,4 @@ export const WHERE_TO_SEND_NEW = "Firetower sends a code to this address.";
  * how long a code lives changes this sentence with it.
  */
 export const codeSentTo = (email: string, minutes: number) =>
-  `A code is on its way to ${email}, unless that address already has a password. It expires in ${minutes} minutes.`;
+  `A code sent to ${email} expires in ${minutes} minutes.`;

@@ -172,11 +172,17 @@ export type Door =
        * under the field differs. A second state would be `FirstStep`'s code
        * branch written twice to change one line.
        *
-       * What it decides: `codeSentTo` rather than `codeMaybeSent`. The
-       * shipped sentence hedges — *if that address has an account waiting* —
-       * because the invitation path must not say which addresses it knows.
-       * A signup has just made the account, so a code genuinely goes, and
-       * there is nothing left to protect by hedging.
+       * What it decides: `codeSentTo` rather than `codeMaybeSent`. Not
+       * because a code is more certain on this path — it is not. A signup
+       * at an address that already has a password answers exactly as a new
+       * one does and gets no mail, so *a code genuinely goes either way* was
+       * false, and neither sentence may claim a send. What differs is what
+       * each one must not say: `codeMaybeSent` hedges on whether the address
+       * *has an account waiting*, which `/auth/first-signin` must not
+       * disclose; `codeSentTo` is reached by somebody who has just typed an
+       * address into a signup form, where that hedge reads as doubt about
+       * their own typing. Both answers are uniform across addresses, which
+       * is the guarantee neither sentence is allowed to spend.
        */
       viaSignup?: boolean;
     }
