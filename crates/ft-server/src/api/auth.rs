@@ -3638,8 +3638,31 @@ mod tests {
     async fn a_signup_writes_an_account_with_no_password_and_no_membership() {
         let (f, _sink) = selling().await;
 
+        let organisations = || {
+            let pool = f.state.db.pool().unguarded();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM organizations")
+                    .fetch_one(&pool)
+                    .await
+                    .expect("counting organisations")
+            }
+        };
+        let before = organisations().await;
+
         let (status, _, _) = signed_up(&f, "ana@acme.com").await;
         assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+        // **No organisation, which is the line `provisioning.rs` drew.** It
+        // rejected letting a tenant mint tenants, and an unauthenticated
+        // endpoint that made one would be that decision undone by a stranger
+        // typing an address. What creates the organisation is billing,
+        // through `for-existing-account` and the provisioning credential.
+        assert_eq!(
+            organisations().await,
+            before,
+            "signing up created an organisation"
+        );
+        assert!(before > 0, "the fixture has none, so the count proves nothing");
 
         let account = f
             .state
