@@ -3077,7 +3077,10 @@ mod tests {
         let (f, sink, _) = setting_up().await;
 
         let cases = [
-            ("sam@westlabs.com", "an account that has never had a password"),
+            (
+                "sam@westlabs.com",
+                "an account that has never had a password",
+            ),
             // `dan` is the administrator in this fixture, with a password.
             ("dan@westlabs.com", "an account that has a password"),
             ("nobody@westlabs.com", "an address with no account"),
@@ -3339,7 +3342,10 @@ mod tests {
         let (f, sink, _) = setting_up().await;
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
         let accepted = f
-            .confirm("sam@westlabs.com", &first_code_in(&sink.only_settled().await))
+            .confirm(
+                "sam@westlabs.com",
+                &first_code_in(&sink.only_settled().await),
+            )
             .await
             .expect("the code");
 
@@ -3370,7 +3376,10 @@ mod tests {
         let (f, sink, _) = setting_up().await;
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
         let accepted = f
-            .confirm("sam@westlabs.com", &first_code_in(&sink.only_settled().await))
+            .confirm(
+                "sam@westlabs.com",
+                &first_code_in(&sink.only_settled().await),
+            )
             .await
             .expect("the code");
 
@@ -4325,7 +4334,10 @@ mod tests {
         // he has proven.
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
         let accepted = f
-            .confirm("sam@westlabs.com", &first_code_in(&sink.only_settled().await))
+            .confirm(
+                "sam@westlabs.com",
+                &first_code_in(&sink.only_settled().await),
+            )
             .await
             .expect("the code that was sent");
         f.choose(&accepted.setup, "a-password-of-his-own")

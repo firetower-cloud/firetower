@@ -97,7 +97,11 @@ impl Sink {
 
     /// A relay that refuses the credential, in its own words.
     pub async fn refusing(response: &str) -> Self {
-        Self::serving(Answer::Refuse(response.to_string()), std::time::Duration::ZERO).await
+        Self::serving(
+            Answer::Refuse(response.to_string()),
+            std::time::Duration::ZERO,
+        )
+        .await
     }
 
     /// A relay that takes everything, **after sitting on the greeting**.
