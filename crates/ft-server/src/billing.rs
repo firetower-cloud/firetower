@@ -312,4 +312,3 @@ mod tests {
         assert!(!off.is_on());
     }
 }
-

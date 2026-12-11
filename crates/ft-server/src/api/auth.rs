@@ -3566,7 +3566,10 @@ mod tests {
 
         let cases = [
             ("nobody@westlabs.com", "an address with no account"),
-            ("sam@westlabs.com", "an account that has never had a password"),
+            (
+                "sam@westlabs.com",
+                "an account that has never had a password",
+            ),
             // `dan` is this fixture's administrator, with a password.
             ("dan@westlabs.com", "an account that has a password"),
         ];
@@ -3662,7 +3665,10 @@ mod tests {
             before,
             "signing up created an organisation"
         );
-        assert!(before > 0, "the fixture has none, so the count proves nothing");
+        assert!(
+            before > 0,
+            "the fixture has none, so the count proves nothing"
+        );
 
         let account = f
             .state

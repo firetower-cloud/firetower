@@ -72,6 +72,9 @@ mod tests {
             said.contains("`password, password+code`"),
             "the ways, in `Way::EVERY`'s order: {said}"
         );
-        assert!(said.contains(METHODS_ENV) && said.contains(URL_ENV), "{said}");
+        assert!(
+            said.contains(METHODS_ENV) && said.contains(URL_ENV),
+            "{said}"
+        );
     }
 }
