@@ -1793,9 +1793,12 @@ pub(crate) const SAME_ANSWER_FOR: std::time::Duration = std::time::Duration::fro
 
 /// Hold an answer until [`SAME_ANSWER_FOR`] has passed since `started`.
 ///
-/// Its own function, with its own test, because the mutation that matters is
-/// deleting it — and an endpoint test that only compared bodies would stay
-/// green through that.
+/// Its own function because three handlers' worth of paths return through it
+/// and a floor written at each of them is a floor one of them gets wrong.
+/// What its own test holds, and what it cannot, is written on
+/// `the_envelope_holds_an_answer_until_its_floor` — the short version is
+/// that the *call sites* are held by the endpoint cases and the *shape* is
+/// held there.
 async fn same_answer_after(started: std::time::Instant) {
     let spent = started.elapsed();
     if let Some(left) = SAME_ANSWER_FOR.checked_sub(spent) {
@@ -4457,13 +4460,30 @@ mod tests {
 
     /// The envelope is a floor, and it holds.
     ///
-    /// **Its own case, because the mutation that matters is deleting the
-    /// sleep** — and the endpoint cases above would survive that on a fast
-    /// enough database, which is the kind of green that reads as safety.
+    /// **The note that stood here said this case exists because the mutation
+    /// that matters is deleting the sleep, and that the endpoint cases would
+    /// survive it. A mutation run disproved both halves**, and the correction
+    /// is worth more than the claim was.
     ///
-    /// The second half is the control: an answer that has already taken
-    /// longer is not held any further, so this is a floor rather than a delay
-    /// added to every request.
+    /// Deleting `same_answer_after`'s **call** from a handler leaves this
+    /// case green: it calls the function directly, so a handler that stopped
+    /// calling it is invisible from here. What went red for that mutation is
+    /// the endpoint cases —
+    /// `signup_answers_the_same_way_whatever_it_finds`,
+    /// `the_first_step_says_the_same_thing_about_every_address` and
+    /// `a_signup_that_can_make_no_account_refuses_rather_than_accepting` all
+    /// time a real request. They hold the call sites; this does not.
+    ///
+    /// **What this case does hold alone is its second half: a floor rather
+    /// than a delay.** No endpoint case can tell those apart, because none of
+    /// them produces a request that had already run past the floor before it
+    /// got here. A `same_answer_after` rewritten to sleep for
+    /// [`SAME_ANSWER_FOR`] unconditionally would pass every one of them and
+    /// add a quarter of a second to every answer on a deployment slow enough
+    /// to have spent it already. That is the mutation this case kills, and
+    /// the first half is the control on it — without a case that waits, a
+    /// function that never waits would satisfy the second assertion
+    /// trivially.
     #[tokio::test]
     async fn the_envelope_holds_an_answer_until_its_floor() {
         let began = std::time::Instant::now();
