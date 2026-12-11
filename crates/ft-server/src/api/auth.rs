@@ -1820,6 +1820,7 @@ async fn same_answer_after(started: std::time::Instant) {
     responses(
         (status = 202, description = "Accepted. Walk `code+password` next, whatever was found here"),
         (status = 400, body = ApiError, description = "Not an address, or this deployment does not sign anybody up"),
+        (status = 409, body = ApiError, description = "No username was left for that address. Another address will work"),
     ),
     security(()),
 )]
@@ -1857,6 +1858,25 @@ pub(super) async fn signup(
         }
         Ok(crate::accounts::SignedUp::AlreadyAnAccount) => {
             tracing::info!("somebody signed up at an address that already has an account");
+        }
+        // **The one outcome that is told apart, because 202 here was a
+        // lie.** No account exists and none can be made at this address, so
+        // *accepted* would send somebody off to walk three steps that each
+        // refuse them with nothing on screen to say why. See
+        // `copy::NO_ACCOUNT_COULD_BE_MADE` for why saying so is not the
+        // oracle coming back: it discloses that a name space is full, not
+        // whether this address has an account.
+        //
+        // **Still inside the envelope.** The refusal is held to the same
+        // floor as the two answers above, so a caller cannot tell it from
+        // them by the clock either — only by the status, which is the one
+        // channel this outcome is allowed to use.
+        Ok(crate::accounts::SignedUp::NoUsernameFree) => {
+            same_answer_after(started).await;
+            return Err(ApiError::new(
+                ErrorCode::ActionFailed,
+                copy::NO_ACCOUNT_COULD_BE_MADE,
+            ));
         }
         // **A failure is answered the same way too.** Anything else would be
         // a refusal only reachable for some addresses, which is the oracle
@@ -4183,6 +4203,87 @@ mod tests {
         // refusal is about the string rather than about the endpoint.
         let (status, _, _) = signed_up(&f, "ana@acme.com").await;
         assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+    }
+
+    /// **A signup that made no account does not answer 202.**
+    ///
+    /// `username_for` truncates to the column's 64 characters, so addresses
+    /// differing only after the sixty-fourth resolve to one username.
+    /// `create_signup_user` numbers twenty of them and then has nowhere left
+    /// to put the next — and that `bail!` was caught in the same arm as a
+    /// database that is not answering, which the handler deliberately
+    /// swallows. So the twenty-first person was told *accepted* with no
+    /// account behind it, and the three steps after this one would each
+    /// refuse them for a reason no screen could name.
+    ///
+    /// **Driven through the product rather than seeded.** The twenty
+    /// accounts in the way are made by `create_signup_user` itself, at
+    /// twenty addresses that share a sixty-four-character prefix — which is
+    /// the only way to be sure they occupy exactly the usernames the
+    /// twenty-first attempt will ask for. Writing the rows by hand would be
+    /// asserting against a collision this test invented.
+    #[tokio::test]
+    async fn a_signup_that_can_make_no_account_refuses_rather_than_accepting() {
+        let (f, _sink) = selling().await;
+
+        // Sixty-four characters in common, and different after them.
+        let at = |n: usize| format!("{}{}@westlabs.com", "a".repeat(64), "b".repeat(n));
+
+        for n in 1..=20 {
+            match f.state.accounts.create_signup_user(&at(n)).await {
+                Ok(crate::accounts::SignedUp::Created(_)) => {}
+                other => panic!("filling username {n} of 20: {other:?}"),
+            }
+        }
+
+        let (status, body, took) = signed_up(&f, &at(21)).await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::CONFLICT,
+            "a signup that made no account answered {status} — the person is \
+             told to walk three steps that will each refuse them"
+        );
+        assert!(
+            String::from_utf8_lossy(&body).contains(copy::NO_ACCOUNT_COULD_BE_MADE),
+            "the refusal does not say what happened: {}",
+            String::from_utf8_lossy(&body)
+        );
+
+        // **The refusal is inside the envelope too.** A short answer here
+        // would be a new way to tell this address from every other one, by
+        // the clock rather than by the status.
+        assert!(
+            took >= SAME_ANSWER_FOR,
+            "the refusal was answered in {took:?}, inside the envelope of \
+             {SAME_ANSWER_FOR:?}"
+        );
+
+        // **The control, and this case is worth nothing without it**: no
+        // account exists at that address, which is what makes 202 a lie
+        // rather than a quibble about status codes.
+        assert!(
+            f.state
+                .accounts
+                .account_at(&at(21))
+                .await
+                .expect("reading")
+                .is_none(),
+            "an account was made after all, so this is not the case it claims"
+        );
+
+        // And the twenty before it are untouched and still signed up, so the
+        // refusal is about the twenty-first rather than about the fixture
+        // having broken the endpoint.
+        assert!(
+            f.state
+                .accounts
+                .account_at(&at(20))
+                .await
+                .expect("reading")
+                .is_some(),
+            "the twentieth account went missing, so the collision was not the \
+             one this test set up"
+        );
     }
 
     /// **Signing up at an address that already has an account leaves that

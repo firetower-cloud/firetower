@@ -192,6 +192,35 @@ pub const NO_FIRST_SIGNIN_HERE: &str =
 pub const NO_SIGNUP_HERE: &str =
     "This Firetower doesn't sign anybody up. Ask somebody here to invite you.";
 
+/// A signup that could not be given a username.
+///
+/// **The one outcome of `POST /auth/signup` that is neither of its two
+/// answers**, and the only one that may be told apart from them. `username_for`
+/// derives a username from the address and truncates it to the column's 64
+/// characters, so addresses that differ only after the sixty-fourth land on
+/// one name; `create_signup_user` numbers twenty of those and then has
+/// nowhere left to put the twenty-first.
+///
+/// **It is not the oracle coming back, and the difference is what is
+/// disclosed.** The guarantee this endpoint rests on is that an address with
+/// an account and an address without one are answered identically — both of
+/// those still answer 202, in the same time, with the same empty body. What
+/// reaching this says is that twenty accounts already share this address's
+/// first sixty-four characters, which is a fact about a *name space* rather
+/// than about whether this person is known here. A caller cannot provoke it
+/// for an address they have not already filled the space under.
+///
+/// What it replaces is worse than a disclosure. The handler used to answer
+/// 202 here, which told somebody their signup was accepted when no account
+/// had been made — and every step they walked next would refuse them with
+/// nothing on the screen to explain it.
+///
+/// It names the remedy that works, because there is one: another address
+/// resolves to another name. There is nothing an administrator could do, so
+/// unlike [`NO_SIGNUP_HERE`] it does not send them to find one.
+pub const NO_ACCOUNT_COULD_BE_MADE: &str =
+    "No account could be set up at that address. Try a different one.";
+
 /// An allowlist that permits only the first sign-in.
 ///
 /// **Read by an operator at start-up, and it refuses to come up**, which is

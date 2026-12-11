@@ -1767,7 +1767,7 @@ impl Accounts {
         // One transaction per attempt, for `create_invited_user`'s reason: a
         // username collision has to roll the principal back with it rather
         // than leave an identity filed under a slug no account uses.
-        for attempt in 0..20u32 {
+        for attempt in 0..MOST_USERNAMES {
             let username = username_for(email, attempt);
             let acting = self.acting_in(&org);
             let mut tx = acting.pool().begin().await?;
@@ -1850,7 +1850,18 @@ impl Accounts {
                 made_now: true,
             }));
         }
-        bail!("could not find a free username for {email}")
+        // **An outcome, not an error, and that is the whole of the fix.**
+        // This used to `bail!`, which the handler caught in the same arm as a
+        // database that is not answering and answered 202 to — so somebody
+        // whose account was never created was told their signup was accepted.
+        // The two are not the same thing: a database that is not answering is
+        // transient and address-independent, and swallowing it is deliberate;
+        // this is permanent for this address and retrying will never help.
+        // `api::auth::signup` is where they part.
+        tracing::warn!(
+            "a signup found no free username after {MOST_USERNAMES} tries;              the address's first 64 characters are taken"
+        );
+        Ok(SignedUp::NoUsernameFree)
     }
 
     /// How many accounts here have no email address.
@@ -3480,6 +3491,16 @@ pub enum FirstPassword {
     NotTheirs,
 }
 
+/// How many numbered usernames a signup will try before giving up.
+///
+/// Named because [`SignedUp::NoUsernameFree`] is reachable and a test has to
+/// be able to fill exactly this many. The number itself is
+/// `create_invited_user`'s, unchanged — **the loop is not the thing to
+/// lengthen.** Twenty-one addresses sharing sixty-four characters is already
+/// a contrivance, and a longer loop only moves the number at which the same
+/// answer has to be given; what was wrong was giving it as a 202.
+const MOST_USERNAMES: u32 = 20;
+
 /// What [`Accounts::create_signup_user`] did.
 ///
 /// **Two outcomes and not a `Result`**, because the second is not a failure:
@@ -3497,6 +3518,13 @@ pub enum FirstPassword {
 pub enum SignedUp {
     /// A new account, with no password and no membership.
     Created(crate::invitations::Account),
+    /// Twenty usernames derived from this address are taken, so there was
+    /// none left to give. Nothing was written.
+    ///
+    /// **The one outcome a caller may answer differently**, and
+    /// `auth::copy::NO_ACCOUNT_COULD_BE_MADE` has the argument for why that
+    /// does not reopen the oracle the other two close.
+    NoUsernameFree,
     /// The address already has an account here. Nothing was written.
     AlreadyAnAccount,
 }
