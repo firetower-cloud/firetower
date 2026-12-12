@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.79.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.78.0...firetower-v0.79.0) (2026-12-12)
+
+
+### Features
+
+* **machines:** rent a machine, and name no provider in this repository ([08c48bd](https://github.com/firetower-cloud/firetower/commit/08c48bdfee4f086b2644382561b5b649dda4a272))
+* **server:** sign up for Firetower Cloud ([e16c8e9](https://github.com/firetower-cloud/firetower/commit/e16c8e9993a92c336fe80809f503f8e2ef0d75f1))
+* sign up for Firetower Cloud ([8a9d978](https://github.com/firetower-cloud/firetower/commit/8a9d978d7fd3406be9210d30da3f7a5cdc9802b1))
+
+
+### Bug Fixes
+
+* **server:** a first sign-in costs the same whatever the address is ([679b4c0](https://github.com/firetower-cloud/firetower/commit/679b4c0d2bbacde68fd95e32f6275361aea9e392))
+* **server:** a first sign-in whose read fails answers like one that found nothing ([cd3c751](https://github.com/firetower-cloud/firetower/commit/cd3c7511eb945478dafa3f55a8573f02052e4799))
+* **server:** a memberless account is not told the installation's organisation ([9800bf7](https://github.com/firetower-cloud/firetower/commit/9800bf782a37ece9a638227ea6ec34e227e4c71e))
+* **server:** a rate limit on signing up, keyed on the address it comes from ([473f3db](https://github.com/firetower-cloud/firetower/commit/473f3db541e5fd740bde9824065a63e5682ed5d3))
+* **server:** a signup can no longer be made to run out of names ([cb28543](https://github.com/firetower-cloud/firetower/commit/cb2854331f82233860f01652040c1e60193dcf68))
+* **server:** a signup that made no account no longer answers 202 ([2c8d1f0](https://github.com/firetower-cloud/firetower/commit/2c8d1f02432ebef861ca473bf822e1c5fcafb31e))
+* **server:** signing up is bounded by the address it comes from ([6dd4edf](https://github.com/firetower-cloud/firetower/commit/6dd4edf0c514ba63e392aec2c6b5fb48ef165b27))
+* **terminal:** draw on the GPU, open a shell that completes, copy the selection ([58fa6ce](https://github.com/firetower-cloud/firetower/commit/58fa6cebfc3913b68801619aa56623c20c04dab9))
+* **terminal:** draw on the GPU, open a shell that completes, copy the selection ([f8359e9](https://github.com/firetower-cloud/firetower/commit/f8359e95f27d0f9a9fb9458319a13ab9cbfdbb3a))
+* **upgrade:** freeze the seven migrations that 0.78.0 shipped ([e784503](https://github.com/firetower-cloud/firetower/commit/e7845034830dc36c28fb05fc0486acd06279b7b8))
+
 ## [0.78.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.77.0...firetower-v0.78.0) (2026-12-07)
 
 

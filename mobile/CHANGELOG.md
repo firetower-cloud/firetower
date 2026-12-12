@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.31.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.30.0...mobile-v0.31.0) (2026-12-12)
+
+
+### Features
+
+* **machines:** rent a machine, and name no provider in this repository ([08c48bd](https://github.com/firetower-cloud/firetower/commit/08c48bdfee4f086b2644382561b5b649dda4a272))
+* **mobile:** a door for an account in no organisation ([3d97938](https://github.com/firetower-cloud/firetower/commit/3d9793808841a68c7f35ea834831987f6e8b3fd7))
+* sign up for Firetower Cloud ([8a9d978](https://github.com/firetower-cloud/firetower/commit/8a9d978d7fd3406be9210d30da3f7a5cdc9802b1))
+
+
+### Bug Fixes
+
+* **clients:** stop telling somebody mail is coming when none was sent ([125148d](https://github.com/firetower-cloud/firetower/commit/125148d029187b35f9818e3949f08be8533d91fd))
+* **clients:** the signup sentence stops claiming a code was sent ([4599b8c](https://github.com/firetower-cloud/firetower/commit/4599b8c8900d7d8eafa0cc6ff366d9ac4d3c9ef2))
+* **server:** a rate limit on signing up, keyed on the address it comes from ([473f3db](https://github.com/firetower-cloud/firetower/commit/473f3db541e5fd740bde9824065a63e5682ed5d3))
+
 ## [0.30.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.29.0...mobile-v0.30.0) (2026-12-07)
 
 
