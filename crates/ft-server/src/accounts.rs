@@ -183,10 +183,21 @@ pub struct NewOrganization {
 /// property the shape is arranged around, and it is stronger than "role is
 /// per-membership": the provisioning credential can create an organisation
 /// and name its administrator, and it cannot alter the account's own row.
-/// The transaction touches `organizations`, `principals` and `memberships`
-/// and nothing else, which
+/// The transaction writes `organizations`, `principals` and `memberships`,
+/// and the one column named below, which
 /// `api::organizations::tests::adopting_writes_no_row_of_users` holds as
 /// `before ⊆ after` over every row of every table.
+///
+/// **The one row it changes that already existed is a session of the
+/// person's own, and only one that is looking at nothing.**
+/// `user_sessions.current_org_id`, `WHERE user_id = $who AND current_org_id
+/// IS NULL` — somebody who signed up, chose a password and belonged to
+/// nothing is placed in the organisation this call has just given them,
+/// rather than left holding a list of one organisation in which every read
+/// is refused. It cannot move a session that is looking at something, and it
+/// names no organisation but the one `OrgId::new()` minted here. Nothing
+/// about `users` changes: the guarantee above is untouched by it, and the
+/// test that pins the guarantee covers this statement too.
 ///
 /// **The precise claim is about the row, not about the person, and an
 /// independent review was right to make the distinction.** An earlier
@@ -1047,6 +1058,60 @@ impl Accounts {
             .bind(org_id.as_str())
             .execute(&mut *tx)
             .await?;
+
+        // **A session that is looking at nothing now looks at this.**
+        //
+        // Without it this function stops one row short: `choose_first_password`
+        // opens the session with no organisation, because at that moment the
+        // person belongs to none — and this is the call that gives them one.
+        // What they got instead was `organizations: [theirs]`, `current: null`,
+        // which the client draws, because the list is not empty, and in which
+        // every read is refused. A working-looking application that refuses
+        // everything is a worse failure than an error screen.
+        //
+        // **In this transaction, not after it.** A crash between two of them
+        // is the bug again, and the person would have to sign in a second
+        // time to get out of it.
+        //
+        // **`current_org_id IS NULL` is the whole of what bounds this**, and
+        // it is why a statement here is not the general-purpose session
+        // writer that the three in this file are. Those three are `this
+        // person signed in` and `this person moved`; nothing before this
+        // wrote the column on somebody else's behalf. This one cannot move a
+        // session that is looking at something — not to the organisation it
+        // just made, not anywhere — so what it says is only *a session
+        // looking at nothing, for somebody who has just been given their
+        // first organisation, now looks at that one*. Delete the guard and
+        // `api::organizations::tests::adopting_writes_no_row_of_users` goes
+        // red, because its fixture is somebody whose session is already
+        // somewhere.
+        //
+        // Keyed by `user_id` and not by a token: this call holds no session
+        // and the person may have several, on as many devices as they left
+        // signed in before they went to pay. Every one of them is looking at
+        // nothing and every one of them is stuck.
+        //
+        // **After the `users` row lock, not before**, which is the order
+        // [`Self::set_password`] and [`Self::set_disabled`] take: both write
+        // `users` and then `user_sessions`. Two transactions that take the
+        // same two tables in the same order cannot deadlock on them, and
+        // taking the sessions first here would be the one caller that
+        // inverted it.
+        //
+        // Rejected, and recorded so they are not re-proposed: the client
+        // noticing and calling `switchTo`, which changes a shipped path for
+        // self-hosters and cannot tell a session from a trusted proxy; and
+        // `session_holder` falling back to a home organisation, which is one
+        // line in the admit path of every request from everybody.
+        sqlx::query(
+            "UPDATE user_sessions SET current_org_id = $2
+              WHERE user_id = $1 AND current_org_id IS NULL",
+        )
+        .bind(who.as_str())
+        .bind(org_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .context("placing the account's open sessions in the new organisation")?;
 
         // **Nothing writes `installation`**, for `create_organization`'s
         // reason: that row is which organisation *this Firetower* is, and a
