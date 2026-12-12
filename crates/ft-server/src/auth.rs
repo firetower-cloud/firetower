@@ -71,8 +71,10 @@
 //! and says nothing about it. `/bootstrap` reports `proxy` beside the ways for
 //! that reason, exactly as it always has.
 
+pub mod budget;
 pub mod challenge;
 pub mod copy;
+pub mod first_signins;
 pub mod policy;
 pub mod signups;
 
