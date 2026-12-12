@@ -71,8 +71,10 @@
 //! and says nothing about it. `/bootstrap` reports `proxy` beside the ways for
 //! that reason, exactly as it always has.
 
+pub mod budget;
 pub mod challenge;
 pub mod copy;
+pub mod first_signins;
 pub mod policy;
 pub mod signups;
 
@@ -99,7 +101,45 @@ pub const HEADER_ENV: &str = "FIRETOWER_TRUSTED_PROXY_HEADER";
 
 /// Which addresses that header is believed from. Addresses or CIDR blocks,
 /// comma separated.
+///
+/// **Two headers are believed from this one list**, and it is one list
+/// because it answers one question: *did this request arrive through our own
+/// proxy*. [`HEADER_ENV`] carries an identity to admit somebody by;
+/// [`CLIENT_HEADER_ENV`] carries the address a rate limit is keyed on.
+/// Naming the upstreams does not on its own turn either of them on.
 pub const UPSTREAM_ENV: &str = "FIRETOWER_TRUSTED_PROXY";
+
+/// The header a trusted proxy sets to say what address a request came from.
+///
+/// **Separate from [`HEADER_ENV`] on purpose.** That one hands
+/// authentication to whatever is in front; this one hands over an address to
+/// count against. A deployment behind a load balancer wants the second
+/// without the first — it has its own accounts and does not want its
+/// balancer naming people — and a deployment behind Authelia may want the
+/// first without the second. One variable for both would make each the price
+/// of the other.
+///
+/// Normally `X-Forwarded-For`. See [`Policy::client_address`] for how it is
+/// read, which is the part that has to be right.
+pub const CLIENT_HEADER_ENV: &str = "FIRETOWER_CLIENT_ADDRESS_HEADER";
+
+/// How many trailing entries in [`CLIENT_HEADER_ENV`] our own infrastructure
+/// appended.
+///
+/// **One per proxy between the internet and this process**, and it is
+/// configuration rather than a guess because it is the one number that
+/// differs between topologies. A Google external HTTPS load balancer appends
+/// `<client>, <load-balancer>` — one entry after the client, so `1`, which is
+/// the default. Two proxies in series is `2`.
+///
+/// Getting it *too high* reads an address further left than the client and
+/// collapses callers together; getting it too low reads our own proxy and
+/// collapses them all onto that. Both are strict. There is no value that
+/// reads something the caller chose — see [`Policy::client_address`].
+pub const CLIENT_HOPS_ENV: &str = "FIRETOWER_CLIENT_ADDRESS_HOPS";
+
+/// How many of our own proxies are assumed when [`CLIENT_HOPS_ENV`] is unset.
+const DEFAULT_HOPS: usize = 1;
 
 /// Who made a request, once something has vouched for them.
 ///
@@ -194,6 +234,10 @@ pub struct Policy {
     /// True when `FIRETOWER_AUTH=none`. Sessions are then not consulted.
     disabled: bool,
     header: Option<HeaderName>,
+    /// The header the caller's address is read from, where one is configured.
+    client_header: Option<HeaderName>,
+    /// How many trailing entries of it are ours. See [`CLIENT_HOPS_ENV`].
+    client_hops: usize,
     upstreams: Arc<[Cidr]>,
     /// Which ways in the operator permits, where they named any.
     ///
@@ -223,6 +267,8 @@ impl Policy {
         Self {
             disabled: false,
             header: None,
+            client_header: None,
+            client_hops: DEFAULT_HOPS,
             upstreams: Arc::from(Vec::new()),
             allowed: None,
         }
@@ -253,13 +299,110 @@ impl Policy {
         }
     }
 
+    /// Signing in, with something in front that says where requests came
+    /// from.
+    ///
+    /// The shape production runs: a load balancer inside the trusted block,
+    /// `X-Forwarded-For`, and one hop. For tests outside this module, which
+    /// cannot reach the fields.
+    #[cfg(test)]
+    pub(crate) fn behind_an_address_proxy(upstreams: &[&str], hops: usize) -> Self {
+        Self {
+            client_header: Some(HeaderName::from_static("x-forwarded-for")),
+            client_hops: hops,
+            upstreams: Arc::from(
+                upstreams
+                    .iter()
+                    .map(|c| Cidr::parse(c).expect("a block"))
+                    .collect::<Vec<_>>(),
+            ),
+            ..Self::signing_in()
+        }
+    }
+
     /// Nothing is asked of anybody. Only reachable by asking for it.
     pub fn open() -> Self {
         Self {
             disabled: true,
             header: None,
+            client_header: None,
+            client_hops: DEFAULT_HOPS,
             upstreams: Arc::from(Vec::new()),
             allowed: None,
+        }
+    }
+
+    /// The address a request came from, as a rate limit should key it.
+    ///
+    /// ## Indexed from the right, which is the whole safety argument
+    ///
+    /// `X-Forwarded-For` is a list that **anything upstream may append to,
+    /// including the caller.** A client that sends
+    /// `X-Forwarded-For: 203.0.113.9` and then goes through our proxy
+    /// produces `203.0.113.9, <client>, <balancer>`: their value is at the
+    /// front, ours at the back.
+    ///
+    /// So the client is found by counting **backwards** — past the
+    /// [`CLIENT_HOPS_ENV`] entries our own infrastructure appended — and
+    /// never by taking the first. Taking the first is the defect this is
+    /// written to avoid, and it is worse than having no limiter at all: the
+    /// caller picks the key, so every request is a fresh allowance, while the
+    /// code, the configuration and the logs all say a limit is in place.
+    ///
+    /// **Anything the caller prepends only pushes the real value further
+    /// left**, so the index from the right does not move. That is a property
+    /// of the arithmetic rather than a check that has to be kept correct, and
+    /// it is why there is no validation here rejecting "suspicious" values —
+    /// there is nothing to reject.
+    ///
+    /// **Every header line is joined, in order**, because RFC 7230 makes
+    /// repeated field lines equivalent to one comma-joined value. Reading
+    /// only the first line would let a caller split the list and move the
+    /// index. Joining keeps our own appended entries last, where they are.
+    ///
+    /// ## Everything that can go wrong falls back to the peer
+    ///
+    /// No header configured, a request from outside [`UPSTREAM_ENV`], no
+    /// header on the request, too few entries to count back through, or an
+    /// entry that is not an address: all answer the peer of the TCP
+    /// connection. That is **strict** — callers behind one proxy share one
+    /// allowance — and the one direction this is allowed to be wrong in.
+    /// There is no path here that answers something a caller supplied
+    /// unchecked.
+    ///
+    /// **The peer is what the trusted-block test uses**, never the resolved
+    /// value. Otherwise a caller could forge the address header to get inside
+    /// the block and then forge it again to be believed — the second lock
+    /// opened with the key from the first.
+    fn client_address(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+        let Some(name) = &self.client_header else {
+            return peer;
+        };
+        if !self.upstreams.iter().any(|c| c.contains(peer)) {
+            return peer;
+        }
+
+        let forwarded: Vec<&str> = headers
+            .get_all(name)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        // Count back past our own, and keep the peer if there is nothing
+        // left to count back to.
+        let Some(index) = forwarded.len().checked_sub(self.client_hops + 1) else {
+            unusable(name, forwarded.len(), self.client_hops);
+            return peer;
+        };
+        match parse_address(forwarded[index]) {
+            Some(client) => client,
+            None => {
+                unusable(name, forwarded.len(), self.client_hops);
+                peer
+            }
         }
     }
 
@@ -308,23 +451,50 @@ impl Policy {
 
 /// Read the policy from the environment.
 pub fn load() -> Result<Policy> {
-    from_env(
-        std::env::var(MODE_ENV).ok(),
-        std::env::var(HEADER_ENV).ok(),
-        std::env::var(UPSTREAM_ENV).ok(),
-        std::env::var(policy::METHODS_ENV).ok(),
-    )
+    from_env(Env {
+        mode: std::env::var(MODE_ENV).ok(),
+        header: std::env::var(HEADER_ENV).ok(),
+        upstreams: std::env::var(UPSTREAM_ENV).ok(),
+        methods: std::env::var(policy::METHODS_ENV).ok(),
+        client_header: std::env::var(CLIENT_HEADER_ENV).ok(),
+        client_hops: std::env::var(CLIENT_HOPS_ENV).ok(),
+    })
 }
 
 /// The policy, apart from where the environment is read.
 ///
 /// Split out so the two refusals below can be tested without `set_var`, which
 /// is process-global and would race every other test running beside it.
-fn from_env(
+/// Everything [`load`] reads, named.
+///
+/// **Named rather than six positional `Option<String>`s**, which is what
+/// this was when there were four and is the shape a seventh would have made
+/// dangerous. Two of these are header names and two are address lists; a
+/// transposition between [`Env::header`] and [`Env::client_header`] compiles,
+/// passes a type check, and silently swaps *who a proxy may say you are*
+/// with *where it may say you came from*. Names at the call site are what
+/// stops that being a thing a reviewer has to count.
+#[derive(Default)]
+struct Env {
     mode: Option<String>,
+    /// [`HEADER_ENV`] — an identity.
     header: Option<String>,
     upstreams: Option<String>,
     methods: Option<String>,
+    /// [`CLIENT_HEADER_ENV`] — an address.
+    client_header: Option<String>,
+    client_hops: Option<String>,
+}
+
+fn from_env(
+    Env {
+        mode,
+        header,
+        upstreams,
+        methods,
+        client_header,
+        client_hops,
+    }: Env,
 ) -> Result<Policy> {
     let header = match header {
         Some(name) if !name.trim().is_empty() => Some(
@@ -343,6 +513,22 @@ fn from_env(
             .collect::<Result<_>>()
             .with_context(|| format!("reading {UPSTREAM_ENV}"))?,
         _ => Vec::new(),
+    };
+
+    let client_header = match client_header {
+        Some(name) if !name.trim().is_empty() => Some(
+            HeaderName::try_from(name.trim().to_ascii_lowercase())
+                .with_context(|| format!("{CLIENT_HEADER_ENV} is not a valid header name"))?,
+        ),
+        _ => None,
+    };
+
+    let client_hops = match client_hops {
+        Some(value) if !value.trim().is_empty() => value
+            .trim()
+            .parse::<usize>()
+            .with_context(|| format!("{CLIENT_HOPS_ENV} is not a whole number"))?,
+        _ => DEFAULT_HOPS,
     };
 
     let disabled = matches!(
@@ -388,7 +574,38 @@ fn from_env(
         );
     }
 
-    // Read after the two refusals above, so an operator who set everything is
+    // Fail closed, for the reason above one variable along. A deployment that
+    // named the address header and no upstreams would believe
+    // `X-Forwarded-For` from anybody who can reach the port — and every rate
+    // limit keyed on it would then be keyed on a value the caller types,
+    // which is not a limit. It would also pass every test an operator could
+    // think to run, because the tester sets the header too.
+    if client_header.is_some() && upstreams.is_empty() {
+        bail!(
+            "{CLIENT_HEADER_ENV} is set but {UPSTREAM_ENV} is empty, so anything able to reach \
+             this port could name its own address and be a fresh caller every request. Name the \
+             proxy: {UPSTREAM_ENV}=130.211.0.0/22,35.191.0.0/16 for a Google load balancer, or \
+             the proxy's address."
+        );
+    }
+
+    // **Zero is the one value that is not strict**, so it is refused rather
+    // than allowed through as a tuning choice. Every other count reads an
+    // entry some proxy of ours appended, or falls back to the peer; zero
+    // reads the *last* entry, which is the last thing appended before the
+    // request arrived — and if nothing of ours appends, that is the caller's
+    // own. It is the taking-the-first-element defect wearing the other end
+    // of the list.
+    if client_header.is_some() && client_hops == 0 {
+        bail!(
+            "{CLIENT_HOPS_ENV}=0 means nothing of ours appends to {CLIENT_HEADER_ENV}, so the \
+             entry it reads is one the caller sent and every request would be a fresh allowance. \
+             Set it to the number of proxies in front of this process: 1 for a single load \
+             balancer."
+        );
+    }
+
+    // Read after the refusals above, so an operator who set everything is
     // told which setting contradicts which before being told a way in is
     // misspelt. It can refuse on its own account: a variable that names no
     // way in at all is a deployment that thinks it has restricted sign-in and
@@ -411,9 +628,28 @@ fn from_env(
         );
     }
 
+    // **What the operator can see, and the only thing they can see.** Every
+    // way this goes wrong at request time is silent — the request is answered
+    // normally, keyed on the peer — so the configuration being echoed at
+    // start-up is where somebody checks it against the topology they believe
+    // they have. `unusable` is the other half, and fires once if a request
+    // ever arrives that this cannot be applied to.
+    match &client_header {
+        Some(name) => tracing::info!(
+            "callers are counted by {name}, read from a trusted proxy, {client_hops} hop(s) from \
+             the end"
+        ),
+        None => tracing::info!(
+            "callers are counted by the address they connected from. Behind a proxy that is the \
+             proxy: set {CLIENT_HEADER_ENV} and {UPSTREAM_ENV} to count the caller instead"
+        ),
+    }
+
     Ok(Policy {
         disabled,
         header,
+        client_header,
+        client_hops,
         upstreams: Arc::from(upstreams),
         allowed,
     })
@@ -442,14 +678,16 @@ pub struct Gate {
 /// there, under `ConnectInfo`, and a second copy would be a second thing to
 /// keep true.
 ///
-/// **What it is not.** It is the peer of the TCP connection. Behind a
-/// reverse proxy that is the proxy, not the person — this deployment reads
-/// no forwarded-for header anywhere, deliberately, because a header is only
-/// worth believing from an upstream that has been named and the only
-/// upstream list here is [`UPSTREAM_ENV`], which is about identity rather
-/// than about addresses. A limiter keyed on this behind such a proxy
-/// collapses every caller onto one allowance, which is strict rather than
-/// lax; it is written down where the limit is.
+/// **Behind a proxy it is the caller and not the proxy, where a deployment
+/// has said so.** This used to be the peer and nothing else, and on a
+/// deployment behind a load balancer that made every rate limit keyed on it
+/// a limit on the whole deployment — five signups per fifteen minutes for
+/// everybody, rather than per caller. [`Policy::client_address`] is the fix
+/// and carries the argument: a header named by [`CLIENT_HEADER_ENV`],
+/// believed only from inside [`UPSTREAM_ENV`], indexed from the right.
+///
+/// **Unconfigured, it is exactly the peer it always was**, which is every
+/// self-hosted installation and every test that does not ask otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caller(pub IpAddr);
 
@@ -466,14 +704,43 @@ impl Caller {
     /// fresh one.
     pub const UNKNOWN: IpAddr = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
 
+    /// One address, in one form.
+    ///
+    /// **`to_canonical`, and it is a rate limit's problem rather than a
+    /// tidiness one.** `1.2.3.4` and `::ffff:1.2.3.4` are one caller and two
+    /// `IpAddr` values, so a budget keyed on the raw value hands a caller who
+    /// alternates the two forms twice the allowance. A proxy writing the
+    /// mapped form for IPv4 clients is enough to do it by accident; a header
+    /// the caller influences is enough to do it on purpose.
+    fn new(address: IpAddr) -> Self {
+        Self(address.to_canonical())
+    }
+
+    /// The peer of the TCP connection, whatever any header says.
+    ///
+    /// **What the trusted-block test is made against**, and it has to stay
+    /// that way: deciding whether to believe a proxy's headers using a value
+    /// one of those headers supplied is the second lock opened with the key
+    /// from the first.
+    fn peer(extensions: &axum::http::Extensions) -> IpAddr {
+        extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(a)| a.ip())
+            .unwrap_or(Self::UNKNOWN)
+    }
+
     /// Read it off a request's extensions.
+    ///
+    /// [`require`] resolves this once and puts it here, because resolving it
+    /// needs the [`Policy`], which a handler's extractor has no way to reach.
+    /// A request that did not come through the gate — a handler called
+    /// directly by a test, a tower stack assembled without it — falls back to
+    /// the peer, which is what this always was.
     fn of(extensions: &axum::http::Extensions) -> Self {
-        Self(
-            extensions
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|ConnectInfo(a)| a.ip())
-                .unwrap_or(Self::UNKNOWN),
-        )
+        extensions
+            .get::<Caller>()
+            .copied()
+            .unwrap_or_else(|| Self::new(Self::peer(extensions)))
     }
 }
 
@@ -497,7 +764,18 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
     // arrived without connection information is a stricter check instead of a
     // 500. Nobody asks for one only in tests — and there, an address that
     // matches no trusted block is the safe stand-in.
-    let Caller(address) = Caller::of(request.extensions());
+    let address = Caller::peer(request.extensions());
+
+    // **Resolved once, here, and before the holes below.** A handler's
+    // extractor cannot reach the [`Policy`], and the unguarded paths return
+    // straight out of this function — which is exactly where the two
+    // unauthenticated budgets live, so resolving after them would leave the
+    // endpoints that need this the only ones without it.
+    //
+    // `address` above stays the peer and is what `admit` tests against the
+    // trusted block. See [`Caller::peer`].
+    let client = Caller::new(gate.policy.client_address(address, request.headers()));
+    request.extensions_mut().insert(client);
 
     // The holes in the gate, all exact paths, all deliberate. **The count is
     // deliberately not written here**: it said "three" over a list of five
@@ -977,6 +1255,53 @@ fn cannot_set_a_header(headers: &HeaderMap) -> bool {
     upgrading || streaming
 }
 
+/// One entry of a forwarded-for list, as an address.
+///
+/// Bare addresses are what a load balancer writes. The bracketed and
+/// port-suffixed forms are accepted because proxies do emit them and a
+/// deployment that hits one would otherwise silently fall back to the peer
+/// for every request. `unknown` and obfuscated identifiers parse as nothing,
+/// which is the fallback, which is strict.
+fn parse_address(entry: &str) -> Option<IpAddr> {
+    let entry = entry.trim();
+    // `[2001:db8::1]:443`, and `[2001:db8::1]`.
+    if let Some(rest) = entry.strip_prefix('[') {
+        let (inside, _) = rest.split_once(']')?;
+        return inside.parse().ok();
+    }
+    if let Ok(address) = entry.parse::<IpAddr>() {
+        return Some(address);
+    }
+    // `203.0.113.9:44000`. Only ever IPv4 — a bare IPv6 with a port is
+    // ambiguous and is required to be bracketed.
+    let (host, port) = entry.rsplit_once(':')?;
+    port.parse::<u16>().ok()?;
+    host.parse::<std::net::Ipv4Addr>().ok().map(IpAddr::V4)
+}
+
+/// Say once that the address header is configured and is not being used.
+///
+/// **Once, and at `warn`.** Every failure in [`Policy::client_address`] is
+/// silent by design — the request is answered normally, keyed on the peer —
+/// so an operator who configured the header wrongly sees a limiter that
+/// behaves as though it were never configured, with nothing anywhere saying
+/// so. A line per request would be a log flood with a stranger's hand on the
+/// tap; a line per process is enough to find it, because the condition is
+/// about the deployment rather than about one request.
+fn unusable(name: &HeaderName, found: usize, hops: usize) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    tracing::warn!(
+        "{CLIENT_HEADER_ENV} names {name}, and a request from a trusted proxy carried {found} \
+         usable entries in it against {CLIENT_HOPS_ENV}={hops}, which needs at least {}. Callers \
+         are being counted by the address they connected from, which behind a proxy is the proxy. \
+         This is said once.",
+        hops + 1,
+    );
+}
+
 /// An address or a block of them.
 ///
 /// Small enough to own rather than take a dependency for, and the only thing
@@ -1064,6 +1389,8 @@ mod tests {
         Policy {
             disabled: false,
             header: None,
+            client_header: None,
+            client_hops: DEFAULT_HOPS,
             upstreams: Arc::from(Vec::new()),
             allowed: None,
         }
@@ -1116,6 +1443,24 @@ mod tests {
     /// extractor wired to the wrong thing and a gate that answered before
     /// the handler are all invisible to a direct call.
     async fn caller_seen_by_a_handler(connected: Option<SocketAddr>) -> String {
+        caller_seen_by(signing_in(), connected, &[]).await
+    }
+
+    /// [`caller_seen_by_a_handler`], with a policy and headers of the
+    /// caller's choosing.
+    ///
+    /// **Through the whole stack**, which is the only way this is worth
+    /// testing: the gate reads the peer, resolves the address against the
+    /// policy, inserts it, and a handler extracts [`Caller`]. A test that
+    /// called `client_address` directly would be exercising the arithmetic
+    /// and not the wiring, and the wiring is where the last one of these
+    /// went wrong — `Caller::of` answered `UNKNOWN` for everybody and no
+    /// case noticed, because every case built its `Caller` by hand.
+    async fn caller_seen_by(
+        policy: Policy,
+        connected: Option<SocketAddr>,
+        headers: &[(&str, &str)],
+    ) -> String {
         use tower::ServiceExt as _;
 
         // A path the gate lets past, because that is where the one handler
@@ -1128,15 +1473,15 @@ mod tests {
                 axum::routing::post(|Caller(address): Caller| async move { address.to_string() }),
             )
             .layer(axum::middleware::from_fn_with_state(
-                gate(signing_in()).await,
+                gate(policy).await,
                 require,
             ));
 
-        let mut request = axum::http::Request::builder()
-            .method("POST")
-            .uri(SIGNUP)
-            .body(axum::body::Body::empty())
-            .unwrap();
+        let mut building = axum::http::Request::builder().method("POST").uri(SIGNUP);
+        for (name, value) in headers {
+            building = building.header(*name, *value);
+        }
+        let mut request = building.body(axum::body::Body::empty()).unwrap();
         if let Some(peer) = connected {
             request.extensions_mut().insert(ConnectInfo(peer));
         }
@@ -1175,6 +1520,457 @@ mod tests {
                  the address {peer} connected from"
             );
         }
+    }
+
+    /* ── The address behind a proxy ──────────────────────────────────── */
+    //
+    // `Caller` is what both unauthenticated budgets are keyed on, and behind
+    // a load balancer the peer is the balancer. These are about reading the
+    // caller out of a header **without handing the caller the key**, which is
+    // the whole difficulty: the header is a list anything upstream may append
+    // to, including whoever sent the request.
+
+    /// The load balancer production runs behind, as a block.
+    const BALANCER: &str = "203.0.113.0/24";
+    /// A front end inside it, which is the peer every request arrives from.
+    const FRONT_END: &str = "203.0.113.4:44000";
+
+    fn behind_a_balancer(hops: usize) -> Policy {
+        Policy::behind_an_address_proxy(&[BALANCER], hops)
+    }
+
+    /// **A value the caller prepends does not become the key.**
+    ///
+    /// The case this whole mechanism exists to pass, and the one an attacker
+    /// actually sends. A client puts its own `X-Forwarded-For` on the
+    /// request; the balancer appends the address it really came from and then
+    /// its own; the list arrives as *forged, real, balancer*. Reading the
+    /// first element — the obvious implementation, and the one most libraries
+    /// shipped before they were attacked — hands the caller a fresh allowance
+    /// per request while every log and every line of configuration says a
+    /// limit is in place.
+    ///
+    /// **Two different forgeries, because one proves less than it looks.** A
+    /// build that read the first element but happened to answer the same
+    /// thing twice would pass a single-value check. These must both resolve
+    /// to the one real caller, which is what makes the forged values worth
+    /// nothing rather than merely unused.
+    #[tokio::test]
+    async fn a_forged_address_in_front_of_the_proxys_is_ignored() {
+        let real = "198.51.100.77";
+        let mut seen = Vec::new();
+        for forged in ["203.0.113.9", "192.0.2.1, 192.0.2.2"] {
+            let resolved = caller_seen_by(
+                behind_a_balancer(1),
+                Some(FRONT_END.parse().unwrap()),
+                &[("x-forwarded-for", &format!("{forged}, {real}, 203.0.113.4"))],
+            )
+            .await;
+            assert_eq!(
+                resolved, real,
+                "a caller who prepended {forged:?} was counted as somebody \
+                 else, so every request they send is a fresh allowance"
+            );
+            seen.push(resolved);
+        }
+        assert_eq!(
+            seen[0], seen[1],
+            "two different forged prefixes gave two different keys, which is \
+             the limiter being chosen by the caller"
+        );
+    }
+
+    /// **Splitting the header across lines does not move the index.**
+    ///
+    /// RFC 7230 makes repeated field lines equivalent to one comma-joined
+    /// value, and a caller can send as many as they like. A build reading
+    /// only the first line sees a list the caller controls entirely; one
+    /// joining them keeps our own appended entries where they are, at the
+    /// end.
+    #[tokio::test]
+    async fn a_header_split_across_lines_is_still_one_list() {
+        let resolved = caller_seen_by(
+            behind_a_balancer(1),
+            Some(FRONT_END.parse().unwrap()),
+            &[
+                ("x-forwarded-for", "192.0.2.1"),
+                ("x-forwarded-for", "192.0.2.2, 198.51.100.77, 203.0.113.4"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            resolved, "198.51.100.77",
+            "a caller who split the header was counted by a value they sent"
+        );
+    }
+
+    /// **The header is believed from the trusted block and nowhere else**,
+    /// and the block is tested against the peer.
+    ///
+    /// The second half is the one that would be invisible. If the trusted
+    /// test were made against the *resolved* address, a caller outside the
+    /// block could name an address inside it and be believed — the second
+    /// lock opened with the key from the first. So this request claims to be
+    /// a front end, from outside, and must be counted as where it actually
+    /// came from.
+    #[tokio::test]
+    async fn the_header_is_ignored_from_outside_the_trusted_block() {
+        let outsider = "192.0.2.50";
+
+        // **The forged list opens with an address inside the block**, and
+        // that detail is the test. A build that decided whether to trust the
+        // header by looking at the header — rather than at the peer — reads
+        // `203.0.113.4` here, finds it inside the block, believes itself, and
+        // hands this caller whatever key they asked for. With an innocuous
+        // value at the front the case passes against that build, which is
+        // where this started: the first draft used one and a mutation showed
+        // it could not fail.
+        let resolved = caller_seen_by(
+            behind_a_balancer(1),
+            Some(format!("{outsider}:44000").parse().unwrap()),
+            &[("x-forwarded-for", "203.0.113.4, 198.51.100.77, 203.0.113.4")],
+        )
+        .await;
+        assert_eq!(
+            resolved, outsider,
+            "a caller who cannot reach us through the proxy was believed \
+             anyway, so anyone able to reach the port picks their own key"
+        );
+    }
+
+    /// **The two proxy questions are asked of two different things, and
+    /// neither answers the other.**
+    ///
+    /// *Who are you* is `HEADER_ENV`, tested against the peer. *Where did you
+    /// come from* is `CLIENT_HEADER_ENV`, also tested against the peer. The
+    /// trap is a build that feeds the second into the first: it would decide
+    /// whether to believe a proxy using a value that proxy's own headers
+    /// supplied, which is the lock opened with the key from inside it.
+    ///
+    /// So: a real proxy, inside the block, whose address header names
+    /// somewhere far outside it. The identity must still be believed — the
+    /// peer is what that question is about — and the resolved address must
+    /// still be the named one. Collapse the two and one of these two
+    /// assertions gives way.
+    #[tokio::test]
+    async fn naming_an_untrusted_address_does_not_change_who_the_proxy_says_you_are() {
+        let policy = Policy {
+            header: Some(HeaderName::from_static("x-forwarded-email")),
+            client_header: Some(HeaderName::from_static("x-forwarded-for")),
+            client_hops: 1,
+            upstreams: Arc::from(vec![Cidr::parse(BALANCER).expect("a block")]),
+            ..signing_in()
+        };
+        let gate = gate(policy.clone()).await;
+        gate.accounts
+            .create_first_admin("kevin", "a long enough password")
+            .await
+            .unwrap();
+
+        let peer: IpAddr = "203.0.113.4".parse().unwrap();
+        let claim = headers(&[
+            ("x-forwarded-email", "kevin"),
+            // Somewhere emphatically outside the trusted block.
+            ("x-forwarded-for", "192.0.2.50, 203.0.113.4"),
+        ]);
+
+        let who = admit(&gate, &claim, None, peer)
+            .await
+            .expect("the read")
+            .expect("the proxy is inside the trusted block, so it is believed");
+        assert_eq!(
+            who.via,
+            Via::Proxy,
+            "an address header naming somewhere untrusted stopped the proxy \
+             being believed about identity, so the two questions have been \
+             wired into each other"
+        );
+
+        assert_eq!(
+            policy.client_address(peer, &claim).to_string(),
+            "192.0.2.50",
+            "the address the proxy named was discarded, so a caller behind \
+             the balancer is still counted as the balancer"
+        );
+    }
+
+    /// **An installation that configures nothing sees what it always saw.**
+    ///
+    /// Every self-hosted Firetower. The header is on the request and is not
+    /// read, because nothing named it — the budget keyed on this must not
+    /// change for somebody who never asked for any of it.
+    #[tokio::test]
+    async fn an_unconfigured_deployment_counts_the_address_it_always_did() {
+        let resolved = caller_seen_by(
+            signing_in(),
+            Some(FRONT_END.parse().unwrap()),
+            &[("x-forwarded-for", "198.51.100.77, 203.0.113.4")],
+        )
+        .await;
+        assert_eq!(
+            resolved, "203.0.113.4",
+            "a deployment that named no header read one anyway"
+        );
+    }
+
+    /// **Every way of being unusable falls back to the peer.**
+    ///
+    /// Strict, never lax. A list too short to count back through, an entry
+    /// that is not an address, and no header at all are all answered by the
+    /// address the connection came from — callers collapse onto the proxy,
+    /// which is a limit that is too tight rather than one that is not there.
+    #[tokio::test]
+    async fn anything_unusable_counts_the_peer() {
+        let peer = "203.0.113.4";
+        for (what, headers) in [
+            ("no header at all", vec![]),
+            (
+                "one entry, which is ours",
+                vec![("x-forwarded-for", "203.0.113.4")],
+            ),
+            ("nothing usable", vec![("x-forwarded-for", " , ,")]),
+            (
+                "an entry that is not an address",
+                vec![("x-forwarded-for", "unknown, 203.0.113.4")],
+            ),
+            (
+                "an obfuscated identifier",
+                vec![("x-forwarded-for", "_hidden, 203.0.113.4")],
+            ),
+            // **With something usable to the left of it, which is the case
+            // that can fail.** The two above have nothing before the
+            // unreadable entry, so a build that answered an unreadable one
+            // by scanning further left — the obvious, helpful-looking
+            // repair — passes them both and reaches straight into the part
+            // of the list the caller wrote. A mutation run proved it:
+            // `forwarded[..=index].iter().rev().find_map(parse)` survived
+            // every case here until this one existed. `203.0.113.99` is
+            // what that build answers, and it is a value the caller chose.
+            (
+                "an unreadable entry with the caller's own in front of it",
+                vec![("x-forwarded-for", "203.0.113.99, unknown, 203.0.113.4")],
+            ),
+            (
+                "an unreadable entry with several of the caller's in front",
+                vec![(
+                    "x-forwarded-for",
+                    "198.51.100.1, 203.0.113.99, _hidden, 203.0.113.4",
+                )],
+            ),
+        ] {
+            let resolved = caller_seen_by(
+                behind_a_balancer(1),
+                Some(FRONT_END.parse().unwrap()),
+                &headers,
+            )
+            .await;
+            assert_eq!(
+                resolved, peer,
+                "{what} was not answered with the peer, so the fallback is \
+                 not the strict one"
+            );
+        }
+    }
+
+    /// **The hop count is the hop count**, and a deployment with two proxies
+    /// counts back through two.
+    ///
+    /// The control on every case above, which all use one: a build that
+    /// ignored the setting and always took the second from the end passes all
+    /// of them.
+    #[tokio::test]
+    async fn the_configured_number_of_hops_is_what_is_counted_back_through() {
+        let list = "192.0.2.1, 198.51.100.77, 203.0.113.9, 203.0.113.4";
+        for (hops, expected) in [
+            (1usize, "203.0.113.9"),
+            (2, "198.51.100.77"),
+            (3, "192.0.2.1"),
+        ] {
+            let resolved = caller_seen_by(
+                behind_a_balancer(hops),
+                Some(FRONT_END.parse().unwrap()),
+                &[("x-forwarded-for", list)],
+            )
+            .await;
+            assert_eq!(
+                resolved, expected,
+                "{hops} hop(s) read the wrong entry, so the setting is not \
+                 what decides which one is the caller"
+            );
+        }
+
+        // Past the front of the list, which is strict rather than wrapping
+        // round or reading the caller's.
+        let resolved = caller_seen_by(
+            behind_a_balancer(4),
+            Some(FRONT_END.parse().unwrap()),
+            &[("x-forwarded-for", list)],
+        )
+        .await;
+        assert_eq!(
+            resolved, "203.0.113.4",
+            "counting past the list did not fall back"
+        );
+    }
+
+    /// **One caller is one key, whichever way their address is written.**
+    ///
+    /// `198.51.100.77` and `::ffff:198.51.100.77` are the same machine and
+    /// two `IpAddr` values. Without canonicalising, a caller alternating the
+    /// two forms has two allowances at every budget keyed on this — and a
+    /// proxy that writes the mapped form for IPv4 clients does it by
+    /// accident.
+    #[tokio::test]
+    async fn one_caller_is_one_key_whichever_form_they_arrive_in() {
+        let mut seen = Vec::new();
+        for written in ["198.51.100.77", "::ffff:198.51.100.77"] {
+            seen.push(
+                caller_seen_by(
+                    behind_a_balancer(1),
+                    Some(FRONT_END.parse().unwrap()),
+                    &[("x-forwarded-for", &format!("{written}, 203.0.113.4"))],
+                )
+                .await,
+            );
+        }
+        assert_eq!(
+            seen[0], seen[1],
+            "one machine was counted as two callers, so alternating the two \
+             spellings doubles every allowance"
+        );
+    }
+
+    /// The forms a proxy might write an entry in.
+    #[test]
+    fn an_entry_is_read_as_the_address_it_names() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+
+        assert_eq!(
+            parse_address("198.51.100.77"),
+            Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77)))
+        );
+        assert_eq!(
+            parse_address("  198.51.100.77  "),
+            Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77)))
+        );
+        assert_eq!(
+            parse_address("198.51.100.77:44000"),
+            Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77)))
+        );
+        assert_eq!(
+            parse_address("2001:db8::5"),
+            Some(IpAddr::V6("2001:db8::5".parse::<Ipv6Addr>().unwrap()))
+        );
+        assert_eq!(
+            parse_address("[2001:db8::5]"),
+            Some(IpAddr::V6("2001:db8::5".parse::<Ipv6Addr>().unwrap()))
+        );
+        assert_eq!(
+            parse_address("[2001:db8::5]:443"),
+            Some(IpAddr::V6("2001:db8::5".parse::<Ipv6Addr>().unwrap()))
+        );
+
+        // Not addresses, and the fallback is the peer.
+        for refused in [
+            "unknown",
+            "_hidden",
+            "",
+            "   ",
+            "198.51.100.77:notaport",
+            "[2001:db8::5",
+        ] {
+            assert_eq!(
+                parse_address(refused),
+                None,
+                "{refused:?} was read as an address"
+            );
+        }
+    }
+
+    /// **Naming the address header without naming the proxies stops
+    /// start-up.**
+    ///
+    /// `HEADER_ENV`'s refusal, one variable along and for a sharper reason:
+    /// an identity header believed from anywhere lets anyone be anyone, and
+    /// an address header believed from anywhere makes every rate limit keyed
+    /// on a value the caller types — which is not a limit, and which passes
+    /// every test an operator thinks to run, because the tester sets the
+    /// header too.
+    #[test]
+    fn an_address_header_with_no_proxy_named_refuses_to_start() {
+        let refused = match from_env(Env {
+            client_header: Some("X-Forwarded-For".to_string()),
+            ..Env::default()
+        }) {
+            Ok(_) => panic!("a deployment that believes anybody's address started"),
+            Err(refused) => refused,
+        };
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains(CLIENT_HEADER_ENV) && said.contains(UPSTREAM_ENV),
+            "the refusal has to name both settings or it cannot be acted on: {said}"
+        );
+
+        // Both named is the supported deployment, and starts.
+        let configured = from_env(Env {
+            client_header: Some("X-Forwarded-For".to_string()),
+            upstreams: Some("130.211.0.0/22,35.191.0.0/16".to_string()),
+            ..Env::default()
+        })
+        .expect("a load balancer named beside its header is the whole point");
+        assert!(configured.client_header.is_some());
+        assert_eq!(configured.client_hops, DEFAULT_HOPS);
+    }
+
+    /// **Zero hops stops start-up**, because it is the one count that is not
+    /// strict.
+    ///
+    /// Every other value reads an entry one of our proxies appended, or falls
+    /// back to the peer. Zero reads the last entry — the last thing appended
+    /// before the request arrived — and if nothing of ours appends, that is
+    /// the caller's own. It is the take-the-first-element defect wearing the
+    /// other end of the list, so it is refused rather than left as a tuning
+    /// choice somebody can get wrong quietly.
+    #[test]
+    fn zero_hops_refuses_to_start() {
+        let base = || Env {
+            client_header: Some("X-Forwarded-For".to_string()),
+            upstreams: Some("203.0.113.0/24".to_string()),
+            ..Env::default()
+        };
+        let refused = match from_env(Env {
+            client_hops: Some("0".to_string()),
+            ..base()
+        }) {
+            Ok(_) => panic!("a deployment reading the caller's own entry started"),
+            Err(refused) => refused,
+        };
+        assert!(
+            format!("{refused:#}").contains(CLIENT_HOPS_ENV),
+            "the refusal has to name the setting: {refused:#}"
+        );
+
+        // One and two are both deployments, and both start.
+        for hops in ["1", "2"] {
+            let ok = from_env(Env {
+                client_hops: Some(hops.to_string()),
+                ..base()
+            })
+            .unwrap_or_else(|e| panic!("{hops} hops is a real topology: {e:#}"));
+            assert_eq!(ok.client_hops, hops.parse::<usize>().unwrap());
+        }
+
+        // And a value that is not a number is a refusal rather than a
+        // silent default, which would be the strict-looking failure that
+        // hides a typo.
+        assert!(
+            from_env(Env {
+                client_hops: Some("one".to_string()),
+                ..base()
+            })
+            .is_err(),
+            "a hop count that is not a number was quietly defaulted"
+        );
     }
 
     /// A request that arrived with no connection information is one caller.
@@ -1329,6 +2125,8 @@ mod tests {
         let policy = Policy {
             disabled: false,
             header: Some(HeaderName::from_static("x-forwarded-email")),
+            client_header: None,
+            client_hops: DEFAULT_HOPS,
             upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
             allowed: None,
         };
@@ -1388,6 +2186,8 @@ mod tests {
         let policy = Policy {
             disabled: false,
             header: Some(HeaderName::from_static("x-forwarded-email")),
+            client_header: None,
+            client_hops: DEFAULT_HOPS,
             upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
             allowed: None,
         };
@@ -1540,6 +2340,8 @@ mod tests {
         let policy = Policy {
             disabled: false,
             header: Some(HeaderName::from_static("x-forwarded-email")),
+            client_header: None,
+            client_hops: DEFAULT_HOPS,
             upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
             allowed: None,
         };
@@ -1638,6 +2440,8 @@ mod tests {
         let policy = Policy {
             disabled: false,
             header: Some(HeaderName::from_static("x-forwarded-email")),
+            client_header: None,
+            client_hops: DEFAULT_HOPS,
             upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
             allowed: None,
         };
@@ -1749,6 +2553,8 @@ mod tests {
         let policy = Policy {
             disabled: false,
             header: Some(HeaderName::from_static("x-forwarded-email")),
+            client_header: None,
+            client_hops: DEFAULT_HOPS,
             upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
             allowed: None,
         };
@@ -1867,6 +2673,8 @@ mod tests {
         let policy = Policy {
             disabled: true,
             header: Some(HeaderName::from_static("x-forwarded-email")),
+            client_header: None,
+            client_hops: DEFAULT_HOPS,
             upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
             allowed: None,
         };
@@ -1962,8 +2770,11 @@ mod tests {
     async fn authentication_off_with_no_proxy_header_still_admits_everyone() {
         // Through `from_env` rather than a literal, so this covers the whole
         // path a laptop takes: `FIRETOWER_AUTH=none` and nothing else set.
-        let policy = from_env(Some("none".to_string()), None, None, None)
-            .expect("the setup this project is developed on must still start");
+        let policy = from_env(Env {
+            mode: Some("none".to_string()),
+            ..Env::default()
+        })
+        .expect("the setup this project is developed on must still start");
         assert!(policy.disabled);
         assert!(policy.header.is_none());
         assert!(
@@ -2008,12 +2819,12 @@ mod tests {
             // `Policy` has no `Debug`, so this is `match` rather than
             // `expect_err`. Deriving one to write a shorter assertion would
             // put the trusted header's name on any line that printed it.
-            let refused = match from_env(
-                Some(mode.to_string()),
-                Some("X-Forwarded-Email".to_string()),
-                Some("172.16.0.0/12".to_string()),
-                None,
-            ) {
+            let refused = match from_env(Env {
+                mode: Some(mode.to_string()),
+                header: Some("X-Forwarded-Email".to_string()),
+                upstreams: Some("172.16.0.0/12".to_string()),
+                ..Env::default()
+            }) {
                 Ok(_) => panic!(
                     "asking for proxy identity and for no authentication is not a \
                      deployment, and {MODE_ENV}={mode:?} started one"
@@ -2030,29 +2841,35 @@ mod tests {
 
         // And both halves on their own still start, which is the whole point
         // of refusing only the combination.
-        let proxy = from_env(
-            None,
-            Some("X-Forwarded-Email".to_string()),
-            Some("172.16.0.0/12".to_string()),
-            None,
-        )
+        let proxy = from_env(Env {
+            header: Some("X-Forwarded-Email".to_string()),
+            upstreams: Some("172.16.0.0/12".to_string()),
+            ..Env::default()
+        })
         .expect("proxy authentication beside signing in is the supported deployment");
         assert!(!proxy.disabled);
         assert!(proxy.header.is_some());
 
-        let open = from_env(Some("none".to_string()), None, None, None)
-            .expect("authentication off with no header named is a laptop");
+        let open = from_env(Env {
+            mode: Some("none".to_string()),
+            ..Env::default()
+        })
+        .expect("authentication off with no header named is a laptop");
         assert!(open.is_open());
 
         let passwords =
-            from_env(None, None, None, None).expect("nothing set at all is an ordinary install");
+            from_env(Env::default()).expect("nothing set at all is an ordinary install");
         assert!(!passwords.disabled);
         assert!(passwords.header.is_none());
 
         // The refusal this one was added beside, which moved below it and
         // must still fire.
         assert!(
-            from_env(None, Some("X-Forwarded-Email".to_string()), None, None).is_err(),
+            from_env(Env {
+                header: Some("X-Forwarded-Email".to_string()),
+                ..Env::default()
+            })
+            .is_err(),
             "a header with nothing to believe it from still stops start-up"
         );
     }
