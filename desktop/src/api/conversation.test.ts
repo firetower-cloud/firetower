@@ -322,3 +322,64 @@ describe("what the stop button can reach", () => {
     expect(interruptible(ended)).toBe(false);
   });
 });
+
+/**
+ * The card that would not go away.
+ *
+ * Open questions are re-announced to every watcher that attaches, which is
+ * right for one nobody has seen and wrong for one already answered. The
+ * reducer used to tell them apart by asking whether the question was on
+ * screen — and answering is precisely what takes it off screen, so an
+ * answered question re-announced after a reload came back as a card nothing
+ * was listening for and nothing could dismiss.
+ */
+describe("a question that was already answered", () => {
+  const asking = (req: string) =>
+    event(1, "UserInputRequested", {
+      req,
+      questions: [
+        {
+          question: "Which environment?",
+          header: "Where",
+          options: [{ label: "staging", description: "" }],
+          multiSelect: false,
+        },
+      ],
+    });
+
+  it("does not come back when a watcher attaching re-announces it", () => {
+    const asked = apply(nothing, asking("toolu_first"));
+    expect(asked.questions).toHaveLength(1);
+
+    const answered = apply(asked, event(2, "UserInputResolved", { req: "toolu_first", answers: {} }));
+    expect(answered.questions).toEqual([]);
+
+    // What attaching again sends: the same request id, all over again.
+    const again = apply(answered, asking("toolu_first"));
+    expect(again.questions).toEqual([]);
+  });
+
+  it("does not suppress a different question the agent really is waiting on", () => {
+    const answered = [asking("toolu_first"), event(2, "UserInputResolved", { req: "toolu_first", answers: {} })].reduce(
+      apply,
+      nothing,
+    );
+
+    const next = apply(answered, asking("toolu_second"));
+    expect(next.questions).toEqual([
+      expect.objectContaining({ req: "toolu_second" }),
+    ]);
+  });
+
+  it("is still remembered as settled after it has been re-announced once", () => {
+    const settled = [
+      asking("toolu_first"),
+      event(2, "UserInputResolved", { req: "toolu_first", answers: {} }),
+      asking("toolu_first"),
+      asking("toolu_first"),
+    ].reduce(apply, nothing);
+
+    expect(settled.questions).toEqual([]);
+    expect(settled.settled).toEqual(["toolu_first"]);
+  });
+});

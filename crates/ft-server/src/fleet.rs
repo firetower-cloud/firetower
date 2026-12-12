@@ -123,11 +123,15 @@ struct Read {
     send: Vec<serde_json::Value>,
     /// What the agent has stopped for.
     ///
-    /// Claude Code asks through a tool it starts itself, so its questions
-    /// arrive as their own frame and never through here. Codex asks down the
-    /// same pipe it says everything else on, which makes a line the only thing
-    /// that can report it.
+    /// Claude Code's *permissions* arrive as their own frame rather than
+    /// here: it asks through a tool it starts itself. Its questions reach
+    /// both ways — that same frame, and the tool call in its transcript —
+    /// under one request id, so whichever lands first is the one that counts.
+    /// Codex asks down the same pipe it says everything else on, which makes
+    /// a line the only thing that can report it.
     asks: Vec<AgentSpeech>,
+    /// What stopped being asked, by the same ids. A permission answered, and
+    /// a question whose call has ended however it ended.
     resolved: Vec<String>,
     /// What the turn that just ended cost, when the agent said.
     ///
@@ -499,6 +503,14 @@ impl Progress {
                     moved = Some((SessionStatus::Working, None));
                 }
                 E::RequestResolved { req, .. } => resolved.push(req.to_string()),
+                // A question ends with the tool result for the call that
+                // asked it, and that is the only record of it when nobody
+                // answered through `answer` — the agent cancels the call when
+                // somebody types instead of choosing, and settles it itself.
+                // Without this, what the session is blocked on keeps a
+                // question that is over and hands it to the next browser that
+                // attaches, as a card that cannot be answered or dismissed.
+                E::UserInputResolved { req, .. } => resolved.push(req.to_string()),
                 // Only a subagent. A shell the agent put in the background
                 // is work it asked for and then stopped waiting on — and it
                 // may never end at all, so nothing may be held for it. This
@@ -6456,6 +6468,109 @@ mod tests {
         assert!(
             after_decision.asked(&session).await.is_empty(),
             "replay must not resurrect an answered permission"
+        );
+    }
+
+    /// The same rule for a question, which arrives the other way round.
+    ///
+    /// A permission is answered through `answer`, which forgets it. A question
+    /// can also be settled without anybody here being told: the agent cancels
+    /// the call when somebody types instead of choosing, and the only record
+    /// is the `tool_result` in its own transcript. So the line reader has to
+    /// read that result as a resolution, exactly as it reads an ACP response —
+    /// otherwise a question that was settled an hour ago is handed to the next
+    /// browser that attaches as one still waiting, and the card it draws
+    /// cannot be answered or dismissed.
+    #[tokio::test]
+    async fn a_settled_question_is_never_handed_back_as_one_still_waiting() {
+        use serde_json::json;
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let host = db.ensure_test_host("fire-01", &owner).await.unwrap();
+        let session = SessionId::new();
+        db.insert_session(
+            &session,
+            &host.id,
+            &owner,
+            None,
+            "A question and an answer",
+            "",
+            None,
+            None,
+            "ClaudeCode",
+            ft_core::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &ft_core::Step::plan(false, false),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let ask = |id: &str, text: &str| {
+            json!({"type":"assistant","uuid":id,"message":{"id":id,"content":[
+                {"type":"tool_use","id":id,"name":"AskUserQuestion","input":{"questions":[
+                    {"question":text,"header":"Pick","options":[
+                        {"label":"yes","description":""},{"label":"no","description":""}]}]}}]}})
+            .to_string()
+        };
+        let lines = [
+            json!({"type":"user","uuid":"u1","message":{"role":"user","content":[{"type":"text","text":"go"}]}}).to_string(),
+            ask("toolu_first", "Which environment?"),
+            json!({"type":"user","uuid":"u2","message":{"content":[
+                {"tool_use_id":"toolu_first","type":"tool_result","content":"staging","is_error":false}]}}).to_string(),
+            ask("toolu_second", "Which region?"),
+        ];
+        for (at, line) in lines.iter().enumerate() {
+            db.record_agent_line(&session, at as i64 + 1, line)
+                .await
+                .unwrap();
+        }
+        db.record_local_event(
+            &session,
+            &EventKind::StatusChanged {
+                status: SessionStatus::NeedsYou,
+                note: None,
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+
+        // The rebuild a restarted control plane does, which is also what the
+        // first browser to attach after one triggers.
+        let restarted = Fleet::new(db.clone());
+        let waiting = restarted.asked(&session).await;
+        assert!(
+            waiting
+                .iter()
+                .any(|q| matches!(q, AgentSpeech::Asks { req, .. } if req == "toolu_second")),
+            "the question nobody has answered is still waiting"
+        );
+        assert!(
+            !waiting
+                .iter()
+                .any(|q| matches!(q, AgentSpeech::Asks { req, .. } if req == "toolu_first")),
+            "a question its own transcript shows as settled must not come back"
+        );
+
+        // And live: the result line is what retires it, without anybody
+        // having gone through `answer`.
+        let live = Fleet::new(db.clone());
+        live.ensure_reader(&session).await;
+        let resolved = {
+            let mut readers = live.progress.write().await;
+            let progress = readers.get_mut(session.as_str()).unwrap();
+            progress
+                .read(
+                    &json!({"type":"user","uuid":"u3","message":{"content":[
+                        {"tool_use_id":"toolu_second","type":"tool_result","content":"eu","is_error":false}]}})
+                    .to_string(),
+                )
+                .resolved
+        };
+        assert_eq!(
+            resolved,
+            vec!["toolu_second".to_string()],
+            "the tool result for a question is what says it is over"
         );
     }
 
