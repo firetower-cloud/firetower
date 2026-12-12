@@ -34,6 +34,15 @@ struct Fixture {
     accounts: Accounts,
     /// The installation's own organisation, which nothing here may move.
     here: String,
+    /// The state the router was built from.
+    ///
+    /// For the two things a `oneshot` cannot reach: the mail relay the
+    /// shipped `code+password` needs before it will open, and the [`Gate`] a
+    /// bearer token is admitted through. Both are the process's, not the
+    /// request's.
+    ///
+    /// [`Gate`]: crate::auth::Gate
+    state: crate::AppState,
 }
 
 /// An installation that has been claimed, with the provisioning credential
@@ -88,13 +97,14 @@ async fn fixture(provisioning: Provisioning) -> Fixture {
 
     // `dev: true`, so the router does not try to serve an interface bundle
     // this test has not built. Nothing below reaches a static file.
-    let app = crate::build_router(state, true, policy, accounts.clone());
+    let app = crate::build_router(state.clone(), true, policy, accounts.clone());
 
     Fixture {
         app,
         db,
         accounts,
         here,
+        state,
     }
 }
 
@@ -225,6 +235,17 @@ impl Fixture {
 
     /// A `GET` on the shipped router, as a signed-in person.
     async fn get(&self, path: &str, token: &str) -> Value {
+        let (status, body) = self.read(path, token).await;
+        assert_eq!(status, StatusCode::OK, "GET {path}: {body}");
+        body
+    }
+
+    /// [`Self::get`] **with the answer handed back rather than asserted**.
+    ///
+    /// For the reads whose whole point is that they are refused before
+    /// something and answered after it. `get` is right everywhere else and
+    /// wrong there: a panic is not a value two halves of a test can compare.
+    async fn read(&self, path: &str, token: &str) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method("GET")
             .uri(path)
@@ -247,8 +268,154 @@ impl Fixture {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("a body");
-        assert_eq!(status, StatusCode::OK, "GET {path}: {bytes:?}");
-        serde_json::from_slice(&bytes).expect("a JSON body")
+        let body = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            panic!("GET {path} answered {status} and not JSON ({e}): {bytes:?}")
+        });
+        (status, body)
+    }
+
+    /// The principal a request carries, from a bearer token, through the
+    /// shipped gate.
+    ///
+    /// **Not built by hand**, which is `isolation::resolution`'s rule and
+    /// the only thing that makes *which organisation does this session act
+    /// in* a question about the product: a `Principal` assembled here would
+    /// carry whatever organisation the test felt like, and
+    /// `org::of_membership` — the statement that decides it — would never
+    /// run.
+    async fn as_a_request(&self, token: &str) -> Option<crate::auth::Principal> {
+        let gate = crate::auth::Gate {
+            policy: self.state.policy.clone(),
+            accounts: self.state.accounts.clone(),
+        };
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().expect("a header value"),
+        );
+        crate::auth::admit(
+            &gate,
+            &headers,
+            None,
+            std::net::IpAddr::from([203, 0, 113, 9]),
+        )
+        .await
+        .expect("the gate answered")
+    }
+
+    /// Which organisation a token's request acts in, as a string.
+    async fn acting_in(&self, token: &str) -> Option<String> {
+        self.as_a_request(token)
+            .await
+            .and_then(|p| p.org)
+            .map(|o| o.as_str().to_string())
+    }
+
+    /// What `user_sessions` says every session of this person is looking at.
+    ///
+    /// Straight at the pool and unscoped, for `Self::organisations`' reason:
+    /// the column is the subject, and reading it through the product would
+    /// be reading it through the thing under test.
+    async fn where_their_sessions_look(&self, who: &str) -> Vec<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT current_org_id FROM user_sessions
+              WHERE user_id = $1 ORDER BY created_at, token_hash",
+        )
+        .bind(who)
+        .fetch_all(&self.db.pool().unguarded())
+        .await
+        .expect("their sessions")
+    }
+
+    /// A relay this deployment can send through, and has proved it can.
+    ///
+    /// Both halves: `code+password` is offered only where a code can
+    /// actually arrive, so a relay that is configured and not proved leaves
+    /// the way shut and every walk below asserting about a refusal.
+    /// `api::auth::tests::selling` is the same two calls.
+    async fn sends_through(&self, sink: &crate::mail::sink::Sink) {
+        crate::mail::write(
+            self.state.db.pool(),
+            &self.state.vault,
+            &crate::mail::Written {
+                host: Some("127.0.0.1".into()),
+                port: Some(sink.port),
+                security: Some(crate::mail::Security::None),
+                username: None,
+                from: Some("Westlabs Firetower <no-reply@westlabs.com>".into()),
+                public_url: Some("https://ft-e1.tail9c2b.ts.net".into()),
+            },
+            None,
+            "admin",
+        )
+        .await
+        .expect("the relay the pane would have saved");
+        crate::mail::mark_proven(self.state.db.pool(), &self.state.mail)
+            .await
+            .expect("a test send that got through");
+
+        // **The control, and the fixture is useless without it.** A relay
+        // that is configured and not proved looks identical from outside and
+        // leaves `code+password` unoffered, which would turn every walk
+        // below into a test of the refusal.
+        assert!(
+            crate::auth::policy::Reachable::of(&self.state).await.mail,
+            "the fixture did not make mail available, so nothing below walks \
+             the code way"
+        );
+    }
+
+    /// Walk the shipped `code+password`, end to end, and come back with the
+    /// token it hands over.
+    ///
+    /// All three steps through the real router on the real paths, and the
+    /// code read off the bytes that reached a mail server — not out of the
+    /// `challenge` map, which would skip the step that proves the address.
+    /// This is how an account with no password of its own gets a session,
+    /// and what it leaves behind on an account with no invitation waiting is
+    /// the state this file's newest test is about.
+    async fn walk_code_and_password(
+        &self,
+        sink: &crate::mail::sink::Sink,
+        email: &str,
+        password: &str,
+    ) -> String {
+        let (status, sent) = self
+            .ask_at("/api/v1/auth/first-signin", None, json!({ "email": email }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "asking for a code: {sent}");
+
+        let delivered = sink.only_settled().await;
+        assert_eq!(delivered.rcpt_to, vec![email.to_string()]);
+        let code = delivered
+            .body()
+            .lines()
+            .map(|l| l.chars().filter(char::is_ascii_digit).collect::<String>())
+            .find(|digits| digits.len() == 8)
+            .expect("the message puts the code on a line of its own");
+
+        let (status, accepted) = self
+            .ask_at(
+                "/api/v1/auth/first-signin/answer",
+                None,
+                json!({ "email": email, "code": code }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "answering the code: {accepted}");
+        let setup = accepted["setup"].as_str().expect("a setup handle");
+
+        let (status, inside) = self
+            .ask_at(
+                "/api/v1/auth/first-signin/password",
+                None,
+                json!({ "setup": setup, "password": password }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "choosing a password: {inside}");
+        inside["token"]
+            .as_str()
+            .expect("a session token")
+            .to_string()
     }
 
     /// A well-formed request, so that a test about the credential is not also
@@ -1698,6 +1865,232 @@ async fn an_adopted_administrator_can_use_the_organisation() {
     );
 }
 
+// ── the session they already hold ─────────────────────────────────────
+
+/// **Somebody comes back from billing and the application works.**
+///
+/// The one person this endpoint exists for: an account with no organisation
+/// at all, which is what a signup leaves and what `create_invited_user`
+/// makes. They walk the shipped `code+password`, and because no invitation
+/// is waiting on their address `set_first_password` writes no membership —
+/// so `choose_first_password` resolves no home and opens the session with
+/// `current_org_id` null. Then they pay, and this endpoint gives them an
+/// organisation.
+///
+/// **What they had before this ticket was the worst shape the failure could
+/// take.** Not an error screen: `organizations: [theirs]` and `current:
+/// null`, which the client draws because the list is not empty, and in
+/// which every read is refused. The two reads below are that stated as a
+/// before and an after — `/api/v1/sessions` is 403 on the way in and 200 on
+/// the way out, on the same token, with nothing but the adoption between
+/// them.
+///
+/// **Through `auth::admit` for the claim itself**, because *which
+/// organisation does this session act in* is decided by three statements in
+/// the gate and by nothing a handler can be asked instead.
+///
+/// What mutation makes it red: deleting the `UPDATE user_sessions` from
+/// `Accounts::adopt_organization`, which is `main` as it stands.
+#[tokio::test]
+async fn adopting_places_a_session_that_is_looking_at_nothing() {
+    let sink = crate::mail::sink::Sink::open().await;
+    let on = provisioning_on().await;
+    on.sends_through(&sink).await;
+    let here = crate::org::Org::resolved(on.here.clone());
+
+    // An account with a mailbox and nothing else. `create_invited_user` is
+    // how one is made with no password of its own, and no invitation is
+    // written against it — which is the difference between this person and
+    // an invited one, and the reason their session ends up looking at
+    // nothing.
+    let made = on
+        .accounts
+        .create_invited_user(&here, "ana@acme.test", "member")
+        .await
+        .expect("an account with no password of its own");
+    let who = ft_core::UserId::from_stored(made.id.clone());
+    assert!(
+        on.accounts
+            .memberships_of(&who)
+            .await
+            .expect("reading")
+            .is_empty(),
+        "the fixture put her in an organisation, so there is no session \
+         looking at nothing below and nothing here is about anything"
+    );
+
+    let token = on
+        .walk_code_and_password(&sink, "ana@acme.test", "a-password-of-her-own")
+        .await;
+
+    // **And a second one, because the statement is keyed by the person and
+    // not by a token.** Somebody who signs in on their phone before going to
+    // pay has two sessions and both are stuck, so placing one of them would
+    // leave the other looking at nothing for thirty days. `login` is the
+    // shipped way to get the second: `org::at_home` finds her no membership
+    // and opens it with no organisation, exactly as the first was.
+    let phone = on.sign_in(&made.username, "a-password-of-her-own").await;
+    let phone = phone["token"].as_str().expect("a token").to_string();
+
+    // ── the state the ticket is about, asserted before it is fixed ────
+    //
+    // The bait. Without these three the assertions after the adoption hold
+    // against a build where the session was already looking at the right
+    // thing for some other reason, and the test would be about nothing.
+    assert_eq!(
+        on.where_their_sessions_look(made.id.as_str()).await,
+        vec![None, None],
+        "her sessions already record an organisation, so `adopt_organization` \
+         has nothing to place and the guard below is untested"
+    );
+    assert_eq!(
+        on.acting_in(&token).await,
+        None,
+        "a request on her token already resolves an organisation"
+    );
+    let (refused, body) = on.read("/api/v1/sessions", &token).await;
+    assert_eq!(
+        refused,
+        StatusCode::FORBIDDEN,
+        "an organisation-scoped read answered somebody who is in no \
+         organisation: {body}"
+    );
+
+    // ── and then they pay ─────────────────────────────────────────────
+    let (status, adopted) = on
+        .adopt(
+            Some(CREDENTIAL),
+            json!({ "name": "Ana's Own", "email": "ana@acme.test" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    let mine = adopted["organization"]["id"]
+        .as_str()
+        .expect("an id")
+        .to_string();
+
+    // **The assertion the ticket asks for.**
+    assert_eq!(
+        on.acting_in(&token).await.as_deref(),
+        Some(mine.as_str()),
+        "the session she was already holding is still looking at nothing \
+         after she was given an organisation. She is in {mine}, the client \
+         draws it because her list is not empty, and every read inside it is \
+         refused — which is a working-looking application that refuses \
+         everything. `adopt_organization` is where the session is placed"
+    );
+    // And it is her, not somebody the gate resolved by accident.
+    let principal = on.as_a_request(&token).await.expect("admitted");
+    assert_eq!(
+        principal.user.as_ref().expect("an account").id.as_str(),
+        made.id,
+    );
+
+    // **The symptom, gone.** The same read, the same token.
+    let (answered, body) = on.read("/api/v1/sessions", &token).await;
+    assert_eq!(
+        answered,
+        StatusCode::OK,
+        "the read that was refused before the adoption is still refused \
+         after it: {body}"
+    );
+
+    // **Both of them**, which is what keying the statement by `user_id`
+    // rather than by a token buys. A build that placed only the session
+    // this call happened to know about would pass every assertion above.
+    assert_eq!(
+        on.acting_in(&phone).await.as_deref(),
+        Some(mine.as_str()),
+        "the other session she left signed in is still looking at nothing. \
+         `adopt_organization` holds no token and cannot prefer one of them"
+    );
+
+    // And the client agrees with the gate about where she is, which is the
+    // one place it reads `current` from.
+    let me = on.get("/api/v1/auth/me", &token).await;
+    assert_eq!(
+        me["current"]["id"], mine,
+        "`/auth/me` says she is looking at nothing: {me}"
+    );
+}
+
+/// **And a session that is looking at something is not moved.**
+///
+/// `WHERE current_org_id IS NULL` is the whole of what keeps the statement
+/// above from being a general-purpose session writer — the first thing in
+/// this product that writes `current_org_id` on somebody else's behalf
+/// rather than because they signed in or moved. Somebody already using one
+/// organisation who is adopted into a second must stay where they were
+/// looking: being silently moved mid-session is the same failure as not
+/// being placed at all, wearing the other face.
+///
+/// **Dana is the fixture that can tell the two builds apart**: she is in an
+/// organisation, and `set_password` left her holding a session that is
+/// looking at it. On a build with the guard deleted, the adoption below
+/// drags that session into an organisation she has never opened.
+///
+/// What mutation makes it red: deleting `AND current_org_id IS NULL`.
+#[tokio::test]
+async fn adopting_does_not_move_a_session_that_is_looking_at_something() {
+    let on = provisioning_on().await;
+    let here = crate::org::Org::resolved(on.here.clone());
+    let (dana, _) = on
+        .accounts
+        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .await
+        .expect("somebody here");
+
+    // The session she is working in. `set_password` re-mints it looking at
+    // the organisation the same transaction just proved she is in, which is
+    // the shipped way to hold a session that is looking at something.
+    let token = on
+        .accounts
+        .set_password(&here, &dana.id, "a long enough password of her own")
+        .await
+        .expect("she chooses her own password");
+    assert_eq!(
+        on.acting_in(&token).await.as_deref(),
+        Some(on.here.as_str()),
+        "the control: she is working in the organisation she belongs to"
+    );
+
+    let (status, adopted) = on
+        .adopt(
+            Some(CREDENTIAL),
+            json!({ "name": "Dana's Own", "email": "dana@westlabs.com" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    let mine = adopted["organization"]["id"]
+        .as_str()
+        .expect("an id")
+        .to_string();
+    assert_ne!(
+        mine, on.here,
+        "the adopted organisation is the one she was in"
+    );
+
+    assert_eq!(
+        on.where_their_sessions_look(dana.id.as_str()).await,
+        vec![Some(on.here.clone())],
+        "being adopted moved the session she was working in. She did not \
+         ask to go anywhere: `adopt_organization` places a session that is \
+         looking at *nothing*, and `WHERE current_org_id IS NULL` is what \
+         holds it to that"
+    );
+    assert_eq!(
+        on.acting_in(&token).await.as_deref(),
+        Some(on.here.as_str()),
+        "and the gate agrees, which is where it would be felt: her next \
+         request would read {mine} instead of the organisation she is \
+         looking at"
+    );
+
+    // The control on the control: the adoption really happened, so the two
+    // assertions above are not about a call that wrote nothing.
+    assert_eq!(adopted["administrator"]["role"], "admin", "{adopted}");
+}
+
 // ── the first screen their administrator sees ─────────────────────────
 
 /// **What the client draws for a new organisation's administrator, end to
@@ -2043,27 +2436,17 @@ async fn every_path_outside_the_gate_carries_only_the_operations_it_declares() {
     }
 }
 
-/// **One product call site, and a second one is a failing test.**
-///
-/// `Accounts::create_organization` checks nothing about its caller, the way
-/// `create_first_admin` checks nothing about its own — who may is
-/// `crate::provisioning`'s question and this handler is where it is asked.
-/// That split is correct and it is also the one way this feature can quietly
-/// lose its boundary: a second caller, reached from a handler that forgot the
-/// credential, would be a tenant-facing way to mint tenants with nothing on
-/// the line to say so.
-///
-/// So the set of **product** call sites is pinned, in `Pool::unguarded`'s
-/// shape and for its reason — *the way a default dies is that its opt-out
-/// becomes the cheapest way to make a test pass, one reasonable call site at
-/// a time*.
+/// Where in the **product** a method is called, and how often.
 ///
 /// Fixtures are excluded by the crate's own convention: everything from
 /// `mod tests {` down is test code, and the files that are test modules
 /// *entire* are listed, so a product call site added to one of them still
 /// counts.
-#[test]
-fn creating_an_organisation_has_one_product_call_site() {
+///
+/// Takes the method written as it is called — `.create_organization(` — so
+/// that the definition in `accounts.rs` is not counted as one of its own
+/// callers.
+fn product_call_sites(method: &str) -> std::collections::BTreeMap<String, usize> {
     /// Files that are `#[cfg(test)]` in their entirety, so there is no line
     /// where their product code stops. `isolation/` is gated in `lib.rs`;
     /// the two `tests.rs` files are test modules by their name.
@@ -2103,14 +2486,34 @@ fn creating_an_organisation_has_one_product_call_site() {
                 Some(at) => &body[..at],
                 None => body.as_str(),
             };
-            // `.create_organization(` rather than the bare name, so the
-            // definition in `accounts.rs` is not one of its own callers.
-            let calls = product.matches(".create_organization(").count();
+            let calls = product.matches(method).count();
             if calls > 0 {
                 found.insert(name, calls);
             }
         }
     }
+    found
+}
+
+/// **One product call site, and a second one is a failing test.**
+///
+/// `Accounts::create_organization` checks nothing about its caller, the way
+/// `create_first_admin` checks nothing about its own — who may is
+/// `crate::provisioning`'s question and this handler is where it is asked.
+/// That split is correct and it is also the one way this feature can quietly
+/// lose its boundary: a second caller, reached from a handler that forgot the
+/// credential, would be a tenant-facing way to mint tenants with nothing on
+/// the line to say so.
+///
+/// So the set of **product** call sites is pinned, in `Pool::unguarded`'s
+/// shape and for its reason — *the way a default dies is that its opt-out
+/// becomes the cheapest way to make a test pass, one reasonable call site at
+/// a time*.
+///
+/// What counts as a product call site is [`product_call_sites`]'.
+#[test]
+fn creating_an_organisation_has_one_product_call_site() {
+    let found = product_call_sites(".create_organization(");
 
     assert_eq!(
         found,
@@ -2125,6 +2528,120 @@ fn creating_an_organisation_has_one_product_call_site() {
          authorised — and if the set is genuinely meant to grow, say in the \
          pull request which caller and what stands in front of it, then move \
          this list"
+    );
+}
+
+/// **The same rule for adoption, which is the one that writes a session.**
+///
+/// `Accounts::adopt_organization` is the only statement in the product that
+/// writes `user_sessions.current_org_id` on somebody else's behalf — the
+/// other three are *this person signed in* and *this person moved*. What
+/// keeps that from being a general-purpose session writer is two things: the
+/// `WHERE current_org_id IS NULL` the function carries, and the fact that
+/// the one place it can be reached from is behind
+/// `crate::provisioning`. The first is asserted in
+/// `adopting_does_not_move_a_session_that_is_looking_at_something`; this is
+/// the second, and it is also **the whole of why a self-hosted installation
+/// runs none of it**: an installation that has set no
+/// `FIRETOWER_PROVISIONING_TOKEN` cannot get past
+/// `api::organizations::adopt_organization`, and there is no other door.
+///
+/// A second caller would make that argument false without any test noticing,
+/// which is `creating_an_organisation_has_one_product_call_site`'s reason
+/// one endpoint along.
+#[test]
+fn adopting_an_organisation_has_one_product_call_site() {
+    let found = product_call_sites(".adopt_organization(");
+
+    assert_eq!(
+        found,
+        [("api/organizations.rs".to_string(), 1)]
+            .into_iter()
+            .collect::<std::collections::BTreeMap<String, usize>>(),
+        "the product calls `adopt_organization` from {found:?}. There is one \
+         place it may be called from, and the reason is sharper here than it \
+         is for `create_organization`: this one writes a row that already \
+         existed — a session of the adopted person's — and the argument that \
+         no self-hosted installation runs that statement is exactly the \
+         argument that the only way in is the handler the provisioning \
+         credential stands in front of. A second caller is that argument \
+         gone"
+    );
+}
+
+/// **An installation that set no credential runs none of this**, proven on
+/// the state the new statement is for rather than argued from the gate.
+///
+/// Self-hosted installations do not set `FIRETOWER_PROVISIONING_TOKEN` —
+/// adoption is how the hosted control plane hands somebody an organisation
+/// after they have paid, and there is nothing on a self-hosted box to pay.
+/// So the claim this ticket rests on is that those installations execute
+/// nothing new at all.
+///
+/// **The fixture is the one where the two builds disagree**, which is what
+/// makes this more than a second test of the 403. Somebody here is in
+/// precisely the state the new `UPDATE` exists to fix: an account with no
+/// membership whose session is looking at nothing. If the statement could
+/// run on this installation, this is the person it would run for. The
+/// endpoint is called with the credential a hosted deployment would
+/// present, and the column does not move.
+///
+/// Together with `adopting_an_organisation_has_one_product_call_site` that
+/// is the whole claim: the statement has one door, and this is the door
+/// shut.
+#[tokio::test]
+async fn a_self_hosted_installation_places_no_session() {
+    let sink = crate::mail::sink::Sink::open().await;
+    let off = provisioning_off().await;
+    off.sends_through(&sink).await;
+    let there = crate::org::Org::resolved(off.here.clone());
+
+    let made = off
+        .accounts
+        .create_invited_user(&there, "ana@acme.test", "member")
+        .await
+        .expect("an account with no password of its own");
+    let token = off
+        .walk_code_and_password(&sink, "ana@acme.test", "a-password-of-her-own")
+        .await;
+    assert_eq!(
+        off.where_their_sessions_look(made.id.as_str()).await,
+        vec![None],
+        "the fixture is not somebody whose session is looking at nothing, so \
+         this installation has nothing for the new statement to do and the \
+         assertion below is about nothing"
+    );
+
+    let (status, refusal) = off
+        .adopt(
+            Some(CREDENTIAL),
+            json!({ "name": "Ana's Own", "email": "ana@acme.test" }),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "an installation that set no credential adopted an account: {refusal}"
+    );
+
+    assert_eq!(
+        off.where_their_sessions_look(made.id.as_str()).await,
+        vec![None],
+        "a session moved on an installation that has set no provisioning \
+         credential. Nothing on a self-hosted installation may execute the \
+         `UPDATE user_sessions` this ticket added, and the only thing \
+         standing in front of it is the refusal above"
+    );
+    assert_eq!(
+        off.acting_in(&token).await,
+        None,
+        "and the gate agrees: nothing about this request changed"
+    );
+    assert_eq!(
+        off.organisations().await,
+        1,
+        "the refused call created an organisation, so the installation did \
+         reach `adopt_organization`"
     );
 }
 

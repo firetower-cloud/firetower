@@ -125,6 +125,18 @@ claim against membership on every request would make the claim decorative.
 takes from the caller is an organisation id that `org::of_membership` turns
 into an `Org` or into nothing.
 
+**One statement writes that column for somebody other than its holder**, and
+it is bounded so tightly that it cannot move a session anybody is using:
+`Accounts::adopt_organization`, in the transaction that gives an account its
+first organisation, runs
+`UPDATE user_sessions SET current_org_id = $org WHERE user_id = $who AND
+current_org_id IS NULL`. Without it somebody who signed up, chose a password
+and then paid came back to `organizations: [theirs]` and `current: null` —
+state 3 below — which the client draws because the list is not empty and in
+which every read is refused. `WHERE current_org_id IS NULL` is the bound: a
+session already looking at something stays there. Every other writer is a
+sign-in (`open_session`, `set_password`'s re-mint) or a switch.
+
 **M3 is what reads that column.** `auth::admit` resolves it through
 `org::of_membership` on every request and puts the answer on
 `Principal::org`, so switching changes what a query returns from the next

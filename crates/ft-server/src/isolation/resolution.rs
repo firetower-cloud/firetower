@@ -1320,7 +1320,15 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
          produced inside `Accounts::adopt_organization`. It reads one `users` \
          row by address and writes none, so an account that already exists \
          cannot be altered through it — which is the requirement this \
-         endpoint was built to, and it is arranged rather than checked",
+         endpoint was built to, and it is arranged rather than checked. \
+         **The one row it writes that already existed is a session of the \
+         adopted person's**, `user_sessions.current_org_id`, and only one \
+         that is looking at nothing: somebody who signed up and belongs to \
+         nowhere is placed in the organisation this call has just given \
+         them, rather than left holding a list of one organisation in which \
+         every read is refused. `WHERE current_org_id IS NULL` is what keeps \
+         that from being a way to move a session anybody is using, and it \
+         names no organisation but the one minted here",
     ),
     (
         "api/connectors.rs",

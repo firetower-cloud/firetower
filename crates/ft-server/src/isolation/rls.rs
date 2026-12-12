@@ -823,7 +823,11 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          installation's and refuse every insert. It is the *narrower* of the \
          two in what it touches — it reads one `users` row by address and \
          writes none, which is the security property its response type \
-         documents — so the guard buys even less here than there. Pinned by \
+         documents — so the guard buys even less here than there. The one \
+         row it writes that already existed is \
+         `user_sessions.current_org_id`, on a session of the adopted \
+         person's that is looking at nothing, and that table carries no \
+         `org_id` for a policy to hold it to. Pinned by \
          the same test, which now holds both controls; organization(), the \
          \"has setting up finished\" question; deployment_setting with its \
          setter, which are the operator's and are read before an installation \

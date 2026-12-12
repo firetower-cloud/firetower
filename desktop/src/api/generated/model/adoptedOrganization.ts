@@ -38,10 +38,21 @@ import type { User } from './user.ts';
  * property the shape is arranged around, and it is stronger than "role is
  * per-membership": the provisioning credential can create an organisation
  * and name its administrator, and it cannot alter the account's own row.
- * The transaction touches `organizations`, `principals` and `memberships`
- * and nothing else, which
+ * The transaction writes `organizations`, `principals` and `memberships`,
+ * and the one column named below, which
  * `api::organizations::tests::adopting_writes_no_row_of_users` holds as
  * `before ⊆ after` over every row of every table.
+ *
+ * **The one row it changes that already existed is a session of the
+ * person's own, and only one that is looking at nothing.**
+ * `user_sessions.current_org_id`, `WHERE user_id = $who AND current_org_id
+ * IS NULL` — somebody who signed up, chose a password and belonged to
+ * nothing is placed in the organisation this call has just given them,
+ * rather than left holding a list of one organisation in which every read
+ * is refused. It cannot move a session that is looking at something, and it
+ * names no organisation but the one `OrgId::new()` minted here. Nothing
+ * about `users` changes: the guarantee above is untouched by it, and the
+ * test that pins the guarantee covers this statement too.
  *
  * **The precise claim is about the row, not about the person, and an
  * independent review was right to make the distinction.** An earlier
