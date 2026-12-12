@@ -56,30 +56,49 @@
 //!
 //! See [`ALLOWED`].
 //!
-//! ## Behind a reverse proxy, and this one is worth reading before rollout
+//! ## **On Firetower Cloud this is currently keyed on the load balancer**
 //!
-//! [`crate::auth::Caller`] is the address the connection came from, and this
-//! codebase does not resolve `X-Forwarded-For` — the trusted-proxy support in
-//! `crate::auth` is about an identity header, not a client address. So
-//! **behind a proxy that does not preserve the peer, every caller collapses
-//! onto one key**, which `signups` documented and accepted.
+//! Not a risk. The state today, and it is the first thing to fix after this.
 //!
-//! The consequence here is not the same consequence. `signups` collapsing
-//! refuses *signup* deployment-wide past its allowance, and the person
-//! refused is a prospect who can come back in fifteen minutes. This one
-//! collapsing refuses *invitation completion* past [`ALLOWED`], and the
-//! person refused is a colleague of a customer who has already paid. The
-//! allowance is thirty times larger, which is most of why this is a note
-//! rather than a blocker — but the failure is worse, so it is named rather
-//! than inherited quietly.
+//! [`crate::auth::Caller`] is the peer of the TCP connection, and nothing in
+//! this crate reads a forwarded-for header — `signups` says so where
+//! `Caller` is defined, and the reason it gives is still true: the only
+//! upstream list here is `FIRETOWER_TRUSTED_PROXY`, which is about
+//! *identity* rather than about addresses.
 //!
-//! **It cannot happen on a self-hosted installation**, where this module is
-//! not reached at all. It is a question for the one deployment that sets
-//! `FIRETOWER_BILLING_URL`, and the answer is an operator's: preserve the
-//! peer address to the control plane, and keep a limiter at the network
-//! layer, which this was never a substitute for.
+//! Production sits behind a Google external HTTPS load balancer and admits
+//! only the front-end ranges on the control plane's port, so **the peer is
+//! always a front end and never the customer.** Both budgets therefore
+//! collapse onto one key:
+//!
+//! * `signups` is five signups per fifteen minutes **for the whole
+//!   deployment**, not per caller;
+//! * this one is [`ALLOWED`] codes per fifteen minutes **across every
+//!   organisation**, so one customer onboarding a team can refuse another's.
+//!
+//! **The bound is not what is wrong; the key is.** Every measurement behind
+//! these numbers was taken where the peer genuinely is the client, and they
+//! all hold once the key is right. Keyed on a load balancer this is still
+//! strictly better than what it replaces — before it there was no limit on
+//! this endpoint at all, and an unbounded amplifier is worse than a shared
+//! one — but it is not the protection the numbers describe.
+//!
+//! **What fixing it needs**, and it belongs to `Caller` rather than to
+//! either budget, so it fixes both: an address header believed only from
+//! inside `FIRETOWER_TRUSTED_PROXY`, indexed **from the right** by a
+//! configured number of trusted hops, falling back to the peer whenever it
+//! cannot be satisfied. Indexing from the left is the trap — `X-Forwarded-For`
+//! is caller-controllable, a value the client prepends sits in front of the
+//! one the proxy appended, and a limiter that read it would hand every
+//! request a fresh allowance while looking present. `crate::auth` already
+//! refuses outright rather than guessing when its *identity* header arrives
+//! twice, for exactly this reason, and that is the precedent to follow.
+//!
+//! Self-hosted installations must keep using the peer, unconfigured and
+//! unchanged — which this module is already inert for.
 //!
 //! ## What is not bounded here
+
 //!
 //! `POST /auth/first-signin/answer` and `.../password` send nothing. They are
 //! reached only by somebody holding a code that was emailed, and neither
