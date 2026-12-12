@@ -45,10 +45,21 @@
 //! against it bounds nothing: a different local part is a different bucket
 //! and there is an infinite supply of them.
 //!
-//! **The address the request came from** is not chosen by whoever sent it. It
-//! is what the connection says, and `crate::auth::require` already reads it
-//! to decide whether to believe a proxy's header — this is the same value,
-//! handed to a handler through [`crate::auth::Caller`].
+//! **The address the request came from** is not chosen by whoever sent it.
+//! [`crate::auth::Caller`] is what hands it to a handler.
+//!
+//! **Behind a proxy that address is the proxy's**, and this budget shipped
+//! keyed on it — which on a deployment behind a load balancer made five
+//! signups per window the limit for *everybody*, not per caller. That is
+//! corrected on `Caller` rather than here, so both doors were fixed at once:
+//! `FIRETOWER_CLIENT_ADDRESS_HEADER` names where the caller's address comes
+//! from, believed only from inside `FIRETOWER_TRUSTED_PROXY` and indexed
+//! from the right so a value the caller prepends is worth nothing. See
+//! [`crate::auth::Policy::client_address`].
+//!
+//! **Five is the right number once the key is right**, which is why it was
+//! not raised to paper over the collapse: an office behind one address
+//! signing up three people still has two spare.
 //!
 //! ## What it costs people who share one address
 //!
