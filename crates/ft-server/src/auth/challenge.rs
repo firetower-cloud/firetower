@@ -203,6 +203,18 @@ pub const fn good_for() -> Duration {
     GOOD_FOR
 }
 
+/// How many codes one account may be sent inside a window.
+///
+/// Published for [`good_for`]'s reason, one door along. The multiplier in
+/// the amplification `auth::signups` bounds is **this number** — every
+/// account a signup manufactures is a fresh entitlement to this many emails
+/// — so the test that holds the bound states it as this rather than as a
+/// `5` written out, which would be a figure in a test that nothing keeps
+/// true.
+pub const fn issued() -> usize {
+    ISSUED
+}
+
 /// Open a challenge for this account, replacing any it already had.
 ///
 /// **Replacing rather than returning the old one**, so that a second request

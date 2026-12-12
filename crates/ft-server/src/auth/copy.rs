@@ -192,6 +192,29 @@ pub const NO_FIRST_SIGNIN_HERE: &str =
 pub const NO_SIGNUP_HERE: &str =
     "This Firetower doesn't sign anybody up. Ask somebody here to invite you.";
 
+/// More signups from one network address than a window allows.
+///
+/// **It names the network, which is the one fact that stops this reading as
+/// an accusation.** Whoever sees it may be signing up for the first time: a
+/// colleague two desks away used the allowance, and a sentence that said
+/// only "too many signups" would send them looking for a mistake of their
+/// own that does not exist. `crate::auth::signups` is what the limit is and
+/// why it is keyed where it is.
+///
+/// **It gives the wait rather than "a few minutes"**, which is where it
+/// parts from [`TOO_MANY_CODES`] beside it. The shape is deliberately the
+/// same — two speed bumps on one door should not read as two kinds of
+/// problem — but fifteen minutes is not a few, and somebody who comes back
+/// in three and is refused again has been told something untrue. The figure
+/// is the window itself rather than a number written here, so it cannot
+/// drift from the limit, and it is the longest they could wait rather than
+/// an average: it is always enough.
+pub fn too_many_signups(wait: std::time::Duration) -> String {
+    let minutes = wait.as_secs().div_ceil(60);
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    format!("Too many signups from this network. Try again in {minutes} {unit}.")
+}
+
 /// An allowlist that permits only the first sign-in.
 ///
 /// **Read by an operator at start-up, and it refuses to come up**, which is

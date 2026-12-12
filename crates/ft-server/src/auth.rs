@@ -74,6 +74,7 @@
 pub mod challenge;
 pub mod copy;
 pub mod policy;
+pub mod signups;
 
 pub use policy::{SignIn, Step, Way};
 
@@ -425,17 +426,78 @@ pub struct Gate {
     pub accounts: Accounts,
 }
 
+/// The address a request arrived from, for a handler that needs it.
+///
+/// **An extractor rather than a field on [`Principal`]**, because the
+/// handlers with something to key on it are the ones that have no principal.
+/// `POST /auth/signup` is reached by somebody who has no account anywhere —
+/// requiring one would be requiring the thing it exists to create — so the
+/// only thing about that caller which is not of their own choosing is where
+/// the connection came from. `auth::signups` is what reads it and why.
+///
+/// **It is the same value [`require`] checks a trusted proxy's header
+/// against**, through the same [`Caller::of`], so there is one rule about a
+/// request that arrived without connection information rather than two that
+/// drift. Nothing is inserted into the extensions: the value is already
+/// there, under `ConnectInfo`, and a second copy would be a second thing to
+/// keep true.
+///
+/// **What it is not.** It is the peer of the TCP connection. Behind a
+/// reverse proxy that is the proxy, not the person — this deployment reads
+/// no forwarded-for header anywhere, deliberately, because a header is only
+/// worth believing from an upstream that has been named and the only
+/// upstream list here is [`UPSTREAM_ENV`], which is about identity rather
+/// than about addresses. A limiter keyed on this behind such a proxy
+/// collapses every caller onto one allowance, which is strict rather than
+/// lax; it is written down where the limit is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caller(pub IpAddr);
+
+impl Caller {
+    /// What a request with no connection information counts as.
+    ///
+    /// Not an error and not a 500. `axum::serve` is started with
+    /// `into_make_service_with_connect_info`, so anything that arrived over
+    /// a socket has one; what has not is a handler called directly by a test
+    /// and a tower stack assembled without it. For the proxy check it is an
+    /// address that matches no trusted block, which is the safe stand-in.
+    /// For a rate limit it is the strict reading rather than the lax one —
+    /// every such caller shares one allowance instead of each being handed a
+    /// fresh one.
+    pub const UNKNOWN: IpAddr = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+
+    /// Read it off a request's extensions.
+    fn of(extensions: &axum::http::Extensions) -> Self {
+        Self(
+            extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(a)| a.ip())
+                .unwrap_or(Self::UNKNOWN),
+        )
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Caller {
+    /// There is nothing to refuse. An address that could not be read is
+    /// [`Caller::UNKNOWN`], which is a stricter answer than any rejection
+    /// would be.
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self::of(&parts.extensions))
+    }
+}
+
 /// The gate itself.
 pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next) -> Response {
     // Read out of the extensions rather than extracted, so a request that
     // arrived without connection information is a stricter check instead of a
     // 500. Nobody asks for one only in tests — and there, an address that
     // matches no trusted block is the safe stand-in.
-    let address = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(a)| a.ip())
-        .unwrap_or(IpAddr::from([0, 0, 0, 0]));
+    let Caller(address) = Caller::of(request.extensions());
 
     // The holes in the gate, all exact paths, all deliberate. **The count is
     // deliberately not written here**: it said "three" over a list of five
