@@ -3191,8 +3191,18 @@ html[data-shell="browser"] .panel-float {
     color: var(--color-bone);
   }
   /* How far in you are, as four rules rather than "step 2 of 4". */
+  /* **`flex-direction` is declared here on purpose, and it is a fix.**
+
+     `.steps` at the Updates pane's run list took the bare name later and
+     sets `flex-direction: column`. This rule is more specific and wins for
+     every property it declares — but it never declared a direction, so the
+     column won: the rules stacked vertically, and `flex: 1` in a column
+     resolves `flex-basis: 0%` over `height: 3px`, so each one was zero
+     pixels tall. The indicator was invisible and always had been. Nothing
+     rendered it until `BuyOrganisation`, which is how it was found. */
   .first .steps {
     display: flex;
+    flex-direction: row;
     gap: 6px;
     margin-bottom: 24px;
   }

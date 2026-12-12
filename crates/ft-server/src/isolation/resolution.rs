@@ -243,6 +243,7 @@ impl Standing {
             public_url: "http://localhost".into(),
             api_url: "http://localhost".into(),
             machines: None,
+            selling: None,
         };
 
         let standing = Self {
@@ -1329,6 +1330,47 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
          every read is refused. `WHERE current_org_id IS NULL` is what keeps \
          that from being a way to move a session anybody is using, and it \
          names no organisation but the one minted here",
+    ),
+    (
+        "api/selling.rs",
+        "create_my_organisation",
+        "**It creates the organisation**, so there is none to act in, which \
+         is `api/organizations.rs`'s two entries whole. The difference is \
+         who is authorized: not the operator's provisioning credential but \
+         **the caller's own session**, and the rule that replaces it is that \
+         an account with no membership may create exactly one organisation \
+         and becomes its administrator. \
+         It reaches no existing organisation's rows — the only statements it \
+         runs are `Accounts::adopt_organization`'s, which names an `OrgId` \
+         minted inside it, and the three best-effort furnishings afterwards, \
+         each keyed to that organisation. The one exception re-registers an \
+         organisation the caller already administers and writes nothing at \
+         all, and it excludes the installation's own",
+    ),
+    (
+        "api/selling.rs",
+        "open_payment_page",
+        "**Resolves its organisation from the path and checks it against the \
+         caller's memberships**, which is what `administered` does before \
+         anything leaves the process. `Acting<AppState>` would resolve the \
+         one the *session* is looking at, and that is the wrong one: \
+         somebody buying an organisation has no session looking at it — they \
+         were in none a moment ago. It writes nothing here and reads one \
+         `memberships` row by the user id the session proved",
+    ),
+    (
+        "api/selling.rs",
+        "record_subscription",
+        "The same, one step along, and for the same reason: the organisation \
+         is the one that was just paid for, not the one a session is looking \
+         at. It writes nothing here either — what it records is written at \
+         Firetower Cloud",
+    ),
+    (
+        "api/selling.rs",
+        "read_subscription",
+        "A read of what Firetower Cloud holds, keyed the same way and gated \
+         by the same `administered`. Nothing in this process is touched",
     ),
     (
         "api/connectors.rs",

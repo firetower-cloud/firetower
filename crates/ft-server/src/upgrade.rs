@@ -4889,6 +4889,7 @@ async fn app_over(
         api_url: "http://localhost:4400".into(),
         // Renting is off, as it is on almost every installation.
         machines: None,
+        selling: None,
     };
     crate::build_router(state, true, policy, accounts)
 }

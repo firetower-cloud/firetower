@@ -33,7 +33,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getMeQueryKey } from "~/api/generated/auth/auth";
 import { getSetupStateQueryKey } from "~/api/generated/setup/setup";
 import { getBootstrapQueryKey } from "~/api/generated/meta/meta";
-import { siteOf } from "~/ui/NoOrganisation";
 import * as copy from "~/ui/org-copy";
 import type { Backend } from "~/fleet";
 
@@ -279,13 +278,11 @@ describe("the door", () => {
     expect(html).toContain(">Set up an organisation<");
     expect(html).toContain("Or wait for an invitation to ana@acme.com.");
     expect(html).toContain(">Set one up<");
-    expect(html).toContain("You pay for it on firetower.com.");
     expect(html).toContain(">Sign out<");
     for (const id of [
       "org-unplaced",
       "org-unplaced-wait",
       "org-unplaced-create",
-      "org-unplaced-where",
       "org-unplaced-signout",
     ]) {
       expect(html, `${id} is missing`).toContain(`data-testid="${id}"`);
@@ -294,6 +291,14 @@ describe("the door", () => {
        *absent* rather than as a styling note: with no organisation there is
        no mark to put in it. */
     expect(html).not.toContain('data-testid="org-control"');
+
+    /* **And the line that said where the money goes is gone.**
+       `You pay for it on firetower.com.` stopped being true when the control
+       stopped opening a browser: nothing leaves for a billing site any more.
+       Asserted as absent rather than deleted quietly, because it is a string
+       a reader of the approved artifact will go looking for. */
+    expect(html).not.toContain('data-testid="org-unplaced-where"');
+    expect(html).not.toContain("You pay for it on");
   });
 
   /**
@@ -395,10 +400,16 @@ describe("the door", () => {
   });
 
   /**
-   * **The control hands off and creates nothing**, which is the
-   * acceptance criterion `provisioning.rs` is behind: it rejected letting a
-   * tenant mint tenants, and a *Set one up* that called an endpoint here
-   * would be that decision undone by a button.
+   * **The control routes and creates nothing**, which is the acceptance
+   * criterion `provisioning.rs` is behind: it rejected letting a tenant mint
+   * tenants, and a *Set one up* that called an endpoint here would be that
+   * decision undone by a button.
+   *
+   * **It is still true now that the button leads somewhere.** The endpoint
+   * exists and is session-authed, and the thing this asserts is that *this
+   * screen* does not reach it: what the control does is navigate, and the
+   * call is made three screens along where somebody has typed a name and a
+   * billing address. A press here still charges nobody and creates nothing.
    *
    * Read off the source, which is what can answer it: there is no DOM in
    * this suite, so no press can be driven, and the claim is about what the
@@ -407,10 +418,10 @@ describe("the door", () => {
   it("reaches no endpoint of this Firetower", () => {
     const whole = readFileSync(new URL("./NoOrganisation.tsx", import.meta.url), "utf8");
     /* **The code, not the prose.** The header names
-       `POST /api/v1/organizations/for-existing-account` — the call billing
-       makes, server to server, which is the whole point of this screen not
-       making it — so an assertion over the file as written would be red for
-       saying so. */
+       `POST /api/v1/organizations/for-me` — the call the flow three screens
+       along makes, which is the whole point of this screen not making it —
+       so an assertion over the file as written would be red for saying
+       so. */
     const source = whole.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     // The control on the stripping: the comments really did carry it.
     expect(whole).toContain("/api/v1/");
@@ -424,8 +435,12 @@ describe("the door", () => {
       "useLogout(",
       "useMutation(",
     ]);
-    /* And the control is an external hand-off. */
-    expect(source).toContain("openExternal(billingUrl)");
+    /* **And the control routes rather than calling.**
+       `openExternal(billingUrl)` was here. It is a `navigate` now, and the
+       address is the flow's first step — which is on this surface, so there
+       is no browser to open and nothing to parse the billing URL for. */
+    expect(source).toContain('navigate("/organisation/pay")');
+    expect(source).not.toContain("openExternal");
     /* Nothing generated is imported but the way out. A second generated hook
        here is a request this screen can make. */
     expect([...source.matchAll(/from "~\/api\/generated\/[^"]+"/g)].map((m) => m[0])).toEqual([
@@ -434,24 +449,11 @@ describe("the door", () => {
   });
 });
 
-/* ── 4 · Where the sentence says the money goes ───────────────────────── */
+/* ── 4 · Where the money goes, which is no longer a sentence ─────────────
 
-describe("the site somebody pays on", () => {
-  /**
-   * The host of the billing address, so a deployment that sells from
-   * somewhere else says somewhere else rather than naming a site it is not.
-   * On `firetower.com` it renders the drawing's sentence exactly.
-   */
-  it("is the host of the billing address", () => {
-    expect(siteOf(BILLING)).toBe("firetower.com");
-    expect(copy.paidOn(siteOf(BILLING))).toBe("You pay for it on firetower.com.");
-    expect(siteOf("https://billing.example.test:8443/x")).toBe("billing.example.test:8443");
-  });
-
-  /* The server refuses to start on a value that is not an absolute http(s)
-     URL, so this is unreachable through a Firetower. Falling back to the
-     whole string beats drawing a sentence with a hole in it. */
-  it("falls back to whatever it was given rather than drawing nothing", () => {
-    expect(siteOf("not a url")).toBe("not a url");
-  });
-});
+   `siteOf` and `copy.paidOn` were here, with two tests over them. Both are
+   deleted rather than reworded: the control routes in-app, nothing parses
+   the billing address, and *You pay for it on firetower.com.* would be
+   false. What replaces them is the assertion above that neither the string
+   nor its `data-testid` is drawn, and the money fact now lives on the card
+   step where the amount is known. */

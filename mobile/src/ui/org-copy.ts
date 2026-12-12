@@ -169,18 +169,10 @@ export const orWait = (email: string) => `Or wait for an invitation to ${email}.
 /** The action. *One* rather than repeating the heading three inches below it. */
 export const SET_ONE_UP = "Set one up";
 
-/**
- * Two facts before a press that feels irreversible: money, and a different
- * place.
- *
- * **Kept despite being cuttable** — a charge is one of the things the copy
- * standard says survives the edit.
- *
- * The site is the host of this deployment's billing address rather than a
- * constant, so a deployment that sells from somewhere else says somewhere
- * else. On `firetower.com` it renders exactly the prototype's sentence.
- */
-export const paidOn = (site: string) => `You pay for it on ${site}.`;
+/* `paidOn(site)` was here, and is **deleted rather than reworded** — on both
+   clients, so they stay one module in two files. The desk's control no longer
+   opens a browser at a billing site, so *You pay for it on firetower.com.*
+   stopped being true. The phone never drew it. */
 
 /**
  * The heading where there is **nothing to do about it**.
@@ -206,3 +198,141 @@ export const NO_ORGANISATION = "You are not in an organisation";
  * the reader can reach.
  */
 export const askForAnInvitation = (email: string) => `Ask an administrator to invite ${email}.`;
+
+/* ── Buying an organisation ──────────────────────────────────────────────
+   Every string the three steps say, from the approved onboarding artifact
+   and **character for character**. Each one is in its copy table with the
+   reasoning that put it there; what is repeated below is only the part a
+   reader of this file needs.
+
+   **Declared here and drawn by neither screen on this surface.** Buying an
+   organisation is the desk's, and `docs/which-surface.md` is why: *mobile
+   reads and starts work; it writes no access of any kind.* They are here for
+   the reason the four strings above them are — the day the phone can buy one,
+   the words it needs are already here and already held to the desk's by
+   `org-copy-port.test.ts`.
+
+   The three that were kept long are all money or consent, and the standard
+   says those survive the edit:
+   `WHAT_A_SEAT_IS`, `chargedToday` and `AGENTS_RUN_ON` — the last of which
+   belongs to the machine step and is not drawn here. */
+
+/** Step 1. Names what is being made, rather than repeating the button. */
+export const YOUR_ORGANISATION = "Your organisation";
+
+/** Placeholder and `aria-label`, as every field on the `.first` card is. */
+export const ORG_NAME = "Organisation name";
+
+/**
+ * Where the bill goes, said without a sentence saying it.
+ *
+ * Pre-filled with the account's own address and changeable: two organisations
+ * may legitimately share one, and somebody signing up with their own address
+ * routinely wants the invoice to go somewhere else.
+ */
+export const BILLING_EMAIL = "Billing email";
+
+/** One word. The steps indicator says where it goes. */
+export const CONTINUE = "Continue";
+
+/** The only other direction. */
+export const BACK = "Back";
+
+/** Step 2. Names the decision — the seat count is the number people get wrong. */
+export const SEATS = "Seats";
+
+/**
+ * What a seat is, and where it is changed.
+ *
+ * **Eleven words before a purchase, and both halves earn their place.** The
+ * first is the referent nothing on screen can show, and somebody who thinks a
+ * seat is a machine buys the wrong number. The second is a fact rather than
+ * reassurance, and it is the only thing standing between a team of three and
+ * ten seats.
+ */
+export const WHAT_A_SEAT_IS = "One for each person who signs in. Change it any time in Billing.";
+
+/** Under the price on the plan row. */
+export const PER_SEAT = "per seat a month";
+
+/**
+ * Rendered from `retentionDays` rather than written down, so a re-priced
+ * catalogue re-words itself.
+ */
+export const historyOf = (days: number) => (days === 365 ? "A year of history" : `${days} days of history`);
+
+/** The line above the ceiling, which is what explains the disabled **+**. */
+export const ENTERPRISE = "Enterprise";
+
+/**
+ * Two facts, and the first is why no second message appears when the stepper
+ * stops.
+ *
+ * The floor saves a sales call nobody wants.
+ */
+export const enterpriseBody = (seats: number, floor: string) =>
+  `More than ${seats} seats. From ${floor} a month.`;
+
+/** An `.out` link, so the arrow says it opens out. */
+export const TALK_TO_US = "Talk to us";
+
+/** Per month, under the running total and beside each price. */
+export const perMonth = (amount: string) => `${amount} a month`;
+
+/** The plan and the count, as the total's second line. */
+export const planSeats = (plan: string, seats: number) =>
+  `${plan} · ${seats} ${seats === 1 ? "seat" : "seats"}`;
+
+/** The card step. The act, and the heading does not pretend otherwise. */
+export const ADD_A_CARD = "Add a card";
+
+/**
+ * Money, so it survives the edit.
+ *
+ * The amount and the fact that it is today. The machine sentence that stands
+ * beside it in the artifact is not drawn here, because the machine step is
+ * not built in this change.
+ */
+export const chargedToday = (amount: string) => `${amount} is charged today.`;
+
+/** Naming the destination before a page with somebody else's branding on it. */
+export const CONTINUE_TO_STRIPE = "Continue to Stripe";
+
+/**
+ * Replaces the heading while the subscription is being recorded.
+ *
+ * Seconds, and it names the thing so the screen is not a bare spinner.
+ */
+export const settingUp = (org: string) => `Setting up ${org}`;
+
+/**
+ * What is wrong, and what would be right.
+ *
+ * Used at step 1 and on the return, **because it is one condition**. Nothing
+ * was charged either time.
+ */
+export const PROVIDER_SILENT = "The payment provider didn't answer. Try again.";
+
+/** Four words. The remedy is the button beside it rather than a second clause. */
+export const DECLINED = "Your card was declined.";
+
+/** Opens the provider's own portal, which is where a card is changed. */
+export const CHANGE_CARD = "Change card";
+
+/** The shape of the server's own refusals on this path. */
+export const NOT_AN_EMAIL = "That isn't an email address.";
+
+/** From `machines-copy.ts`, and the only string here the product already had. */
+export const TRY_AGAIN = "Try again";
+
+/* ── For a screen reader ─────────────────────────────────────────────────
+   The steps indicator is a shape, so the shape needs a name, and the
+   stepper's two controls are glyphs.
+
+   **Three and not four.** The artifact's flow has four steps because it has a
+   machine step; this change does not build one, so there are three. A
+   *Step 2 of 4* over a flow with three steps is a lie about how much is left,
+   and this is a screen where somebody is about to be charged. */
+export const stepOf = (n: number, total: number) => `Step ${n} of ${total}`;
+export const FEWER_SEATS = "Fewer seats";
+export const MORE_SEATS = "More seats";

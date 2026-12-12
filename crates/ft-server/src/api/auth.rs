@@ -2361,6 +2361,7 @@ mod tests {
             public_url: "http://localhost:3000".into(),
             api_url: "http://localhost:4400".into(),
             machines: None,
+            selling: None,
         };
 
         Fixture {

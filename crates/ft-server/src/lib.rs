@@ -261,6 +261,13 @@ pub struct AppState {
     /// payment is broken and has to say so. A Firetower with nothing to rent
     /// is the product.
     pub machines: Option<Arc<dyn machines::MachineSupplier>>,
+    /// Firetower Cloud, for selling an organisation. `None` on every
+    /// self-hosted installation, which is almost all of them.
+    ///
+    /// `machines` is the precedent and the arrangement is deliberately the
+    /// same: no configuration field, no default to override, nothing logged
+    /// at start-up and no route mounted. See `billing::cloud`.
+    pub selling: Option<Arc<billing::cloud::Selling>>,
 }
 
 impl AppState {
@@ -388,6 +395,13 @@ impl AppState {
             // learn whose machine it is renting.
             machines: self.machines.clone(),
 
+            // Nothing to key either, and for the same reason one line up: a
+            // Firetower Cloud to sell through is this deployment's
+            // relationship, not an organisation's. Which organisation is
+            // being paid for is the `orgId` on the request, checked against
+            // the caller's memberships in `api::selling::administered`.
+            selling: self.selling.clone(),
+
             // The rest hold no database handle.
             key_source: self.key_source.clone(),
             home: self.home.clone(),
@@ -496,7 +510,11 @@ pub async fn run(config: Config) -> Result<()> {
     // together.** A deployment that offers to sell organisations and whose
     // allowlist cannot finish a first sign-in is a signup that dead-ends at
     // the password step, and it has shipped once. See [`billing`].
-    let billing = billing::Billing::load(policy.allowed())?;
+    // **Read before `Billing`**, because the refusal inside that one is
+    // about the pair: a deployment that offers to sell organisations with no
+    // Firetower Cloud to sell them through is a button that 404s.
+    let selling = billing::cloud::from_env();
+    let billing = billing::Billing::load(policy.allowed(), selling.is_some())?;
 
     if !config.bind.is_loopback() && policy.is_open() {
         anyhow::bail!(
@@ -648,6 +666,13 @@ pub async fn run(config: Config) -> Result<()> {
         // is indistinguishable from the build that had no renting in it —
         // `machines::switch` is where that is written down and asserted.
         machines: machines::from_env(),
+
+        // And the same again for selling one. `FIRETOWER_CLOUD_URL` plus
+        // `FIRETOWER_TO_CLOUD_TOKEN` is what says otherwise; unset is every
+        // self-hosted installation and is indistinguishable from the build
+        // that had no selling in it — `billing::cloud` is where that is
+        // written down and asserted.
+        selling,
     };
     // In the background: it fetches a few hundred megabytes, and nothing else
     // start-up does should wait on somebody's connection to npm.
@@ -767,12 +792,20 @@ pub async fn run(config: Config) -> Result<()> {
     // boot output that signing up is offered here — this is the only line
     // that says so, because the variable that turns it on is also the
     // address and there is nothing else to report.
-    if let Some(where_to) = billing.url() {
+    //
+    // **Nobody is sent anywhere any more**, which is what this line used to
+    // say. The control on the no-organisation door routed a browser to the
+    // address; it now routes to a flow on this surface, and what takes the
+    // money is Firetower Cloud over the two variables named below. So the
+    // line reports what the operator can act on — that organisations are
+    // sold here, and where the money goes — rather than an address nothing
+    // opens.
+    if billing.is_on() {
         tracing::info!(
-            "signing up: {} is set, so a stranger can make an account here and is sent to {} to \
-             pay for an organisation",
+            "signing up: {} is set, so a stranger can make an account here and buy an \
+             organisation. The payment is taken by Firetower Cloud at {}",
             billing::URL_ENV,
-            where_to
+            std::env::var(billing::cloud::URL_ENV).unwrap_or_else(|_| "(unset)".into()),
         );
     }
 
@@ -1062,7 +1095,7 @@ fn build_router(
     let state_for_preview = state.clone();
     // `router_for`, not `router`: the rented-machine routes are mounted only
     // when this installation has a supplier, which almost none do.
-    let (router, _api) = api::router_for(state.machines.as_ref())
+    let (router, _api) = api::router_for(state.machines.as_ref(), state.selling.as_ref())
         .with_state(state.clone())
         .split_for_parts();
 
