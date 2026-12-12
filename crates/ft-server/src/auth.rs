@@ -1104,6 +1104,95 @@ mod tests {
 
     const SOMEWHERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 7));
 
+    /* ── The caller's address ───────────────────────────────────────── */
+
+    /// What a handler behind the gate is handed as its caller.
+    ///
+    /// **Through the whole stack rather than through [`Caller::of`]**, which
+    /// is the difference between testing the plumbing and testing one
+    /// function: the request carries `ConnectInfo` the way `axum::serve`
+    /// supplies it, goes through [`require`], and reaches a handler that
+    /// extracts [`Caller`]. A middleware that dropped the extension, an
+    /// extractor wired to the wrong thing and a gate that answered before
+    /// the handler are all invisible to a direct call.
+    async fn caller_seen_by_a_handler(connected: Option<SocketAddr>) -> String {
+        use tower::ServiceExt as _;
+
+        // A path the gate lets past, because that is where the one handler
+        // keying on this lives: signing up cannot require being signed in.
+        const SIGNUP: &str = "/api/v1/auth/signup";
+
+        let app = axum::Router::new()
+            .route(
+                SIGNUP,
+                axum::routing::post(|Caller(address): Caller| async move { address.to_string() }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                gate(signing_in()).await,
+                require,
+            ));
+
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri(SIGNUP)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        if let Some(peer) = connected {
+            request.extensions_mut().insert(ConnectInfo(peer));
+        }
+
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::OK,
+            "the gate did not let the request reach the handler"
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    /// **The address a handler sees is the one the connection came from.**
+    ///
+    /// `auth::signups` keys an unauthenticated rate limit on this, and the
+    /// whole point of that key is that the caller does not choose it. A
+    /// `Caller` reading anything else is a limit on the wrong thing, and one
+    /// reading nothing at all is a single allowance shared by the internet —
+    /// which fails closed and would take signup down for everybody on the
+    /// sixth request of the day.
+    ///
+    /// Two addresses rather than one, because an extractor returning a
+    /// constant passes a test that only ever offers it one.
+    #[tokio::test]
+    async fn a_handler_is_handed_the_address_the_connection_came_from() {
+        for peer in ["203.0.113.7:44000", "[2001:db8::5]:44000"] {
+            let connected: SocketAddr = peer.parse().unwrap();
+            assert_eq!(
+                caller_seen_by_a_handler(Some(connected)).await,
+                connected.ip().to_string(),
+                "a handler behind the gate was handed something other than \
+                 the address {peer} connected from"
+            );
+        }
+    }
+
+    /// A request that arrived with no connection information is one caller.
+    ///
+    /// The stricter reading, deliberately, and the same one [`require`]
+    /// takes for the proxy check: everything in that state shares an
+    /// allowance rather than each being handed a fresh one. It is not
+    /// reachable over a socket — `axum::serve` is started with
+    /// `into_make_service_with_connect_info` — so what this pins is which
+    /// way the unreachable case falls.
+    #[tokio::test]
+    async fn a_request_with_no_connection_information_is_one_caller() {
+        assert_eq!(
+            caller_seen_by_a_handler(None).await,
+            Caller::UNKNOWN.to_string()
+        );
+    }
+
     #[tokio::test]
     async fn a_session_token_gets_in_and_anything_else_does_not() {
         let gate = gate(signing_in()).await;
