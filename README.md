@@ -3,7 +3,7 @@
   <img src=".github/assets/header-light.png" alt="Firetower — Run AI coding teams on your own infrastructure, 24/7.">
 </picture>
 
-[Download](https://usefiretower.com/docs/join) · [Self-host](https://usefiretower.com/docs/install-firetower) · [Documentation](https://usefiretower.com/docs) · [Discord](https://discord.gg/Y2HYVEhSc)
+[Download](https://usefiretower.com/docs/join) · [Self-host](https://usefiretower.com/docs/install-firetower) · [Documentation](https://usefiretower.com/docs) · [Discord](https://discord.gg/YyCw4WnppE)
 
 Firetower is an open-source workspace for running teams of AI agents on infrastructure you control. Choose your agents, machines, instructions and skills. Follow their conversations and review the results in one place.
 
