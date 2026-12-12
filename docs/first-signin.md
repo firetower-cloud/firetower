@@ -152,6 +152,21 @@ it counts every user as one caller and denies everybody, which is a worse
 failure than the one it fixes. The guess counter has to stay per account
 whatever happens, or brute force becomes cheap per source address.
 
+**The plumbing exists now, and the budget that uses it is somewhere else.**
+`auth::Caller` is the address, read off the connection the way
+`auth::require` reads it, with one rule for a request that arrived without
+connection information. `auth::signups` is the first store keyed on it, and
+it sits in front of `POST /auth/signup` rather than here — because a budget
+on *this* path is reached by every invited person on every installation, and
+an office of six completing their accounts inside a window would start being
+refused by a change made for a door they cannot see. Signup is the path
+where the caller has no account and no invitation, so a budget there costs
+nobody who was invited anything. The paragraph above still stands for this
+endpoint: the key is still the account, one anonymous caller can still spend
+another's allowance, and closing that is still its own ticket with the
+reverse-proxy decision still in it.
+
+
 **A broken relay is silent to the person at the door.** The way is gated on
 `mail::available` — configured *and* proved — so reaching this means the
 relay stopped working since it was last proved. The person is told a code is
