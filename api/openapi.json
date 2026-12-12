@@ -1638,6 +1638,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "This network address has signed up too many times lately",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -14805,6 +14815,7 @@
           "Unauthorized",
           "PasswordChangeRequired",
           "Forbidden",
+          "TooManySignups",
           "SupplierUnavailable",
           "Internal"
         ]

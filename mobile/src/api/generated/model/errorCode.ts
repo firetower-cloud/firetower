@@ -37,6 +37,7 @@ export const ErrorCode = {
   Unauthorized: 'Unauthorized',
   PasswordChangeRequired: 'PasswordChangeRequired',
   Forbidden: 'Forbidden',
+  TooManySignups: 'TooManySignups',
   SupplierUnavailable: 'SupplierUnavailable',
   Internal: 'Internal',
 } as const;

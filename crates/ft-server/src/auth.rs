@@ -74,6 +74,7 @@
 pub mod challenge;
 pub mod copy;
 pub mod policy;
+pub mod signups;
 
 pub use policy::{SignIn, Step, Way};
 
@@ -425,17 +426,78 @@ pub struct Gate {
     pub accounts: Accounts,
 }
 
+/// The address a request arrived from, for a handler that needs it.
+///
+/// **An extractor rather than a field on [`Principal`]**, because the
+/// handlers with something to key on it are the ones that have no principal.
+/// `POST /auth/signup` is reached by somebody who has no account anywhere —
+/// requiring one would be requiring the thing it exists to create — so the
+/// only thing about that caller which is not of their own choosing is where
+/// the connection came from. `auth::signups` is what reads it and why.
+///
+/// **It is the same value [`require`] checks a trusted proxy's header
+/// against**, through the same [`Caller::of`], so there is one rule about a
+/// request that arrived without connection information rather than two that
+/// drift. Nothing is inserted into the extensions: the value is already
+/// there, under `ConnectInfo`, and a second copy would be a second thing to
+/// keep true.
+///
+/// **What it is not.** It is the peer of the TCP connection. Behind a
+/// reverse proxy that is the proxy, not the person — this deployment reads
+/// no forwarded-for header anywhere, deliberately, because a header is only
+/// worth believing from an upstream that has been named and the only
+/// upstream list here is [`UPSTREAM_ENV`], which is about identity rather
+/// than about addresses. A limiter keyed on this behind such a proxy
+/// collapses every caller onto one allowance, which is strict rather than
+/// lax; it is written down where the limit is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caller(pub IpAddr);
+
+impl Caller {
+    /// What a request with no connection information counts as.
+    ///
+    /// Not an error and not a 500. `axum::serve` is started with
+    /// `into_make_service_with_connect_info`, so anything that arrived over
+    /// a socket has one; what has not is a handler called directly by a test
+    /// and a tower stack assembled without it. For the proxy check it is an
+    /// address that matches no trusted block, which is the safe stand-in.
+    /// For a rate limit it is the strict reading rather than the lax one —
+    /// every such caller shares one allowance instead of each being handed a
+    /// fresh one.
+    pub const UNKNOWN: IpAddr = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+
+    /// Read it off a request's extensions.
+    fn of(extensions: &axum::http::Extensions) -> Self {
+        Self(
+            extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(a)| a.ip())
+                .unwrap_or(Self::UNKNOWN),
+        )
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Caller {
+    /// There is nothing to refuse. An address that could not be read is
+    /// [`Caller::UNKNOWN`], which is a stricter answer than any rejection
+    /// would be.
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self::of(&parts.extensions))
+    }
+}
+
 /// The gate itself.
 pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next) -> Response {
     // Read out of the extensions rather than extracted, so a request that
     // arrived without connection information is a stricter check instead of a
     // 500. Nobody asks for one only in tests — and there, an address that
     // matches no trusted block is the safe stand-in.
-    let address = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(a)| a.ip())
-        .unwrap_or(IpAddr::from([0, 0, 0, 0]));
+    let Caller(address) = Caller::of(request.extensions());
 
     // The holes in the gate, all exact paths, all deliberate. **The count is
     // deliberately not written here**: it said "three" over a list of five
@@ -1041,6 +1103,95 @@ mod tests {
     }
 
     const SOMEWHERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 7));
+
+    /* ── The caller's address ───────────────────────────────────────── */
+
+    /// What a handler behind the gate is handed as its caller.
+    ///
+    /// **Through the whole stack rather than through [`Caller::of`]**, which
+    /// is the difference between testing the plumbing and testing one
+    /// function: the request carries `ConnectInfo` the way `axum::serve`
+    /// supplies it, goes through [`require`], and reaches a handler that
+    /// extracts [`Caller`]. A middleware that dropped the extension, an
+    /// extractor wired to the wrong thing and a gate that answered before
+    /// the handler are all invisible to a direct call.
+    async fn caller_seen_by_a_handler(connected: Option<SocketAddr>) -> String {
+        use tower::ServiceExt as _;
+
+        // A path the gate lets past, because that is where the one handler
+        // keying on this lives: signing up cannot require being signed in.
+        const SIGNUP: &str = "/api/v1/auth/signup";
+
+        let app = axum::Router::new()
+            .route(
+                SIGNUP,
+                axum::routing::post(|Caller(address): Caller| async move { address.to_string() }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                gate(signing_in()).await,
+                require,
+            ));
+
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri(SIGNUP)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        if let Some(peer) = connected {
+            request.extensions_mut().insert(ConnectInfo(peer));
+        }
+
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::OK,
+            "the gate did not let the request reach the handler"
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    /// **The address a handler sees is the one the connection came from.**
+    ///
+    /// `auth::signups` keys an unauthenticated rate limit on this, and the
+    /// whole point of that key is that the caller does not choose it. A
+    /// `Caller` reading anything else is a limit on the wrong thing, and one
+    /// reading nothing at all is a single allowance shared by the internet —
+    /// which fails closed and would take signup down for everybody on the
+    /// sixth request of the day.
+    ///
+    /// Two addresses rather than one, because an extractor returning a
+    /// constant passes a test that only ever offers it one.
+    #[tokio::test]
+    async fn a_handler_is_handed_the_address_the_connection_came_from() {
+        for peer in ["203.0.113.7:44000", "[2001:db8::5]:44000"] {
+            let connected: SocketAddr = peer.parse().unwrap();
+            assert_eq!(
+                caller_seen_by_a_handler(Some(connected)).await,
+                connected.ip().to_string(),
+                "a handler behind the gate was handed something other than \
+                 the address {peer} connected from"
+            );
+        }
+    }
+
+    /// A request that arrived with no connection information is one caller.
+    ///
+    /// The stricter reading, deliberately, and the same one [`require`]
+    /// takes for the proxy check: everything in that state shares an
+    /// allowance rather than each being handed a fresh one. It is not
+    /// reachable over a socket — `axum::serve` is started with
+    /// `into_make_service_with_connect_info` — so what this pins is which
+    /// way the unreachable case falls.
+    #[tokio::test]
+    async fn a_request_with_no_connection_information_is_one_caller() {
+        assert_eq!(
+            caller_seen_by_a_handler(None).await,
+            Caller::UNKNOWN.to_string()
+        );
+    }
 
     #[tokio::test]
     async fn a_session_token_gets_in_and_anything_else_does_not() {

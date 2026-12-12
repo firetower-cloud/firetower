@@ -151,6 +151,22 @@ pub enum ErrorCode {
     /// interface reads as a session that has ended — being refused one thing
     /// must not sign somebody out of everything.
     Forbidden,
+    /// More signups from one network address than
+    /// [`crate::auth::signups::WINDOW`] allows.
+    ///
+    /// **Its own code rather than `ProviderBusy`**, which is the only other
+    /// 429 here: that one is about a git host's quota, which is somebody
+    /// else's ceiling and is answered by offering two ways round it. This
+    /// one is about what this deployment will do for one address, nothing is
+    /// misconfigured, and the remedy is to come back — so a client that read
+    /// them as the same thing would offer the wrong screen.
+    ///
+    /// **It is not an oracle**, which is the question to ask of any second
+    /// status on `POST /auth/signup`: it is decided entirely by requests the
+    /// caller made themselves, so it says nothing about which addresses have
+    /// accounts here. The 409 that used to live on that endpoint was decided
+    /// by rows somebody else had written, which is why it is gone.
+    TooManySignups,
     /// Firetower Cloud did not answer, or answered with something this build
     /// cannot read. **Only reachable on an installation that rents
     /// machines**, which almost none do.
@@ -199,7 +215,7 @@ impl ErrorCode {
             | Self::RepoAccessDenied
             | Self::SwitchRaced
             | Self::ActionFailed => StatusCode::CONFLICT,
-            Self::ProviderBusy => StatusCode::TOO_MANY_REQUESTS,
+            Self::ProviderBusy | Self::TooManySignups => StatusCode::TOO_MANY_REQUESTS,
             // A gateway this control plane depends on did not answer, which
             // is what 502 is for and what `api::machines` documents on all
             // four routes.
