@@ -827,6 +827,11 @@ async fn an_invited_person_gets_in_with_no_credential_through_anybody_else() {
     // ── the way in, as a client walks it ─────────────────────────────
     let _ = crate::api::auth::first_signin(
         axum::extract::State(f.state.clone()),
+        // Any address. This fixture sets no billing URL, so
+        // `auth::first_signins` is not consulted at all — which is the
+        // guarantee `api::auth` holds for self-hosters and this walk is one
+        // more deployment where it is true.
+        crate::auth::Caller(crate::auth::Caller::UNKNOWN),
         Json(crate::api::auth::FirstSignIn {
             email: "sam@westlabs.com".into(),
         }),
