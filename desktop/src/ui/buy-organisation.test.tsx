@@ -432,3 +432,65 @@ describe("what the card step says about money", () => {
     expect(SOURCE).toContain("CHANGE_CARD");
   });
 });
+
+/* ── 6 · The names a QA pass checks ──────────────────────────────────── */
+
+describe("the ids the approved artifact declares", () => {
+  /**
+   * **Every one of them, by name.**
+   *
+   * The artifact declares these and a QA pass compares them character by
+   * character; inventing one breaks every downstream check, and so does
+   * quietly dropping one with the state it belonged to. Most of these are on
+   * screens or in states this suite cannot render — there is no DOM here to
+   * press in — so this asks the source, which is the question that can be
+   * answered: *is this name still in the file at all.*
+   *
+   * `plan-business` is **deliberately absent** and is asserted as absent:
+   * the artifact draws two plans and the product owner's instruction is one.
+   * Drawing it would be selling something this change cannot price.
+   */
+  it("are all still declared, and the one that is not is absent on purpose", () => {
+    const declared = [
+      "org-step",
+      "org-name",
+      "org-billing-email",
+      "org-create",
+      "org-error",
+      "plan-team",
+      "plan-enterprise",
+      "seats-count",
+      "seats-less",
+      "seats-more",
+      "seats-total",
+      "pay-state",
+      "pay-today",
+      "pay-continue",
+      "pay-retry",
+      "pay-change-card",
+      "pay-hosted",
+      "pay-total-seats",
+      "pay-error",
+      "org-back",
+    ];
+    const missing = declared.filter((id) => !SOURCE.includes(`"${id}"`));
+    expect(missing, "the artifact declares these and QA checks them by name").toEqual([]);
+
+    expect(
+      SOURCE.includes('"plan-business"'),
+      "Business is drawn, and this change prices one plan",
+    ).toBe(false);
+  });
+
+  /**
+   * **`pay-hosted` is empty and present only while handing off.**
+   *
+   * The page it stands for is the provider's. The element exists so the
+   * hand-off is a state a test can assert, and an element that were always
+   * present would assert nothing.
+   */
+  it("mark the hand-off as its own state", () => {
+    const code = SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    expect(code).toContain('{pay === "redirecting" && <span data-testid="pay-hosted" hidden />}');
+  });
+});
