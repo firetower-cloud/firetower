@@ -56,6 +56,29 @@
 //!
 //! See [`ALLOWED`].
 //!
+//! ## Behind a reverse proxy, and this one is worth reading before rollout
+//!
+//! [`crate::auth::Caller`] is the address the connection came from, and this
+//! codebase does not resolve `X-Forwarded-For` — the trusted-proxy support in
+//! `crate::auth` is about an identity header, not a client address. So
+//! **behind a proxy that does not preserve the peer, every caller collapses
+//! onto one key**, which `signups` documented and accepted.
+//!
+//! The consequence here is not the same consequence. `signups` collapsing
+//! refuses *signup* deployment-wide past its allowance, and the person
+//! refused is a prospect who can come back in fifteen minutes. This one
+//! collapsing refuses *invitation completion* past [`ALLOWED`], and the
+//! person refused is a colleague of a customer who has already paid. The
+//! allowance is thirty times larger, which is most of why this is a note
+//! rather than a blocker — but the failure is worse, so it is named rather
+//! than inherited quietly.
+//!
+//! **It cannot happen on a self-hosted installation**, where this module is
+//! not reached at all. It is a question for the one deployment that sets
+//! `FIRETOWER_BILLING_URL`, and the answer is an operator's: preserve the
+//! peer address to the control plane, and keep a limiter at the network
+//! layer, which this was never a substitute for.
+//!
 //! ## What is not bounded here
 //!
 //! `POST /auth/first-signin/answer` and `.../password` send nothing. They are
