@@ -118,6 +118,17 @@ export type Conversation = {
   /** Questions waiting on an answer. */
   questions: Questionnaire[];
   /**
+   * Questions that are over, by request id.
+   *
+   * Open questions are re-announced every time a watcher attaches, which is
+   * right for drawing one somebody has not seen and wrong for one that is
+   * already answered — and "is it on screen right now" cannot tell those
+   * apart, because answering takes it off the screen. Without this, a
+   * re-announcement put an answered question back as a card nobody could
+   * answer (nothing is listening for it any more) or dismiss.
+   */
+  settled: string[];
+  /**
    * True while the agent or anything it delegated to is busy.
    *
    * Not simply "a turn is open". A backgrounded subagent outlives the turn
@@ -245,6 +256,7 @@ export const nothing: Conversation = {
   asked: [],
   tasks: [],
   questions: [],
+  settled: [],
   commands: [],
   working: false,
   inTurn: false,
@@ -531,8 +543,11 @@ export function apply(state: Conversation, event: ConversationEvent): Conversati
     }
 
     case "UserInputRequested":
-      // Re-sent whenever a watcher attaches, like an approval.
-      return state.questions.some((q) => q.req === event.req)
+      // Re-sent whenever a watcher attaches, like an approval — so this has
+      // to tell a question nobody has answered from one that is already over.
+      // `questions` alone cannot: answering empties it.
+      return state.questions.some((q) => q.req === event.req) ||
+        state.settled.includes(event.req)
         ? { ...state, lastLine }
         : {
             ...state,
@@ -548,6 +563,9 @@ export function apply(state: Conversation, event: ConversationEvent): Conversati
         ...state,
         lastLine,
         questions: state.questions.filter((q) => q.req !== event.req),
+        settled: state.settled.includes(event.req)
+          ? state.settled
+          : [...state.settled, event.req],
       };
 
     case "RequestResolved":

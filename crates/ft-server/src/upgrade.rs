@@ -2615,6 +2615,9 @@ fn a_published_migration_is_never_edited() {
     /// put it. It is written up in M3b's pull request as the follow-up rather
     /// than done here, because a check that runs in one job on one platform
     /// is its own trap and deserves its own ticket.
+    // Empty, and that is a legitimate state: every migration in the
+    // programme has shipped. The next one written joins this list with the
+    // version current when it was written.
     const UNPUBLISHED: &[(i64, &str)] = &[];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it

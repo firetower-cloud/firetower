@@ -1881,3 +1881,316 @@ mod tests {
         assert!(!more);
     }
 }
+
+/// The live path, end to end: a real fleet, a worker that says what a test
+/// tells it to, and the stream a browser actually reads.
+///
+/// Everything else in this file folds stored lines. A question is the one
+/// thing that does **not** reach a screen only that way — it is announced on
+/// its own frame as well — so the orderings those two can arrive in are the
+/// thing worth pinning, and none of them is reachable from a fold.
+#[cfg(test)]
+mod live {
+    use super::*;
+    use crate::transport::{Connection, Transport};
+    use ft_proto::{Codec, ToServer, ToWorker, PROTOCOL_VERSION};
+    use std::sync::Arc;
+
+    /// A worker that answers a handshake and otherwise says only what it is told.
+    struct Talkative {
+        once: std::sync::Mutex<Option<Connection>>,
+    }
+
+    impl Talkative {
+        fn new() -> (Arc<Self>, tokio::sync::mpsc::UnboundedSender<ToServer>) {
+            let (ours, theirs) = tokio::io::duplex(1 << 16);
+            let (says, mut said) = tokio::sync::mpsc::unbounded_channel::<ToServer>();
+
+            tokio::spawn(async move {
+                let (r, w) = tokio::io::split(theirs);
+                let (mut reader, writer) = Codec::new(r, w).split();
+                let writer = Arc::new(tokio::sync::Mutex::new(writer));
+                {
+                    let writer = Arc::clone(&writer);
+                    tokio::spawn(async move {
+                        while let Some(frame) = said.recv().await {
+                            if writer.lock().await.write(&frame).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+                while let Ok(frame) = reader.read::<ToWorker>().await {
+                    let answer = match frame {
+                        ToWorker::Hello { .. } => Some(ToServer::Hello {
+                            protocol: PROTOCOL_VERSION,
+                            worker_version: "test".into(),
+                            arch: "test".into(),
+                            cpus: 1,
+                            memory_mb: 0,
+                            docker: ft_core::DockerState::default(),
+                        }),
+                        ToWorker::Ping => Some(ToServer::Pong),
+                        _ => None,
+                    };
+                    if let Some(answer) = answer {
+                        if writer.lock().await.write(&answer).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+
+            let (r, w) = tokio::io::split(ours);
+            (
+                Arc::new(Self {
+                    once: std::sync::Mutex::new(Some(Connection::piped(Box::new(r), Box::new(w)))),
+                }),
+                says,
+            )
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for Talkative {
+        fn describe(&self) -> String {
+            "a worker that says what it is told".into()
+        }
+        async fn connect(&self) -> anyhow::Result<Connection> {
+            self.once
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("connected twice"))
+        }
+    }
+
+    async fn watching() -> (
+        crate::AppState,
+        ft_core::HostId,
+        SessionId,
+        tokio::sync::mpsc::UnboundedSender<ToServer>,
+    ) {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let host = db.ensure_test_host("fire-01", &owner).await.unwrap();
+        let id = SessionId::new();
+        db.insert_session(
+            &id,
+            &host.id,
+            &owner,
+            None,
+            "A live question",
+            "go",
+            None,
+            None,
+            "ClaudeCode",
+            ft_core::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+
+        let fleet = crate::fleet::Fleet::new(db.clone());
+        let (worker, says) = Talkative::new();
+        fleet.supervise(host.id.clone(), worker).await;
+        // Connected, which is what makes `watch_agent` reach anything.
+        for _ in 0..200 {
+            if fleet.send(&host.id, ToWorker::Ping).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        fleet
+            .send(&host.id, ToWorker::Ping)
+            .await
+            .expect("the fixture worker never connected");
+
+        let vault = Arc::new(crate::vault::Vault::new(
+            db.pool().clone(),
+            crate::vault::crypto::RootKey::generate(),
+        ));
+        let org = db.scoped().await.unwrap().org().clone();
+        let names = crate::preview::Names::from_vault(&vault, &org);
+        let connections = crate::providers::Connections::opened(db.pool().clone())
+            .await
+            .unwrap();
+        let accounts = crate::accounts::Accounts::new(db.pool().clone());
+        let state = crate::AppState {
+            provisioning: Default::default(),
+            invitations: crate::invitations::Invitations::new(db.pool().clone()),
+            updates: crate::updates::Updates::new(db.pool().clone()),
+            policy: crate::auth::Policy::open(),
+            sign_in: crate::auth::SignIn::new(crate::auth::Policy::open(), db.pool().clone()),
+            access: crate::access::Access::new(db.pool().clone()),
+            skills: crate::skills::Skills::new(db.pool().clone()),
+            roles: crate::roles::Roles::new(db.pool().clone()),
+            agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+            projects: crate::projects::Projects::new(db.pool().clone()),
+            limits: crate::limits::Limits::new(db.pool().clone()),
+            billing: Default::default(),
+            connections,
+            db,
+            accounts,
+            fleet,
+            vault,
+            names,
+            key_source: "test".into(),
+            home: std::env::temp_dir(),
+            pending: Default::default(),
+            renewals: Default::default(),
+            forwards: Default::default(),
+            previews: Default::default(),
+            mail: Default::default(),
+            public_url: "http://localhost".into(),
+            api_url: "http://localhost".into(),
+            machines: None,
+        };
+        (state, host.id, id, says)
+    }
+
+    const ASKED: &str = r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_ask","name":"AskUserQuestion","input":{"questions":[{"question":"Which environment?","header":"Deploy","options":[{"label":"staging","description":"safe"},{"label":"production","description":"not"}]}]}}]}}"#;
+
+    /// Everything the stream has to say in the next few seconds.
+    async fn drained(
+        stream: &mut (impl futures::Stream<Item = Vec<ConversationEvent>> + Unpin),
+        want: impl Fn(&[ConversationEvent]) -> bool,
+    ) -> Vec<ConversationEvent> {
+        let mut all: Vec<ConversationEvent> = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match tokio::time::timeout(std::time::Duration::from_millis(250), stream.next()).await {
+                Ok(Some(batch)) => all.extend(batch),
+                Ok(None) => break,
+                Err(_) => {}
+            }
+            if want(&all) {
+                break;
+            }
+        }
+        all
+    }
+
+    fn asks(events: &[ConversationEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|held| match &held.event {
+                TurnEvent::UserInputRequested { req, .. } => Some(req.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The ordinary case: a watcher is attached and the agent asks.
+    #[tokio::test]
+    async fn a_question_asked_while_somebody_is_watching_reaches_them() {
+        let (state, host, id, says) = watching().await;
+        let mut stream = Box::pin(conversation_events(&state, &host, &id, 0).await);
+
+        says.send(ToServer::AgentLine {
+            session_id: id.clone(),
+            line_no: 1,
+            line: ASKED.into(),
+        })
+        .unwrap();
+
+        let seen = drained(&mut stream, |all| !asks(all).is_empty()).await;
+        assert_eq!(
+            asks(&seen),
+            vec!["toolu_ask".to_string()],
+            "the card has to be drawn without a reload"
+        );
+    }
+
+    /// And the same question announced on its own frame, which is how the
+    /// permission tool raises it — before its line, after it, and without one.
+    #[tokio::test]
+    async fn a_question_on_its_own_frame_reaches_a_watcher_in_either_order() {
+        for first_the_frame in [true, false] {
+            let (state, host, id, says) = watching().await;
+            let mut stream = Box::pin(conversation_events(&state, &host, &id, 0).await);
+
+            let frame = ToServer::AgentAsks {
+                session_id: id.clone(),
+                req: "toolu_ask".into(),
+                tool_name: "AskUserQuestion".into(),
+                input: serde_json::json!({"questions":[{"question":"Which environment?","header":"Deploy","options":[{"label":"staging","description":"safe"}]}]}),
+            };
+            let line = ToServer::AgentLine {
+                session_id: id.clone(),
+                line_no: 1,
+                line: ASKED.into(),
+            };
+            if first_the_frame {
+                says.send(frame).unwrap();
+                says.send(line).unwrap();
+            } else {
+                says.send(line).unwrap();
+                says.send(frame).unwrap();
+            }
+
+            let seen = drained(&mut stream, |all| !asks(all).is_empty()).await;
+            assert!(
+                asks(&seen).contains(&"toolu_ask".to_string()),
+                "frame first: {first_the_frame} — the card has to be drawn without a reload"
+            );
+        }
+    }
+
+    /// A watcher that attaches after the question was asked gets it too, and
+    /// one that attaches after it was settled does not.
+    #[tokio::test]
+    async fn attaching_later_shows_an_open_question_and_not_a_settled_one() {
+        let (state, host, id, says) = watching().await;
+        says.send(ToServer::AgentLine {
+            session_id: id.clone(),
+            line_no: 1,
+            line: ASKED.into(),
+        })
+        .unwrap();
+        for _ in 0..200 {
+            if state.db.last_agent_line(&id).await.unwrap_or(0) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // Whatever the question did to the session, it has done by now.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        let mut stream = Box::pin(conversation_events(&state, &host, &id, 0).await);
+        let seen = drained(&mut stream, |all| !asks(all).is_empty()).await;
+        assert!(
+            asks(&seen).contains(&"toolu_ask".to_string()),
+            "a browser opening afterwards still has to find the question"
+        );
+        drop(stream);
+
+        // The agent settles it itself — the person typed instead of choosing,
+        // so the call is cancelled and the only record is its own transcript.
+        says.send(ToServer::AgentLine {
+            session_id: id.clone(),
+            line_no: 2,
+            line: r#"{"type":"user","uuid":"u2","message":{"content":[{"tool_use_id":"toolu_ask","type":"tool_result","content":"cancelled","is_error":true}]}}"#.into(),
+        })
+        .unwrap();
+        for _ in 0..200 {
+            if state.db.last_agent_line(&id).await.unwrap_or(0) == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        // Resuming from the end of the log: everything in the transcript is
+        // behind the cursor, so anything drawn now is a re-announcement.
+        let last = state.db.last_agent_line(&id).await.unwrap().max(0) as u64;
+        let mut after = Box::pin(conversation_events(&state, &host, &id, last).await);
+        let seen = drained(&mut after, |_| false).await;
+        assert!(
+            asks(&seen).is_empty(),
+            "a settled question must not be handed to the next watcher: {:?}",
+            asks(&seen)
+        );
+    }
+}
