@@ -4065,12 +4065,72 @@ fn terminal_key(session_id: &SessionId, pty: Pty) -> String {
     }
 }
 
-/// The shell somebody would get if they logged in to this machine.
+/// The shell somebody would get if they logged in to this machine — if that
+/// shell can edit a line, and the best one here if it cannot.
+///
+/// `$SHELL` is the obvious answer and usually the right one: a worker is
+/// started by sshd, and sshd exports the account's shell out of `/etc/passwd`.
+/// The trouble is what that account's shell *is*. `useradd -m agent`, which is
+/// how a machine's account is commonly made, leaves it as `/bin/sh` — dash on
+/// Debian and Ubuntu — and dash has no line editor at all. Measured on
+/// `debian:12-slim`: Tab inserts a tab, the up arrow prints `^[[A`, and the
+/// prompt is a bare `$`. The same container's bash completes the path.
+///
+/// So a shell with no line editor is not taken at its word. bash or zsh is
+/// used instead when the machine has one, which is the shell somebody would
+/// have picked had anybody asked. `/bin/sh` is still the last resort, because
+/// a terminal that opens something is worth more than one that refuses to.
 fn login_shell() -> String {
-    std::env::var("SHELL")
+    let chosen = std::env::var("SHELL")
         .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "/bin/sh".to_string())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let Some(shell) = chosen.clone().filter(|s| edits_a_line(s)) {
+        return shell;
+    }
+    if let Some(better) = ["bash", "zsh"].into_iter().find_map(on_path) {
+        return better;
+    }
+    chosen.unwrap_or_else(|| "/bin/sh".to_string())
+}
+
+/// Whether a shell has a line editor, judged by its name.
+///
+/// By name because the answer is wanted before anything is run, and the three
+/// that have no editor are exactly the three POSIX shells `/bin/sh` points at:
+/// dash, ash and busybox's. Everything else — bash, zsh, fish, ksh — has one.
+fn edits_a_line(shell: &str) -> bool {
+    let name = Path::new(shell)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(shell);
+    !matches!(name, "sh" | "dash" | "ash")
+}
+
+/// Where a command is, if it is on `PATH` and can be run.
+///
+/// `PATH` here is the worker's, which `path::adopt` has already widened to the
+/// one the account actually has — so a Homebrew bash is found the same way the
+/// agents are.
+fn on_path(command: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(command))
+        .find(|candidate| {
+            std::fs::metadata(candidate).is_ok_and(|m| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    m.is_file() && m.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(not(unix))]
+                {
+                    m.is_file()
+                }
+            })
+        })
+        .map(|found| found.to_string_lossy().into_owned())
 }
 
 /// Resolve a path against a workspace, or refuse.
@@ -7127,6 +7187,43 @@ mod tests {
             Some(0),
             "nothing committed yet, counted from nothing rather than refused"
         );
+    }
+
+    /// The defect this guards: a machine whose account was made with a plain
+    /// `useradd` has `/bin/sh` in `/etc/passwd`, sshd exports that as `$SHELL`,
+    /// and the shell the terminal opened was dash — which has no line editor,
+    /// so Tab inserted a tab and nothing ever completed.
+    #[test]
+    fn a_shell_with_no_line_editor_is_not_taken_at_its_word() {
+        for bare in ["/bin/sh", "/usr/bin/dash", "/bin/ash", "sh"] {
+            assert!(!edits_a_line(bare), "{bare} has no line editor");
+        }
+        for real in [
+            "/bin/bash",
+            "/bin/zsh",
+            "/opt/homebrew/bin/fish",
+            "/usr/bin/ksh",
+        ] {
+            assert!(edits_a_line(real), "{real} has one");
+        }
+    }
+
+    /// And what it is replaced with has to be a shell that is really there —
+    /// naming one that is not turns "no completion" into "no terminal".
+    #[test]
+    fn the_shell_chosen_instead_is_one_this_machine_has() {
+        let chosen = login_shell();
+        assert!(
+            Path::new(&chosen).is_absolute() || chosen == "/bin/sh",
+            "{chosen} is not a path to a shell"
+        );
+        assert!(
+            std::fs::metadata(&chosen).is_ok(),
+            "{chosen} is not on this machine"
+        );
+        // `on_path` finds what is there and refuses what is not.
+        assert!(on_path("sh").is_some());
+        assert!(on_path("definitely-not-a-shell-7f3a").is_none());
     }
 }
 
