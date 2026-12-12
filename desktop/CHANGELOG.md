@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.50.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.49.0...desktop-v0.50.0) (2026-12-12)
+
+
+### Features
+
+* **desktop:** sign up, and a door for an account in no organisation ([18876e1](https://github.com/firetower-cloud/firetower/commit/18876e1a7254f0587d071834c4016a774a1ca826))
+* **machines:** rent a machine, and name no provider in this repository ([08c48bd](https://github.com/firetower-cloud/firetower/commit/08c48bdfee4f086b2644382561b5b649dda4a272))
+* sign up for Firetower Cloud ([8a9d978](https://github.com/firetower-cloud/firetower/commit/8a9d978d7fd3406be9210d30da3f7a5cdc9802b1))
+
+
+### Bug Fixes
+
+* **clients:** stop telling somebody mail is coming when none was sent ([125148d](https://github.com/firetower-cloud/firetower/commit/125148d029187b35f9818e3949f08be8533d91fd))
+* **clients:** the signup sentence stops claiming a code was sent ([4599b8c](https://github.com/firetower-cloud/firetower/commit/4599b8c8900d7d8eafa0cc6ff366d9ac4d3c9ef2))
+* **desktop:** the no-organisation door holds when /bootstrap fails, not just while it is pending ([cd2376c](https://github.com/firetower-cloud/firetower/commit/cd2376c642382e81db6c25dbaa5bcdc5dc68ef74))
+* **desktop:** the no-organisation door waits for /bootstrap rather than guessing ([9caa6d4](https://github.com/firetower-cloud/firetower/commit/9caa6d4f6cbb0c8b67c45b42ecce16188036f2b4))
+* **server:** a rate limit on signing up, keyed on the address it comes from ([473f3db](https://github.com/firetower-cloud/firetower/commit/473f3db541e5fd740bde9824065a63e5682ed5d3))
+* **terminal:** draw on the GPU, open a shell that completes, copy the selection ([58fa6ce](https://github.com/firetower-cloud/firetower/commit/58fa6cebfc3913b68801619aa56623c20c04dab9))
+* **terminal:** draw on the GPU, open a shell that completes, copy the selection ([f8359e9](https://github.com/firetower-cloud/firetower/commit/f8359e95f27d0f9a9fb9458319a13ab9cbfdbb3a))
+
 ## [0.49.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.48.0...desktop-v0.49.0) (2026-12-07)
 
 
