@@ -2046,6 +2046,7 @@ mod live {
             public_url: "http://localhost".into(),
             api_url: "http://localhost".into(),
             machines: None,
+            selling: None,
         };
         (state, host.id, id, says)
     }
