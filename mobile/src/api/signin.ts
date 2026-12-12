@@ -471,18 +471,33 @@ export async function onward(url: string, username: string, password: string): P
  * is why `codeMaybeSent` names the address — a typo is the one of the five
  * that the person in front of the screen can fix.
  *
- * **There is no rate-limit refusal on this path, and the next person to read
- * it will think there is.** Over the allowance answers `Ok` like the rest;
- * `TOO_MANY_CODES` belongs to `password+code`, where `api::auth::challenge`
- * raises it as an `ErrorCode::Unauthorized` and the door drops back to the
- * password form. The two were transposed once in review and the transposition
- * is easy: both paths email an eight-digit code, both call
- * `challenge::open`, and only one of them is allowed to say so.
+ * **There are two allowances here and only one of them is a refusal**, which
+ * is the thing to get straight before changing this.
  *
- * So the refusal branch below is **not** a throttle. It is reached by
- * `NO_FIRST_SIGNIN_HERE`, by an address `check_address` would not take, and
- * by the transport — the three things that happen before the answer above is
- * built.
+ * The *account's* allowance is not. `challenge::open` lets one account be
+ * sent five codes per window, and asking past that answers `Ok` like the
+ * rest — one of the five outcomes above, invisible to everybody but an
+ * operator. Saying so would be saying which addresses have an account
+ * waiting.
+ *
+ * The *network address's* is. `auth::first_signins` bounds how many codes
+ * one address may ask for, and past it the server answers **429
+ * `TooManyFirstCodes`**, which lands in the refusal branch below and is
+ * drawn under the field. It is safe to say out loud for the reason the other
+ * one is not: it is decided entirely by requests this caller made, so it is
+ * identical for every address they try. **Only a deployment that signs
+ * people up answers it** — the budget sits behind `billing.is_on()`, so no
+ * self-hosted Firetower reaches it.
+ *
+ * Neither is `TOO_MANY_CODES`, which belongs to `password+code`: there
+ * `api::auth::challenge` raises it as an `ErrorCode::Unauthorized` and the
+ * door drops back to the password form. The two were transposed once in
+ * review and the transposition is easy — both paths email an eight-digit
+ * code and both call `challenge::open`.
+ *
+ * So the refusal branch below is reached by `NO_FIRST_SIGNIN_HERE`, by an
+ * address `check_address` would not take, by the transport, and now by the
+ * network budget.
  */
 export async function askForAFirstCode(url: string, email: string): Promise<Door> {
   const typed = email.trim();

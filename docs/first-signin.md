@@ -161,10 +161,37 @@ on *this* path is reached by every invited person on every installation, and
 an office of six completing their accounts inside a window would start being
 refused by a change made for a door they cannot see. Signup is the path
 where the caller has no account and no invitation, so a budget there costs
-nobody who was invited anything. The paragraph above still stands for this
-endpoint: the key is still the account, one anonymous caller can still spend
-another's allowance, and closing that is still its own ticket with the
-reverse-proxy decision still in it.
+nobody who was invited anything.
+
+**And now a second budget is here as well, but only where signup is on.**
+`auth::signups` bounds the rate accounts are manufactured; it does not bound
+the **stock**, and a password-less account stays a five-codes-per-window
+faucet at this endpoint for as long as it has no password. A day of signing
+up at the permitted rate is roughly 480 of them, harvestable from one address
+in one window through a door that counted nothing. `auth::first_signins`
+closes that: a hundred and fifty codes per source address per window,
+answered as `TooManyFirstCodes`.
+
+**It is consulted only where `billing.is_on()`**, which is what makes it
+affordable on a door every installation uses. The paragraph above was right
+that an office completing their accounts must not be refused by a change made
+for a door they cannot see — so on an installation that has not set
+`FIRETOWER_BILLING_URL`, the budget is not reached at all and this path is
+byte-for-byte what it was.
+`api::auth::tests::a_deployment_that_invites_rather_than_sells_spends_nobodys_allowance`
+is what holds that. On a deployment that *does* sign people up, the bound is
+set from the onboarding it has to serve rather than from an office: a company
+buying twenty seats, inviting everybody, and the whole team accepting the
+same afternoon from one office network.
+
+**The paragraph above still stands, and the new budget does not touch it.**
+The *account's* allowance is still `challenge.rs`'s and still keyed on the
+account, so one anonymous caller can still burn another's five sends and five
+guesses and delay their onboarding for a window. Nothing here changes that:
+on a self-hosted installation the new budget is inert, and on a cloud one it
+is a hundred and fifty, thirty times what exhausting a single account costs.
+Closing *that* is still its own ticket, with the reverse-proxy decision still
+in it.
 
 
 **A broken relay is silent to the person at the door.** The way is gated on
