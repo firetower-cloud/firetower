@@ -180,6 +180,27 @@ pub enum ErrorCode {
     /// accounts here. The 409 that used to live on that endpoint was decided
     /// by rows somebody else had written, which is why it is gone.
     TooManySignups,
+    /// More first-sign-in codes asked for from one network address than
+    /// [`crate::auth::first_signins::WINDOW`] allows.
+    ///
+    /// **Its own code rather than `TooManySignups`**, which it sits beside
+    /// and is not. That one is read by somebody buying an organisation and
+    /// means *this deployment will not make you another account yet*; this
+    /// one is read by somebody accepting an invitation to an organisation
+    /// that already exists, and means *the code is not coming yet*. Two
+    /// screens, two sentences, two remedies — a client switching on one code
+    /// for both would draw the wrong one on at least one of them.
+    ///
+    /// **It is not an oracle**, which is the question to ask of any status
+    /// on `POST /auth/first-signin` that is not the uniform 200: it is
+    /// decided entirely by requests this caller made themselves, so every
+    /// address they try meets it at the same point and it says nothing about
+    /// which addresses have an account waiting.
+    ///
+    /// **Only reachable where `FIRETOWER_BILLING_URL` is set.** The budget
+    /// behind it is consulted nowhere else, so no self-hosted installation
+    /// answers this. See `crate::auth::first_signins`.
+    TooManyFirstCodes,
     /// Firetower Cloud did not answer, or answered with something this build
     /// cannot read. **Only reachable on an installation that rents
     /// machines**, which almost none do.
@@ -228,7 +249,9 @@ impl ErrorCode {
             | Self::RepoAccessDenied
             | Self::SwitchRaced
             | Self::ActionFailed => StatusCode::CONFLICT,
-            Self::ProviderBusy | Self::TooManySignups => StatusCode::TOO_MANY_REQUESTS,
+            Self::ProviderBusy | Self::TooManySignups | Self::TooManyFirstCodes => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
             // A gateway this control plane depends on did not answer, which
             // is what 502 is for and what `api::machines` documents on all
             // four routes.

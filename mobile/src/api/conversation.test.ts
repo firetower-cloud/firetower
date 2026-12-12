@@ -447,3 +447,47 @@ describe("refused", () => {
     expect(refused(null)).toBe(false);
   });
 });
+
+/**
+ * The card that would not go away, on the phone.
+ *
+ * Same reducer, same trap: open questions are re-announced to every watcher
+ * that attaches, and "is it on screen right now" cannot tell an unanswered
+ * question from an answered one, because answering is what takes it off the
+ * screen.
+ */
+describe("a question that was already answered", () => {
+  const asking = (req: string) =>
+    event(1, "UserInputRequested", {
+      req,
+      questions: [
+        {
+          question: "Which environment?",
+          header: "Where",
+          options: [{ label: "staging", description: "" }],
+          multiSelect: false,
+        },
+      ],
+    });
+
+  it("does not come back when a watcher attaching re-announces it", () => {
+    const answered = [
+      asking("toolu_first"),
+      event(2, "UserInputResolved", { req: "toolu_first", answers: {} }),
+    ].reduce(apply, nothing);
+    expect(answered.questions).toEqual([]);
+
+    expect(apply(answered, asking("toolu_first")).questions).toEqual([]);
+  });
+
+  it("does not suppress a different question the agent really is waiting on", () => {
+    const answered = [
+      asking("toolu_first"),
+      event(2, "UserInputResolved", { req: "toolu_first", answers: {} }),
+    ].reduce(apply, nothing);
+
+    expect(apply(answered, asking("toolu_second")).questions).toEqual([
+      expect.objectContaining({ req: "toolu_second" }),
+    ]);
+  });
+});

@@ -1417,10 +1417,12 @@ pub struct FirstPasswordChoice {
     responses(
         (status = 200, body = FirstCodeSent, description = "A code is on its way, if that address has an account that has never had a password"),
         (status = 400, body = ApiError, description = "Not an address, or this deployment does not offer a first sign-in"),
+        (status = 429, body = ApiError, description = "This network address has asked for too many codes lately. Only on a deployment that signs people up"),
     ),
 )]
 pub(super) async fn first_signin(
     State(state): State<AppState>,
+    caller: crate::auth::Caller,
     Json(request): Json<FirstSignIn>,
 ) -> ApiResult<Json<FirstCodeSent>> {
     let there = Reachable::of(&state).await;
@@ -1432,6 +1434,49 @@ pub(super) async fn first_signin(
     let email = crate::accounts::check_address(&request.email)
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?
         .to_string();
+
+    // **The budget on the amplifier itself, and the gate in front of it is
+    // the whole design.**
+    //
+    // `signups` bounds how fast accounts are made. It does not bound the
+    // stock, and every password-less account is a five-codes-per-window
+    // faucet that opens here — so a caller with a day's accumulated stock
+    // could ask for thousands of messages from one address through an
+    // endpoint that counted nothing. `crate::auth::first_signins` is that
+    // bound.
+    //
+    // *Only where `billing.is_on()`*, which is what keeps this off every
+    // installation that exists today. This door is reached on **every**
+    // deployment — it is how an invited colleague completes their account —
+    // so unlike `signup` there is no refusal to hide behind, and a plain
+    // limit here would start refusing a self-hosted office of six. The
+    // variable is the one condition that separates a deployment anybody can
+    // mint an account on from one where every account arrives by invitation,
+    // and a self-hoster has never set it. Nothing above this line changed,
+    // so their path is what it was.
+    //
+    // *After `first_signin_is_offered` and `check_address`*, on `signup`'s
+    // two reasons: a deployment that offers nothing here records nothing,
+    // and a typo does not spend an allowance shared with everybody behind
+    // the same network address.
+    //
+    // *Before `started`*, so the refusal sits outside the timing envelope
+    // like the two above it. It is identical for every address — the key is
+    // the caller and nothing else — so there is nothing here for the uniform
+    // answer to protect.
+    if state.billing.is_on() {
+        crate::auth::first_signins::take(caller.0).map_err(
+            |crate::auth::first_signins::TooMany| {
+                tracing::info!(
+                    "a network address asked for more first-sign-in codes than one window allows"
+                );
+                ApiError::new(
+                    ErrorCode::TooManyFirstCodes,
+                    copy::too_many_first_codes(crate::auth::first_signins::WINDOW),
+                )
+            },
+        )?;
+    }
 
     // **The one answer, built before anything is looked up**, so that every
     // path below returns the same value rather than each remembering to.
@@ -2169,9 +2214,27 @@ mod tests {
         }
 
         /// Ask for a first-sign-in code, as `POST /auth/first-signin`.
+        ///
+        /// **From a fresh network address every call**, which is
+        /// [`somewhere_new`]'s reason one door along: `auth::first_signins`
+        /// keeps one map for the whole program, so an address reused between
+        /// two cases is one case spending another's allowance. The cases
+        /// that are *about* the budget use [`Fixture::ask_to_set_up_from`]
+        /// and hold one address across their requests, because that is the
+        /// whole of what they assert.
         async fn ask_to_set_up(&self, email: &str) -> ApiResult<FirstCodeSent> {
+            self.ask_to_set_up_from(somewhere_new(), email).await
+        }
+
+        /// [`Fixture::ask_to_set_up`], from a stated address.
+        async fn ask_to_set_up_from(
+            &self,
+            from: crate::auth::Caller,
+            email: &str,
+        ) -> ApiResult<FirstCodeSent> {
             first_signin(
                 State(self.state.clone()),
+                from,
                 Json(FirstSignIn {
                     email: email.into(),
                 }),
@@ -3266,7 +3329,8 @@ mod tests {
             async move {
                 use axum::response::IntoResponse as _;
                 let began = std::time::Instant::now();
-                let answered = first_signin(State(state), Json(FirstSignIn { email })).await;
+                let answered =
+                    first_signin(State(state), somewhere_new(), Json(FirstSignIn { email })).await;
                 let took = began.elapsed();
                 let response = match answered {
                     Ok(it) => it.into_response(),
@@ -5336,5 +5400,517 @@ mod tests {
             began.elapsed() < SAME_ANSWER_FOR,
             "a request that had already run past the floor was held anyway"
         );
+    }
+
+    /* ── The first-sign-in budget ───────────────────────────────────── */
+    //
+    // The residual `auth::signups` wrote down when it shipped. That budget
+    // bounds the **rate** accounts are manufactured; this one bounds what
+    // the accumulated **stock** of them can be turned into, which is the
+    // half that was still open. `crate::auth::first_signins` is the
+    // argument; these are the cases.
+    //
+    // **Everything here is asserted on what the relay was handed**, for the
+    // reason the signup cases give one section up: the defect is
+    // amplification, and a count of requests measures the mechanism rather
+    // than the harm.
+
+    /// What a caller actually receives from `POST /auth/first-signin`: the
+    /// status and the bytes.
+    ///
+    /// Through `IntoResponse`, which is [`signed_up_from`]'s reason — the
+    /// refusal a client reads is a body and a status, not a `Result` a test
+    /// happened to match on.
+    async fn asked_to_set_up_from(
+        f: &Fixture,
+        from: crate::auth::Caller,
+        email: &str,
+    ) -> (axum::http::StatusCode, Vec<u8>) {
+        use axum::response::IntoResponse as _;
+
+        let answered = first_signin(
+            State(f.state.clone()),
+            from,
+            Json(FirstSignIn {
+                email: email.into(),
+            }),
+        )
+        .await;
+        let response = match answered {
+            Ok(it) => it.into_response(),
+            Err(e) => e.into_response(),
+        };
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("a body small enough to read");
+        (status, body.to_vec())
+    }
+
+    /// Spend one address's whole allowance at this door, and check every
+    /// request was allowed.
+    ///
+    /// **On addresses with no account, so nothing is sent and nothing is
+    /// written.** That is the property the cases below rest on rather than
+    /// an economy: a budget that charged only for the calls that actually
+    /// reached a mailbox would let a caller probe addresses for free and
+    /// read off which ones have an account waiting by watching when the
+    /// refusal arrives — the enumeration oracle this endpoint's uniform
+    /// answer exists to shut, rebuilt out of the limiter. Spending the
+    /// entire allowance on addresses this Firetower has never heard of is
+    /// what proves the count is of requests.
+    ///
+    /// **Concurrent, because this is setup and not the assertion.** At this
+    /// allowance a sequential loop is [`SAME_ANSWER_FOR`] times a hundred
+    /// and fifty, which is most of a minute per case. The order cannot
+    /// matter: every one of these is inside the allowance, so every one must
+    /// be allowed whichever way they interleave. The requests that are
+    /// *about* ordering — the one past the allowance, the three-class probe
+    /// — stay sequential below.
+    async fn spend_the_code_allowance(f: &Fixture, from: crate::auth::Caller, n: usize) {
+        let unknown = |i: usize| format!("spent{i}@elsewhere.test");
+        let asking: Vec<String> = (0..n).map(unknown).collect();
+        let answers = futures::future::join_all(
+            asking
+                .iter()
+                .map(|email| asked_to_set_up_from(f, from, email)),
+        )
+        .await;
+
+        for (i, (status, body)) in answers.iter().enumerate() {
+            assert_eq!(
+                *status,
+                axum::http::StatusCode::OK,
+                "request {i} of {n}, all of which are inside the allowance, \
+                 was refused: {}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        assert!(
+            f.state
+                .accounts
+                .account_at(&unknown(0))
+                .await
+                .expect("reading")
+                .is_none(),
+            "the addresses the allowance was spent on have accounts, so it \
+             was spent on sends after all and the oracle is still open"
+        );
+    }
+
+    /// **The defect, driven: a stock built across more than one window buys
+    /// no more mail than one window allows.**
+    ///
+    /// This is the case the whole change exists for, and what makes it the
+    /// right case is the **windows**. A caller is held to `signups::ALLOWED`
+    /// accounts per window — and nothing ages those accounts out, so
+    /// tomorrow they hold ninety-six windows' worth and every one is still a
+    /// `challenge::issued()`-codes-per-window faucet at this door. A case
+    /// that signed up inside one window would pass against a build whose
+    /// only bound was the signup budget, which is exactly the build this is
+    /// correcting: the amplification it leaves *is* the stock, and a test
+    /// that cannot hold a stock cannot see it.
+    ///
+    /// So: a stock larger than one window's signups could make, built from
+    /// one address across seven of them, then every code all of those
+    /// accounts are entitled to asked for from that same address inside one
+    /// window — and the assertion is **what the mail server was handed**.
+    ///
+    /// **The control is the next signup.** Winding the signup budget's clock
+    /// back is how the windows pass, and if that had instead disabled the
+    /// budget then the stock proves nothing about accumulation. So after the
+    /// stock is built, one more signup from the same address inside the
+    /// *current* window must still be refused: the budget is live, and a
+    /// stock this size behind it can only have come from more than one
+    /// window.
+    ///
+    /// **It is deliberately slow.** The harvest is sequential and every
+    /// allowed request pays [`SAME_ANSWER_FOR`]. The setup above it is
+    /// concurrent for the reason [`spend_the_code_allowance`] gives, but the
+    /// harvest is the assertion, and which requests are allowed in what
+    /// order is the thing being claimed.
+    #[tokio::test]
+    async fn a_stock_built_across_windows_buys_no_more_mail_than_one_window_allows() {
+        use crate::auth::{first_signins, signups};
+
+        let (f, sink) = selling().await;
+        let attacker = somewhere_new();
+        let at = |n: usize| format!("stock{n}@elsewhere.test");
+
+        // Enough stock that, unbounded, it would buy more than the bound.
+        let stock = (first_signins::ALLOWED / challenge::issued()) + signups::ALLOWED;
+        let windows = stock.div_ceil(signups::ALLOWED);
+
+        for window in 0..windows {
+            // The clock moves, rather than the counter being cleared. See
+            // `auth::budget::Budget::wind_back`.
+            if window > 0 {
+                signups::wind_back(attacker.0, signups::WINDOW);
+            }
+            let batch: Vec<String> = (0..signups::ALLOWED)
+                .map(|n| at(window * signups::ALLOWED + n))
+                .collect();
+            let made = futures::future::join_all(
+                batch
+                    .iter()
+                    .map(|who| async { signed_up_from(&f, attacker, who).await.0 }),
+            )
+            .await;
+            for (n, status) in made.iter().enumerate() {
+                assert_eq!(
+                    *status,
+                    axum::http::StatusCode::ACCEPTED,
+                    "signup {n} of window {window} was refused, so the stock \
+                     below is not the one this case is about"
+                );
+            }
+        }
+
+        // **The control on the premise.** The signup budget is still live
+        // and still bites inside the current window, so the stock above was
+        // accumulated across windows rather than handed over by a limiter
+        // that had stopped working.
+        let (status, _, _) = signed_up_from(&f, attacker, "one-more@elsewhere.test").await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "the signup budget is not refusing anything, so winding its clock \
+             back disabled it and this case proves nothing about a stock"
+        );
+        for n in [0, stock - 1] {
+            assert!(
+                f.state
+                    .accounts
+                    .account_at(&at(n))
+                    .await
+                    .expect("reading")
+                    .is_some(),
+                "account {n} of the stock does not exist"
+            );
+        }
+
+        // The harvest: every code every account in the stock is entitled to,
+        // from the one address, inside one window.
+        for n in 0..stock {
+            for _ in 0..challenge::issued() {
+                let _ = f.ask_to_set_up_from(attacker, &at(n)).await;
+            }
+        }
+
+        let bounded = first_signins::ALLOWED;
+        let unbounded = stock * challenge::issued();
+        assert!(
+            bounded < unbounded,
+            "the stock is no larger than one address's allowance at this \
+             door, so there is no amplification here to close"
+        );
+
+        let delivered = everything_that_arrives(&sink, bounded).await;
+        assert_eq!(
+            delivered.len(),
+            bounded,
+            "a stock of {stock} password-less accounts, built from one address \
+             across {windows} windows, bought {} emails out of this \
+             deployment's relay in one window against a bound of {bounded}",
+            delivered.len()
+        );
+
+        // **And the messages stop where the budget does.** The count alone
+        // would hold against a build that served the last accounts of the
+        // stock and refused the first ones, which is a different limit than
+        // the one documented.
+        let served = bounded / challenge::issued();
+        for n in served..stock {
+            assert!(
+                !delivered.iter().any(|m| m.rcpt_to.contains(&at(n))),
+                "a code reached {}, which is past the allowance",
+                at(n)
+            );
+        }
+    }
+
+    /// **The acceptance criterion the bound is measured against**: a company
+    /// that has bought twenty seats onboards its team from one office
+    /// network, and nobody is refused.
+    ///
+    /// This is the scenario the bound is set from, and it is not an
+    /// adversarial one. Firetower Cloud sells seats to teams; inviting
+    /// somebody **emails** them (`api::invitations`), so twenty invitations
+    /// put twenty people at this door the same afternoon, behind one
+    /// address. And `challenge::open` replaces a code but still counts it,
+    /// so somebody whose first message went to spam asking again is a
+    /// **second email** rather than a replacement — twenty people each
+    /// needing two is forty requests.
+    ///
+    /// A bound that refused that would trade a certainty for a risk: the
+    /// company has paid, and what they would see is their colleagues unable
+    /// to join. So this drives it, at two codes each.
+    ///
+    /// **It ends by finishing the way**, because *not refused* is not the
+    /// claim that matters. A build that answered 200 and sent nothing would
+    /// satisfy a case asserting only on status, so the last desk reads its
+    /// code off the relay, answers it and chooses a password.
+    #[tokio::test]
+    async fn a_twenty_seat_organisation_onboards_from_one_office_network() {
+        use crate::auth::first_signins;
+
+        /// The seats the company bought.
+        const SEATS: usize = 20;
+        /// One code that went to spam, and the one they asked for next.
+        const EACH: usize = 2;
+
+        let (f, sink) = selling().await;
+        let office = somewhere_new();
+        let org = f.state.accounts.org().await.expect("the organisation");
+        let desk = |n: usize| format!("desk{n}@westlabs.com");
+
+        for n in 0..SEATS {
+            f.state
+                .accounts
+                .create_invited_user(&org, &desk(n), "member")
+                .await
+                .expect("a colleague invited");
+        }
+
+        assert!(
+            EACH <= challenge::issued(),
+            "this office asks for more codes per person than one account is \
+             entitled to, so it is `challenge` refusing them rather than the \
+             bound under test"
+        );
+        for n in 0..SEATS {
+            for ask in 1..=EACH {
+                f.ask_to_set_up_from(office, &desk(n))
+                    .await
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "desk {n} of {SEATS} asking for code {ask} of {EACH} \
+                             was refused, which is a paying customer's team \
+                             unable to join: {}",
+                            refusal(e)
+                        )
+                    });
+            }
+        }
+
+        let asked = SEATS * EACH;
+        assert!(
+            asked <= first_signins::ALLOWED,
+            "the bound is {} and this onboarding needs {asked}",
+            first_signins::ALLOWED
+        );
+        let delivered = everything_that_arrives(&sink, asked).await;
+        assert_eq!(
+            delivered.len(),
+            asked,
+            "{SEATS} colleagues asking for {EACH} codes each from one office \
+             network were handed {} messages",
+            delivered.len()
+        );
+        for n in 0..SEATS {
+            assert!(
+                delivered.iter().any(|m| m.rcpt_to.contains(&desk(n))),
+                "desk {n} of {SEATS} behind one network address never got a \
+                 code, so the bound refuses the customer it was chosen for"
+            );
+        }
+
+        // And the way finishes, on the bytes that reached the relay.
+        let last = delivered
+            .iter()
+            .rev()
+            .find(|m| m.rcpt_to.contains(&desk(SEATS - 1)))
+            .expect("a code for the last desk");
+        let accepted = f
+            .confirm(&desk(SEATS - 1), &first_code_in(last))
+            .await
+            .expect("the code opens a first sign-in");
+        f.choose(&accepted.setup, "a-password-of-their-own")
+            .await
+            .expect("a password of their own");
+    }
+
+    /// **A deployment that invites rather than sells spends nobody's
+    /// allowance.**
+    ///
+    /// The no-regression constraint, held at the one place this change could
+    /// break it, and it is a harder place than the signup budget's. That one
+    /// sits behind a refusal — `signup_is_offered` answers first, so nothing
+    /// is counted. This door is **offered on every installation**: it is how
+    /// an invited colleague completes their account, and there is no refusal
+    /// in front of it to hide behind. What makes it inert is the gate the
+    /// handler puts the budget behind, `billing.is_on()`, which no
+    /// self-hoster has ever set.
+    ///
+    /// Driven rather than argued, on
+    /// `a_deployment_that_sells_nothing_spends_nobodys_allowance`'s model:
+    /// one address asks well past the allowance while the deployment sells
+    /// nothing, every call is answered the ordinary way, and the moment
+    /// billing is turned on the allowance is still whole. A budget consulted
+    /// in front of that gate would have eaten it on calls that are the
+    /// invitation path working normally.
+    #[tokio::test]
+    async fn a_deployment_that_invites_rather_than_sells_spends_nobodys_allowance() {
+        use crate::auth::first_signins;
+
+        let (mut f, _sink) = selling().await;
+        let selling_again = std::mem::take(&mut f.state.billing);
+        assert!(
+            !f.state.billing.is_on(),
+            "billing is still on, so this is not the self-hosted case"
+        );
+        assert!(
+            f.modes().await.contains(&"code+password"),
+            "the invitation path is not offered here, so every call below is \
+             a test of NO_FIRST_SIGNIN_HERE"
+        );
+
+        let office = somewhere_new();
+        let past_it = first_signins::ALLOWED + 3;
+        let answers = futures::future::join_all(
+            (0..past_it).map(|_| asked_to_set_up_from(&f, office, "sam@westlabs.com")),
+        )
+        .await;
+        for (n, (status, body)) in answers.iter().enumerate() {
+            assert_eq!(
+                *status,
+                axum::http::StatusCode::OK,
+                "call {n} of {past_it} on a deployment that sells nothing was \
+                 answered by the budget rather than by the invitation path: {}",
+                String::from_utf8_lossy(body)
+            );
+        }
+
+        f.state.billing = selling_again;
+        let (status, body) = asked_to_set_up_from(&f, office, "sam@westlabs.com").await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::OK,
+            "the allowance was spent while this deployment sold nothing, so a \
+             self-hoster's invitations are being counted: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+
+    /// The allowance, the refusal past it, and the window that ends it.
+    ///
+    /// **A wait and not a door closing**, which is the standard `signups`
+    /// set and this has to match: nothing is remembered past the window, no
+    /// account is marked, no administrator has to be asked, and a refusal
+    /// does not push the window out — so somebody who keeps pressing is not
+    /// punished for it. The last two parts are what hold that. The refusals
+    /// run first, and then the window is wound into the past and the same
+    /// address asks again: a build that moved the window on every refusal
+    /// would still be refusing it.
+    #[tokio::test]
+    async fn an_address_gets_the_code_allowance_and_then_is_asked_to_wait() {
+        use crate::auth::first_signins;
+
+        let (f, _sink) = selling().await;
+        let caller = somewhere_new();
+
+        spend_the_code_allowance(&f, caller, first_signins::ALLOWED).await;
+
+        let (status, body) = asked_to_set_up_from(&f, caller, "nobody@elsewhere.test").await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "codes that sent nothing cost nothing, so a caller can ask an \
+             unlimited number of times and read off which addresses have an \
+             account waiting"
+        );
+        let (code, message) = refusal_read_back(&body);
+        assert_eq!(code, "TooManyFirstCodes");
+        assert_eq!(message, copy::too_many_first_codes(first_signins::WINDOW));
+
+        // **The control: it is a key and not a counter.** Without this, a
+        // build that shut the invitation path for everybody at the request
+        // past the allowance passes everything above.
+        let (status, _) = asked_to_set_up_from(&f, somewhere_new(), "nobody@elsewhere.test").await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::OK,
+            "one address running out shut the invitation path for everybody \
+             else"
+        );
+
+        // **Pressing it again does not push the window out**, which is the
+        // whole difference between a wait and a lockout. Half the window
+        // passes, the caller presses again and is refused, and the second
+        // half passes.
+        //
+        // **The two halves are what make this able to fail**, and the first
+        // draft could not: winding the whole window back lets a caller in
+        // whether or not the refusal moved their window, so the assertion
+        // was decorative and a mutation run proved it. Split, a build that
+        // restarts the window on a refusal is still refusing at the end of
+        // it — the office that keeps pressing worse off than the attacker
+        // who waits — while the one that does not lets them in on time.
+        first_signins::wind_back(caller.0, first_signins::WINDOW / 2);
+        let (status, _) = asked_to_set_up_from(&f, caller, "nobody@elsewhere.test").await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "half a window in and the allowance was already back, so the \
+             second half below proves nothing"
+        );
+
+        first_signins::wind_back(caller.0, first_signins::WINDOW / 2);
+        let (status, _) = asked_to_set_up_from(&f, caller, "nobody@elsewhere.test").await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::OK,
+            "a refusal inside the window pushed the window out, so somebody \
+             who keeps pressing is never let back in"
+        );
+    }
+
+    /// **Being over the allowance says nothing about the address.**
+    ///
+    /// The question to ask of any answer on this endpoint that is not the
+    /// uniform 200. Over the budget, the three classes `first_signin` exists
+    /// to make indistinguishable — no account, an account with no password,
+    /// an account with a password — are compared on status and body bytes
+    /// again.
+    #[tokio::test]
+    async fn being_over_the_code_allowance_says_the_same_thing_about_every_address() {
+        use crate::auth::first_signins;
+
+        let (f, _sink) = selling().await;
+        let caller = somewhere_new();
+
+        let org = f.state.accounts.org().await.expect("the organisation");
+        f.state
+            .accounts
+            .create_invited_user(&org, "sam@westlabs.com", "member")
+            .await
+            .expect("somebody invited");
+
+        spend_the_code_allowance(&f, caller, first_signins::ALLOWED).await;
+
+        let mut answers = Vec::new();
+        for (address, what) in [
+            ("nobody@westlabs.com", "an address with no account"),
+            (
+                "sam@westlabs.com",
+                "an account that has never had a password",
+            ),
+            ("dan@westlabs.com", "an account that has a password"),
+        ] {
+            let (status, body) = asked_to_set_up_from(&f, caller, address).await;
+            assert_eq!(
+                status,
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                "{what} was answered past the allowance, so the refusal is not \
+                 about the caller after all"
+            );
+            answers.push((what, status, body));
+        }
+
+        let (first_what, first_status, first_body) = &answers[0];
+        for (what, status, body) in &answers[1..] {
+            assert_eq!(status, first_status, "{what} differs from {first_what}");
+            assert_eq!(body, first_body, "{what} differs from {first_what}");
+        }
     }
 }

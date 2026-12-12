@@ -19,6 +19,24 @@
 //! is slow and expensive to get back once a relay has been used as an open
 //! one.
 //!
+//! ## What this bounds, and what it does not
+//!
+//! **The rate accounts are manufactured, and not the stock of them.** That
+//! distinction was written down as this module's residual when it shipped
+//! and it was right: accounts accumulate across windows, and every
+//! password-less account stays a five-codes-per-window faucet through
+//! `POST /auth/first-signin` for as long as it has no password. One address
+//! making its five an hour for a day owns roughly 480 of them, and could
+//! then ask all of them for everything they are entitled to from the one
+//! address, in one window, through an endpoint with no caller-keyed limit on
+//! it at all.
+//!
+//! [`crate::auth::first_signins`] is the bound on *that*, and the two are
+//! different judgements: this one is about how many organisations one
+//! address may try to buy, that one is about how many colleagues may accept
+//! an invitation at once. They are deliberately not the same number and
+//! deliberately not one budget.
+//!
 //! ## Why the key is the peer address
 //!
 //! Two keys were considered and one of them is not a limit at all.
@@ -27,10 +45,21 @@
 //! against it bounds nothing: a different local part is a different bucket
 //! and there is an infinite supply of them.
 //!
-//! **The address the request came from** is not chosen by whoever sent it. It
-//! is what the connection says, and `crate::auth::require` already reads it
-//! to decide whether to believe a proxy's header — this is the same value,
-//! handed to a handler through [`crate::auth::Caller`].
+//! **The address the request came from** is not chosen by whoever sent it.
+//! [`crate::auth::Caller`] is what hands it to a handler.
+//!
+//! **Behind a proxy that address is the proxy's**, and this budget shipped
+//! keyed on it — which on a deployment behind a load balancer made five
+//! signups per window the limit for *everybody*, not per caller. That is
+//! corrected on `Caller` rather than here, so both doors were fixed at once:
+//! `FIRETOWER_CLIENT_ADDRESS_HEADER` names where the caller's address comes
+//! from, believed only from inside `FIRETOWER_TRUSTED_PROXY` and indexed
+//! from the right so a value the caller prepends is worth nothing. See
+//! [`crate::auth::Policy::client_address`].
+//!
+//! **Five is the right number once the key is right**, which is why it was
+//! not raised to paper over the collapse: an office behind one address
+//! signing up three people still has two spare.
 //!
 //! ## What it costs people who share one address
 //!
@@ -49,25 +78,15 @@
 //!
 //! ## In memory, like the two counters beside it
 //!
-//! The password lockout in `api::auth` and `challenge`'s per-account
-//! allowance are both in-process maps, for a reason that holds here too:
-//! losing this on restart costs an attacker one restart's worth of patience,
-//! and the alternative is a table, a sweep and a row-level-security decision
-//! for a value whose whole life is fifteen minutes.
-//!
-//! **What it does not claim.** One process. A deployment running two control
-//! planes behind a balancer has two allowances, so the real bound is
-//! [`ALLOWED`] per address per window *per process* — and a caller with a
-//! thousand source addresses has a thousand allowances. This bounds what one
-//! address can do; it does not make the endpoint free of a botnet, and it is
-//! not a reason to run without a limiter at the network layer. What it does
-//! is make the protection **visible from this repository**, which is the
-//! condition that produced the ticket.
+//! [`crate::auth::budget`] is the counting and says why it is a map in this
+//! process rather than a table, and what one process can and cannot claim.
 
-use std::collections::HashMap;
+use crate::auth::budget::Budget;
 use std::net::IpAddr;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+pub use crate::auth::budget::TooMany;
 
 /// How many signups one address may make inside a [`WINDOW`].
 ///
@@ -87,60 +106,10 @@ pub const ALLOWED: usize = 5;
 /// — so the two numbers multiply into one sentence.
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
 
-/// How many addresses are remembered before the expired ones are dropped.
-///
-/// A map keyed on something the caller supplies grows as fast as they can
-/// vary it, and this one is reached without a credential. The sweep is
-/// amortised rather than run every call: below this there is nothing worth
-/// walking, above it the walk costs one pass over a map small enough to
-/// hold.
-///
-/// **It bounds the map to the addresses seen inside one window**, not to a
-/// fixed size. A caller with a million source addresses still occupies a
-/// million entries — tens of megabytes — and is also making a thousand
-/// requests a second, which is the network layer's problem rather than this
-/// map's. What it stops is the unbounded growth of a process that has been
-/// up for a month.
-const SWEEP_AT: usize = 4096;
-
-/// More signups from one address than a [`WINDOW`] allows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TooMany;
-
-/// What one address has done at this door inside a [`WINDOW`].
-struct Made {
-    count: usize,
-    /// When the window started — the first signup in it, and **never moved
-    /// by a refusal**. Pushing it forward on every refused attempt would
-    /// turn a caller who keeps trying into a caller who is never let back
-    /// in, which is a lockout rather than a rate limit and would punish the
-    /// retrying office rather than the patient attacker.
-    since: Instant,
-}
-
-impl Made {
-    fn fresh(now: Instant) -> Self {
-        Self {
-            count: 0,
-            since: now,
-        }
-    }
-
-    /// A window that has passed starts again, so three signups this morning
-    /// are not most of this afternoon's allowance.
-    fn renewed(self, window: Duration, now: Instant) -> Self {
-        if now.saturating_duration_since(self.since) >= window {
-            Self::fresh(now)
-        } else {
-            self
-        }
-    }
-}
-
 /// Every address that has signed somebody up lately.
-fn held() -> &'static Mutex<HashMap<IpAddr, Made>> {
-    static HELD: OnceLock<Mutex<HashMap<IpAddr, Made>>> = OnceLock::new();
-    HELD.get_or_init(|| Mutex::new(HashMap::new()))
+pub(crate) fn budget() -> &'static Budget {
+    static HELD: OnceLock<Budget> = OnceLock::new();
+    HELD.get_or_init(|| Budget::of(ALLOWED, WINDOW))
 }
 
 /// Count one signup against this address, and say whether it was allowed.
@@ -153,209 +122,16 @@ fn held() -> &'static Mutex<HashMap<IpAddr, Made>> {
 /// limiter. So the count is of requests, which is a fact about the caller,
 /// and the refusal is identical whatever is in the database.
 pub fn take(from: IpAddr) -> Result<(), TooMany> {
-    take_in(&mut held().lock().unwrap(), from, WINDOW, Instant::now())
+    budget().take(from)
 }
 
-/// [`take`], against a given map, window and clock.
+/// Move an address's window into the past, for the stock-accumulation case.
 ///
-/// Split out for `challenge::open_for`'s reason, one parameter further:
-/// [`take`] is this function with the process's map, [`WINDOW`] and the real
-/// clock bound, so a test supplying its own is exercising the comparisons
-/// production runs rather than a branch written for it. The map is a
-/// parameter as well as the clock because this one is `static` — a test that
-/// swept it would be sweeping whatever else the runner has in flight.
-fn take_in(
-    held: &mut HashMap<IpAddr, Made>,
-    from: IpAddr,
-    window: Duration,
-    now: Instant,
-) -> Result<(), TooMany> {
-    let entry = held
-        .remove(&from)
-        .map(|made| made.renewed(window, now))
-        .unwrap_or_else(|| Made::fresh(now));
-
-    if entry.count >= ALLOWED {
-        // Put it back untouched: the window is what the refusal is about,
-        // and both dropping the entry and restarting its clock here would be
-        // a different limit than the one documented above.
-        held.insert(from, entry);
-        return Err(TooMany);
-    }
-
-    if held.len() >= SWEEP_AT {
-        held.retain(|_, made| now.saturating_duration_since(made.since) < window);
-    }
-
-    held.insert(
-        from,
-        Made {
-            count: entry.count + 1,
-            ..entry
-        },
-    );
-    Ok(())
-}
-
+/// See [`Budget::wind_back`]. A stock of password-less accounts larger than
+/// one window's allowance is the premise
+/// `crate::auth::first_signins` exists for, and this is how `api::auth`
+/// builds one through the real endpoint rather than by writing rows.
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A map of this test's own. See [`take_in`].
-    fn nobody_elses() -> HashMap<IpAddr, Made> {
-        HashMap::new()
-    }
-
-    fn address(n: usize) -> IpAddr {
-        IpAddr::from(std::net::Ipv6Addr::new(
-            0x2001,
-            0xdb8,
-            0,
-            0,
-            0,
-            0,
-            (n >> 16) as u16,
-            n as u16,
-        ))
-    }
-
-    #[test]
-    fn an_address_gets_the_allowance_and_not_one_more() {
-        let mut held = nobody_elses();
-        let who = address(1);
-        let now = Instant::now();
-
-        for n in 1..=ALLOWED {
-            assert_eq!(
-                take_in(&mut held, who, WINDOW, now),
-                Ok(()),
-                "signup {n} of {ALLOWED} was refused"
-            );
-        }
-        assert_eq!(
-            take_in(&mut held, who, WINDOW, now),
-            Err(TooMany),
-            "the allowance is not a limit"
-        );
-    }
-
-    /// **The window is a window and not a lockout**, and the refusals inside
-    /// it do not push it out.
-    ///
-    /// The second half is the one a plausible implementation gets wrong: an
-    /// entry rewritten on the refusal arm with a fresh `since` means a
-    /// caller who keeps trying is never let back in — the office that
-    /// presses the button again would be worse off than the attacker who
-    /// waits. Here the refusals run right up to the last instant of the
-    /// window, and the call one instant later must be allowed.
-    #[test]
-    fn a_window_that_has_passed_starts_again() {
-        let mut held = nobody_elses();
-        let who = address(2);
-        let began = Instant::now();
-
-        for _ in 0..ALLOWED {
-            take_in(&mut held, who, WINDOW, began).expect("the allowance");
-        }
-
-        for after in [
-            Duration::ZERO,
-            WINDOW / 2,
-            WINDOW - Duration::from_millis(1),
-        ] {
-            assert_eq!(
-                take_in(&mut held, who, WINDOW, began + after),
-                Err(TooMany),
-                "{after:?} into the window and the allowance was already back"
-            );
-        }
-
-        assert_eq!(
-            take_in(&mut held, who, WINDOW, began + WINDOW),
-            Ok(()),
-            "the window never ends, so this is a lockout rather than a rate limit"
-        );
-    }
-
-    /// One address running out does not refuse anybody else.
-    ///
-    /// The control on the case above: five signups refusing the sixth says
-    /// nothing about a *key* if the counter is one counter.
-    #[test]
-    fn an_address_that_has_run_out_does_not_spend_anybody_elses() {
-        let mut held = nobody_elses();
-        let spent = address(3);
-        let fresh = address(4);
-        let now = Instant::now();
-
-        for _ in 0..ALLOWED {
-            take_in(&mut held, spent, WINDOW, now).expect("the allowance");
-        }
-        assert_eq!(take_in(&mut held, spent, WINDOW, now), Err(TooMany));
-        assert_eq!(
-            take_in(&mut held, fresh, WINDOW, now),
-            Ok(()),
-            "one address running out refused a different one"
-        );
-    }
-
-    /// The map does not grow for ever.
-    ///
-    /// Keyed on something an unauthenticated caller supplies, so a process
-    /// that remembered every address it ever saw would be a slow leak with a
-    /// stranger's hand on it.
-    #[test]
-    fn addresses_nobody_has_used_in_a_window_are_forgotten() {
-        let mut held = nobody_elses();
-        let now = Instant::now();
-        let many = SWEEP_AT + 16;
-
-        for n in 0..many {
-            take_in(&mut held, address(n), WINDOW, now).expect("a first signup");
-        }
-        assert_eq!(
-            held.len(),
-            many,
-            "the fixture did not fill the map, so the sweep below proves nothing"
-        );
-
-        // One call a window later, which is the only thing that sweeps.
-        take_in(&mut held, address(many), WINDOW, now + WINDOW).expect("a first signup");
-        assert_eq!(
-            held.len(),
-            1,
-            "an address nobody has used in a window is still remembered, so a \
-             caller varying theirs grows this map until the process runs out"
-        );
-    }
-
-    /// The sweep does not forget somebody who is still inside their window.
-    ///
-    /// The bait for the case above: `retain(|_, _| false)` passes it, and
-    /// would hand every caller in the map a fresh allowance every time a
-    /// busy process crossed the threshold.
-    #[test]
-    fn the_sweep_keeps_an_address_that_is_still_spending() {
-        let mut held = nobody_elses();
-        let now = Instant::now();
-        let halfway = address(0);
-
-        for _ in 0..ALLOWED {
-            take_in(&mut held, halfway, WINDOW, now).expect("the allowance");
-        }
-        for n in 1..SWEEP_AT + 16 {
-            take_in(&mut held, address(n), WINDOW, now).expect("a first signup");
-        }
-
-        // Half a window on: everything above is still live, and the sweep
-        // runs because the map is over the threshold.
-        let later = now + WINDOW / 2;
-        take_in(&mut held, address(SWEEP_AT + 99), WINDOW, later).expect("a first signup");
-        assert_eq!(
-            take_in(&mut held, halfway, WINDOW, later),
-            Err(TooMany),
-            "the sweep forgot an address halfway through its window, which \
-             hands a caller a fresh allowance for being busy"
-        );
-    }
+pub fn wind_back(from: IpAddr, by: Duration) {
+    budget().wind_back(from, by);
 }

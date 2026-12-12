@@ -39,6 +39,7 @@ export const ErrorCode = {
   PasswordChangeRequired: 'PasswordChangeRequired',
   Forbidden: 'Forbidden',
   TooManySignups: 'TooManySignups',
+  TooManyFirstCodes: 'TooManyFirstCodes',
   SupplierUnavailable: 'SupplierUnavailable',
   Internal: 'Internal',
 } as const;

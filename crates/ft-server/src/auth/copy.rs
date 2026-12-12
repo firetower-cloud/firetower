@@ -210,9 +210,62 @@ pub const NO_SIGNUP_HERE: &str =
 /// drift from the limit, and it is the longest they could wait rather than
 /// an average: it is always enough.
 pub fn too_many_signups(wait: std::time::Duration) -> String {
+    format!(
+        "Too many signups from this network. Try again in {}.",
+        in_minutes(wait)
+    )
+}
+
+/// More first-sign-in codes from one network address than a window allows.
+///
+/// **[`too_many_signups`]'s sentence, and that is the point.** The two
+/// refusals are the same kind of thing — one network address has used up
+/// what this deployment will do for it, and the remedy is the clock — so
+/// they are built from one shape and one wait. Somebody who meets both while
+/// setting a company up should not have to work out whether they are two
+/// different problems.
+///
+/// **It names the network for that one's reason**, which lands harder here:
+/// the reader was *invited*, so their colleagues are on this network by
+/// definition and one of them is the likeliest cause. A sentence saying only
+/// "too many codes" would send an invited person looking for a mistake of
+/// their own that does not exist.
+///
+/// **Codes rather than sign-in codes or setup codes**, because the screen
+/// this is drawn on calls it a code: the button under it says *Send another
+/// code* and the refusal beside it says *That code is wrong or has expired*.
+/// Three names for one thing on one screen is how a person starts wondering
+/// which one they have got.
+///
+/// **No remedy beyond the wait, deliberately**, which is where it parts from
+/// [`NO_FIRST_SIGNIN_HERE`] above. That one points at an administrator
+/// because waiting will never fix it. This one an administrator cannot fix
+/// and the clock can, so naming one would send somebody to ask for something
+/// nobody can give them.
+///
+/// The figure is the window itself rather than a number written here, so it
+/// cannot drift from the limit. `crate::auth::first_signins` is what the
+/// bound is, and how many colleagues accepting at once it is set to let
+/// through.
+pub fn too_many_first_codes(wait: std::time::Duration) -> String {
+    format!(
+        "Too many codes from this network. Try again in {}.",
+        in_minutes(wait)
+    )
+}
+
+/// A wait, as the longest a person could be asked to hold.
+///
+/// **Rounded up, and shared by the two refusals above** rather than written
+/// out in each. Quoting a shorter time than the window means somebody who
+/// comes back when they were told to is refused again, which is the one way
+/// either sentence can be wrong; a part-minute window rounds to the minute
+/// above for the same reason. Two copies of this arithmetic is two chances
+/// for one of them to round the other way.
+fn in_minutes(wait: std::time::Duration) -> String {
     let minutes = wait.as_secs().div_ceil(60);
     let unit = if minutes == 1 { "minute" } else { "minutes" };
-    format!("Too many signups from this network. Try again in {minutes} {unit}.")
+    format!("{minutes} {unit}")
 }
 
 /// An allowlist that permits only the first sign-in.
@@ -524,6 +577,40 @@ mod tests {
             too_many_signups(Duration::from_secs(61)).contains("2 minutes"),
             "a wait of a minute and a second is quoted short, so somebody \
              coming back when they were told to is refused again"
+        );
+    }
+
+    /// The two network-keyed refusals read as one pair, and quote the two
+    /// windows they are actually measured in.
+    ///
+    /// **Compared with each other rather than written out twice**, which is
+    /// the property worth holding: they are drawn on two screens by one
+    /// person setting a company up, and the day somebody rewrites one of
+    /// them the other has to move with it or stop being a pair. Only the
+    /// noun differs.
+    #[test]
+    fn the_two_network_refusals_are_one_sentence_with_one_noun_changed() {
+        use std::time::Duration;
+
+        assert_eq!(
+            too_many_first_codes(crate::auth::first_signins::WINDOW),
+            "Too many codes from this network. Try again in 15 minutes."
+        );
+        assert_eq!(
+            too_many_first_codes(crate::auth::signups::WINDOW).replace("codes", "signups"),
+            too_many_signups(crate::auth::signups::WINDOW),
+            "the two refusals a caller behind one address can meet have              stopped reading as the same kind of thing"
+        );
+
+        // The wait is the window's, and rounded the one way that cannot
+        // send somebody back before they are let in.
+        assert_eq!(
+            too_many_first_codes(Duration::from_secs(60)),
+            "Too many codes from this network. Try again in 1 minute."
+        );
+        assert!(
+            too_many_first_codes(Duration::from_secs(61)).contains("2 minutes"),
+            "a wait of a minute and a second is quoted short, so somebody              coming back when they were told to is refused again"
         );
     }
 
