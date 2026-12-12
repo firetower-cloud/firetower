@@ -2561,6 +2561,12 @@ fn a_published_migration_is_never_edited() {
             "5f28f990a201b3cf73f297a2c09a048343efda47c3adfa279426182394ec5164\
              a23d77c8065b9139d5f5297fd74ea1c2",
         ),
+        (
+            20261218120000,
+            "firetower-v0.79.0",
+            "2c368f664d013b11eb6e2f7c756ed9fc226f35c66f9b2ced5d907a415e0b2738\
+             693b93cf73a51463ffda658b413f47fc",
+        ),
     ];
 
     /// The programme's migrations that have **not** shipped, and so are still
@@ -2609,9 +2615,7 @@ fn a_published_migration_is_never_edited() {
     /// put it. It is written up in M3b's pull request as the follow-up rather
     /// than done here, because a check that runs in one job on one platform
     /// is its own trap and deserves its own ticket.
-    const UNPUBLISHED: &[(i64, &str)] = &[
-        (20261218120000, "0.78.0"), // host_lease
-    ];
+    const UNPUBLISHED: &[(i64, &str)] = &[];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
     // is the released version — `0.76.0` beside the tag `firetower-v0.76.0`.
