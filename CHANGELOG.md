@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.80.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.79.0...firetower-v0.80.0) (2026-12-12)
+
+
+### Features
+
+* **selling:** buy an organisation on this surface, and come back with one ([0a2a474](https://github.com/firetower-cloud/firetower/commit/0a2a474af2eb427af4b9df92b6ef6437bafd1e22))
+* **selling:** buy an organisation on this surface, and come back with one ([5054d36](https://github.com/firetower-cloud/firetower/commit/5054d36c49d5f268c05456c8a565eae6f70a3f89))
+
+
+### Bug Fixes
+
+* **questions:** retire a question its own transcript shows as settled ([5d461ff](https://github.com/firetower-cloud/firetower/commit/5d461ff8d7f15da5bfec140657bf8dc1aba894cb))
+* **questions:** retire a question its own transcript shows as settled ([4a48edf](https://github.com/firetower-cloud/firetower/commit/4a48edf28e3b1719bd40b1398dd8a6536ac19d0a))
+* **server:** bound the mail a stock of accounts can buy, and count the caller not the balancer ([0cc25d3](https://github.com/firetower-cloud/firetower/commit/0cc25d3f64fcfd2dd329dc99dec115a8dc6cf7a6))
+* **server:** bound the mail a stock of password-less accounts can buy ([63126b5](https://github.com/firetower-cloud/firetower/commit/63126b5e00d08680ef65deccaa1ab1f5362a64c6))
+* **server:** count the caller behind a proxy, not the proxy ([3912b05](https://github.com/firetower-cloud/firetower/commit/3912b05ea1b1d08994d43cb4591748ddfe2694a5))
+* **server:** place the session when an organisation is adopted ([eb7df5f](https://github.com/firetower-cloud/firetower/commit/eb7df5f30063dbf6118c433fe34ba47bc1e78541))
+* **server:** place the session when an organisation is adopted ([8ad5ce7](https://github.com/firetower-cloud/firetower/commit/8ad5ce77fd22b46ec542739bb8cf30ce62a284c3))
+* **upgrade:** freeze the migration that 0.79.0 shipped ([ec005f6](https://github.com/firetower-cloud/firetower/commit/ec005f648d1d25a6025be85bb33dd967044b48b7))
+
 ## [0.79.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.78.0...firetower-v0.79.0) (2026-12-12)
 
 
