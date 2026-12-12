@@ -17,6 +17,7 @@ pub mod api;
 pub mod artifact;
 pub mod auth;
 pub mod backfill;
+pub mod billing;
 pub mod connectors;
 pub mod db;
 pub mod delegate;
@@ -175,6 +176,19 @@ pub struct AppState {
     /// `POST /api/v1/organizations` and is the Firetower it was before the
     /// endpoint existed. See [`provisioning`] for who may and why.
     pub provisioning: provisioning::Provisioning,
+    /// Whether this deployment sells organisations, and where somebody pays
+    /// for one.
+    ///
+    /// Beside `provisioning` because it is the same kind of thing and the
+    /// pair is one story: this is where a *customer* is sent to pay, and the
+    /// credential above is what the thing they paid comes back with. Nothing
+    /// here calls that address — see [`billing`].
+    ///
+    /// **Empty by default**, which is what keeps a self-hosted Firetower
+    /// exactly as it was: no signup line under the password form, no door
+    /// that offers to sell anything, and `/bootstrap` answering
+    /// `billingUrl: null`.
+    pub billing: billing::Billing,
     /// What this deployment's environment says about sending email.
     ///
     /// Beside `policy` because it is the same kind of thing: configuration
@@ -349,6 +363,16 @@ impl AppState {
             // credential wearing a tenant's name.
             provisioning: self.provisioning.clone(),
 
+            // **Where a stranger pays is the deployment's**, for the reason
+            // above and one more: this is read before anybody has an
+            // organisation at all — by `/bootstrap`, which is
+            // unauthenticated, and by the no-organisation door, whose whole
+            // subject is a session with nothing to key to. It holds an
+            // address read from the environment and no database handle, so
+            // there is no filter and no pool key for a request's organisation
+            // to set.
+            billing: self.billing.clone(),
+
             // Upgrading Firetower is the deployment's act and there is one
             // control plane. `update_checks`, `update_runs` and
             // `update_steps` carry no `org_id`, so there is no policy for a
@@ -468,6 +492,11 @@ pub async fn run(config: Config) -> Result<()> {
     // to be one should stop the process rather than stand in front of the
     // endpoint that creates organisations.
     let provisioning = provisioning::Provisioning::load()?;
+    // **After `auth::load`, because the refusal inside it is about the two
+    // together.** A deployment that offers to sell organisations and whose
+    // allowlist cannot finish a first sign-in is a signup that dead-ends at
+    // the password step, and it has shipped once. See [`billing`].
+    let billing = billing::Billing::load(policy.allowed())?;
 
     if !config.bind.is_loopback() && policy.is_open() {
         anyhow::bail!(
@@ -585,6 +614,7 @@ pub async fn run(config: Config) -> Result<()> {
         policy: policy.clone(),
         sign_in: sign_in.clone(),
         provisioning: provisioning.clone(),
+        billing: billing.clone(),
         key_source,
         home: config.home.clone(),
         pending: Default::default(),
@@ -730,6 +760,19 @@ pub async fn run(config: Config) -> Result<()> {
         tracing::info!(
             "organisations: {} is set, so a request carrying it can create one",
             provisioning::TOKEN_ENV
+        );
+    }
+
+    // The same, one door along. An operator who set this should see on the
+    // boot output that signing up is offered here — this is the only line
+    // that says so, because the variable that turns it on is also the
+    // address and there is nothing else to report.
+    if let Some(where_to) = billing.url() {
+        tracing::info!(
+            "signing up: {} is set, so a stranger can make an account here and is sent to {} to \
+             pay for an organisation",
+            billing::URL_ENV,
+            where_to
         );
     }
 

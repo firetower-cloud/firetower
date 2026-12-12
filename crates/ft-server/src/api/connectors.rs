@@ -1367,6 +1367,7 @@ mod tests {
         AppState {
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
+            billing: Default::default(),
             invitations: crate::invitations::Invitations::new(db.pool().clone()),
             names: crate::preview::Names::from_vault(&vault, &org),
             updates: crate::updates::Updates::new(db.pool().clone()),

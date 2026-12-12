@@ -131,6 +131,21 @@ export type Door =
    */
   | { at: "first-address"; said?: string }
   /**
+   * The address, for somebody who has **no account here at all**.
+   *
+   * **Its own state rather than `first-address` with a flag**, for the
+   * reason `first-code` is its own state: what the next press does is a
+   * different request. `first-address` asks for a code on an account that
+   * already exists; this one makes the account first and then asks. The two
+   * screens are drawn alike and say different things — see `WHERE_TO_SEND`
+   * against `WHERE_TO_SEND_NEW` — and they carry different `data-testid`s,
+   * which is what QA tells them apart by.
+   *
+   * **Only reached where the deployment sells organisations.** See
+   * [`canSignUp`].
+   */
+  | { at: "signup-address"; said?: string }
+  /**
    * The code, for a first sign-in.
    *
    * **Its own state rather than `code` with a flag**, because what it holds
@@ -142,7 +157,35 @@ export type Door =
    * There is no `left`. The server answers every refusal on this path with
    * one sentence, so there is no count to keep.
    */
-  | { at: "first-code"; email: string; expiresInSeconds: number; said?: string }
+  | {
+      at: "first-code";
+      email: string;
+      expiresInSeconds: number;
+      said?: string;
+      /**
+       * Whether the address was signed up a moment ago rather than invited.
+       *
+       * **A flag on this state rather than a state of its own**, which is
+       * the opposite call from `signup-address` above and for the same
+       * reason: what the controls do here is identical — the same endpoint,
+       * the same field, the same *Send another code* — and only the sentence
+       * under the field differs. A second state would be `FirstStep`'s code
+       * branch written twice to change one line.
+       *
+       * What it decides: `codeSentTo` rather than `codeMaybeSent`. Not
+       * because a code is more certain on this path — it is not. A signup
+       * at an address that already has a password answers exactly as a new
+       * one does and gets no mail, so *a code genuinely goes either way* was
+       * false, and neither sentence may claim a send. What differs is what
+       * each one must not say: `codeMaybeSent` hedges on whether the address
+       * *has an account waiting*, which `/auth/first-signin` must not
+       * disclose; `codeSentTo` is reached by somebody who has just typed an
+       * address into a signup form, where that hedge reads as doubt about
+       * their own typing. Both answers are uniform across addresses, which
+       * is the guarantee neither sentence is allowed to spend.
+       */
+      viaSignup?: boolean;
+    }
   /**
    * The password, once the code has come back.
    *
@@ -192,6 +235,30 @@ export function asksForACode(boot: Pick<Bootstrap, "authModes">): boolean {
  */
 export function canSetUpAnAccount(boot: Pick<Bootstrap, "authModes">): boolean {
   return boot.authModes.includes("code+password");
+}
+
+/**
+ * Whether this deployment lets a stranger make an account.
+ *
+ * **Two conditions, and both are the server's.** `billingUrl` is what the
+ * approved design turns the whole of the cloud half on — one flag rather than
+ * three, because a deployment that can take money is a deployment that can
+ * sell organisations and wants strangers to sign up. `code+password` is the
+ * way in a signed-up account walks, so a deployment that cannot finish one
+ * would take an address, make an account and then dead-end.
+ *
+ * `api::auth::signup_is_offered` asks exactly these two, and refuses with
+ * `NO_SIGNUP_HERE` where they do not hold. Drawing the control only where
+ * they do is the same rule one layer up — a door that draws a control nobody
+ * can use is worse than one that draws fewer.
+ *
+ * **It says nothing about the person in front of it**, and cannot: whether
+ * that address already has an account is something only the server knows, and
+ * it deliberately will not say. The control is drawn for everybody and the
+ * server answers everybody the same.
+ */
+export function canSignUp(boot: Pick<Bootstrap, "authModes" | "billingUrl">): boolean {
+  return !!boot.billingUrl && canSetUpAnAccount(boot);
 }
 
 /**
@@ -251,15 +318,28 @@ export function pastThePassword(door: Door): boolean {
   );
 }
 
-/** Whether the door is somewhere in the first sign-in. */
+/**
+ * Whether the door is somewhere in the first sign-in.
+ *
+ * `signup-address` is in it because the four screens are one card: signing up
+ * is the first sign-in with one screen in front of it, which is the whole
+ * argument for the shape. `Connect`'s `Who` asks this to decide whether
+ * `FirstStep` is what draws.
+ */
 export function settingUp(door: Door): boolean {
   return (
-    door.at === "first-address" || door.at === "first-code" || door.at === "first-password"
+    door.at === "signup-address" ||
+    door.at === "first-address" ||
+    door.at === "first-code" ||
+    door.at === "first-password"
   );
 }
 
 /** Where the first sign-in starts. */
 export const AT_THE_ADDRESS: Door = { at: "first-address" };
+
+/** Where signing up starts. */
+export const AT_THE_SIGNUP: Door = { at: "signup-address" };
 
 /** How long a code is worth, as the sentence under the field says it. */
 export const minutes = (seconds: number) => Math.max(1, Math.round(seconds / 60));
@@ -410,6 +490,59 @@ export async function askForAFirstCode(url: string, email: string): Promise<Door
   if (!out.ok) return { at: "first-address", said: out.why };
   const body = out.body as { expiresInSeconds?: number };
   return { at: "first-code", email: typed, expiresInSeconds: body?.expiresInSeconds ?? 0 };
+}
+
+/**
+ * Make an account from an address, and ask for its first code.
+ *
+ * **Two requests, and the second one is the shipped path untouched.**
+ * `POST /auth/signup` writes an account with no password and no membership;
+ * `POST /auth/first-signin` is then what sends the code, which is why this
+ * ends on the same `first-code` state the invitation path does. The server
+ * deliberately does not send the code itself — the expiry the sentence under
+ * the field quotes comes back from the second request, and an endpoint that
+ * answered anything about the address would be the oracle the first one
+ * exists to shut.
+ *
+ * **A refusal from either goes back to the signup address**, not to
+ * `first-address`: somebody who pressed *New here?* is in the signup flow,
+ * and dropping them onto the invitation screen would change the question
+ * under the field without saying so.
+ *
+ * **A success says nothing about what was found.** The first request answers
+ * 202 for an address with no account, for one that has an account and for one
+ * that has a password, in body, status and elapsed time alike. So does the
+ * second. What differs is only whether a message arrives, which is a fact
+ * about a mailbox this client cannot see.
+ */
+export async function signUp(url: string, email: string): Promise<Door> {
+  const typed = email.trim();
+  const made = await post(url, "/api/v1/auth/signup", { email: typed });
+  if (!made.ok) return { at: "signup-address", said: made.why };
+
+  const next = await askForAFirstCode(url, typed);
+  if (next.at === "first-code") return { ...next, viaSignup: true };
+  if (next.at === "first-address") return { at: "signup-address", said: next.said };
+  return next;
+}
+
+/**
+ * Ask for another code, from the code form.
+ *
+ * **It exists to carry `viaSignup` across**, which is the one thing
+ * [`askForAFirstCode`] cannot do: that function is handed an address and has
+ * no way to know which door the address came through, so a resend would
+ * quietly put the hedged sentence under a screen that had the plain one. A
+ * rule in the sequencer rather than a spread at the call site, for this
+ * file's whole reason.
+ *
+ * **It does not sign anybody up again.** The account exists by now; asking
+ * again is the first-sign-in endpoint and nothing else.
+ */
+export async function anotherFirstCode(url: string, door: FirstCodeDoor): Promise<Door> {
+  const next = await askForAFirstCode(url, door.email);
+  if (next.at === "first-code" && door.viaSignup) return { ...next, viaSignup: true };
+  return next;
 }
 
 /**

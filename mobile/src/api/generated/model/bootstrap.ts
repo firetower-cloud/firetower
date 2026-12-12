@@ -42,6 +42,27 @@ export interface Bootstrap {
      */
   authModes: string[];
   /**
+     * Where somebody pays for an organisation, where this deployment sells
+     * them.
+     *
+     * **`None` on every self-hosted Firetower**, which is the default and
+     * the thing this field is read for: a client with nothing here draws no
+     * signup line under the password form, no *Set one up* on the
+     * no-organisation door, and no Billing row. Those three were deliberately
+     * given one switch rather than three — see [`crate::billing`].
+     *
+     * **It is as public as the link on a marketing page**, which is what it
+     * is, so it may be here while
+     * [`crate::provisioning::Provisioning::is_on`] deliberately may not: one
+     * is an address, the other is the existence of a secret worth guessing
+     * at.
+     *
+     * Beside `authModes` because it is the same kind of fact — what this
+     * deployment *is*, asked before anybody has a credential for it.
+     * @nullable
+     */
+  billingUrl?: string | null;
+  /**
      * Which build of the interface this binary carries, when it carries one.
      *
      * `version` names the last release, so it is the same string on every

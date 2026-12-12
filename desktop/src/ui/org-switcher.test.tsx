@@ -271,9 +271,13 @@ describe("one organisation", () => {
       here: ACME,
       orgs: [ACME, NORTHWIND],
     });
-    /* And no account is still nothing: the mark says where you are, and
-       there is nowhere. */
-    expect(orgChrome(read([], null))).toEqual({ at: "nothing" });
+    /* And no membership at all is its own state now. It used to be
+       `nothing`, which is also what an unreachable Firetower answers — so
+       the screens above could not tell *you are in no organisation* from
+       *this Firetower is not answering*, and they want opposite surfaces.
+       The rail still draws nothing for it; what changed is that something
+       else can draw something. */
+    expect(orgChrome(read([], null))).toEqual({ at: "unplaced" });
   });
 
   /* The rail is otherwise untouched: eight destinations and the avatar,
@@ -335,11 +339,29 @@ describe("revoked", () => {
     ).toEqual({ at: "gone", lost: ACME, others: [NORTHWIND] });
   });
 
+  /**
+   * **And it stays that state when there are none left**, which is the one
+   * the no-organisation door must not take.
+   *
+   * Both of these are zero memberships. What separates them is having
+   * watched the transition: somebody whose last membership was revoked under
+   * this page is owed the surface that *names what went*, and the door
+   * cannot name it — it is for people who were never anywhere. So `gone` is
+   * asked before `unplaced` in `orgChrome`, and this case is what holds the
+   * order.
+   */
   it("is still that state when there are none left", () => {
     expect(orgChrome({ me: me([], null), answered: true, lastSeen: ACME, reach: "live" })).toEqual({
       at: "gone",
       lost: ACME,
       others: [],
+    });
+
+    /* The control: the same empty list with nothing watched is the door. A
+       `gone` that had quietly become unreachable would pass the case above
+       on its own. */
+    expect(orgChrome({ me: me([], null), answered: true, lastSeen: null, reach: "live" })).toEqual({
+      at: "unplaced",
     });
   });
 

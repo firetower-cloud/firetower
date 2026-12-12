@@ -88,7 +88,8 @@ export const ChangeEmailResponse = zod.object({
 
 /**
  * **Answers 200 whatever it finds**, including for an address this
- * Firetower has never heard of. See the note above this group.
+ * Firetower has never heard of, and takes the same time over it either
+ * way. See the note above this group.
  * @summary Email a code to an account that has never had a password.
  */
 export const FirstSigninBody = zod.object({
@@ -262,4 +263,22 @@ export const ChangeSignInPolicyResponse = zod.object({
   "requireProvenEmail": zod.boolean().describe('Whether every way in has to prove the address on the account.\n\nSwitching this on is refused while a way that cannot prove one is\nstanding, which is what stops it being a lock-out. See\n`auth::policy::SignIn::would_not_prove`.'),
   "trustedProxy": zod.boolean().describe('Whether a trusted proxy also names people on this deployment.\n\n**Reported because it is not one of the ways above and nothing else\nhere would say so.** A request a proxy identifies opens no session and\nwalks no sequence, so forbidding every way would still leave that door\nopen — an administrator reading this pane should be able to see that.')
 }).describe('How people sign in here, for the pane that changes it.\n\n**Four fields and four different questions**, and they are reported apart\nbecause conflating any two of them is how a whole-set write comes to fold\nthe operator\'s allowlist into storage.')
+
+/**
+ * **Answers 202 whatever it finds**, including for an address that already
+ * has an account and for one that already has a password. See the note
+ * above this group, and [`SAME_ANSWER_FOR`] for the half of that which is
+ * not about the body.
+ *
+ * 202 rather than 201: what the caller is told is that the request was
+ * accepted, and *whether a row was created* is precisely the thing this
+ * endpoint must not say. There is no body and no `Location`, for the same
+ * reason.
+ * @summary Make an account from an address, with no password and no organisation.
+ */
+export const SignupBody = zod.object({
+  "email": zod.string()
+}).describe('Where to send the code. Nothing else identifies anybody.\n\nThe same one field as [`FirstSignIn`], and a type of its own rather than\nthat one reused: these are two endpoints with two meanings, and a shared\nrequest type is how a field added for one of them turns up on the other.')
+
+export const SignupResponse = zod.void()
 

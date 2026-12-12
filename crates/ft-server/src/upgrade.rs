@@ -4866,6 +4866,7 @@ async fn app_over(
         policy: policy.clone(),
         sign_in,
         provisioning,
+        billing: Default::default(),
         accounts: accounts.clone(),
         fleet: crate::fleet::Fleet::new(db.clone()),
         db,

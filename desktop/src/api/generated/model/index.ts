@@ -374,6 +374,7 @@ export * from './shelf.ts';
 export * from './signedIn.ts';
 export * from './signIn.ts';
 export * from './signInPolicy.ts';
+export * from './signUp.ts';
 export * from './skill.ts';
 export * from './skillDetail.ts';
 export * from './skillFile.ts';

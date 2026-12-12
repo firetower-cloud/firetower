@@ -316,3 +316,69 @@ export const CHOOSE_THIS_PASSWORD = "Choose this password";
 
 /** The way out of setting up, back to the password form. */
 export const BACK_TO_SIGN_IN = "Sign in with a password";
+
+/* ── Signing up, where the deployment sells organisations ─────────────── */
+
+/**
+ * The way in to signing up, under the password form.
+ *
+ * **The shape of the line beside it**, which already ships: *First time here?
+ * Set up your account*. Asking the question before offering the answer is
+ * what lets the people it is not for read past it — most of whom have a
+ * password.
+ *
+ * Only drawn where `/bootstrap` carries a `billingUrl`, which is no
+ * self-hosted installation. See `canSignUp` in `signin.ts`.
+ */
+export const SIGNUP_LINK = "New here? Set up an account";
+
+/**
+ * Which address, on the signup screen rather than the invitation one.
+ *
+ * [`WHERE_TO_SEND`] says *the address you were invited at*, which is false
+ * for a stranger: nobody invited them. This says what the button does and
+ * nothing else.
+ */
+export const WHERE_TO_SEND_NEW = "Firetower sends a code to this address.";
+
+/**
+ * What the signup path says about the code.
+ *
+ * **It characterises the code rather than claiming one was sent**, and that
+ * is the whole of its correctness. *A code sent to this address expires in
+ * so many minutes* is true of all three cases this screen is reached in — a
+ * brand-new account, an account that has never had a password, and an
+ * account that already has one and gets no mail at all — with one constant
+ * string, no branch, and no internal condition named to the reader.
+ *
+ * **The premise the sentence before it rested on is false.** That one said a
+ * code goes either way. `api::auth::signup` answers 202 whatever it finds
+ * and sends nothing itself; the send comes from `first_signin`, which asks
+ * `account_without_a_password_at` and finds no row for an address that
+ * already has a password. So somebody who had been here before was promised
+ * mail that was never coming. The repair after that named the condition out
+ * loud — *unless that address already has a password* — which is true and
+ * still wrong for this screen: it explains our state machine to somebody who
+ * can do nothing with it, and it tells every reader that *this address has a
+ * password* is a state worth probing for, which is the one thing this flow
+ * is built not to reveal.
+ *
+ * **What did not rest on that premise, and still holds:** the answer is
+ * uniform. An address with an account waiting and one this Firetower has
+ * never heard of are answered identically, by this screen and by the
+ * endpoint behind it.
+ *
+ * **Separate from [`codeMaybeSent`], deliberately.** `door.viaSignup` still
+ * chooses between them. That one hedges on whether the address *has an
+ * account waiting*, which is a fact about this Firetower that
+ * `/auth/first-signin` must not disclose — a different guarantee from this
+ * one, carried by a screen reached from a different flow. Collapsing the two
+ * into one string would hide that difference.
+ *
+ * It names the address, which is the only feedback here that a typo can be
+ * acted on: `codeMaybeSent` carries the whole of that argument. The expiry is
+ * read from the response rather than written down, so a server that changes
+ * how long a code lives changes this sentence with it.
+ */
+export const codeSentTo = (email: string, minutes: number) =>
+  `A code sent to ${email} expires in ${minutes} minutes.`;

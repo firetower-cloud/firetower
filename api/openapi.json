@@ -1231,7 +1231,7 @@
           "auth"
         ],
         "summary": "Email a code to an account that has never had a password.",
-        "description": "**Answers 200 whatever it finds**, including for an address this\nFiretower has never heard of. See the note above this group.",
+        "description": "**Answers 200 whatever it finds**, including for an address this\nFiretower has never heard of, and takes the same time over it either\nway. See the note above this group.",
         "operationId": "first_signin",
         "requestBody": {
           "content": {
@@ -1605,6 +1605,44 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/auth/signup": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Make an account from an address, with no password and no organisation.",
+        "description": "**Answers 202 whatever it finds**, including for an address that already\nhas an account and for one that already has a password. See the note\nabove this group, and [`SAME_ANSWER_FOR`] for the half of that which is\nnot about the body.\n\n202 rather than 201: what the caller is told is that the request was\naccepted, and *whether a row was created* is precisely the thing this\nendpoint must not say. There is no body and no `Location`, for the same\nreason.",
+        "operationId": "signup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignUp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted. Walk `code+password` next, whatever was found here"
+          },
+          "400": {
+            "description": "Not an address, or this deployment does not sign anybody up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
       }
     },
     "/api/v1/bootstrap": {
@@ -12791,6 +12829,13 @@
             },
             "description": "How to sign in here: a way, `proxy`, or `open`.\n\nA native client cannot see the deployment's configuration and must not\nguess: a password form shown to an SSO deployment is a dead end, and a\nbrowser round trip demanded of a laptop install is rude.\n\n**A way travels as one token.** `password+code` means *a password,\nthen a code emailed to the address on the account* — one entry with\ntwo steps, which a client walks through `POST /auth/challenge` and\nthen `POST /auth/challenge/answer`. It is not `password` or `code`,\nand a client that splits it on the `+` has read it wrong.\n\n**Only what can actually be completed is listed.** A way the\nadministrator permits that this deployment cannot finish — a code with\nno working relay — is left out, because a door that draws a control\nnobody can use is worse than one that draws fewer. `GET /auth/policy`\nis the wider list, for the administrator who needs to see their own\ndecision.\n\n`proxy` is appended where a trusted proxy names people, which is not\none of the ways and never has been. `open` is the answer when nothing\nis asked of anybody.\n\n**An installation that configures nothing answers `[\"password\"]`**,\nwhich is what it has always answered.\n\nA client is expected to tolerate a value it does not know: a way added\nin a later release will appear here on a server that is ahead of it."
           },
+          "billingUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where somebody pays for an organisation, where this deployment sells\nthem.\n\n**`None` on every self-hosted Firetower**, which is the default and\nthe thing this field is read for: a client with nothing here draws no\nsignup line under the password form, no *Set one up* on the\nno-organisation door, and no Billing row. Those three were deliberately\ngiven one switch rather than three — see [`crate::billing`].\n\n**It is as public as the link on a marketing page**, which is what it\nis, so it may be here while\n[`crate::provisioning::Provisioning::is_on`] deliberately may not: one\nis an address, the other is the existence of a secret worth guessing\nat.\n\nBeside `authModes` because it is the same kind of fact — what this\ndeployment *is*, asked before anybody has a credential for it."
+          },
           "build": {
             "type": [
               "string",
@@ -21848,7 +21893,7 @@
               },
               {
                 "$ref": "#/components/schemas/Organization",
-                "description": "**The organisation this request is acting in**, which the client puts\nin *\"<name> is set up\"*.\n\nNot the installation's, and slice E is where the two stop being the\nsame answer: a second organisation's first administrator would\notherwise be shown the *first* organisation's name on the first screen\nthey see — a wrong label, and another tenant's name where it has no\nbusiness being.\n\n**Nothing on the wire changed shape and no installation that exists\nsees a different value**, because with one organisation the request's\nis the installation's. The two fields that must not move are\n`/bootstrap`'s `serverId` and `/auth/me`'s `organization`; both are\nread from the `installation` row and neither is this one.\n\n`None` on a first boot, before there is any organisation at all."
+                "description": "**The organisation this request is acting in**, which the client puts\nin *\"<name> is set up\"*.\n\nNot the installation's, and slice E is where the two stop being the\nsame answer: a second organisation's first administrator would\notherwise be shown the *first* organisation's name on the first screen\nthey see — a wrong label, and another tenant's name where it has no\nbusiness being.\n\n**Nothing on the wire changed shape and no installation that exists\nsees a different value**, because with one organisation the request's\nis the installation's. The two fields that must not move are\n`/bootstrap`'s `serverId` and `/auth/me`'s `organization`; both are\nread from the `installation` row and neither is this one.\n\n`None` on a first boot, before there is any organisation at all —\n**and `None` for a request that is acting in none**, which is not the\nsame state and used to answer the installation's name. See the\nhandler: a signed-in account with no membership must not be told what\nsomebody else's organisation is called."
               }
             ]
           },
@@ -22116,6 +22161,18 @@
           "trustedProxy": {
             "type": "boolean",
             "description": "Whether a trusted proxy also names people on this deployment.\n\n**Reported because it is not one of the ways above and nothing else\nhere would say so.** A request a proxy identifies opens no session and\nwalks no sequence, so forbidding every way would still leave that door\nopen — an administrator reading this pane should be able to see that."
+          }
+        }
+      },
+      "SignUp": {
+        "type": "object",
+        "description": "Where to send the code. Nothing else identifies anybody.\n\nThe same one field as [`FirstSignIn`], and a type of its own rather than\nthat one reused: these are two endpoints with two meanings, and a shared\nrequest type is how a field added for one of them turns up on the other.",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
           }
         }
       },

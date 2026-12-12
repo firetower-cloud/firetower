@@ -1734,6 +1734,13 @@ impl Access {
     /// another attempt. That index spans retired principals too, which is why a
     /// second Ana gets `ana_2` rather than the first Ana's access.
     ///
+    /// **It ends in a name nothing else can hold** rather than in a refusal.
+    /// `ft_core::slug` is lossy enough that the names reducing to one slug
+    /// are unlimited, so a caller who chooses the names can fill any number
+    /// of them; the last attempt therefore carries the row's own id, and the
+    /// loop below has no reachable end. The comment on it has the whole of
+    /// why that mattered.
+    ///
     /// **It takes a [`Whose`] rather than an id and a kind**, as of
     /// `20261215120000_a_principal_is_a_membership.sql`. The two arguments it
     /// replaces always said the same thing twice at a person's call sites —
@@ -1800,12 +1807,29 @@ impl Access {
             }
         };
         let base = ft_core::slug(name);
-        for attempt in 0..20u32 {
-            let slug = if attempt == 0 {
+        // **The numbered names, and then one that cannot be taken.**
+        //
+        // Numbering is what makes a second Ana `ana_2` rather than
+        // `ana_01k9…`, and it is worth keeping for the ordinary collision.
+        // What it cannot be is the *end* of the list. `slug` keeps only
+        // `[a-z0-9]` and turns every run of anything else into one `_`, so
+        // the names that reduce to a single slug are unlimited and a caller
+        // who picks the names can always make another one — which, on the
+        // unauthenticated path this is reached from, turned "the numbers ran
+        // out" into a fact about rows the caller did not write.
+        //
+        // `id` is the primary key of the row being written, minted for it
+        // and held by nothing else, so the last name here is free unless the
+        // same id is written twice. There is no sequence of requests that
+        // reaches the end of this loop.
+        let numbered = (0..20u32).map(|attempt| {
+            if attempt == 0 {
                 base.clone()
             } else {
                 format!("{base}_{}", attempt + 1)
-            };
+            }
+        });
+        for slug in numbered.chain(std::iter::once(format!("{base}_{id}"))) {
             let done = sqlx::query(
                 // `user_id` is written here rather than patched on afterwards,
                 // because the foreign key behind it is `DEFERRABLE INITIALLY
@@ -1829,7 +1853,15 @@ impl Access {
                 return Ok(slug);
             }
         }
-        bail!("could not find a free name for {name}")
+        // **No `name` in it**, which is not tidiness: `name` is the username
+        // a signup derived from the address somebody typed, this `Err`
+        // reaches `tracing::error!` in `api::auth::signup`, and that handler
+        // states on every arm that the address is never logged. The id and
+        // the organisation are the installation's own values.
+        bail!(
+            "could not find a free name for {kind} {id} in {org}",
+            org = org.as_str()
+        )
     }
 
     /// Mark a principal as gone, keeping the row so its slug is never reissued.

@@ -38,6 +38,19 @@ export type Bootstrap = {
   serverId?: string | null;
   organization?: string | null;
   authModes: string[];
+  /**
+   * Where somebody pays for an organisation, where this deployment sells
+   * them.
+   *
+   * **Read by `signin.ts`, which is a port of the desk's, and drawn by
+   * nothing here.** Signing up is web-only for now, so the phone's door has
+   * no signup line — the field is declared because the two sequencers are one
+   * file and `signin-copy-port.test.ts` compares them whole.
+   *
+   * Null on every self-hosted Firetower, and absent from a control plane
+   * older than this release.
+   */
+  billingUrl?: string | null;
 };
 
 /**

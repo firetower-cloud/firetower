@@ -1,0 +1,314 @@
+//! Where somebody pays for an organisation, and whether this deployment
+//! sells them at all.
+//!
+//! **One variable decides three things**, and that is the decision rather
+//! than an economy. [`URL_ENV`] turns on the signup line under the password
+//! form, the *Set one up* control on the no-organisation door, and the
+//! Billing row in settings. Three separate switches would be three ways into
+//! a deployment nobody designed: signup offered where nothing can be bought,
+//! a control that leads nowhere, a Billing row for a deployment that takes no
+//! money. If they ever have to come apart, they come apart then, with a
+//! reason.
+//!
+//! **A self-hosted Firetower sets none of this** and is the Firetower it was
+//! before this module existed: no signup line, no door that offers to sell
+//! anything, and `/bootstrap` answering `billingUrl: null`. That is the
+//! default, so an installation that upgrades into this release cannot acquire
+//! a signup page by standing still.
+//!
+//! ## Why it is the environment's and not a setting
+//!
+//! [`crate::provisioning`] argues this whole, one door along, and the
+//! argument carries unchanged: `settings` is a table the product writes from
+//! a tenant-facing handler, so an operator's decision kept there is one
+//! `INSERT` away from a customer. An operator's decision belongs where the
+//! operator is.
+//!
+//! ## What this is not
+//!
+//! **Not a credential.** The URL is where a person is sent in their own
+//! browser; it is as public as a link on a marketing page, which is what it
+//! is. That is why it may be on `/bootstrap` while
+//! [`crate::provisioning::Provisioning::is_on`] deliberately may not — one is
+//! an address, the other is the existence of a secret worth guessing at.
+//!
+//! **Not a way to create an organisation.** Nothing in this crate calls the
+//! address. The control plane hands the person to it and the money comes back
+//! through `POST /api/v1/organizations/for-existing-account`, which is behind
+//! the provisioning credential. `provisioning` rejected letting a tenant mint
+//! tenants, and this must not reintroduce it by the back door.
+
+use crate::auth::policy::{self, Way};
+use anyhow::{bail, Result};
+use std::sync::Arc;
+
+pub mod copy;
+
+/// Where a person goes to pay for an organisation.
+///
+/// Unset is the default and means this deployment sells nothing.
+pub const URL_ENV: &str = "FIRETOWER_BILLING_URL";
+
+/// Whether this deployment sells organisations, and where.
+#[derive(Clone, Default)]
+pub struct Billing {
+    where_to: Option<Arc<str>>,
+}
+
+impl Billing {
+    /// Read the address from the environment, and refuse a deployment that
+    /// could not finish what it is about to offer.
+    ///
+    /// Called from `run` beside [`crate::auth::load`] and
+    /// [`crate::provisioning::Provisioning::load`], **after** the first of
+    /// them, because the refusal below is about the two settings together.
+    pub fn load(allowed: Option<&[Way]>) -> Result<Self> {
+        Self::from_env(std::env::var(URL_ENV).ok(), allowed)
+    }
+
+    /// The same, apart from reading the environment.
+    ///
+    /// Split out for `auth::from_env`'s reason: `set_var` is process-global
+    /// and would race every test running beside it.
+    pub(crate) fn from_env(value: Option<String>, allowed: Option<&[Way]>) -> Result<Self> {
+        let Some(url) = value
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        else {
+            return Ok(Self { where_to: None });
+        };
+
+        // **An address a browser can open, checked here rather than found by
+        // the first customer.** What this draws is an anchor somebody
+        // presses; a value that is not an absolute `http(s)` URL is a
+        // control that goes nowhere, and the person who set the variable is
+        // the person reading this.
+        //
+        // `javascript:` and `data:` are the two that would be worse than
+        // useless — the client opens this in the browser, so a scheme that
+        // executes would be script the operator wrote travelling as
+        // configuration. Allowing exactly two schemes is the one-good-thing
+        // form of that check rather than a list of the bad ones.
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            bail!("{}", copy::not_an_address(&url));
+        }
+
+        // **The trap this whole function exists for.**
+        //
+        // `FIRETOWER_AUTH_METHODS` is a hard ceiling, and an allowlist
+        // written before `code+password` existed does not name it. A
+        // deployment in that state comes up, draws the signup line, takes an
+        // address, creates the account — and then `POST /auth/first-signin`
+        // answers *this Firetower doesn't set up accounts with a code*,
+        // which is a dead end at the one step a stranger cannot work around.
+        // It has happened in production once already.
+        //
+        // Refused at boot rather than warned about, on
+        // `policy::allowed_from_env`'s line and not `locked_out`'s: a relay
+        // that is not configured yet can start working without a new binary,
+        // and an allowlist cannot. Nothing is waiting to come right.
+        //
+        // **Only the ceiling is checked here**, deliberately. Whether the
+        // administrator permits the way, and whether a relay has been
+        // proved, are facts in the database that change without a restart —
+        // so they belong to `signup_is_offered`, which asks them per request
+        // and answers a sentence somebody can act on.
+        if let Some(allowed) = allowed {
+            if !allowed.contains(&Way::CodeThenPassword) {
+                bail!("{}", copy::signup_has_no_door(allowed));
+            }
+        }
+
+        Ok(Self {
+            where_to: Some(Arc::from(url.as_str())),
+        })
+    }
+
+    /// A deployment whose operator set an address. For tests.
+    #[cfg(test)]
+    pub(crate) fn at(url: &str) -> Self {
+        Self {
+            where_to: Some(Arc::from(url)),
+        }
+    }
+
+    /// Where somebody pays, or `None` where nothing is sold.
+    ///
+    /// What `/bootstrap` answers as `billingUrl`, and the one thing the
+    /// clients read to decide whether any of this exists.
+    pub fn url(&self) -> Option<&str> {
+        self.where_to.as_deref()
+    }
+
+    /// Whether this deployment sells organisations at all.
+    ///
+    /// **This is what gates signup**, and it is the same answer as
+    /// [`Self::url`] being `Some` on purpose — see the module header on why
+    /// there is one variable rather than three.
+    pub fn is_on(&self) -> bool {
+        self.where_to.is_some()
+    }
+}
+
+impl std::fmt::Debug for Billing {
+    /// The address, which is not a secret — see the module header.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Billing")
+            .field("at", &self.where_to)
+            .finish()
+    }
+}
+
+/// The ways, named, for a refusal an operator has to act on.
+fn names(ways: &[Way]) -> String {
+    policy::canonical(ways.iter().copied())
+        .iter()
+        .map(|w| w.name())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EVERYTHING: Option<&[Way]> = None;
+
+    #[test]
+    fn a_deployment_that_set_nothing_sells_nothing() {
+        let off = Billing::from_env(None, EVERYTHING).expect("no variable is not an error");
+        assert!(!off.is_on());
+        assert_eq!(off.url(), None);
+
+        // The control. Without it this would hold just as well for a
+        // `from_env` that answered `None` to everything.
+        let on = Billing::from_env(Some("https://firetower.com/new".into()), EVERYTHING)
+            .expect("an address");
+        assert!(on.is_on());
+        assert_eq!(on.url(), Some("https://firetower.com/new"));
+    }
+
+    /// `Default` and "the variable is unset" are the same deployment.
+    ///
+    /// `provisioning`'s reason, which a mutation run found there: every
+    /// `AppState` fixture in this crate writes `billing: Default::default()`,
+    /// and that is only correct while the default is off.
+    #[test]
+    fn the_default_is_a_deployment_that_set_nothing() {
+        assert!(!Billing::default().is_on());
+        assert_eq!(Billing::default().url(), None);
+    }
+
+    #[test]
+    fn a_variable_set_to_nothing_usable_is_off() {
+        let blank = Billing::from_env(Some("   ".into()), EVERYTHING).expect("blank is not error");
+        assert!(!blank.is_on());
+    }
+
+    /// Trimmed, so a value that came out of a file with a newline on it is
+    /// the same address.
+    #[test]
+    fn surrounding_space_is_not_part_of_the_address() {
+        let on = Billing::from_env(Some("  https://firetower.com/new\n".into()), EVERYTHING)
+            .expect("an address");
+        assert_eq!(on.url(), Some("https://firetower.com/new"));
+    }
+
+    /// **Two schemes, and nothing else — including the two that execute.**
+    ///
+    /// Each case is asserted on its own so that a `from_env` which happened
+    /// to refuse everything would fail the control above rather than pass
+    /// this.
+    #[test]
+    fn an_address_a_browser_cannot_open_stops_start_up() {
+        for value in [
+            "firetower.com/new",
+            "/new-organisation",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "ftp://firetower.com/new",
+        ] {
+            let refused = Billing::from_env(Some(value.into()), EVERYTHING)
+                .expect_err("{value} is not an address a browser opens");
+            assert!(
+                format!("{refused:#}").contains(URL_ENV),
+                "the refusal has to name the variable, or an operator cannot \
+                 act on it: {refused:#}"
+            );
+        }
+
+        for value in ["https://firetower.com/new", "http://localhost:4000/new"] {
+            assert!(Billing::from_env(Some(value.into()), EVERYTHING)
+                .expect("an address a browser opens")
+                .is_on());
+        }
+    }
+
+    /// **The production incident, as a refusal.**
+    ///
+    /// An allowlist written before `code+password` existed excludes it, and
+    /// `FIRETOWER_AUTH_METHODS` is a ceiling the administrator cannot step
+    /// outside — so signup would take an address, create the account and then
+    /// dead-end at the first-sign-in endpoint.
+    #[test]
+    fn selling_organisations_without_the_way_in_stops_start_up() {
+        let refused = Billing::from_env(
+            Some("https://firetower.com/new".into()),
+            Some(&[Way::Password, Way::PasswordCode]),
+        )
+        .expect_err("an allowlist with no first sign-in in it");
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains(policy::METHODS_ENV) && said.contains(URL_ENV),
+            "the refusal has to name both variables, because it is about the \
+             pair of them: {said}"
+        );
+        assert!(
+            said.contains(Way::CodeThenPassword.name()),
+            "and the way that is missing, by the name the variable takes: {said}"
+        );
+    }
+
+    /// The same allowlist with the way in it starts.
+    ///
+    /// **The control on the case above**, and it is not decorative: without
+    /// it that assertion holds for a `from_env` that refused every deployment
+    /// with an allowlist at all.
+    #[test]
+    fn an_allowlist_that_names_the_first_sign_in_sells_organisations() {
+        let on = Billing::from_env(
+            Some("https://firetower.com/new".into()),
+            Some(&[Way::Password, Way::CodeThenPassword]),
+        )
+        .expect("a deployment that can finish a signup");
+        assert!(on.is_on());
+    }
+
+    /// **No allowlist is every way**, which includes this one.
+    ///
+    /// `policy::allowed_from_env` answers `None` for a variable nobody set,
+    /// and `None` means *all of them* rather than *none of them*. A check
+    /// that read it the other way round would refuse to start every
+    /// deployment that configures a billing URL and nothing else — which is
+    /// the ordinary cloud deployment.
+    #[test]
+    fn a_deployment_that_names_no_ways_in_permits_the_first_sign_in() {
+        assert!(
+            Billing::from_env(Some("https://firetower.com/new".into()), None)
+                .expect("no allowlist is every way")
+                .is_on()
+        );
+    }
+
+    /// A deployment that sells nothing is never refused over its allowlist.
+    ///
+    /// The check is about the pair; with no billing URL there is no signup to
+    /// dead-end, and a self-hosted Firetower with
+    /// `FIRETOWER_AUTH_METHODS=password` must go on starting.
+    #[test]
+    fn a_self_hosted_allowlist_is_not_refused() {
+        let off = Billing::from_env(None, Some(&[Way::Password]))
+            .expect("a self-hosted deployment is not about to sell anything");
+        assert!(!off.is_on());
+    }
+}

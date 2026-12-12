@@ -134,3 +134,68 @@ export const WHICH_ORGANISATION = "Which organisation you are in";
  * replace, and they are not built.
  */
 export const RUNNING_CARRIES_ON = "Agents keep running in the organisation you leave.";
+
+/* ── Signed in, and in no organisation ────────────────────────────────── */
+
+/**
+ * The heading on the no-organisation door, where there is something to do
+ * about it.
+ *
+ * **The act, not the absence**, which is the approved prototype's own
+ * reasoning: *You are not in any organisation* was cut because the empty
+ * surface is already the finding, and leading with a negative makes a normal
+ * first minute read as a fault. Lifted from `cloud-journeys`, character for
+ * character.
+ */
+export const SET_UP_AN_ORGANISATION = "Set up an organisation";
+
+/**
+ * The other fork, and the address it names is the point.
+ *
+ * Somebody signing up may have a colleague who is already here, and without
+ * this they buy an organisation their company already has. It also confirms
+ * which account they are signed in to, which nothing else on this surface
+ * does.
+ */
+export const orWait = (email: string) => `Or wait for an invitation to ${email}.`;
+
+/** The action. *One* rather than repeating the heading three inches below it. */
+export const SET_ONE_UP = "Set one up";
+
+/**
+ * Two facts before a press that feels irreversible: money, and a different
+ * place.
+ *
+ * **Kept despite being cuttable** — a charge is one of the things the copy
+ * standard says survives the edit.
+ *
+ * The site is the host of this deployment's billing address rather than a
+ * constant, so a deployment that sells from somewhere else says somewhere
+ * else. On `firetower.com` it renders exactly the prototype's sentence.
+ */
+export const paidOn = (site: string) => `You pay for it on ${site}.`;
+
+/**
+ * The heading where there is **nothing to do about it**.
+ *
+ * Reached on any deployment that sells no organisations — every self-hosted
+ * one — by somebody whose invitation was withdrawn or expired between their
+ * code and their password, which `api::auth::choose_first_password` logs
+ * today. It is also the whole of the phone's version of this surface, because
+ * signing up is web-only for now.
+ *
+ * **The prototype does not draw this state**, and its heading cannot be
+ * borrowed: *Set up an organisation* over a screen with no way to set one up
+ * is a promise the surface does not keep. So this one states what is true and
+ * the line under it carries the remedy.
+ */
+export const NO_ORGANISATION = "You are not in an organisation";
+
+/**
+ * And who can fix it.
+ *
+ * Names the address for [`orWait`]'s reason — it is also which account this
+ * is — and names a person rather than a screen, because there is no screen
+ * the reader can reach.
+ */
+export const askForAnInvitation = (email: string) => `Ask an administrator to invite ${email}.`;

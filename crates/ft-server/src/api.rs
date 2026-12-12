@@ -326,6 +326,24 @@ pub struct Bootstrap {
     /// A client is expected to tolerate a value it does not know: a way added
     /// in a later release will appear here on a server that is ahead of it.
     pub auth_modes: Vec<&'static str>,
+    /// Where somebody pays for an organisation, where this deployment sells
+    /// them.
+    ///
+    /// **`None` on every self-hosted Firetower**, which is the default and
+    /// the thing this field is read for: a client with nothing here draws no
+    /// signup line under the password form, no *Set one up* on the
+    /// no-organisation door, and no Billing row. Those three were deliberately
+    /// given one switch rather than three — see [`crate::billing`].
+    ///
+    /// **It is as public as the link on a marketing page**, which is what it
+    /// is, so it may be here while
+    /// [`crate::provisioning::Provisioning::is_on`] deliberately may not: one
+    /// is an address, the other is the existence of a secret worth guessing
+    /// at.
+    ///
+    /// Beside `authModes` because it is the same kind of fact — what this
+    /// deployment *is*, asked before anybody has a credential for it.
+    pub billing_url: Option<String>,
 }
 
 #[utoipa::path(
@@ -352,6 +370,7 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
         installation_id: state.accounts.installation_id().await.ok().flatten(),
         organization: org.map(|o| o.name),
         auth_modes: state.sign_in.modes(&there).await,
+        billing_url: state.billing.url().map(str::to_string),
     })
 }
 
@@ -909,6 +928,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::login))
         .routes(routes!(auth::open_challenge))
         .routes(routes!(auth::answer_challenge))
+        .routes(routes!(auth::signup))
         .routes(routes!(auth::first_signin))
         .routes(routes!(auth::answer_first_code))
         .routes(routes!(auth::choose_first_password))

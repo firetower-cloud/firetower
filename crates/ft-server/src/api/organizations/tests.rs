@@ -68,6 +68,7 @@ async fn fixture(provisioning: Provisioning) -> Fixture {
         policy: policy.clone(),
         sign_in,
         provisioning,
+        billing: Default::default(),
         accounts: accounts.clone(),
         fleet: crate::fleet::Fleet::new(db.clone()),
         db: db.clone(),
@@ -1895,6 +1896,12 @@ async fn every_path_outside_the_gate_carries_only_the_operations_it_declares() {
         ("/api/v1/auth/login", &["post"]),
         ("/api/v1/auth/challenge", &["post"]),
         ("/api/v1/auth/challenge/answer", &["post"]),
+        // Making an account from an address, with no password and no
+        // organisation. One operation, and there is deliberately no `GET` on
+        // it: a read on this path would be a way to ask which addresses have
+        // accounts here, which is the whole thing the handler's uniform
+        // answer exists to prevent.
+        ("/api/v1/auth/signup", &["post"]),
         ("/api/v1/auth/first-signin", &["post"]),
         ("/api/v1/auth/first-signin/answer", &["post"]),
         ("/api/v1/auth/first-signin/password", &["post"]),

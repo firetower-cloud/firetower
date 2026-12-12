@@ -214,6 +214,7 @@ impl Standing {
         let state = crate::AppState {
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
+            billing: Default::default(),
             invitations: crate::invitations::Invitations::new(db.pool().clone()),
             names: crate::preview::Names::from_vault(&vault, &here),
             updates: crate::updates::Updates::new(db.pool().clone()),
@@ -1230,6 +1231,29 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
         "The second half of the same door. It opens the session, which is \
          what *records* an organisation — so there is none to act in until \
          after it has run",
+    ),
+    (
+        "api/auth.rs",
+        "signup",
+        "**It is the request a person makes before they are anybody here**, \
+         so there is no principal, no session and no organisation to resolve \
+         one in — and no membership is written either: a signup has no \
+         invitation, and the membership arrives later from billing. It \
+         writes two rows and only one of them is outside the perimeter. The \
+         `users` row carries no `org_id`, which it stopped doing in \
+         `20261213120200_users_carry_no_organisation.sql`. The `principals` \
+         row does carry one and `rls.rs` holds it to a policy — this PR's \
+         own correction is that a signup account's identity is a principal \
+         in **the installation's own organisation, with no membership**, \
+         because `users.id` references `principals(id)` and \
+         `principals.org_id` is `not null`. What makes that safe is not \
+         being outside the perimeter but being inside it in an organisation \
+         the request cannot choose: `accounts::create_signup_user` reads it \
+         from `org::of_installation` and writes through `acting_in`, so the \
+         handler's lack of a resolved organisation never becomes a free \
+         choice of one. An address that already has an account collides on \
+         `users_by_email` and both rows roll back. `auth::require` lists the \
+         path beside `login`'s",
     ),
     (
         "api/auth.rs",
