@@ -45,6 +45,7 @@ import { useGate } from "~/data";
 import { useBootstrap } from "~/api/generated/meta/meta";
 import { usePathname } from "~/shims/next-navigation";
 import { NoOrganisation } from "~/ui/NoOrganisation";
+import { BuyOrganisation } from "~/ui/BuyOrganisation";
 import { Setup } from "~/ui/Setup";
 import { ReplacePassword } from "~/ui/ReplacePassword";
 import { navigate } from "~/shims/next-navigation";
@@ -82,6 +83,61 @@ export function Gate({
     return <ReplacePassword username={backend.user} onForgot={onForgot} />;
   }
 
+  /* **Buying an organisation, and in front of the no-organisation door.**
+   *
+   * Two addresses, and they are reached by two different people:
+   *
+   * `/organisation/pay` is where the door's control goes, and where the
+   * provider sends somebody who backed out. Nothing was charged, and the
+   * screen they land on is the one they left. Only somebody **in no
+   * organisation** gets it — it is the door one step through, and the door
+   * is who it is for.
+   *
+   * `/organisation/paid` is where the provider sends somebody who **paid**,
+   * and it is deliberately not behind that condition. Step 1 of the flow
+   * writes the organisation and the membership, so by the time somebody
+   * comes back from paying they are no longer unplaced — nesting this under
+   * the door would make it unreachable for exactly the person it exists
+   * for. Drawn behind it, the screen they got was the setup wizard, and the
+   * subscription they had just paid for was never recorded. That is what
+   * driving a real payment in a browser found.
+   *
+   * **Both addresses named, not one `startsWith` over the pair.**
+   * `/organisation/paid` does not begin with `/organisation/pay` — `pai` and
+   * `pay` part at the third letter — so a prefix match over the shorter one
+   * silently covers neither case properly.
+   *
+   * **And only where this deployment sells organisations**, which is the
+   * hardest rule in the brief. `billingUrl` is the one flag, read off
+   * `/bootstrap` and never guessed at from the environment: a self-hoster
+   * who typed either address — or followed a link, or had one in their
+   * history — gets the door that is true for them. `boot.data` is undefined
+   * while the read is pending *and* while it has failed, and neither is
+   * "this deployment sells nothing", so both hold here rather than
+   * guessing. */
+  const payingForAnOrganisation = path.startsWith("/organisation/paid");
+  const buyingAnOrganisation = path.startsWith("/organisation/pay") && !payingForAnOrganisation;
+
+  if (
+    ready &&
+    boot.data?.billingUrl &&
+    (payingForAnOrganisation || (unplaced && buyingAnOrganisation))
+  ) {
+    return (
+      <BuyOrganisation
+        email={email}
+        onLeave={() => navigate("/")}
+        onDone={() => {
+          /* The membership and the subscription are written; what is stale
+             is this client's idea of both. A reload is the smallest honest
+             way to re-ask every read at once, and it is a screen somebody
+             reaches twice in a lifetime. */
+          window.location.assign("/");
+        }}
+      />
+    );
+  }
+
   /* **Before `Setup`.** See the header: a memberless session answers
      `completed: false`, so leaving this second would draw the wizard for
      somebody with nothing to set up and a button that can only refuse.
@@ -112,6 +168,7 @@ export function Gate({
        empty-handed states a read has are *pending* and *failed*, and a door
        that cannot be drawn without a field must hold for both. */
     if (boot.isPending || boot.isError) return null;
+
     return (
       <NoOrganisation
         email={email}

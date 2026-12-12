@@ -117,6 +117,7 @@ async fn fixture_with(relay: Option<&String>) -> Fixture {
         api_url: "http://localhost:4400".into(),
         // Renting is off, as it is on almost every installation.
         machines: None,
+        selling: None,
     };
 
     Fixture {

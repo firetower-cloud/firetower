@@ -230,7 +230,7 @@ pub(super) async fn create_organization(
     // because this is the act that made one. `marketplace::ensure_default`
     // resolves its organisations the same way and for the same reason, and
     // `Org::resolved` is crate-visible for exactly this.
-    furnish(
+    furnish_for(
         &state,
         &crate::org::Org::resolved(made.organization.id.as_str()),
     )
@@ -296,7 +296,7 @@ pub(super) async fn adopt_organization(
     // same reason and keyed the same way. An adopted administrator wants the
     // shelf full when they first switch to the organisation, not after the
     // next restart.
-    furnish(
+    furnish_for(
         &state,
         &crate::org::Org::resolved(made.organization.id.as_str()),
     )
@@ -338,7 +338,7 @@ pub(super) async fn adopt_organization(
 /// stands either way — all three of these are things a boot sweep does for
 /// every organisation on the deployment, so the worst case is a shelf that
 /// fills at the next restart rather than an organisation to create again.
-async fn furnish(state: &AppState, resolved: &crate::org::Org) {
+pub(super) async fn furnish_for(state: &AppState, resolved: &crate::org::Org) {
     let org = resolved.as_str();
 
     // **`state.skills` is not keyed here, and that is deliberate rather

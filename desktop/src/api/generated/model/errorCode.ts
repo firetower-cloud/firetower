@@ -34,6 +34,7 @@ export const ErrorCode = {
   ConnectorNeedsClient: 'ConnectorNeedsClient',
   ActionFailed: 'ActionFailed',
   SwitchRaced: 'SwitchRaced',
+  PaymentDeclined: 'PaymentDeclined',
   Unauthorized: 'Unauthorized',
   PasswordChangeRequired: 'PasswordChangeRequired',
   Forbidden: 'Forbidden',

@@ -157,6 +157,100 @@ export const AdoptOrganizationResponse = zod.object({
 }).describe('An organisation created for an account that **already existed**, and who\nadministers it.\n\nReturned by [`Accounts::adopt_organization`] and answered whole by\n`POST /api/v1/organizations/for-existing-account`.\n\n## Why this is a second type rather than an optional `password`\n\n**Because the absence has to be in the type.** There is no password here\nand there never can be: the account existed before the call and holds a\ncredential this deployment cannot read. A nullable field would say *there\nmay or may not be one*, which is false in both directions — it is never\npresent on this path and always present on the other.\n\nIt is also what `.github/scripts/additive-only.mjs` requires. Dropping\n`password` from `NewOrganization`\'s `required` list narrows a guarantee a\nclient is already reading, and that check exists because independent\nrelease channels let a desktop copy and a control plane drift arbitrarily\nfar apart: there is no version window in which a client is known to have\ncaught up. So the promise is that nothing a client may already read is\ntaken away, and a new path with a new type keeps it.\n\n## What this type\'s absence of a password implies about the transaction\n\n**Nothing is written to `users`.** Not the password, not\n`must_change_password`, not `email`, not `disabled`. That is the security\nproperty the shape is arranged around, and it is stronger than "role is\nper-membership": the provisioning credential can create an organisation\nand name its administrator, and it cannot alter the account\'s own row.\nThe transaction touches `organizations`, `principals` and `memberships`\nand nothing else, which\n`api::organizations::tests::adopting_writes_no_row_of_users` holds as\n`before ⊆ after` over every row of every table.\n\n**The precise claim is about the row, not about the person, and an\nindependent review was right to make the distinction.** An earlier\nversion of this sentence said the credential *cannot reach into an account\nthat already exists*, which is true of the row and false of the account\'s\nstanding elsewhere: adoption leaves them in two organisations, and\n[`Accounts::delete_user_in`] then refuses to remove them from **either**,\nbecause it will not delete an account belonging to more than one. So an\nadopted administrator cannot be offboarded until there is a way to leave\none organisation.\n\nThat lock is **not this endpoint\'s to own** — the same review established\nit is already reachable on `main` by any organisation administrator\nthrough `POST /api/v1/invitations` against any proven address, which is a\ncheaper attacker than one holding the provisioning credential. This widens\nan existing limitation rather than creating one, and the fix is the\n*remove somebody from one organisation* ticket `docs/offboarding.md`\nalready names.\n\nSo every field of `administrator` below describes the account as it\nalready was, except `role` and `viewedIn`, which are about the new\nmembership. It is read back through [`Accounts::user_of`] rather than\nconstructed, so the response cannot claim a role that `memberships` does\nnot say.')
 
 /**
+ * Nothing is charged. What this writes is an organisation, a membership
+ * making the caller its administrator, and — at Firetower Cloud — one
+ * customer at the payment provider.
+ * @summary Create the organisation this account will administer, and give it a
+billing identity.
+ */
+export const CreateMyOrganisationBody = zod.object({
+  "billingEmail": zod.string().describe('Where the bill goes.\n\n**The organisation\'s address rather than the person\'s**, which is why\nit is a field rather than taken from the account: somebody signing up\nwith their own address routinely wants the invoice to go to accounts\npayable. It is pre-filled with the account\'s own address on the screen\nand may be changed.'),
+  "name": zod.string().describe('What the organisation is called. Goes on the invoice and is shown\nwherever an organisation is named.')
+}).describe('An organisation to create for the person asking.')
+
+export const CreateMyOrganisationResponse = zod.object({
+  "name": zod.string(),
+  "orgId": zod.string().describe('Its id, which the next three calls take in the path.')
+}).describe('The organisation that now exists, and what the caller is in it.')
+
+/**
+ * **Firetower draws no card field in any state.** What comes back is a URL
+ * on the payment provider's own domain; the money moves there.
+ * @summary Open the page that takes a card and subscribes the organisation.
+ */
+export const OpenPaymentPageParams = zod.object({
+  "orgId": zod.string().describe('The organisation being paid for.')
+})
+
+export const openPaymentPageBodySeatsMax = 50;
+
+
+
+export const OpenPaymentPageBody = zod.object({
+  "plan": zod.string().describe('The plan code. `team` is the only one this surface offers today.'),
+  "seats": zod.int().min(1).max(openPaymentPageBodySeatsMax).describe('How many seats to bill for. One for each person who signs in.')
+}).describe('What is being bought.')
+
+export const OpenPaymentPageResponse = zod.object({
+  "url": zod.string().describe('An absolute URL on the payment provider\'s domain.')
+}).describe('Where to send the browser, and nothing else.\n\n**No card field is ever rendered by Firetower**, which is what keeps this\nrepository out of PCI scope and is why this type carries a URL and not a\ntoken.')
+
+/**
+ * @summary What the organisation is paying for.
+ */
+export const ReadSubscriptionParams = zod.object({
+  "orgId": zod.string().describe('The organisation.')
+})
+
+export const ReadSubscriptionResponse = zod.object({
+  "currency": zod.string(),
+  "monthlyCents": zod.int(),
+  "orgId": zod.string(),
+  "plan": zod.string(),
+  "priceCentsPerSeat": zod.int(),
+  "seats": zod.int(),
+  "status": zod.string(),
+  "stripeSubscriptionId": zod.string().nullish().describe('Null for an organisation that intended to buy and has not been\nsubscribed: a declined card, or an attempt that did not finish.')
+}).describe('What an organisation is paying for, as Firetower Cloud reports it.\n\nPassed through rather than modelled: every field here is the far side\'s\nand this repository stores none of them. `monthlyCents` is integer money —\n`seats × priceCentsPerSeat` — and nothing on this side multiplies it.')
+
+/**
+ * **Safe to refresh.** A replay answers with the same subscription, charges
+ * nothing and reports a null invoice.
+ * @summary Record what the payment page bought.
+ */
+export const RecordSubscriptionParams = zod.object({
+  "orgId": zod.string().describe('The organisation that paid.')
+})
+
+export const recordSubscriptionBodySeatsMax = 50;
+
+
+
+export const RecordSubscriptionBody = zod.object({
+  "plan": zod.string().describe('The plan code. `team` is the only one this surface offers today.'),
+  "seats": zod.int().min(1).max(recordSubscriptionBodySeatsMax).describe('How many seats to bill for. One for each person who signs in.')
+}).describe('What is being bought.')
+
+export const RecordSubscriptionResponse = zod.object({
+  "invoice": zod.union([zod.null(),zod.object({
+  "amountDueCents": zod.int().describe('Cents due. Integer money.'),
+  "currency": zod.string(),
+  "id": zod.string(),
+  "seats": zod.int()
+}).describe('**Null on a replay**, which is the honest answer: nothing was charged\nby that call, and repeating the first invoice would read as a second\none.')]).optional(),
+  "subscription": zod.object({
+  "currency": zod.string(),
+  "monthlyCents": zod.int(),
+  "orgId": zod.string(),
+  "plan": zod.string(),
+  "priceCentsPerSeat": zod.int(),
+  "seats": zod.int(),
+  "status": zod.string(),
+  "stripeSubscriptionId": zod.string().nullish().describe('Null for an organisation that intended to buy and has not been\nsubscribed: a declined card, or an attempt that did not finish.')
+}).describe('What an organisation is paying for, as Firetower Cloud reports it.\n\nPassed through rather than modelled: every field here is the far side\'s\nand this repository stores none of them. `monthlyCents` is integer money —\n`seats × priceCentsPerSeat` — and nothing on this side multiplies it.')
+}).describe('A subscription, and the invoice it raised.')
+
+/**
  * @summary Everyone in the organisation.
  */
 export const ListUsersResponseItem = zod.object({

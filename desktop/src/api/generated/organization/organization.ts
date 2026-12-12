@@ -29,9 +29,13 @@ import type {
   AdoptedOrganization,
   AdoptedOrganizationRequest,
   ApiError,
+  Buying,
   CreatedUser,
+  HostedPage,
   Invitation,
   Invited,
+  MyOrganisation,
+  MyOrganisationCreated,
   NewInvitation,
   NewOrganization,
   NewOrganizationRequest,
@@ -40,6 +44,8 @@ import type {
   Organization,
   OrganizationName,
   Reach,
+  Subscribed,
+  Subscription,
   TemporaryPassword,
   User,
   UserChange
@@ -632,6 +638,395 @@ export const useAdoptOrganization = <TError = ApiError,
         TContext
       > => {
       return useMutation(getAdoptOrganizationMutationOptions(options), queryClient);
+    }
+    export const getCreateMyOrganisationUrl = () => {
+
+
+
+
+  return `/api/v1/organizations/for-me`
+}
+
+/**
+ * Nothing is charged. What this writes is an organisation, a membership
+ * making the caller its administrator, and — at Firetower Cloud — one
+ * customer at the payment provider.
+ * @summary Create the organisation this account will administer, and give it a
+billing identity.
+ */
+export const createMyOrganisation = async (myOrganisation: MyOrganisation, options?: Parameters<typeof http>[1]): Promise<MyOrganisationCreated> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<MyOrganisationCreated>(getCreateMyOrganisationUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(myOrganisation)
+  }
+);}
+
+
+
+
+
+export const getCreateMyOrganisationMutationKey = () => ['createMyOrganisation'] as const;
+
+export const getCreateMyOrganisationMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMyOrganisation>>, TError,CreateMyOrganisationMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof createMyOrganisation>>, TError,CreateMyOrganisationMutationVariables, TContext> => {
+
+const mutationKey = getCreateMyOrganisationMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createMyOrganisation>>, CreateMyOrganisationMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  createMyOrganisation(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateMyOrganisationMutationResult = NonNullable<Awaited<ReturnType<typeof createMyOrganisation>>>
+    export type CreateMyOrganisationMutationBody = MyOrganisation
+    export type CreateMyOrganisationMutationError = ApiError
+    export type CreateMyOrganisationMutationVariables = {data: MyOrganisation}
+
+    /**
+ * @summary Create the organisation this account will administer, and give it a
+billing identity.
+ */
+export const useCreateMyOrganisation = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMyOrganisation>>, TError,CreateMyOrganisationMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createMyOrganisation>>,
+        TError,
+        CreateMyOrganisationMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateMyOrganisationMutationOptions(options), queryClient);
+    }
+    export const getOpenPaymentPageUrl = (orgId: string,) => {
+
+
+
+
+  return `/api/v1/organizations/${orgId}/checkout-session`
+}
+
+/**
+ * **Firetower draws no card field in any state.** What comes back is a URL
+ * on the payment provider's own domain; the money moves there.
+ * @summary Open the page that takes a card and subscribes the organisation.
+ */
+export const openPaymentPage = async (orgId: string,
+    buying: Buying, options?: Parameters<typeof http>[1]): Promise<HostedPage> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<HostedPage>(getOpenPaymentPageUrl(orgId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(buying)
+  }
+);}
+
+
+
+
+
+export const getOpenPaymentPageMutationKey = () => ['openPaymentPage'] as const;
+
+export const getOpenPaymentPageMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof openPaymentPage>>, TError,OpenPaymentPageMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof openPaymentPage>>, TError,OpenPaymentPageMutationVariables, TContext> => {
+
+const mutationKey = getOpenPaymentPageMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof openPaymentPage>>, OpenPaymentPageMutationVariables> = (props) => {
+          const {orgId,data} = props ?? {};
+
+          return  openPaymentPage(orgId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type OpenPaymentPageMutationResult = NonNullable<Awaited<ReturnType<typeof openPaymentPage>>>
+    export type OpenPaymentPageMutationBody = Buying
+    export type OpenPaymentPageMutationError = ApiError
+    export type OpenPaymentPageMutationVariables = {orgId: string;data: Buying}
+
+    /**
+ * @summary Open the page that takes a card and subscribes the organisation.
+ */
+export const useOpenPaymentPage = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof openPaymentPage>>, TError,OpenPaymentPageMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof openPaymentPage>>,
+        TError,
+        OpenPaymentPageMutationVariables,
+        TContext
+      > => {
+      return useMutation(getOpenPaymentPageMutationOptions(options), queryClient);
+    }
+    export const getReadSubscriptionUrl = (orgId: string,) => {
+
+
+
+
+  return `/api/v1/organizations/${orgId}/subscription`
+}
+
+/**
+ * @summary What the organisation is paying for.
+ */
+export const readSubscription = async (orgId: string, options?: Parameters<typeof http>[1]): Promise<Subscription> => {
+
+  return http<Subscription>(getReadSubscriptionUrl(orgId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getReadSubscriptionQueryKey = (orgId: string,) => {
+    return [
+    `/api/v1/organizations/${orgId}/subscription`
+    ] as const;
+    }
+
+
+export const getReadSubscriptionQueryOptions = <TData = Awaited<ReturnType<typeof readSubscription>>, TError = ApiError>(orgId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof readSubscription>>, TError, TData>>, request?: SecondParameter<typeof http>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getReadSubscriptionQueryKey(orgId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof readSubscription>>> = ({ signal }) => readSubscription(orgId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: orgId !== null && orgId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof readSubscription>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ReadSubscriptionQueryResult = NonNullable<Awaited<ReturnType<typeof readSubscription>>>
+export type ReadSubscriptionQueryError = ApiError
+
+
+export function useReadSubscription<TData = Awaited<ReturnType<typeof readSubscription>>, TError = ApiError>(
+ orgId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof readSubscription>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readSubscription>>,
+          TError,
+          Awaited<ReturnType<typeof readSubscription>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useReadSubscription<TData = Awaited<ReturnType<typeof readSubscription>>, TError = ApiError>(
+ orgId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof readSubscription>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readSubscription>>,
+          TError,
+          Awaited<ReturnType<typeof readSubscription>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useReadSubscription<TData = Awaited<ReturnType<typeof readSubscription>>, TError = ApiError>(
+ orgId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof readSubscription>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary What the organisation is paying for.
+ */
+
+export function useReadSubscription<TData = Awaited<ReturnType<typeof readSubscription>>, TError = ApiError>(
+ orgId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof readSubscription>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getReadSubscriptionQueryOptions(orgId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+/**
+ * @summary What the organisation is paying for.
+ */
+export const useSetReadSubscriptionQueryData = () => {
+  const queryClient = useQueryClient();
+  return (orgId: string,updater: Awaited<ReturnType<typeof readSubscription>> | undefined | ((old: Awaited<ReturnType<typeof readSubscription>> | undefined) => Awaited<ReturnType<typeof readSubscription>> | undefined), $exactMatch: boolean = true) => {
+    queryClient.setQueriesData<Awaited<ReturnType<typeof readSubscription>>>({ exact: $exactMatch, queryKey: getReadSubscriptionQueryKey(orgId) }, updater);
+  };
+}
+
+/**
+ * @summary What the organisation is paying for.
+ */
+export const useGetReadSubscriptionQueryData = () => {
+  const queryClient = useQueryClient();
+  return (orgId: string,) =>
+    queryClient.getQueryData<Awaited<ReturnType<typeof readSubscription>>>(getReadSubscriptionQueryKey(orgId));
+}
+
+
+export const getRecordSubscriptionUrl = (orgId: string,) => {
+
+
+
+
+  return `/api/v1/organizations/${orgId}/subscription`
+}
+
+/**
+ * **Safe to refresh.** A replay answers with the same subscription, charges
+ * nothing and reports a null invoice.
+ * @summary Record what the payment page bought.
+ */
+export const recordSubscription = async (orgId: string,
+    buying: Buying, options?: Parameters<typeof http>[1]): Promise<Subscribed> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<Subscribed>(getRecordSubscriptionUrl(orgId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(buying)
+  }
+);}
+
+
+
+
+
+export const getRecordSubscriptionMutationKey = () => ['recordSubscription'] as const;
+
+export const getRecordSubscriptionMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof recordSubscription>>, TError,RecordSubscriptionMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof recordSubscription>>, TError,RecordSubscriptionMutationVariables, TContext> => {
+
+const mutationKey = getRecordSubscriptionMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof recordSubscription>>, RecordSubscriptionMutationVariables> = (props) => {
+          const {orgId,data} = props ?? {};
+
+          return  recordSubscription(orgId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RecordSubscriptionMutationResult = NonNullable<Awaited<ReturnType<typeof recordSubscription>>>
+    export type RecordSubscriptionMutationBody = Buying
+    export type RecordSubscriptionMutationError = ApiError
+    export type RecordSubscriptionMutationVariables = {orgId: string;data: Buying}
+
+    /**
+ * @summary Record what the payment page bought.
+ */
+export const useRecordSubscription = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof recordSubscription>>, TError,RecordSubscriptionMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof recordSubscription>>,
+        TError,
+        RecordSubscriptionMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRecordSubscriptionMutationOptions(options), queryClient);
     }
     export const getListUsersUrl = () => {
 

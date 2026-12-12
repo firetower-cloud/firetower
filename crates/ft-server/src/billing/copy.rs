@@ -50,6 +50,30 @@ pub fn signup_has_no_door(allowed: &[Way]) -> String {
     )
 }
 
+/// A deployment that offers to sell organisations with nowhere to sell them.
+///
+/// **The second half of the same trade `signup_has_no_door` names**, and the
+/// third thing this one variable decides. `URL_ENV` turns on the signup line,
+/// the *Set one up* control and the Billing row; what actually takes money is
+/// Firetower Cloud, reached over two other variables. With the first set and
+/// the second pair not, somebody signs up, presses the button, fills in their
+/// organisation's name — and gets a 404, because the route that would create
+/// it is not mounted.
+///
+/// Refused at boot rather than warned about, for `signup_has_no_door`'s
+/// reason: nothing is waiting to come right. Both remedies are named, because
+/// either one is a deployment somebody meant.
+pub fn nowhere_to_sell() -> String {
+    format!(
+        "{URL_ENV} is set, so this Firetower offers to sell organisations — and {} and {} are not, \
+         so there is nowhere to sell them. Somebody would sign up, press the button and get a 404 \
+         at the step that creates the organisation. Set both, or unset {URL_ENV} to sell no \
+         organisations here.",
+        crate::billing::cloud::URL_ENV,
+        crate::billing::cloud::TOKEN_ENV,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

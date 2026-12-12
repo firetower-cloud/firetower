@@ -42,6 +42,7 @@ use crate::auth::policy::{self, Way};
 use anyhow::{bail, Result};
 use std::sync::Arc;
 
+pub mod cloud;
 pub mod copy;
 
 /// Where a person goes to pay for an organisation.
@@ -62,15 +63,19 @@ impl Billing {
     /// Called from `run` beside [`crate::auth::load`] and
     /// [`crate::provisioning::Provisioning::load`], **after** the first of
     /// them, because the refusal below is about the two settings together.
-    pub fn load(allowed: Option<&[Way]>) -> Result<Self> {
-        Self::from_env(std::env::var(URL_ENV).ok(), allowed)
+    pub fn load(allowed: Option<&[Way]>, can_sell: bool) -> Result<Self> {
+        Self::from_env(std::env::var(URL_ENV).ok(), allowed, can_sell)
     }
 
     /// The same, apart from reading the environment.
     ///
     /// Split out for `auth::from_env`'s reason: `set_var` is process-global
     /// and would race every test running beside it.
-    pub(crate) fn from_env(value: Option<String>, allowed: Option<&[Way]>) -> Result<Self> {
+    pub(crate) fn from_env(
+        value: Option<String>,
+        allowed: Option<&[Way]>,
+        can_sell: bool,
+    ) -> Result<Self> {
         let Some(url) = value
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
@@ -117,6 +122,20 @@ impl Billing {
             if !allowed.contains(&Way::CodeThenPassword) {
                 bail!("{}", copy::signup_has_no_door(allowed));
             }
+        }
+
+        // **The third thing this variable decides, and the one that was
+        // missing.** It draws the flow; `billing::cloud` is what the flow
+        // calls. With this set and that unconfigured, the routes are not
+        // mounted and step 1 is a 404 — a signup that dead-ends at the first
+        // thing somebody presses, which is `signup_has_no_door`'s incident
+        // one door along.
+        //
+        // The pair comes apart here with a reason, as the module note says
+        // it may: this is not a third switch for the same decision, it is
+        // *where the money is taken* against *whether any is*.
+        if !can_sell {
+            bail!("{}", copy::nowhere_to_sell());
         }
 
         Ok(Self {
@@ -176,13 +195,13 @@ mod tests {
 
     #[test]
     fn a_deployment_that_set_nothing_sells_nothing() {
-        let off = Billing::from_env(None, EVERYTHING).expect("no variable is not an error");
+        let off = Billing::from_env(None, EVERYTHING, true).expect("no variable is not an error");
         assert!(!off.is_on());
         assert_eq!(off.url(), None);
 
         // The control. Without it this would hold just as well for a
         // `from_env` that answered `None` to everything.
-        let on = Billing::from_env(Some("https://firetower.com/new".into()), EVERYTHING)
+        let on = Billing::from_env(Some("https://firetower.com/new".into()), EVERYTHING, true)
             .expect("an address");
         assert!(on.is_on());
         assert_eq!(on.url(), Some("https://firetower.com/new"));
@@ -201,7 +220,8 @@ mod tests {
 
     #[test]
     fn a_variable_set_to_nothing_usable_is_off() {
-        let blank = Billing::from_env(Some("   ".into()), EVERYTHING).expect("blank is not error");
+        let blank =
+            Billing::from_env(Some("   ".into()), EVERYTHING, true).expect("blank is not error");
         assert!(!blank.is_on());
     }
 
@@ -209,8 +229,12 @@ mod tests {
     /// the same address.
     #[test]
     fn surrounding_space_is_not_part_of_the_address() {
-        let on = Billing::from_env(Some("  https://firetower.com/new\n".into()), EVERYTHING)
-            .expect("an address");
+        let on = Billing::from_env(
+            Some("  https://firetower.com/new\n".into()),
+            EVERYTHING,
+            true,
+        )
+        .expect("an address");
         assert_eq!(on.url(), Some("https://firetower.com/new"));
     }
 
@@ -228,7 +252,7 @@ mod tests {
             "data:text/html,<script>alert(1)</script>",
             "ftp://firetower.com/new",
         ] {
-            let refused = Billing::from_env(Some(value.into()), EVERYTHING)
+            let refused = Billing::from_env(Some(value.into()), EVERYTHING, true)
                 .expect_err("{value} is not an address a browser opens");
             assert!(
                 format!("{refused:#}").contains(URL_ENV),
@@ -238,7 +262,7 @@ mod tests {
         }
 
         for value in ["https://firetower.com/new", "http://localhost:4000/new"] {
-            assert!(Billing::from_env(Some(value.into()), EVERYTHING)
+            assert!(Billing::from_env(Some(value.into()), EVERYTHING, true)
                 .expect("an address a browser opens")
                 .is_on());
         }
@@ -255,6 +279,7 @@ mod tests {
         let refused = Billing::from_env(
             Some("https://firetower.com/new".into()),
             Some(&[Way::Password, Way::PasswordCode]),
+            true,
         )
         .expect_err("an allowlist with no first sign-in in it");
         let said = format!("{refused:#}");
@@ -279,6 +304,7 @@ mod tests {
         let on = Billing::from_env(
             Some("https://firetower.com/new".into()),
             Some(&[Way::Password, Way::CodeThenPassword]),
+            true,
         )
         .expect("a deployment that can finish a signup");
         assert!(on.is_on());
@@ -294,10 +320,59 @@ mod tests {
     #[test]
     fn a_deployment_that_names_no_ways_in_permits_the_first_sign_in() {
         assert!(
-            Billing::from_env(Some("https://firetower.com/new".into()), None)
+            Billing::from_env(Some("https://firetower.com/new".into()), None, true)
                 .expect("no allowlist is every way")
                 .is_on()
         );
+    }
+
+    /// **A deployment that offers to sell with nowhere to sell stops
+    /// start-up.**
+    ///
+    /// The third thing `FIRETOWER_BILLING_URL` decides, and the one that was
+    /// missing: it draws the flow, and `billing::cloud` is what the flow
+    /// calls. With this set and that unconfigured, every step past the first
+    /// screen is a 404 — a signup that dead-ends at the first thing somebody
+    /// presses, which is the incident `signup_has_no_door` exists for, one
+    /// door along.
+    #[test]
+    fn selling_organisations_with_nowhere_to_sell_them_stops_start_up() {
+        let refused =
+            Billing::from_env(Some("https://firetower.com/new".into()), EVERYTHING, false)
+                .expect_err("a deployment with no Firetower Cloud to sell through");
+        let said = format!("{refused:#}");
+        for named in [URL_ENV, cloud::URL_ENV, cloud::TOKEN_ENV] {
+            assert!(
+                said.contains(named),
+                "the refusal has to name {named}, or an operator cannot act \
+                 on it: {said}"
+            );
+        }
+    }
+
+    /// The control, and it is not decorative: without it the assertion above
+    /// holds for a `from_env` that refused every deployment with a billing
+    /// URL at all.
+    #[test]
+    fn a_deployment_with_somewhere_to_sell_starts() {
+        assert!(
+            Billing::from_env(Some("https://firetower.com/new".into()), EVERYTHING, true)
+                .expect("a deployment that can finish what it offers")
+                .is_on()
+        );
+    }
+
+    /// **A self-hoster is never refused over this**, which is the hardest
+    /// rule in the brief.
+    ///
+    /// They set none of the three. The check is about the pair, and with no
+    /// billing URL there is nothing offered that could dead-end.
+    #[test]
+    fn a_self_hosted_deployment_is_not_refused_for_having_nowhere_to_sell() {
+        let off = Billing::from_env(None, EVERYTHING, false)
+            .expect("a self-hosted deployment is not about to sell anything");
+        assert!(!off.is_on());
+        assert_eq!(off.url(), None);
     }
 
     /// A deployment that sells nothing is never refused over its allowlist.
@@ -307,7 +382,7 @@ mod tests {
     /// `FIRETOWER_AUTH_METHODS=password` must go on starting.
     #[test]
     fn a_self_hosted_allowlist_is_not_refused() {
-        let off = Billing::from_env(None, Some(&[Way::Password]))
+        let off = Billing::from_env(None, Some(&[Way::Password]), true)
             .expect("a self-hosted deployment is not about to sell anything");
         assert!(!off.is_on());
     }

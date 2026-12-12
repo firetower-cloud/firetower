@@ -4332,6 +4332,304 @@
         ]
       }
     },
+    "/api/v1/organizations/for-me": {
+      "post": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Create the organisation this account will administer, and give it a\nbilling identity.",
+        "description": "Nothing is charged. What this writes is an organisation, a membership\nmaking the caller its administrator, and — at Firetower Cloud — one\ncustomer at the payment provider.",
+        "operationId": "create_my_organisation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MyOrganisation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created, and registered for billing. **Nothing was charged** — `POST /api/v1/organizations/{orgId}/checkout-session` is what takes a payment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyOrganisationCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a name, not an address, or this account is already in an organisation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This Firetower does not sell organisations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Firetower Cloud did not answer. Nothing was charged; sending the same request again is what finishes it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/organizations/{orgId}/checkout-session": {
+      "post": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Open the page that takes a card and subscribes the organisation.",
+        "description": "**Firetower draws no card field in any state.** What comes back is a URL\non the payment provider's own domain; the money moves there.",
+        "operationId": "open_payment_page",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "description": "The organisation being paid for.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Buying"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Send the browser here. **Nothing has been charged by this call.** The page collects a billing address and, optionally, a tax id, and charges the card; somebody who backs out leaves nothing behind.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a plan sold here, not a seat count, or this organisation is already subscribed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation, or you do not administer it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Firetower Cloud did not answer. Nothing was charged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/organizations/{orgId}/subscription": {
+      "get": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "What the organisation is paying for.",
+        "operationId": "read_subscription",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "description": "The organisation.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`stripeSubscriptionId` is null for an organisation that intended to buy and has not been subscribed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation, you do not administer it, or it has never been subscribed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Record what the payment page bought.",
+        "description": "**Safe to refresh.** A replay answers with the same subscription, charges\nnothing and reports a null invoice.",
+        "operationId": "record_subscription",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "description": "The organisation that paid.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Buying"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the organisation is paying for. `invoice` is what was charged, and is **null on a replay** — nothing was charged by that call.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscribed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a plan sold here, or not a seat count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "The card was declined. **Nothing was subscribed**",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation, or you do not administer it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Firetower Cloud did not answer. Sending the same request again is what finishes it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects": {
       "get": {
         "tags": [
@@ -12916,6 +13214,29 @@
           "month"
         ]
       },
+      "Buying": {
+        "type": "object",
+        "description": "What is being bought.",
+        "required": [
+          "plan",
+          "seats"
+        ],
+        "properties": {
+          "plan": {
+            "type": "string",
+            "description": "The plan code. `team` is the only one this surface offers today.",
+            "example": "team"
+          },
+          "seats": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many seats to bill for. One for each person who signs in.",
+            "example": 3,
+            "maximum": 50,
+            "minimum": 1
+          }
+        }
+      },
       "ByModel": {
         "type": "object",
         "description": "One model's share of one bucket or one group.",
@@ -14812,6 +15133,7 @@
           "ConnectorNeedsClient",
           "ActionFailed",
           "SwitchRaced",
+          "PaymentDeclined",
           "Unauthorized",
           "PasswordChangeRequired",
           "Forbidden",
@@ -15463,6 +15785,33 @@
           }
         }
       },
+      "FirstInvoice": {
+        "type": "object",
+        "description": "What was charged to start, as the **provider** reported it.",
+        "required": [
+          "id",
+          "seats",
+          "amountDueCents",
+          "currency"
+        ],
+        "properties": {
+          "amountDueCents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cents due. Integer money."
+          },
+          "currency": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seats": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "FirstPasswordChoice": {
         "type": "object",
         "description": "The handle, and the password to set.",
@@ -15973,6 +16322,19 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "HostedPage": {
+        "type": "object",
+        "description": "Where to send the browser, and nothing else.\n\n**No card field is ever rendered by Firetower**, which is what keeps this\nrepository out of PCI scope and is why this type carries a URL and not a\ntoken.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "An absolute URL on the payment provider's domain."
           }
         }
       },
@@ -17310,6 +17672,41 @@
           }
         ],
         "description": "Which day of the month, for a monthly cadence."
+      },
+      "MyOrganisation": {
+        "type": "object",
+        "description": "An organisation to create for the person asking.",
+        "required": [
+          "name",
+          "billingEmail"
+        ],
+        "properties": {
+          "billingEmail": {
+            "type": "string",
+            "description": "Where the bill goes.\n\n**The organisation's address rather than the person's**, which is why\nit is a field rather than taken from the account: somebody signing up\nwith their own address routinely wants the invoice to go to accounts\npayable. It is pre-filled with the account's own address on the screen\nand may be changed."
+          },
+          "name": {
+            "type": "string",
+            "description": "What the organisation is called. Goes on the invoice and is shown\nwherever an organisation is named."
+          }
+        }
+      },
+      "MyOrganisationCreated": {
+        "type": "object",
+        "description": "The organisation that now exists, and what the caller is in it.",
+        "required": [
+          "orgId",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "orgId": {
+            "type": "string",
+            "description": "Its id, which the next three calls take in the path."
+          }
+        }
       },
       "NameOrganization": {
         "type": "object",
@@ -22745,6 +23142,75 @@
           "person",
           "team"
         ]
+      },
+      "Subscribed": {
+        "type": "object",
+        "description": "A subscription, and the invoice it raised.",
+        "required": [
+          "subscription"
+        ],
+        "properties": {
+          "invoice": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FirstInvoice",
+                "description": "**Null on a replay**, which is the honest answer: nothing was charged\nby that call, and repeating the first invoice would read as a second\none."
+              }
+            ]
+          },
+          "subscription": {
+            "$ref": "#/components/schemas/Subscription"
+          }
+        }
+      },
+      "Subscription": {
+        "type": "object",
+        "description": "What an organisation is paying for, as Firetower Cloud reports it.\n\nPassed through rather than modelled: every field here is the far side's\nand this repository stores none of them. `monthlyCents` is integer money —\n`seats × priceCentsPerSeat` — and nothing on this side multiplies it.",
+        "required": [
+          "orgId",
+          "plan",
+          "seats",
+          "priceCentsPerSeat",
+          "monthlyCents",
+          "currency",
+          "status"
+        ],
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "monthlyCents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "orgId": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "string"
+          },
+          "priceCentsPerSeat": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "seats": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "status": {
+            "type": "string"
+          },
+          "stripeSubscriptionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null for an organisation that intended to buy and has not been\nsubscribed: a declined card, or an attempt that did not finish."
+          }
+        }
       },
       "Successor": {
         "type": "object",

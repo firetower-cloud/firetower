@@ -39,49 +39,45 @@
  * expired while they were reading their code. What they saw was the setup
  * wizard, naming an organisation they are not in.
  *
- * ## Nothing here creates an organisation
+ * ## Nothing here creates an organisation, and that is still true
  *
- * The control opens the billing site and makes no request of this Firetower.
- * `provisioning.rs` rejected letting a tenant mint tenants, and a *Set one
- * up* that called an endpoint here would be that decision undone by a button.
- * What creates the organisation is billing, server to server, through
- * `POST /api/v1/organizations/for-existing-account` and the provisioning
- * credential.
+ * The control routes; it makes no request. What creates the organisation is
+ * `BuyOrganisation`'s first step, three screens along, and the decision it
+ * reverses is named there rather than smuggled: `provisioning.rs` rejected
+ * letting a tenant mint tenants, under two surfaces where billing was the
+ * system of record and called *in* with a provisioning credential. That
+ * console is deleted, so there is no outside caller left — the choice is not
+ * between a button and billing, it is between a button and nobody. What
+ * remains of the guard is the rule on the route: an account with no
+ * organisation may create exactly one, and becomes its administrator. The
+ * call that does it is `POST /api/v1/organizations/for-me`, and it is made
+ * three screens away from here rather than by this control.
  */
 import { useMutation } from "@tanstack/react-query";
 import { Building2 } from "lucide-react";
 import { useLogout } from "~/api/generated/auth/auth";
 import { useBackendKey, dropCache } from "~/backend";
-import { openExternal } from "~/open";
+import { navigate } from "~/shims/next-navigation";
 import { forget } from "~/servers";
 import * as copy from "~/ui/org-copy";
 
-/**
- * The host of the billing address, for the sentence that says where.
- *
- * `firetower.com` from `https://firetower.com/new-organisation`, which is the
- * approved drawing's sentence exactly. A deployment that sells from somewhere
- * else says somewhere else rather than naming a site it is not.
- *
- * Exported and pure because the alternative is a test that reads a sentence
- * off the DOM to find out whether a URL was parsed.
- */
-export function siteOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    /* The server refuses to start on a value that is not an absolute http(s)
-       URL — `billing::from_env` — so this is unreachable through a Firetower.
-       Falling back to the whole string beats drawing a sentence with a hole
-       in it. */
-    return url;
-  }
-}
+/* `siteOf` was here, and went with `copy.paidOn`. Nothing parses the billing
+   address any more, because nothing is sent to it: the control routes to the
+   first step of a flow on this surface, and `billingUrl` is now read only as
+   a flag. */
 
 export function NoOrganisation({
   /** The address on this account, which both sentences name. */
   email,
-  /** Where somebody pays, or null where nothing is sold here. */
+  /**
+   * Whether this deployment sells organisations.
+   *
+   * **A flag, and no longer an address to open.** It was both; nothing opens
+   * it now, because the control routes to step 1 of a flow on this surface.
+   * Kept as the URL rather than narrowed to a boolean because `/bootstrap`
+   * answers a URL and narrowing it here would be this component having an
+   * opinion about the contract.
+   */
   billingUrl,
   onSignOut,
 }: {
@@ -121,18 +117,20 @@ export function NoOrganisation({
 
         {billingUrl && (
           <>
+            {/* **In-app, and no longer a browser.** The flow it routes to
+                is `BuyOrganisation`, three steps along. The line that used to
+                sit under this control — *You pay for it on firetower.com.* —
+                is deleted rather than reworded, because it stopped being
+                true: nothing leaves for a billing site any more, and the
+                money fact it carried now lives on the card step where the
+                amount is known. */}
             <button
               data-testid="org-unplaced-create"
-              onClick={() => void openExternal(billingUrl)}
+              onClick={() => navigate("/organisation/pay")}
               className="btn primary go"
             >
               {copy.SET_ONE_UP}
             </button>
-            {/* Under the control rather than over it: it is what happens
-                after the press, and the press is the thing being decided. */}
-            <p className="alt" data-testid="org-unplaced-where">
-              {copy.paidOn(siteOf(billingUrl))}
-            </p>
           </>
         )}
 

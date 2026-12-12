@@ -1396,6 +1396,7 @@ mod tests {
             public_url: "http://localhost".into(),
             api_url: "http://localhost".into(),
             machines: None,
+            selling: None,
         }
     }
 

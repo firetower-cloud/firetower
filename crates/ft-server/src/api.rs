@@ -36,6 +36,7 @@ mod repos;
 mod roles;
 pub(crate) mod schedules;
 mod secrets;
+pub mod selling;
 pub(crate) mod sessions;
 mod setup;
 mod skills;
@@ -139,6 +140,18 @@ pub enum ErrorCode {
     /// five-second race into automatic switching disabling itself for good,
     /// which is the exact failure this release is correcting.
     SwitchRaced,
+    /// The card was refused by the payment provider. **Nothing was
+    /// subscribed** — Firetower Cloud guarantees either the money moved or
+    /// no subscription exists.
+    ///
+    /// **Its own code rather than `InvalidRequest`**, and the reason is what
+    /// the screen does with it: a decline is permanent, so the remedy is a
+    /// different card and the button beside the sentence opens the provider's
+    /// own portal. `SupplierUnavailable` is the opposite — temporary, and the
+    /// right answer is the same button again. A client that read them as one
+    /// thing would have to pick one sentence and be wrong about half the
+    /// time, which is `machines::copy::MACHINE_REFUSED`'s lesson.
+    PaymentDeclined,
     /// Nobody is signed in, or the session has ended. The interface shows the
     /// sign-in screen rather than reporting a fault.
     Unauthorized,
@@ -219,6 +232,7 @@ impl ErrorCode {
             // A gateway this control plane depends on did not answer, which
             // is what 502 is for and what `api::machines` documents on all
             // four routes.
+            Self::PaymentDeclined => StatusCode::PAYMENT_REQUIRED,
             Self::SupplierUnavailable => StatusCode::BAD_GATEWAY,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -1207,7 +1221,7 @@ pub fn router() -> OpenApiRouter<AppState> {
 /// four new request bodies that the `spec` job never checks. `api::machines`
 /// has the whole of it.
 pub fn contract() -> OpenApiRouter<AppState> {
-    router().merge(machines::router())
+    router().merge(machines::router()).merge(selling::router())
 }
 
 /// Every route **this** installation serves.
@@ -1224,11 +1238,22 @@ pub fn contract() -> OpenApiRouter<AppState> {
 /// needs a Postgres to check is one that gets skipped.
 pub fn router_for(
     supplier: Option<&std::sync::Arc<dyn crate::machines::MachineSupplier>>,
+    selling: Option<&std::sync::Arc<crate::billing::cloud::Selling>>,
 ) -> OpenApiRouter<AppState> {
-    match supplier {
-        Some(_) => contract(),
-        None => router(),
+    let mut built = router();
+    if supplier.is_some() {
+        built = built.merge(machines::router());
     }
+    // **Two independent switches**, because they are two different
+    // configurations and a deployment can legitimately have either. Renting a
+    // machine is `FIRETOWER_MACHINES`; selling an organisation is
+    // `FIRETOWER_CLOUD_URL` plus `FIRETOWER_TO_CLOUD_TOKEN`. A self-hosted
+    // Firetower has neither and this is `router()` exactly — no variable, no
+    // default to override, nothing logged and nothing that fails.
+    if selling.is_some() {
+        built = built.merge(selling::router());
+    }
+    built
 }
 
 #[cfg(test)]
@@ -1255,7 +1280,7 @@ mod tests {
     /// opposite reason.
     #[test]
     fn the_machines_routes_are_absent_without_a_supplier() {
-        let (_, without) = router_for(None).split_for_parts();
+        let (_, without) = router_for(None, None).split_for_parts();
         let leaked: Vec<&String> = without
             .paths
             .paths
@@ -1272,7 +1297,7 @@ mod tests {
         // mounting and not about the routes failing to exist.
         let supplier: std::sync::Arc<dyn crate::machines::MachineSupplier> =
             std::sync::Arc::new(crate::machines::FakeSupplier::new());
-        let (_, with) = router_for(Some(&supplier)).split_for_parts();
+        let (_, with) = router_for(Some(&supplier), None).split_for_parts();
         for expected in [
             "/api/v1/machines",
             "/api/v1/machines/shapes",
@@ -1315,7 +1340,7 @@ mod tests {
         let supplier = crate::machines::switch::chosen(Some("fake"), None)
             .expect("FIRETOWER_MACHINES=fake did not produce a supplier");
 
-        let (_, with) = router_for(Some(&supplier)).split_for_parts();
+        let (_, with) = router_for(Some(&supplier), None).split_for_parts();
         for expected in [
             "/api/v1/machines",
             "/api/v1/machines/shapes",
