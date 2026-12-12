@@ -501,6 +501,32 @@ mod tests {
             .ends_with("Permit password, password+code or code+password instead."));
     }
 
+    /// The wait the signup refusal quotes is the window, and it is a
+    /// sentence rather than a count.
+    ///
+    /// **The upper bound, rounded up.** Somebody told to come back in a
+    /// shorter time than the window would be refused again, which is the one
+    /// way this sentence can be wrong; a part-minute window rounds to the
+    /// minute above for the same reason.
+    #[test]
+    fn the_signup_refusal_quotes_the_window_it_is_measured_in() {
+        use std::time::Duration;
+
+        assert_eq!(
+            too_many_signups(crate::auth::signups::WINDOW),
+            "Too many signups from this network. Try again in 15 minutes."
+        );
+        assert_eq!(
+            too_many_signups(Duration::from_secs(60)),
+            "Too many signups from this network. Try again in 1 minute."
+        );
+        assert!(
+            too_many_signups(Duration::from_secs(61)).contains("2 minutes"),
+            "a wait of a minute and a second is quoted short, so somebody \
+             coming back when they were told to is refused again"
+        );
+    }
+
     #[test]
     fn the_proven_address_refusal_agrees_with_itself() {
         assert!(would_not_prove(&[Way::Password]).contains("password doesn't"));
