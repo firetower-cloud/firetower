@@ -8,10 +8,10 @@
  * on a phone it was a page of pickers between you and a sentence.
  *
  * What is left is the sentence, and a **shelf** carrying only the decisions
- * that are genuinely unmade: which repository, and which machine. They sit on
- * the page *above* the card, which is where the desk puts them, and they
- * scroll — three chips do not fit 390 and which three is the server's
- * business. There is no shelf inside a workspace: those choices are settled
+ * that are genuinely unmade: which repository, which machine, and which
+ * project the work is filed into. They sit on the page *above* the card, which
+ * is where the desk puts them, and they scroll — three chips do not fit 390
+ * and which three is the server's business. There is no shelf inside a workspace: those choices are settled
  * there, and furniture repeating them implies they are still open.
  *
  * `/new` is still a route, because a task seeds it with a key and a URL and
@@ -25,13 +25,15 @@
  *
  * ## Where the shelf ends and the picks begin
  *
- * The shelf carries **where** the work happens — a repository and a machine.
- * The picks, inside the card, carry **what does it** — the profile, then the
- * run: engine, account, model, effort, permissions. That lines up one for one
- * with the desk's footer bar, and it is why the profile is a pick rather than
- * a third chip: a persona is not a place, putting it on the shelf would
- * separate it from the engine it pins, and the strip already admits that two
- * chips do not fit 390.
+ * The shelf carries **where** the work happens — a repository, a machine, and
+ * the project it is filed under. The picks, inside the card, carry **what does
+ * it** — the team or profile, then the run: engine, account, model, effort,
+ * permissions. That lines up one for one with the desk's footer bar, and it is
+ * why a persona is a pick rather than a chip: a persona is not a place, and
+ * putting it on the shelf would separate it from the engine it pins.
+ *
+ * A **project** is a place, which is why it is the third chip rather than a
+ * third pick, and it is the case the scrolling was already for.
  *
  * ## It moves with the keyboard, not after it
  *
@@ -68,6 +70,7 @@ import {
   ArrowUp,
   ChevronDown,
   FolderGit2,
+  Layers,
   Mic,
   Monitor,
   Paperclip,
@@ -135,7 +138,7 @@ export type Notice = { tone: "brick" | "dim"; say: string };
 export type Chip = {
   id: string;
   label: string;
-  icon: "repo" | "host";
+  icon: "repo" | "host" | "project";
   /** Nothing chosen yet, and choosing is the point. Outlined, not filled. */
   want?: boolean;
   onPress: () => void;
@@ -152,7 +155,10 @@ export function Shelf({ chips }: { chips: Chip[] }) {
       contentContainerStyle={{ paddingHorizontal: 14, gap: 8, paddingBottom: 10 }}
     >
       {chips.map((c) => {
-        const Icon = c.icon === "repo" ? FolderGit2 : Monitor;
+        /* `Layers` for a project, which is the desk's own glyph for it: the
+           one that means a group of things and not the one that means
+           people. */
+        const Icon = c.icon === "repo" ? FolderGit2 : c.icon === "host" ? Monitor : Layers;
         return (
           <Pressable
             key={c.id}
