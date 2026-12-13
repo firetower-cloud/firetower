@@ -627,6 +627,28 @@ describe("the machines step", () => {
     expect(code).toContain("{!nothingToRent && (");
   });
 
+  /**
+   * **A choice between three things is a radiogroup, and a radiogroup moves
+   * under the arrow keys.**
+   *
+   * Markup that claims the role without the behaviour is the worse of the
+   * two options — a screen reader announces *radio group, 3 items* and then
+   * the keys that are supposed to work do not. Driven in WebKit against the
+   * built bundle rather than asserted here, where there is no DOM: arrowing
+   * moves focus and selects, wraps both ways, and a second press on the
+   * chosen row clears it.
+   */
+  it("moves between the rows under the arrow keys", () => {
+    const code = source();
+    expect(code).toContain("onKeyDown={moveBetweenRows}");
+    expect(code).toContain('{ ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }');
+    /* Moving selects and never clears, which is the radiogroup's own rule.
+       Clearing is what a second press on the row itself is for, and that is
+       the one place the toggle lives. */
+    expect(code).toContain('if (to.getAttribute("aria-checked") !== "true") to.click();');
+    expect([...code.matchAll(/at === s\.code \? null : s\.code/g)]).toHaveLength(1);
+  });
+
   /** Every word on the step is one the product already had. */
   it("writes no string of its own", () => {
     expect(copy.MACHINES).toBe("Machines");

@@ -179,6 +179,33 @@ function Bad({ id, children }: { id: string; children: React.ReactNode }) {
 }
 
 /**
+ * Arrow keys between the rows of a radiogroup, which is what a radiogroup
+ * is for.
+ *
+ * **A choice between three things is a radiogroup, not a stack of buttons**,
+ * and a radiogroup where the arrow keys do nothing is the markup claiming
+ * something the behaviour does not do. Tab still reaches every row — they
+ * are real buttons and the roving `tabindex` that would stop it buys
+ * nothing here — so this adds the movement and nothing else.
+ *
+ * Moving **selects**, which is what a radiogroup does and is also what the
+ * prototype demonstrates: arrowing onto a row chooses it. It never clears,
+ * which is the one case the two differ in and only with a single row —
+ * clearing a choice is what a second press on the row itself is for.
+ */
+function moveBetweenRows(e: React.KeyboardEvent<HTMLDivElement>) {
+  const by = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+  if (by === undefined) return;
+  const rows = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+  const at = rows.indexOf(e.target as HTMLButtonElement);
+  if (at < 0 || rows.length === 0) return;
+  e.preventDefault();
+  const to = rows[(at + by + rows.length) % rows.length];
+  to.focus();
+  if (to.getAttribute("aria-checked") !== "true") to.click();
+}
+
+/**
  * One size, as the row shape every pane in this product uses.
  *
  * **`CreateCloudMachine`'s six columns reduced to three facts**, because the
@@ -637,6 +664,7 @@ export function BuyOrganisation({
                   aria-label={copy.MACHINES}
                   data-testid="machines-list"
                   className="mt-5"
+                  onKeyDown={moveBetweenRows}
                 >
                   {offered.map((s) => (
                     <MachineRow
