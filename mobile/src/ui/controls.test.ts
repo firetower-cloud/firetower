@@ -7,7 +7,7 @@
  * setting on the next turn, Kimi applies it by RPC and may refuse.
  */
 import { describe, expect, it } from "vitest";
-import { planPick, shownValue } from "./controls";
+import { cornerAction, planPick, shownValue } from "./controls";
 
 const model = { kind: "model" as const, current: "kimi-k2" };
 
@@ -125,5 +125,46 @@ describe("what tapping a choice does", () => {
     expect(planPick({ acp: false, pending: false, kind: "sandbox" })).toMatchObject({
       remember: null,
     });
+  });
+});
+
+describe("what the composer's corner offers", () => {
+  /* The four states the corner has to tell apart. Written out rather than
+     looped, because the interesting one is a single cell of this table and a
+     loop would hide which. */
+  it("stops the agent when it is working and there is nothing to send", () => {
+    expect(cornerAction({ working: true, written: false })).toBe("stop");
+  });
+
+  it("sends while the agent is working, rather than making you stop it first", () => {
+    // The defect: `working` used to win outright, so the only way to get a
+    // second message to a working agent was to end its turn. `⏎` is a newline
+    // on a phone, so the corner was the only way out and it was taken.
+    expect(cornerAction({ working: true, written: true })).toBe("send");
+  });
+
+  it("sends when the agent is idle and something is written", () => {
+    expect(cornerAction({ working: false, written: true })).toBe("send");
+  });
+
+  it("offers the microphone when nothing is running and nothing is written", () => {
+    // Unchanged, and the reason the rule is three-valued rather than a
+    // boolean: the resting corner is not a disabled send.
+    expect(cornerAction({ working: false, written: false })).toBe("mic");
+  });
+
+  it("never offers the microphone once something is written", () => {
+    // The mic replaces the draft it would be dictating over, so reaching it
+    // with words in the box loses them.
+    for (const working of [true, false]) {
+      expect(cornerAction({ working, written: true })).not.toBe("mic");
+    }
+  });
+
+  it("never stops the agent when the tap was meant to send", () => {
+    // Stated as its own assertion because it is the consequence that costs
+    // somebody a turn, and `toBe("send")` above would still pass if a fourth
+    // state were added that also interrupted.
+    expect(cornerAction({ working: true, written: true })).not.toBe("stop");
   });
 });

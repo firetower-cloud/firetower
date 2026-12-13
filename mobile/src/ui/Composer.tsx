@@ -39,9 +39,14 @@
  * - **Enter is a newline; the button sends.** `⏎ send` is a hardware-keyboard
  *   convention and inverting it on a phone loses half the messages people
  *   write. `⌘⏎` sends when a hardware keyboard is attached.
- * - **Send becomes stop while the agent works** — the same button in the same
+ * - **The corner is stop while the agent works and the box is empty**, and
+ *   send the moment there is something to send — the same button in the same
  *   place, because reaching for a different one while something is running is
- *   the wrong moment to make somebody aim.
+ *   the wrong moment to make somebody aim. Written text outranking the
+ *   running agent is where this parts company with the desk, which resolves
+ *   it the other way: `⏎` is a newline here, so the corner is the only way a
+ *   second message reaches a working agent. `cornerAction` in `controls.ts`
+ *   has the whole of it.
  * - **Dictating replaces the controls with a wave**, and the words appear
  *   above it as they are heard. See `Waveform`.
  */
@@ -65,7 +70,7 @@ import type { Agent, Attached, Control, ControlKind } from "~/api/generated/mode
 import { getSessionControlsQueryKey, useChooseControl, useSessionControls } from "~/api/generated/conversation/conversation";
 import { Picker } from "~/ui/Picker";
 import { SkillSheet } from "~/ui/SkillSheet";
-import { planPick, shownValue } from "~/ui/controls";
+import { cornerAction, planPick, shownValue } from "~/ui/controls";
 import { useSessionSkillIds } from "~/data";
 import { chipLabel, chipShows } from "~/skills";
 import { useQueryClient } from "@tanstack/react-query";
@@ -372,19 +377,25 @@ export function Composer({
    */
   const fit = open ? TAP : TAP_REST;
 
+  /* Decided in `controls.ts`, where it can be checked without a renderer and
+     where the reason a phone answers the box before the agent is written
+     down. An attached picture counts as written: it is a message with
+     nothing typed, and send is what posts it. */
+  const corner = cornerAction({ working, written: !!text.trim() || chips.length > 0 });
+
   const Action = () =>
-    working ? (
+    corner === "stop" ? (
       <Pressable testID="stop" onPress={onInterrupt} className={`${fit} bg-bone`} hitSlop={6}>
         <Square color={color.ground} size={13} fill={color.ground} />
       </Pressable>
-    ) : text.trim() || chips.length ? (
+    ) : corner === "send" ? (
       <Pressable testID="send" onPress={send} className={`${fit} bg-bone`} hitSlop={6}>
         <ArrowUp color={color.ground} size={20} />
       </Pressable>
     ) : (
-      /* Nothing written: the microphone is what the button is for. Saying
-         something is the alternative to typing it, not an extra control
-         competing for the same corner. */
+      /* Nothing written and nothing running: the microphone is what the
+         button is for. Saying something is the alternative to typing it, not
+         an extra control competing for the same corner. */
       <Pressable testID="mic" onPress={listen} className={`${fit} bg-overlay`} hitSlop={6}>
         <Mic color={color.dim} size={19} />
       </Pressable>

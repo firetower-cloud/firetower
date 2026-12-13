@@ -74,3 +74,32 @@ export function planPick(opts: {
     remember: kind === "model" || kind === "mode" || kind === "effort" ? kind : null,
   };
 }
+
+/**
+ * Which button the composer's one corner slot is showing.
+ *
+ * `mic` is the resting state rather than a disabled send: saying something is
+ * the alternative to typing it, not an extra control competing for the corner.
+ */
+export type CornerAction = "stop" | "send" | "mic";
+
+/**
+ * What the corner does, given what the agent and the box are each doing.
+ *
+ * **Written text outranks a running agent.** The web app resolves this the
+ * other way round — stop wins while `interruptible` — and pays nothing for it,
+ * because `Enter` there calls the same `send_turn` the button would and so
+ * there is always a way to get a second message to a working agent. A phone
+ * has no such key: `⏎` is a newline by this composer's own convention, which
+ * is the right call for the messages people actually write and which leaves
+ * the corner as the *only* way out. Letting stop win there means a follow-up
+ * costs you the turn you are trying to add to.
+ *
+ * So the corner answers the box first. Stop keeps the whole of its reach over
+ * the state it is actually for — an agent working and nothing typed — and the
+ * send it displaces is one that was not being offered.
+ */
+export function cornerAction(opts: { working: boolean; written: boolean }): CornerAction {
+  if (opts.written) return "send";
+  return opts.working ? "stop" : "mic";
+}
