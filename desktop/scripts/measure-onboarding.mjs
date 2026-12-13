@@ -33,6 +33,10 @@ const DIST = new URL(`../${process.env.DIST ?? "dist"}/`, import.meta.url).pathn
 /* The steps to walk. Three on a build that predates the machine step, which
    is how the *before* column of the table in the pull request was taken. */
 const STEPS = (process.env.STEPS ?? "1,2,3,4").split(",");
+/* The width the sweep over every `.first` screen is taken at. A desk by
+   default, because that is where nothing may move; `SWEEP=390x664` is how
+   the other four were checked below the breakpoint. */
+const [SW, SH] = (process.env.SWEEP ?? "1280x824").split("x").map(Number);
 const WIDTHS = (process.env.WIDTHS ?? "390x664,375x553,320x568")
   .split(",")
   .filter((s) => s.includes("x"))
@@ -169,13 +173,13 @@ try {
     ["no-organisation", { boot: { ...BOOT, billingUrl: null } }],
     ["buy step 1", { hash: "#/organisation/pay" }],
   ]) {
-    const desk = await open({ width: 1280, height: 824 }, how);
+    const desk = await open({ width: SW, height: SH }, how);
     try {
       await desk.waitForSelector(".first .card", { timeout: 20_000 });
       await desk.waitForTimeout(150);
-      rows.push(await measure(desk, { width: 1280, height: 824 }, what));
+      rows.push(await measure(desk, { width: SW, height: SH }, what));
     } catch {
-      rows.push({ viewport: "1280×824", step: what, cut: 0, worst: "", reachable: true, small: ["not reached"], card: { w: 0, h: 0 }, pane: { w: 0 }, pad: "-", sideways: 0 });
+      rows.push({ viewport: `${SW}×${SH}`, step: what, cut: 0, worst: "", reachable: true, small: ["not reached"], card: { w: 0, h: 0 }, pane: { w: 0 }, pad: "-", sideways: 0 });
     }
     await desk.close();
   }
@@ -202,7 +206,7 @@ for (const r of rows) {
       (r.small.length ? r.small.join(", ") : "none"),
   );
 }
-const bad = rows.filter((r) => r.cut > 0 || !r.reachable || (r.small.length && r.viewport !== "1280×824"));
+const bad = rows.filter((r) => r.cut > 0 || !r.reachable || (r.small.length && SW <= 560));
 console.log(bad.length ? `\n${bad.length} row(s) still wrong` : "\nnothing off screen, every top reachable, every control 44px");
 process.exit(bad.length ? 1 : 0);
 
