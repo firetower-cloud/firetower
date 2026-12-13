@@ -6,7 +6,9 @@
  *
  * - **The agent speaks onto the ground.** No container, no avatar, no bubble —
  *   its turn is long and it is the thing you came to read. **You** get a raised
- *   card. Two facing bubbles is a messaging app; this is not one.
+ *   card. Two facing bubbles is a messaging app; this is not one. A turn that
+ *   is not yours but *arrived* as yours — a child's hand-back, a lead's steer —
+ *   gets neither: see `Relayed`.
  * - **Tool calls hang off a hairline** to the left, so a turn that touched
  *   fourteen files still reads as one paragraph with work attached.
  * - **Runs of scaffolding fold**, and an edit never does.
@@ -19,8 +21,9 @@
  */
 import { Fragment, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
-import { ChevronDown, ChevronRight, FileDiff, FileText, Search, Terminal, Users } from "lucide-react-native";
+import { ChevronDown, ChevronRight, CornerDownLeft, CornerUpRight, FileDiff, FileText, Search, Terminal, Users } from "lucide-react-native";
 import type { Item, Task } from "~/api/conversation";
+import { relays, type Relay } from "~/api/relay";
 import type { Artifact } from "~/api/generated/model";
 import { delegated, fold, mainline, place, type Row } from "~/api/steps";
 import { ArtifactCard } from "~/ui/ArtifactCard";
@@ -168,7 +171,20 @@ function Said({ item }: { item: Item }) {
  * `task` tag exists to prevent. Everything it did is in here now, with what it
  * came back with.
  */
-function Delegated({ item, items, tasks }: { item: Item; items: Item[]; tasks: Task[] }) {
+function Delegated({
+  item,
+  items,
+  tasks,
+  onOpenSession,
+}: {
+  item: Item;
+  items: Item[];
+  tasks: Task[];
+  /* Carried through to the card's own rows: a subagent that delegated in turn
+     has its grandchildren's hand-backs in there, and they are relayed turns
+     like any other. */
+  onOpenSession: (id: string) => void;
+}) {
   const { color } = useTheme();
   const [open, setOpen] = useState(false);
   const task = tasks.find((t) => t.item === item.id);
@@ -207,7 +223,11 @@ function Delegated({ item, items, tasks }: { item: Item; items: Item[]; tasks: T
         <View className="pb-1 pl-1">
           {mine.length > 0 ? (
             fold(mine).map((row) => (
-              <Line key={row.type === "group" ? row.id : row.item.id} row={row} />
+              <Line
+                key={row.type === "group" ? row.id : row.item.id}
+                row={row}
+                onOpenSession={onOpenSession}
+              />
             ))
           ) : null}
           {task?.summary ? (
@@ -224,14 +244,107 @@ function Delegated({ item, items, tasks }: { item: Item; items: Item[]; tasks: T
   );
 }
 
-function Line({ row, items, tasks }: { row: Row; items?: Item[]; tasks?: Task[] }) {
+/**
+ * A message from another agent, which arrived as a message from you.
+ *
+ * A child's hand-back, a child's check-in and a lead's steer all reach an
+ * agent as a *user* turn, because that is the only thing an agent reads as
+ * input. So without this they draw as `Said` — your own raised card — with the
+ * control plane's `⟦ft:handback:…⟧` mark as their first line: the wrong author,
+ * over a line of punctuation nobody can read. The desk has drawn them as cards
+ * from the other agent since they existed; this is that card.
+ *
+ * Shut by default, like `Delegated` and for the same reason: a hand-back is
+ * somebody's whole report and three of them at full height is a screen of
+ * another workspace's conversation. The name is a way into that workspace.
+ *
+ * **The preview is on its own line, which is where this parts company with the
+ * desk.** There it sits in the row, after the name and the label, because a
+ * window has the width for all three. At 390 the name alone is most of the
+ * row — `truncate` on everything only means three things are unreadable
+ * instead of one — so the first line of the body goes underneath, the way
+ * `Delegated` draws what a subagent is doing now.
+ */
+function Relayed({ relay, onOpenSession }: { relay: Relay; onOpenSession: (id: string) => void }) {
+  const { color } = useTheme();
+  const [open, setOpen] = useState(false);
+  // A hand-back and a check-in both come *in* from a child; a steer goes out.
+  const incoming = relay.kind === "handback" || relay.kind === "update";
+  const tone =
+    relay.kind === "handback"
+      ? { border: "border-sage-deep", icon: color.sage, label: "handed back" }
+      : relay.kind === "update"
+        ? { border: "border-slate-deep", icon: color.slate, label: "checked in" }
+        : { border: "border-slate-deep", icon: color.slate, label: "steered" };
+  const preview = relay.body.split("\n").find((l) => l.trim())?.trim() ?? "";
+  const Direction = incoming ? CornerDownLeft : CornerUpRight;
+
+  return (
+    <View className={`my-2 border-l-2 pl-3 ${tone.border}`}>
+      <Pressable onPress={() => setOpen((o) => !o)} className="flex-row items-center gap-2 py-2" hitSlop={6}>
+        {open ? <ChevronDown color={color.mute} size={12} /> : <ChevronRight color={color.mute} size={12} />}
+        <Direction color={tone.icon} size={13} />
+        {/* The other workspace, and a way into it. Its own tap target inside
+            the row's — allowed, and the inner one wins — which is the one
+            place this needs more care than the desk: a mis-aimed tap on a
+            phone should fold the card, never navigate away from the
+            conversation you are reading. So the name is kept to what it
+            needs and the rest of the row is the fold. */}
+        <Pressable onPress={() => onOpenSession(relay.id)} className="shrink" hitSlop={8}>
+          <Text numberOfLines={1} className="font-mono text-meta text-bone underline">
+            {relay.name}
+          </Text>
+        </Pressable>
+        <Text className="shrink-0 font-sans text-meta text-mute">{tone.label}</Text>
+      </Pressable>
+      {open ? (
+        <View className="pb-1">
+          <Prose text={relay.body} />
+        </View>
+      ) : preview ? (
+        <Text numberOfLines={1} className="pb-2 pl-5 font-sans text-meta text-dim">
+          {preview}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function Line({
+  row,
+  items,
+  tasks,
+  onOpenSession,
+}: {
+  row: Row;
+  items?: Item[];
+  tasks?: Task[];
+  onOpenSession: (id: string) => void;
+}) {
   if (row.type === "group") return <Group items={row.items} />;
   const item = row.item;
   switch (item.kind) {
     case "SubagentCall":
-      return <Delegated item={item} items={items ?? []} tasks={tasks ?? []} />;
-    case "UserMessage":
+      return <Delegated item={item} items={items ?? []} tasks={tasks ?? []} onOpenSession={onOpenSession} />;
+    case "UserMessage": {
+      /* A result a child handed back, a child's check-in, or a steer from a
+         lead. All three arrive as a user turn — the only thing an agent reads
+         as input — so without this they draw as a card from you. Usually one;
+         a lead that was mid-turn when several children reported gets them
+         joined into a single turn, so there can be more. Each is its own
+         subview, which the fragment is what keeps true — see `Transcript`. */
+      const relayed = relays(item.text);
+      if (relayed.length > 0) {
+        return (
+          <>
+            {relayed.map((r, i) => (
+              <Relayed key={`${r.id}:${i}`} relay={r} onOpenSession={onOpenSession} />
+            ))}
+          </>
+        );
+      }
       return <Said item={item} />;
+    }
     case "AssistantMessage":
       return (
         <View className="my-2">
@@ -342,6 +455,7 @@ export function Transcript({
   artifacts,
   lead,
   onOpenArtifact,
+  onOpenSession,
 }: {
   items: Item[];
   tasks?: Task[];
@@ -363,6 +477,12 @@ export function Transcript({
    */
   lead?: React.ReactNode;
   onOpenArtifact: (id: string) => void;
+  /**
+   * Opening the workspace a relayed message came from — the child that handed
+   * back, or the lead that steered. The same route the Workspaces list and the
+   * Overview's team rows push, addressed by session rather than by workspace.
+   */
+  onOpenSession: (id: string) => void;
 }) {
   /* The main rail only: a subagent's work belongs to the card that owns it,
      and drawing it here as well put the same command on the screen twice. */
@@ -398,7 +518,7 @@ export function Transcript({
 
       {rows.map((row, i) => (
         <Fragment key={row.type === "group" ? row.id : row.item.id}>
-          <Line row={row} items={items} tasks={tasks} />
+          <Line row={row} items={items} tasks={tasks} onOpenSession={onOpenSession} />
           {(placed.at.get(i) ?? []).map((artifact) => (
             <Poster key={artifact.id} artifact={artifact} where="inline" onOpen={onOpenArtifact} />
           ))}
