@@ -195,15 +195,14 @@ export const askForAnInvitation = (email: string) => `Ask an administrator to in
 
 
 /* ── Buying an organisation ──────────────────────────────────────────────
-   Every string the three steps say, from the approved onboarding artifact
+   Every string the four steps say, from the approved onboarding artifact
    and **character for character**. Each one is in its copy table with the
    reasoning that put it there; what is repeated below is only the part a
    reader of this file needs.
 
    The three that were kept long are all money or consent, and the standard
-   says those survive the edit:
-   `WHAT_A_SEAT_IS`, `chargedToday` and `AGENTS_RUN_ON` — the last of which
-   belongs to the machine step and is not drawn here. */
+   says those survive the edit: `WHAT_A_SEAT_IS`, `chargedToday` and
+   `AGENTS_RUN_ON`. */
 
 /** Step 1. Names what is being made, rather than repeating the button. */
 export const YOUR_ORGANISATION = "Your organisation";
@@ -271,17 +270,79 @@ export const perMonth = (amount: string) => `${amount} a month`;
 export const planSeats = (plan: string, seats: number) =>
   `${plan} · ${seats} ${seats === 1 ? "seat" : "seats"}`;
 
-/** The card step. The act, and the heading does not pretend otherwise. */
-export const ADD_A_CARD = "Add a card";
+/**
+ * The last step, which is a summary.
+ *
+ * **It replaced `ADD_A_CARD`, and that was a leftover rather than a wording
+ * preference.** The step was designed as Checkout in `setup` mode — store a
+ * card, charge later from the control plane — and *Add a card* described it
+ * accurately. Stripe refuses `allow_promotion_codes` and `automatic_tax` in
+ * that mode, so the page subscribes directly instead; the screen draws no
+ * card field in any state and redirects to the provider. The model the old
+ * heading described no longer exists.
+ *
+ * This one names the information under it, which is what a heading is for,
+ * and the information under it is the summary. The export is renamed with
+ * the string, because an identifier called `ADD_A_CARD` holding *What
+ * you're buying* is the next person's confusion.
+ */
+export const WHAT_YOU_ARE_BUYING = "What you're buying";
 
 /**
  * Money, so it survives the edit.
  *
- * The amount and the fact that it is today. The machine sentence that stands
- * beside it in the artifact is not drawn here, because the machine step is
- * not built in this change.
+ * The amount and the fact that it is today. The row above it says *$75 a
+ * month*, and a monthly figure does not say whether the first one is taken
+ * now or at the end of a trial nobody mentioned.
+ *
+ * **It needs no clause saying which charge it means**, even on the step that
+ * shows two. The artifact proposed a second sentence for the machine —
+ * *The machine is charged once it is ready.* — and it is deliberately not
+ * written: `machines-copy.ts`'s `onceItIsReady(price)` puts that fact on the
+ * machine row's own figure, which scopes it by position instead of by naming
+ * its subject.
  */
 export const chargedToday = (amount: string) => `${amount} is charged today.`;
+
+/* ── Step 3, the machines ───────────────────────────────────────────────
+   Four strings, every one of them the approved onboarding artifact's §8 and
+   character for character. The rest of the step's words are already in the
+   product: `CHARGED_ONCE_READY`, `NONE_RIGHT_NOW`, `NOTHING_TO_RENT` and
+   `onceItIsReady` come from `config/machines-copy.ts` unchanged, and
+   `perMonth`, `CONTINUE` and `BACK` are above. */
+
+/** The step, and the pane it hands over to after the purchase. */
+export const MACHINES = "Machines";
+
+/**
+ * Why the step exists, and the one fact that stops an unnecessary purchase.
+ *
+ * **Two sentences on a step that could have none, and the second one earns
+ * it.** *Connect your own later* is the only thing on the screen that tells
+ * somebody who already has a machine that they do not need to rent one. The
+ * ssh route it points at is three clicks away in Configuration and is not a
+ * thing anybody does during a signup on a phone, so it is named rather than
+ * offered.
+ */
+export const AGENTS_RUN_ON = "Agents run on a machine. Rent one now, or connect your own later.";
+
+/**
+ * The step's own forward control, for somebody not buying a machine.
+ *
+ * **It is the whole of how the step says it is optional.** No sentence
+ * underneath says so: a line explaining that this button does what it says
+ * is reassurance about something the interface already demonstrates.
+ */
+export const NOT_NOW = "Not now";
+
+/**
+ * The second line of a shape row.
+ *
+ * The one thing `Shape.displayName` leaves out and the one thing that
+ * differs between rows worth differing on at this moment. Composed rather
+ * than written down, so a re-sized catalogue re-words itself.
+ */
+export const diskOf = (gb: number) => `${gb} GB disk`;
 
 /** Naming the destination before a page with somebody else's branding on it. */
 export const CONTINUE_TO_STRIPE = "Continue to Stripe";
@@ -317,10 +378,12 @@ export const TRY_AGAIN = "Try again";
    The steps indicator is a shape, so the shape needs a name, and the
    stepper's two controls are glyphs.
 
-   **Three and not four.** The artifact's flow has four steps because it has a
-   machine step; this change does not build one, so there are three. A
-   *Step 2 of 4* over a flow with three steps is a lie about how much is left,
-   and this is a screen where somebody is about to be charged. */
+   **Four, which is what the flow has.** It said three, on the grounds that
+   the artifact's machine step was not built — a *Step 2 of 4* over a flow
+   with three steps is a lie about how much is left, on a screen where
+   somebody is about to be charged. The machine step is built now, so the
+   total is the artifact's again and the same argument holds in the other
+   direction: the indicator counts the steps there are. */
 export const stepOf = (n: number, total: number) => `Step ${n} of ${total}`;
 export const FEWER_SEATS = "Fewer seats";
 export const MORE_SEATS = "More seats";

@@ -3038,6 +3038,20 @@ html[data-shell="browser"] .panel-float {
   .first {
     flex: 1;
     min-height: 0;
+    /* **The whole of why a phone drew three quarters of a card.**
+
+       This is a flex item in `App.tsx`'s row, and a flex item keeps
+       `min-width: auto` — its min-content floor. `.first .card` is 420px
+       wide, so that floor is 500px and the pane could never be narrower,
+       whatever the screen. The base layer says `html, body, #root { height:
+       100%; overflow: hidden }`, so the window does not scroll — and at
+       390px that put the right **78px of every step outside it**, measured
+       in WebKit. The pane itself can be panned sideways 126px, which is the
+       only way the cut edge was reachable at all and which nothing on the
+       screen suggests: the seat price and the right of *Continue* were
+       simply not there on arrival. `min-height: 0` was declared here from
+       the first day; `min-width` never was. */
+    min-width: 0;
     display: grid;
     place-items: center;
     padding: 40px;
@@ -3214,6 +3228,65 @@ html[data-shell="browser"] .panel-float {
   }
   .first .steps i[data-on="true"] {
     background: var(--color-bone);
+  }
+
+  /* **A chosen row is filled, not only ticked.**
+
+     The plan row on the seats step is checked from the moment it is drawn,
+     so a 16px glyph at the right edge is enough to mark it. The machine
+     step's rows are three where any one may be chosen, cleared and chosen
+     again, and they need the state in the fill as well: a tick at the end of
+     a row is the last thing read on a phone, and the row is being chosen
+     with a thumb that is covering it. `--color-overlay` is the step above
+     `.r:hover`'s `--color-raise`, so the two do not collide. */
+  .first .r[aria-checked="true"] {
+    background: var(--color-overlay);
+  }
+
+  /* ── The same card, in a phone browser ───────────────────────────
+     The renderer is served at the control plane's root, so signing up and
+     buying an organisation happen in Safari on a screen held in one hand.
+     560px is the step `.upd-row` already breaks at.
+
+     Nothing below is a new token, and nothing above this query changes: at
+     561px and up the sign-in door, the setup wizard, `ReplacePassword` and
+     the no-organisation door draw exactly what they drew. */
+  @media (max-width: 560px) {
+    .first {
+      /* `place-items: center` leaves the grid one `auto` track, which sizes
+         itself to the card's 420px and overflows the pane it is inside. One
+         `fr` track *is* the pane. */
+      grid-template-columns: minmax(0, 1fr);
+      /* 40px either side is a fifth of the screen. */
+      padding: 20px 16px 28px;
+      /* No desk to be inset from: the pane is the window. */
+      margin: 0;
+      border-radius: 0;
+      /* **`safe`, or the top of a tall card cannot be reached.** A centred
+         item taller than its scroller overflows in *both* directions and the
+         start edge is not scrollable. Measured on the seats step at 375×553,
+         where the card is 595px: with plain `center` its top sits 25px above
+         the pane and **no scroll position in the range brings it back** —
+         25px of step indicator and heading, gone. With `safe` it is 20px
+         inside and the whole card scrolls. */
+      align-content: safe center;
+    }
+    .first .card {
+      width: 100%;
+    }
+    /* 44px, because a finger is not a pointer. The 16px gap above is kept by
+       taking the new padding back out of the margin.
+
+       `button.alt` and not `.alt`: the same class is the helper line under
+       the seat stepper and the one under the machine rows, and a paragraph
+       does not want a tap target. */
+    .first button.alt {
+      margin-top: 4px;
+      padding: 12px 0;
+    }
+    .first .btn.plain {
+      height: 44px;
+    }
   }
 
   /* ── The workspace's own chrome ──────────────────────────────────

@@ -1,5 +1,5 @@
 /**
- * Buying an organisation: the three steps and the hand-off.
+ * Buying an organisation: the four steps and the hand-off.
  *
  * `renderToStaticMarkup` with a seeded cache, as the rest of `ui/` does —
  * there is no DOM in this suite, so what these assert is **what is drawn in
@@ -23,6 +23,7 @@ import { getMeQueryKey } from "~/api/generated/auth/auth";
 import { getSetupStateQueryKey } from "~/api/generated/setup/setup";
 import { getBootstrapQueryKey } from "~/api/generated/meta/meta";
 import * as copy from "~/ui/org-copy";
+import * as machines from "~/ui/config/machines-copy";
 import type { Backend } from "~/fleet";
 
 const WESTLABS = "Westlabs";
@@ -175,7 +176,7 @@ describe("a deployment that sells nothing", () => {
     expect(html).toContain(">You are not in an organisation<");
     expect(html).not.toContain('data-testid="org-step"');
     expect(html).not.toContain('data-testid="org-create"');
-    expect(html).not.toContain(copy.ADD_A_CARD);
+    expect(html).not.toContain(copy.WHAT_YOU_ARE_BUYING);
     expect(html).not.toContain("Continue to Stripe");
   });
 
@@ -224,7 +225,7 @@ describe("the return from the payment page", () => {
   /** While it is recording, the heading names the organisation. */
   it("names the organisation while it records the payment", async () => {
     const html = await at("#/organisation/paid", {
-      held: JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }),
+      held: JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3, shape: "standard-4x16" }),
     });
     expect(html).toContain(copy.settingUp("Acme"));
     expect(html).toContain('data-state="finishing"');
@@ -391,8 +392,8 @@ describe("what the card step says about money", () => {
       expect(SOURCE, `${forbidden} appears in the flow`).not.toContain(forbidden);
     }
     /* The control on the stripping above: the file does talk about cards,
-       in its heading and its copy. */
-    expect(SOURCE).toContain("ADD_A_CARD");
+       in the two refusals that are about one. */
+    expect(SOURCE).toContain("CHANGE_CARD");
   });
 
   /**
@@ -463,6 +464,10 @@ describe("the ids the approved artifact declares", () => {
       "seats-less",
       "seats-more",
       "seats-total",
+      "machines-list",
+      "machines-none",
+      "machines-continue",
+      "machines-skip",
       "pay-state",
       "pay-today",
       "pay-continue",
@@ -470,6 +475,7 @@ describe("the ids the approved artifact declares", () => {
       "pay-change-card",
       "pay-hosted",
       "pay-total-seats",
+      "pay-total-machine",
       "pay-error",
       "org-back",
     ];
@@ -494,3 +500,286 @@ describe("the ids the approved artifact declares", () => {
     expect(code).toContain('{pay === "redirecting" && <span data-testid="pay-hosted" hidden />}');
   });
 });
+
+/* ── 7 · The machine step, which is step 3 of four ───────────────────── */
+
+describe("the machines step", () => {
+  /**
+   * **The indicator counts the steps there are.**
+   *
+   * It said *of 3* while the machine step was unbuilt, on the argument that
+   * a *Step 2 of 4* over a flow with three steps is a lie about how much is
+   * left on a screen where somebody is about to be charged. The step is
+   * built, so the argument now points the other way — and both halves are
+   * asserted, because a total and a map that disagree is how an indicator
+   * comes to draw four rules and fill the wrong one.
+   */
+  it("is the third of four", async () => {
+    const code = await source();
+    expect(code).toContain("const STEPS = 4;");
+    expect(code).toContain(
+      'const NUMBER: Record<Step, number> = { organisation: 1, seats: 2, machines: 3, card: 4 };',
+    );
+    expect(code).toContain('type Step = "organisation" | "seats" | "machines" | "card";');
+    /* The flow walks through it rather than past it: seats hands over to
+       machines, and the summary's Back goes there and not to seats. */
+    expect(code).toContain('onClick={() => setStep("machines")}');
+    expect(code).not.toContain('<button onClick={() => setStep("card")} className="btn primary go">');
+  });
+
+  /**
+   * **Every row the catalogue answers with, and no row it does not.**
+   *
+   * Three rules in one function, each of which has a way of being wrong that
+   * nothing else on the screen would show:
+   *
+   * * Apple hardware in a list drawn without a kind card is a machine at
+   *   about eight times the price, chosen by somebody who read three rows as
+   *   one ladder.
+   * * A monthly shape is a price somebody cannot stop, and the step draws
+   *   one line under the rows — `CHARGED_ONCE_READY` — with no slot for
+   *   `A_FULL_MONTH`. Offering one without its term is the expensive
+   *   surprise in this feature.
+   * * Out of stock **orders** the list and never empties it: the flag is
+   *   documented as under-reporting, so a screen that hid a row on the
+   *   strength of it would be hiding a machine that works.
+   */
+  it("offers one kind, one term, and hides nothing", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    const shape = (over: Record<string, unknown> = {}) => ({
+      code: "standard-4x16",
+      cpus: 4,
+      diskGb: 160,
+      displayName: "4 vCPU · 16 GB",
+      inStock: true,
+      kind: "general",
+      memoryMb: 16_384,
+      pricePerMonth: { cents: 3200, currency: "USD" },
+      region: "eu",
+      term: "prorated",
+      ...over,
+    });
+
+    const mac = shape({ code: "mac-m4-32", kind: "apple" });
+    const monthly = shape({ code: "dedicated-16x64", term: "monthly" });
+    const small = shape({ code: "standard-2x8" });
+    const gone = shape({ code: "standard-8x32", inStock: false });
+
+    const catalogue = [gone, mac, monthly, small];
+    const offered = __test.offeredShapes(catalogue as never);
+
+    expect(offered.map((s) => s.code)).toEqual(["standard-2x8", "standard-8x32"]);
+    /* In stock first, and the one that is not is still there. */
+    expect(offered.at(-1)?.inStock).toBe(false);
+    /* **And the catalogue's own array is not reordered under the cache that
+       holds it.** `sort` mutates, and the query cache hands out the array it
+       is holding; a sort applied to it would reorder the Machines pane's
+       list as a side effect of opening a signup step. */
+    expect(catalogue.map((s) => s.code)).toEqual([
+      "standard-8x32",
+      "mac-m4-32",
+      "dedicated-16x64",
+      "standard-2x8",
+    ]);
+  });
+
+  /**
+   * **Nothing is chosen for somebody**, and nothing counts down.
+   *
+   * No ceiling is drawn anywhere in this flow: `maxMachines` is 5 on Team
+   * and 30 on Business and nothing enforces either, so `left(n)` stays in
+   * `machines-copy.ts` undrawn. A ceiling the server will not hold is one a
+   * customer discovers by renting a sixth.
+   */
+  it("draws no ceiling and no count", async () => {
+    const code = await source();
+    expect(code).not.toContain("machines.left");
+    expect(code).not.toContain("maxMachines");
+    expect(code).not.toContain("A_FULL_MONTH");
+    expect(code).not.toContain("LINUX_FOR");
+    /* And the forward control is dead until a row is pressed, which with
+       **Not now** beside it is the whole of how the step says it is
+       optional. Nothing on the screen says so in a sentence. */
+    expect(code).toContain("disabled={!nothingToRent && !shape}");
+  });
+
+  /**
+   * **An empty catalogue is a state, not a failure, and not a skipped
+   * step.**
+   *
+   * Firetower Cloud publishes nothing while stock is being arranged. The
+   * indicator may not say four and deliver three on the screen before a
+   * charge, so the step draws — with *Continue* rather than *Not now*,
+   * because *not now* is a word for declining something offered and nothing
+   * is offered.
+   *
+   * And it is told apart from a **slow** catalogue: `machines-list` is
+   * absent only when the catalogue has settled empty, which is the whole of
+   * how a test tells the two apart.
+   */
+  it("draws an empty catalogue rather than skipping it", async () => {
+    const code = await source();
+    expect(code).toContain("const nothingToRent = !catalogue.isPending && offered.length === 0;");
+    expect(code).toContain('<p data-testid="machines-none">{machines.NOTHING_TO_RENT}</p>');
+    /* No list and no skip where there is nothing to decline, and no
+       `AGENTS_RUN_ON`: *Rent one now* is false when there is nothing to
+       rent. */
+    expect(code).toContain("{!nothingToRent && (");
+  });
+
+  /** Every word on the step is one the product already had. */
+  it("writes no string of its own", async () => {
+    expect(copy.MACHINES).toBe("Machines");
+    expect(copy.AGENTS_RUN_ON).toBe(
+      "Agents run on a machine. Rent one now, or connect your own later.",
+    );
+    expect(copy.NOT_NOW).toBe("Not now");
+    expect(copy.diskOf(160)).toBe("160 GB disk");
+    /* The other four come from the machines module unchanged, and the one
+       that matters most is the charge rule: without it a machine sitting in
+       a queue with a price beside it looks like money being spent on
+       nothing. */
+    expect(machines.CHARGED_ONCE_READY).toBe("Charged once it is ready.");
+    expect(machines.NONE_RIGHT_NOW).toBe("none right now");
+    expect(machines.NOTHING_TO_RENT).toBe("No sizes to rent right now.");
+    expect(machines.onceItIsReady("$32 a month")).toBe("$32 a month, once it is ready");
+  });
+});
+
+/* ── 8 · What the summary says, now that it is one ───────────────────── */
+
+describe("the last step", () => {
+  /**
+   * **It stops naming an act it does not perform.**
+   *
+   * The screen draws no card field in any state and redirects to the
+   * provider; *Add a card* was accurate for the `setup`-mode Checkout this
+   * was designed as, and Stripe refuses two of the options the owner settled
+   * in that mode. The heading is a leftover from a model that no longer
+   * exists.
+   *
+   * The id does not move with the string, so a test asserting on
+   * `pay-state` is unaffected and one asserting on the words changes.
+   */
+  it("names what is under it", async () => {
+    expect(copy.WHAT_YOU_ARE_BUYING).toBe("What you're buying");
+    const code = await source();
+    expect(code).toContain("copy.WHAT_YOU_ARE_BUYING");
+    expect(code).not.toContain("ADD_A_CARD");
+    expect(code).toContain('<h1 data-testid="pay-state">');
+  });
+
+  /**
+   * **Two charges on two clocks, and one sentence between them.**
+   *
+   * The artifact proposed a second — *The machine is charged once it is
+   * ready.* — and it is deliberately never written: `onceItIsReady` puts
+   * that rule on the machine row's own figure, so `$75 is charged today.`
+   * needs no clause saying which charge it means. A sentence deleted by
+   * moving a figure.
+   */
+  it("puts the machine's charge rule on the machine's own figure", async () => {
+    const code = await source();
+    expect(code).toContain("machines.onceItIsReady(pricePerMonth(chosenShape.pricePerMonth))");
+    expect(code).not.toContain("MACHINE_ONCE_READY");
+    /* And the money line that survives the edit is still there, and still
+       absent while the payment is being recorded. */
+    expect(code).toContain("copy.chargedToday(money(total))");
+    expect(code).toContain('{pay !== "finishing" && (');
+  });
+});
+
+/* ── 9 · The hand-off, which now carries one more thing ──────────────── */
+
+describe("the held purchase", () => {
+  /**
+   * **A value written before this change must read as *none chosen*.**
+   *
+   * The most expensive failure available here: somebody is mid-purchase at
+   * the provider when this build deploys, comes back with
+   * `{ orgId, name, seats }` and no `shape`, and a reader that refused it
+   * would strand a payment that has already been taken.
+   */
+  it("reads one written by a build that had no machine step", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    const older = __test.heldFrom(JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }));
+    expect(older).toEqual({ orgId: "o_acme", name: "Acme", seats: 3 });
+    expect(older?.shape ?? null).toBeNull();
+  });
+
+  /** And one written by this build carries the shape across. */
+  it("carries the chosen shape across the hand-off", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    expect(
+      __test.heldFrom(
+        JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3, shape: "standard-4x16" }),
+      ),
+    ).toEqual({ orgId: "o_acme", name: "Acme", seats: 3, shape: "standard-4x16" });
+
+    const code = await source();
+    expect(code).toContain(
+      "JSON.stringify({ orgId: org.orgId, name: org.name, seats, shape } satisfies Held)",
+    );
+  });
+
+  /**
+   * **And nothing else is a purchase to finish.**
+   *
+   * The control on the tolerance above: *missing `shape`* is an older build
+   * and is read; *missing `orgId`* or *not JSON at all* is somebody who
+   * arrived another way, and recording a payment for them would be recording
+   * one that may not exist.
+   */
+  it("refuses anything that is not one", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    for (const raw of [
+      null,
+      "",
+      "{",
+      "null",
+      '"a string"',
+      JSON.stringify({ name: "Acme", seats: 3 }),
+      JSON.stringify({ orgId: "o_acme", name: "Acme" }),
+      JSON.stringify({ orgId: 7, name: "Acme", seats: 3 }),
+    ]) {
+      expect(__test.heldFrom(raw), `${raw} was read as a purchase`).toBeNull();
+    }
+  });
+
+  /**
+   * **The lease is opened after the subscription is recorded, and a lease
+   * that fails does not fail the purchase.**
+   *
+   * A machine asked for before the subscription exists would belong to an
+   * organisation that may never be paid for — which is why the shape travels
+   * through `sessionStorage` at all. And once the card has been charged,
+   * turning a refused lease into a refusal on this screen would tell
+   * somebody their payment went wrong when it did not. Nothing is charged
+   * for a machine that was never made.
+   */
+  it("rents after it records, and does not fail the purchase if it cannot", async () => {
+    const code = await source();
+    const recorded = code.indexOf("record.mutateAsync");
+    const rented = code.indexOf("rent.mutateAsync");
+    expect(recorded).toBeGreaterThan(-1);
+    expect(rented).toBeGreaterThan(recorded);
+    expect(code).toContain(
+      "await rent.mutateAsync({ data: { shape: forShape } }).catch(() => undefined);",
+    );
+    /* And the two refusals that *are* about the payment are still decided in
+       one place, which the suite above holds to one `=== 402`. */
+    expect([...code.matchAll(/setPay\(outcomeOf\(/g)]).toHaveLength(2);
+  });
+});
+
+/**
+ * The component's source with its prose taken out.
+ *
+ * Several of the assertions above are about code that cannot be driven here
+ * — there is no DOM in this suite — and a comment quoting a string would
+ * otherwise answer a question about what the component *does*.
+ */
+async function source(): Promise<string> {
+  return SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+}
+
