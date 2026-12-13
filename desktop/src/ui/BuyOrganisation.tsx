@@ -663,8 +663,10 @@ export function BuyOrganisation({
             >
               {copy.CONTINUE}
             </button>
-            {/* **Continue disabled and Not now not is the whole of how the
-                step says it is optional.** No sentence underneath says so. */}
+            {/* **A dead Continue beside a live Not now is the whole of how
+                the step says it is optional.** No sentence underneath says
+                so: a line explaining that a button does what it says is
+                reassurance about something the interface demonstrates. */}
             {!nothingToRent && (
               <button
                 data-testid="machines-skip"

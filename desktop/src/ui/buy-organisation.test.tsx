@@ -514,8 +514,8 @@ describe("the machines step", () => {
    * asserted, because a total and a map that disagree is how an indicator
    * comes to draw four rules and fill the wrong one.
    */
-  it("is the third of four", async () => {
-    const code = await source();
+  it("is the third of four", () => {
+    const code = source();
     expect(code).toContain("const STEPS = 4;");
     expect(code).toContain(
       'const NUMBER: Record<Step, number> = { organisation: 1, seats: 2, machines: 3, card: 4 };',
@@ -591,8 +591,8 @@ describe("the machines step", () => {
    * `machines-copy.ts` undrawn. A ceiling the server will not hold is one a
    * customer discovers by renting a sixth.
    */
-  it("draws no ceiling and no count", async () => {
-    const code = await source();
+  it("draws no ceiling and no count", () => {
+    const code = source();
     expect(code).not.toContain("machines.left");
     expect(code).not.toContain("maxMachines");
     expect(code).not.toContain("A_FULL_MONTH");
@@ -617,8 +617,8 @@ describe("the machines step", () => {
    * absent only when the catalogue has settled empty, which is the whole of
    * how a test tells the two apart.
    */
-  it("draws an empty catalogue rather than skipping it", async () => {
-    const code = await source();
+  it("draws an empty catalogue rather than skipping it", () => {
+    const code = source();
     expect(code).toContain("const nothingToRent = !catalogue.isPending && offered.length === 0;");
     expect(code).toContain('<p data-testid="machines-none">{machines.NOTHING_TO_RENT}</p>');
     /* No list and no skip where there is nothing to decline, and no
@@ -628,7 +628,7 @@ describe("the machines step", () => {
   });
 
   /** Every word on the step is one the product already had. */
-  it("writes no string of its own", async () => {
+  it("writes no string of its own", () => {
     expect(copy.MACHINES).toBe("Machines");
     expect(copy.AGENTS_RUN_ON).toBe(
       "Agents run on a machine. Rent one now, or connect your own later.",
@@ -661,9 +661,9 @@ describe("the last step", () => {
    * The id does not move with the string, so a test asserting on
    * `pay-state` is unaffected and one asserting on the words changes.
    */
-  it("names what is under it", async () => {
+  it("names what is under it", () => {
     expect(copy.WHAT_YOU_ARE_BUYING).toBe("What you're buying");
-    const code = await source();
+    const code = source();
     expect(code).toContain("copy.WHAT_YOU_ARE_BUYING");
     expect(code).not.toContain("ADD_A_CARD");
     expect(code).toContain('<h1 data-testid="pay-state">');
@@ -678,8 +678,8 @@ describe("the last step", () => {
    * needs no clause saying which charge it means. A sentence deleted by
    * moving a figure.
    */
-  it("puts the machine's charge rule on the machine's own figure", async () => {
-    const code = await source();
+  it("puts the machine's charge rule on the machine's own figure", () => {
+    const code = source();
     expect(code).toContain("machines.onceItIsReady(pricePerMonth(chosenShape.pricePerMonth))");
     expect(code).not.toContain("MACHINE_ONCE_READY");
     /* And the money line that survives the edit is still there, and still
@@ -716,7 +716,7 @@ describe("the held purchase", () => {
       ),
     ).toEqual({ orgId: "o_acme", name: "Acme", seats: 3, shape: "standard-4x16" });
 
-    const code = await source();
+    const code = source();
     expect(code).toContain(
       "JSON.stringify({ orgId: org.orgId, name: org.name, seats, shape } satisfies Held)",
     );
@@ -757,8 +757,8 @@ describe("the held purchase", () => {
    * somebody their payment went wrong when it did not. Nothing is charged
    * for a machine that was never made.
    */
-  it("rents after it records, and does not fail the purchase if it cannot", async () => {
-    const code = await source();
+  it("rents after it records, and does not fail the purchase if it cannot", () => {
+    const code = source();
     const recorded = code.indexOf("record.mutateAsync");
     const rented = code.indexOf("rent.mutateAsync");
     expect(recorded).toBeGreaterThan(-1);
@@ -779,7 +779,7 @@ describe("the held purchase", () => {
  * — there is no DOM in this suite — and a comment quoting a string would
  * otherwise answer a question about what the component *does*.
  */
-async function source(): Promise<string> {
+function source(): string {
   return SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
