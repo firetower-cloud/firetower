@@ -1,54 +1,70 @@
 /**
- * Signing up: the line under the password form, and the four screens behind
- * it.
+ * The one line under the password form, and the three deployments behind it.
  *
  * `first-signin.test.tsx`'s shape, deliberately, and for its reason: each
  * case drives the **real sequencer** against a scripted control plane, takes
  * the `Door` it returns, and mounts the **real card** at it. Nothing here
- * writes a door by hand — a door the test invented would let a sequencer that
- * forgot to make the account, or that lost which path it was on, stay green.
+ * writes a door by hand — a door the test invented would let a sequencer
+ * that forgot to make the account, or that made one where it must not, stay
+ * green.
  *
- * ## What is worth asserting here and what is not
+ * ## The table this file is
+ *
+ * Two lines under the password form became one. What the second of them used
+ * to ask is now asked of `/bootstrap` instead, and the person is never shown
+ * the question:
+ *
+ * | `/bootstrap` says            | the sequence                     | the code screen |
+ * | ---------------------------- | -------------------------------- | --------------- |
+ * | `billingUrl` set             | `signup`, then `first-signin`    | `codeSentTo`    |
+ * | null, `code+password`        | `first-signin` alone             | `codeMaybeSent` |
+ * | no `code+password`           | no line is drawn                 | —               |
+ *
+ * **The middle row is the one this file exists for.** Almost every Firetower
+ * is self-hosted and sells nothing, `POST /auth/signup` is refused there with
+ * `NO_SIGNUP_HERE`, and a client that called it anyway would turn a working
+ * invitation screen into an error on the busiest screen in the product. So
+ * the requests are asserted as a list rather than a presence: *these two, in
+ * this order* and *this one, alone* are different claims from *first-signin
+ * was reached*, and only the first of each pair fails on the mistake worth
+ * catching.
  *
  * The three screens after the address are `code+password`, which shipped and
- * is tested next door. What is new is:
- *
- * * **one request in front of them**, and the order of the two it makes;
- * * **one sentence inside them**, which stops hedging because a signup has
- *   just made the account;
- * * **two `data-testid`s**, because the address screen is a different screen
- *   from the invitation one and QA tells them apart by name;
- * * **where the line is drawn at all**, which is the self-hosted regression:
- *   an installation that sells nothing must look exactly as it did.
+ * is tested next door.
  */
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Who } from "./Connect";
 import {
   anotherFirstCode,
-  askForAFirstCode,
+  canSetUpAnAccount,
   canSignUp,
+  setUpAnAccount,
   signUp,
   type Door,
   type FirstCodeDoor,
 } from "~/signin";
-import { FIRST_TIME_HERE, SIGNUP_LINK, WHERE_TO_SEND, WHERE_TO_SEND_NEW } from "./signin-copy";
+import { FIRST_TIME_HERE } from "./signin-copy";
 import type { Bootstrap } from "~/probe";
 
 const URL_ = "https://ft.westlabs.test";
 const BILLING = "https://firetower.com/new-organisation";
 
-/** A cloud control plane: it sets accounts up with a code, and it sells. */
+/** Row 1. A cloud control plane: it sets accounts up with a code, and sells. */
 const SELLING: Bootstrap = {
-  version: "0.78.0",
+  version: "0.80.0",
   eventsPath: "/events",
   organization: "Firetower",
   authModes: ["password", "code+password"],
   billingUrl: BILLING,
 };
 
-/** The same build, self-hosted. One field is the whole difference. */
+/** Row 2. The same build, self-hosted, with a relay that has been proved. */
 const SELF_HOSTED: Bootstrap = { ...SELLING, organization: "West Labs", billingUrl: null };
+
+/** Row 3. Self-hosted with no mail, which is the ordinary installation. */
+const NO_MAIL: Bootstrap = { ...SELF_HOSTED, authModes: ["password"] };
 
 /* ── The control plane, scripted ──────────────────────────────────────── */
 
@@ -60,6 +76,11 @@ let asked: { path: string; body: Record<string, unknown> }[] = [];
 const accepted: Answer = { status: 202, body: null };
 /** `POST /auth/first-signin`: the expiry, and nothing that depends on the address. */
 const sameEitherWay: Answer = { status: 200, body: { expiresInSeconds: 600 } };
+/** What a self-hosted Firetower answers `POST /auth/signup` with. */
+const noSignupHere: Answer = {
+  status: 400,
+  body: { code: "InvalidRequest", message: "This Firetower doesn't sign anybody up." },
+};
 
 beforeEach(() => {
   script = [];
@@ -75,6 +96,12 @@ beforeEach(() => {
   });
 });
 
+/** Every path that was asked for, in order. */
+const paths = () => asked.map((a) => a.path);
+
+const SIGNUP = "/api/v1/auth/signup";
+const FIRST_SIGNIN = "/api/v1/auth/first-signin";
+
 /** The card, as the browser renders it, at a door the sequencer produced. */
 const draw = (door: Door, boot: Bootstrap = SELLING) =>
   renderToStaticMarkup(
@@ -84,59 +111,87 @@ const draw = (door: Door, boot: Bootstrap = SELLING) =>
     .replace(/&quot;/g, '"')
     .replace(/&amp;/g, "&");
 
-/** Sign up the way the card does, and take what came back. */
-async function afterSigningUp(email: string): Promise<Door> {
-  script = [accepted, sameEitherWay];
-  return signUp(URL_, email);
-}
+/** Press the line, on whichever deployment, and take what came back. */
+const press = (boot: Bootstrap, email: string) => setUpAnAccount(URL_, boot, email);
 
-/* ── 1 · Where the way in is drawn at all ─────────────────────────────── */
+/* ── 1 · The line, and that there is one of it ────────────────────────── */
 
 describe("the line under the password form", () => {
   /**
-   * **The self-hosted regression.** A Firetower that sells nothing draws no
-   * signup line, and the line beside it — the invitation path, which has
-   * shipped — is untouched. Both halves, because a change that removed the
-   * wrong one would satisfy either on its own.
+   * **The sentence is the one that already shipped, and it is asserted as a
+   * literal.** The approved design keeps it character for character; a test
+   * that compared it to the constant would pass on a reword of the constant,
+   * which is exactly the change that is not allowed.
    */
-  it("is not drawn where the deployment sells nothing", () => {
-    const html = draw({ at: "password" }, SELF_HOSTED);
-    expect(html).not.toContain(SIGNUP_LINK);
-    expect(html).not.toContain('data-testid="signup"');
-    expect(html).toContain(FIRST_TIME_HERE);
-    expect(html).toContain('data-testid="first-signin"');
-  });
-
-  it("is drawn where it does", () => {
-    const html = draw({ at: "password" }, SELLING);
-    expect(html).toContain(SIGNUP_LINK);
-    expect(html).toContain('data-testid="signup"');
-    /* And beneath the invitation line rather than above it: most people who
-       read this part of the screen have a password, the next most have an
-       invitation, and a stranger has come furthest to be here. */
-    expect(html.indexOf(FIRST_TIME_HERE)).toBeLessThan(html.indexOf(SIGNUP_LINK));
+  it("is the invitation line, unchanged", () => {
+    expect(FIRST_TIME_HERE).toBe("First time here? Set up your account");
+    expect(draw({ at: "password" }, SELLING)).toContain(
+      "First time here? Set up your account",
+    );
   });
 
   /**
-   * **Both conditions, and each on its own.**
-   *
-   * `api::auth::signup_is_offered` refuses unless the deployment sells
-   * organisations *and* can finish a `code+password`. Drawing the control
-   * only where both hold is the same rule one layer up — a door that draws a
-   * control nobody can use is worse than one that draws fewer.
+   * **One control, not two.** `SIGNUP_LINK` — *New here? Set up an account*
+   * — was drawn under this one on a deployment that sells, eleven characters
+   * apart and for a reader with no way to tell which line was theirs. It is
+   * deleted, and nothing replaced it.
    */
-  it("needs a billing address and a way for the account to get in", () => {
+  it("is the only one, on the deployment that used to draw two", () => {
+    const html = draw({ at: "password" }, SELLING);
+    expect([...html.matchAll(/data-testid="set-up-account"/g)]).toHaveLength(1);
+    expect(html).not.toContain('data-testid="signup"');
+    expect(html).not.toContain("New here?");
+    expect(html).not.toContain("Set up an account");
+  });
+
+  /**
+   * **The self-hosted row, which is the regression this ticket is held to.**
+   * A Firetower that sells nothing draws the same single line as one that
+   * sells, because the line is the invitation path and that is how an
+   * invited colleague sets a password without an administrator reading one
+   * out over chat.
+   */
+  it("is drawn the same where the deployment sells nothing", () => {
+    const html = draw({ at: "password" }, SELF_HOSTED);
+    expect(html).toContain(FIRST_TIME_HERE);
+    expect(html).toContain('data-testid="set-up-account"');
+    expect(html).not.toContain('data-testid="signup"');
+  });
+
+  /**
+   * **And nothing at all where there is no mail**, which is the third row.
+   * `code+password` needs a relay that has been proved, so there is one way
+   * in — a username and a password — and no line that leads nowhere.
+   */
+  it("is not drawn where the deployment cannot send mail", () => {
+    const html = draw({ at: "password" }, NO_MAIL);
+    expect(html).not.toContain(FIRST_TIME_HERE);
+    expect(html).not.toContain('data-testid="set-up-account"');
+    /* The control: the rest of the password form is still there, so this is
+       a line that is absent rather than a card that failed to draw. */
+    expect(html).toContain("Forgotten it?");
+    expect(html).toContain("Password");
+  });
+
+  /** The two flags the three rows are told apart by, read on their own. */
+  it("asks `/bootstrap` and never the person", () => {
+    expect(canSetUpAnAccount(SELLING)).toBe(true);
+    expect(canSetUpAnAccount(SELF_HOSTED)).toBe(true);
+    expect(canSetUpAnAccount(NO_MAIL)).toBe(false);
+
+    /* `canSignUp` no longer draws anything. It chooses a request, and it is
+       the union's other half: it implies `canSetUpAnAccount`, which is why
+       one line covers both. */
     expect(canSignUp(SELLING)).toBe(true);
-    expect(canSignUp({ ...SELLING, billingUrl: null })).toBe(false);
+    expect(canSignUp(SELF_HOSTED)).toBe(false);
+    expect(canSignUp(NO_MAIL)).toBe(false);
     expect(canSignUp({ ...SELLING, authModes: ["password"] })).toBe(false);
-    /* A deployment with neither, which is the ordinary self-hosted one. */
-    expect(canSignUp({ ...SELLING, authModes: ["password"], billingUrl: null })).toBe(false);
   });
 });
 
-/* ── 2 · The two requests, and their order ────────────────────────────── */
+/* ── 2 · Row 1 · the deployment that sells ────────────────────────────── */
 
-describe("signing up", () => {
+describe("the first press, where the deployment sells", () => {
   /**
    * **The account first, then the code.**
    *
@@ -148,11 +203,9 @@ describe("signing up", () => {
    * first-sign-in asked for afterwards.
    */
   it("makes the account and then asks the shipped endpoint for a code", async () => {
-    const door = await afterSigningUp("ana@acme.com");
-    expect(asked.map((a) => a.path)).toEqual([
-      "/api/v1/auth/signup",
-      "/api/v1/auth/first-signin",
-    ]);
+    script = [accepted, sameEitherWay];
+    const door = await press(SELLING, "ana@acme.com");
+    expect(paths()).toEqual([SIGNUP, FIRST_SIGNIN]);
     expect(asked[0].body).toEqual({ email: "ana@acme.com" });
     expect(asked[1].body).toEqual({ email: "ana@acme.com" });
     expect(door).toEqual({
@@ -165,7 +218,8 @@ describe("signing up", () => {
 
   /** Whitespace around what was typed is not part of the address. */
   it("trims what was typed, once, for both requests", async () => {
-    await afterSigningUp("  ana@acme.com\n");
+    script = [accepted, sameEitherWay];
+    await press(SELLING, "  ana@acme.com\n");
     expect(asked.map((a) => a.body)).toEqual([
       { email: "ana@acme.com" },
       { email: "ana@acme.com" },
@@ -173,83 +227,177 @@ describe("signing up", () => {
   });
 
   /**
-   * **A refusal keeps the signup screen** — it does not drop onto the
-   * invitation one.
-   *
-   * The two screens ask for the same thing and say different things about
-   * it. Somebody who pressed *New here?* and was refused must not find the
-   * question under the field quietly changed to *the address you were
-   * invited at*, which is about an invitation they do not have.
+   * **A refusal keeps the address screen**, which is the only one there is.
+   * It used to drop onto a second address screen with a different sub-head;
+   * there is one screen now and one state, so there is nothing to drop to.
    */
-  it("stays on the signup screen when the account cannot be made", async () => {
-    script = [{ status: 400, body: { message: "This Firetower doesn't sign anybody up." } }];
-    const door = await signUp(URL_, "ana@acme.com");
+  it("stays on the address screen when the account cannot be made", async () => {
+    script = [noSignupHere];
+    const door = await press(SELLING, "ana@acme.com");
     expect(door).toEqual({
-      at: "signup-address",
+      at: "first-address",
       said: "This Firetower doesn't sign anybody up.",
     });
-    expect(asked.map((a) => a.path)).toEqual(["/api/v1/auth/signup"]);
-    /* And the screen it draws is the signup one, by its own ids. */
+    expect(paths()).toEqual([SIGNUP]);
     const html = draw(door);
-    expect(html).toContain('data-testid="signup-email"');
+    expect(html).toContain('data-testid="setup-email"');
     expect(html).toContain("This Firetower doesn't sign anybody up.");
   });
 
   /** The same when the account was made and the code could not be asked for. */
   it("stays there when the account was made and the code was refused", async () => {
     script = [accepted, { status: 400, body: { message: "Not an address." } }];
-    const door = await signUp(URL_, "ana@acme.com");
-    expect(door).toEqual({ at: "signup-address", said: "Not an address." });
-    expect(asked.map((a) => a.path)).toEqual([
-      "/api/v1/auth/signup",
-      "/api/v1/auth/first-signin",
-    ]);
+    const door = await press(SELLING, "ana@acme.com");
+    expect(door).toEqual({ at: "first-address", said: "Not an address." });
+    expect(paths()).toEqual([SIGNUP, FIRST_SIGNIN]);
   });
 });
 
-/* ── 3 · The address screen ───────────────────────────────────────────── */
+/* ── 3 · Row 2 · the self-hoster, with mail ───────────────────────────── */
+
+describe("the first press, where the deployment sells nothing", () => {
+  /**
+   * **`POST /auth/signup` is not called**, and the assertion is the whole
+   * list rather than the absence of one path: a sequencer that called signup
+   * *and* first-signin would satisfy `toContain(FIRST_SIGNIN)` and would be
+   * the exact defect — `api::auth::signup_is_offered` refuses here with
+   * `NO_SIGNUP_HERE`, so the first request would be an error under the field
+   * of somebody who was invited and did nothing wrong.
+   *
+   * **Two answers are scripted and one is spent.** The scripted plane throws
+   * on a request it has nothing left for, so a list that came out right
+   * because the plane ran dry is not a way to pass this.
+   */
+  it("asks first-signin alone, and never signs anybody up", async () => {
+    script = [sameEitherWay, noSignupHere];
+    const door = await press(SELF_HOSTED, "sam@westlabs.com");
+    expect(paths()).toEqual([FIRST_SIGNIN]);
+    expect(paths()).not.toContain(SIGNUP);
+    expect(script).toHaveLength(1);
+    expect(door).toEqual({
+      at: "first-code",
+      email: "sam@westlabs.com",
+      expiresInSeconds: 600,
+    });
+    /* And no `viaSignup`, which is what the code screen reads. */
+    expect(door).not.toHaveProperty("viaSignup");
+  });
+
+  /**
+   * **The hedged sentence is the correct one here**, and it is a fact about
+   * the deployment rather than about the person: no account was created, so
+   * *a code is on its way* would be false for an address that has none.
+   */
+  it("draws the sentence that claims no account exists", async () => {
+    script = [sameEitherWay];
+    const html = draw(await press(SELF_HOSTED, "sam@westlabs.com"));
+    expect(html).toContain(
+      "If sam@westlabs.com has an account waiting, a code is on its way. It expires in 10 minutes.",
+    );
+    expect(html).not.toContain("A code sent to sam@westlabs.com");
+  });
+
+  /** A refusal keeps the address screen here too, and still asks once. */
+  it("keeps the address screen on a refusal, with one request spent", async () => {
+    script = [{ status: 400, body: { message: "Not an address." } }];
+    const door = await press(SELF_HOSTED, "sam@westlabs.com");
+    expect(door).toEqual({ at: "first-address", said: "Not an address." });
+    expect(paths()).toEqual([FIRST_SIGNIN]);
+  });
+
+  /**
+   * **Asking again does not reach signup either**, on either deployment.
+   * `anotherFirstCode` is the first-sign-in endpoint and nothing else; the
+   * account exists by the time anybody can press it.
+   */
+  it("asks again without signing anybody up", async () => {
+    script = [sameEitherWay];
+    const door = (await press(SELF_HOSTED, "sam@westlabs.com")) as FirstCodeDoor;
+    script = [sameEitherWay];
+    const again = await anotherFirstCode(URL_, door);
+    expect(paths()).toEqual([FIRST_SIGNIN, FIRST_SIGNIN]);
+    expect(again).toEqual({
+      at: "first-code",
+      email: "sam@westlabs.com",
+      expiresInSeconds: 600,
+    });
+    expect(draw(again)).toContain("has an account waiting");
+  });
+});
+
+/* ── 4 · Row 3 · the self-hoster with no mail ─────────────────────────── */
+
+describe("the deployment that cannot send mail", () => {
+  /**
+   * **Nothing leaves the client.** The line is not drawn, so there is no
+   * press to make — and the sequencer, asked anyway, is still the
+   * invitation path rather than a signup. Both halves, because the screen
+   * and the sequencer are two places the rule could be lost.
+   */
+  it("draws no way in, and would not sign anybody up if it did", async () => {
+    expect(draw({ at: "password" }, NO_MAIL)).not.toContain('data-testid="set-up-account"');
+    script = [sameEitherWay];
+    await press(NO_MAIL, "sam@westlabs.com");
+    expect(paths()).toEqual([FIRST_SIGNIN]);
+  });
+});
+
+/* ── 5 · The one address screen ───────────────────────────────────────── */
 
 describe("the address screen", () => {
   /**
-   * The same three controls as the invitation screen, with the two ids the
-   * approved drawing names and the sub-head that is true for a stranger.
+   * **One screen, one pair of ids, and no sentence under the heading.** It
+   * used to be two states with a sub-head each: one said *the address you
+   * were invited at*, which the merged screen cannot claim, and the other
+   * sat between a field labelled *Email address* and a button that says
+   * *Send a code*, saying both again.
    */
-  it("is the invitation screen's controls under its own ids", () => {
-    const html = draw({ at: "signup-address" });
+  it("is one screen for both ways in", () => {
+    const html = draw({ at: "first-address" });
     expect(html).toContain("Set up your account");
-    expect(html).toContain(WHERE_TO_SEND_NEW);
-    expect(html).toContain('data-testid="signup-email"');
-    expect(html).toContain('data-testid="signup-send"');
+    expect(html).toContain('data-testid="setup-email"');
+    expect(html).toContain('data-testid="setup-send"');
+    expect(html).toContain("Email address");
     expect(html).toContain("Send a code");
+
+    expect(html).not.toContain("Firetower sends a code");
+    expect(html).not.toContain("the address you were invited at");
+    expect(html).not.toContain('data-testid="signup-email"');
+    expect(html).not.toContain('data-testid="first-email"');
   });
 
   /**
-   * **And the invitation screen is unchanged**, which is the control: the
-   * sub-head that is false for a stranger is still what somebody who *was*
-   * invited reads, and its ids have not moved.
+   * **And it is the same screen on either deployment**, which is what says
+   * the merge went to the sequencer rather than to a second branch here.
+   *
+   * The two renders are compared **after the card's header**, because that
+   * header names the server — *Firetower* against *West Labs* — and nothing
+   * below it may differ. A comparison of the whole card would fail on the
+   * name and prove nothing about the step.
    */
-  it("leaves the invitation screen exactly as it was", () => {
-    const html = draw({ at: "first-address" });
-    expect(html).toContain(WHERE_TO_SEND);
-    expect(html).not.toContain(WHERE_TO_SEND_NEW);
-    expect(html).toContain('data-testid="first-email"');
-    expect(html).toContain('data-testid="first-send"');
-    expect(html).not.toContain('data-testid="signup-email"');
+  it("is the same screen on either deployment", () => {
+    const step = (boot: Bootstrap) => {
+      const html = draw({ at: "first-address" }, boot);
+      const at = html.indexOf("Set up your account");
+      expect(at, "the address step is not in the card").toBeGreaterThan(-1);
+      return html.slice(at);
+    };
+    expect(step(SELF_HOSTED)).toBe(step(SELLING));
   });
 });
 
-/* ── 4 · The one sentence that changes ────────────────────────────────── */
+/* ── 6 · The sentence under the code field ────────────────────────────── */
 
 describe("the sentence under the code field", () => {
   /**
    * **A signup says what is true of a code, and does not claim one was
    * sent.**
    *
-   * The sentence that shipped promised a send to everybody. That is false
-   * for the person whose address already has a password: `signup` answers
-   * them identically by design, `first_signin` then finds no account
-   * *without* a password, and nothing is sent. They were told mail was
-   * coming and it never was.
+   * The sentence that shipped first promised a send to everybody. That is
+   * false for the person whose address already has a password: `signup`
+   * answers them identically by design, `first_signin` then finds no account
+   * *without* a password, and nothing is sent. They were told mail was coming
+   * and it never was.
    *
    * Naming the condition out loud was the next attempt and is also wrong
    * here — it explains our state machine to somebody who can do nothing with
@@ -260,7 +408,8 @@ describe("the sentence under the code field", () => {
    * constant string and no branch.
    */
   it("characterises the code rather than claiming one was sent", async () => {
-    const html = draw(await afterSigningUp("ana@acme.com"));
+    script = [accepted, sameEitherWay];
+    const html = draw(await press(SELLING, "ana@acme.com"));
     expect(html).toContain("Check your email");
     expect(html).toContain("A code sent to ana@acme.com expires in 10 minutes.");
     /* The property rather than the sentence, and it is the one the three
@@ -275,21 +424,6 @@ describe("the sentence under the code field", () => {
   });
 
   /**
-   * **And still hedges on the invitation path**, which is the control and is
-   * the whole reason the two are different sentences rather than one
-   * rewritten. Driven through the same sequencer, so a flag that stopped
-   * being read fails here rather than silently taking the hedge off both.
-   */
-  it("still hedges for somebody who was invited", async () => {
-    script = [sameEitherWay];
-    const html = draw(await askForAFirstCode(URL_, "sam@westlabs.com"));
-    expect(html).toContain(
-      "If sam@westlabs.com has an account waiting, a code is on its way. It expires in 10 minutes.",
-    );
-    expect(html).not.toContain("A code is on its way to sam@westlabs.com");
-  });
-
-  /**
    * **Asking again does not sign anybody up again, and does not change the
    * sentence.**
    *
@@ -299,14 +433,11 @@ describe("the sentence under the code field", () => {
    * that asks for the same thing.
    */
   it("keeps saying it when another code is asked for", async () => {
-    const door = (await afterSigningUp("ana@acme.com")) as FirstCodeDoor;
+    script = [accepted, sameEitherWay];
+    const door = (await press(SELLING, "ana@acme.com")) as FirstCodeDoor;
     script = [sameEitherWay];
     const again = await anotherFirstCode(URL_, door);
-    expect(asked.map((a) => a.path)).toEqual([
-      "/api/v1/auth/signup",
-      "/api/v1/auth/first-signin",
-      "/api/v1/auth/first-signin",
-    ]);
+    expect(paths()).toEqual([SIGNUP, FIRST_SIGNIN, FIRST_SIGNIN]);
     expect(again).toEqual({
       at: "first-code",
       email: "ana@acme.com",
@@ -315,18 +446,39 @@ describe("the sentence under the code field", () => {
     });
     expect(draw(again)).toContain("A code sent to ana@acme.com expires in 10 minutes.");
   });
+});
 
-  /** And on the invitation path it stays the invitation path. */
-  it("keeps hedging when an invited person asks again", async () => {
-    script = [sameEitherWay];
-    const door = (await askForAFirstCode(URL_, "sam@westlabs.com")) as FirstCodeDoor;
-    script = [sameEitherWay];
-    const again = await anotherFirstCode(URL_, door);
-    expect(again).toEqual({
-      at: "first-code",
-      email: "sam@westlabs.com",
-      expiresInSeconds: 600,
-    });
-    expect(draw(again)).toContain("has an account waiting");
+/* ── 7 · The sequencer's own entry point ──────────────────────────────── */
+
+describe("setUpAnAccount", () => {
+  /**
+   * **The fork is the deployment and nothing else.** `signUp` is still an
+   * export and is still what row 1 runs; what changed is that no screen
+   * reaches it directly, so there is one place the self-hosted rule has to
+   * hold.
+   */
+  it("is the only thing that decides which sequence runs", async () => {
+    script = [accepted, sameEitherWay];
+    await signUp(URL_, "ana@acme.com");
+    expect(paths()).toEqual([SIGNUP, FIRST_SIGNIN]);
+  });
+
+  /**
+   * And the card reaches the endpoints through it, never by hand.
+   *
+   * `signUp(` by name, because the defect this file is held to is a client
+   * that calls `POST /auth/signup` on a self-hosted installation, and
+   * reaching past the sequencer to the function that does it is the one way
+   * left to write that. Line endings normalised for
+   * `signin-copy-port.test.ts`'s reason.
+   */
+  it("is what the card calls", () => {
+    const source = readFileSync(new URL("./Connect.tsx", import.meta.url), "utf8").replace(
+      /\r\n/g,
+      "\n",
+    );
+    expect(source).toContain("await setUpAnAccount(url, boot, email)");
+    expect(source).not.toContain("signUp(");
+    expect(source).not.toContain("/api/v1/auth/");
   });
 });

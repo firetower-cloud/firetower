@@ -26,13 +26,21 @@
  * phone's is a verbatim port of the desk's bar two lines, both of which are
  * named here.
  *
- * **Three of these strings are declared by both clients and drawn only by
- * the desk**: `SIGNUP_LINK`, `WHERE_TO_SEND_NEW` and `codeSentTo`. Signing
- * up is web-only for now, so the phone's door has no way in to it — but the
- * two copy modules are one set, so a name on one is a name on the other.
+ * **One of these strings is declared by both clients and drawn only by the
+ * desk**: `codeSentTo`. Signing up is web-only for now, so the phone's door
+ * never takes the branch that sets `viaSignup` — but the two copy modules
+ * are one set, so a name on one is a name on the other.
  * `org-copy-port.test.ts` makes the same call about `YOU_ARE_HERE` in the
  * other direction and has the reasoning. Nothing checks which client draws
  * what; this sentence is the whole of the enforcement.
+ *
+ * **Three names that were here are gone**, and `the door's copy` below is
+ * what holds them gone. `SIGNUP_LINK` was the second of two lines under the
+ * password form and is deleted; `WHERE_TO_SEND` and `WHERE_TO_SEND_NEW` were
+ * the two address screens' sub-heads and went with the merge that left one
+ * address screen. The surviving line is asserted character for character,
+ * because *keep this one unchanged* is not a thing a diff can be trusted
+ * with.
  *
  * **It is the same test in both suites, and that is the path filters'
  * doing.** `desktop.yml` runs on `desktop/**` and `mobile.yml` on
@@ -373,8 +381,8 @@ describe("the way in is the same weight on both clients", () => {
      fail — so the helper asserts it found one, and this names the element
      QA knows it by on each client. */
   it("finds the control on both", () => {
-    expect(read(DESK_DOOR)).toContain('data-testid="first-signin"');
-    expect(read(PHONE_DOOR)).toContain('testID="first-signin"');
+    expect(read(DESK_DOOR)).toContain('data-testid="set-up-account"');
+    expect(read(PHONE_DOOR)).toContain('testID="set-up-account"');
     expect(wayIn(DESK_DOOR)).not.toBe("");
     expect(wayIn(PHONE_DOOR)).not.toBe("");
   });
@@ -397,5 +405,49 @@ describe("the way in is the same weight on both clients", () => {
     expect(wayIn(DESK_DOOR)).toContain("alt");
     expect(read(DESK_STYLES)).toMatch(/\.first \.alt \{[^}]*color: var\(--color-dim\)/);
     expect(wayIn(PHONE_DOOR)).toContain("text-dim");
+  });
+});
+
+/**
+ * The door says one thing, and it is the sentence that already shipped.
+ *
+ * **The surviving line is asserted as a literal rather than compared across
+ * the two clients.** Everything above proves the desk and the phone agree;
+ * two clients that drifted together would satisfy all of it. The approved
+ * design keeps this string character for character, so the characters are
+ * written out here — the one check a reviewer reading the diff could not
+ * do by eye.
+ *
+ * **And the three that went are held gone**, because a deletion that comes
+ * back is as quiet as a reword. `strings` reads declarations, so a name
+ * mentioned in a comment — all three are, where they say why they left —
+ * does not count as present.
+ */
+describe("the copy the door is left with", () => {
+  const desk = strings(read(DESK_COPY));
+  const phone = strings(read(PHONE_COPY));
+
+  it("is the invitation line, unchanged", () => {
+    for (const [name, copy] of [["the desk", desk], ["the phone", phone]] as const) {
+      expect(copy.get("FIRST_TIME_HERE"), `${name} has reworded the one line`).toBe(
+        "First time here? Set up your account",
+      );
+    }
+  });
+
+  /* `New here? Set up an account`, and the two sub-heads over the address
+     field. `signup.test.tsx` has the behaviour; this is the names. */
+  for (const gone of ["SIGNUP_LINK", "WHERE_TO_SEND", "WHERE_TO_SEND_NEW"]) {
+    it(`has no ${gone}`, () => {
+      expect(desk.has(gone), `the desk declares ${gone} again`).toBe(false);
+      expect(phone.has(gone), `the phone declares ${gone} again`).toBe(false);
+    });
+  }
+
+  /* The control on the five above: a `strings` that stopped matching would
+     make every `has` false and every `get` undefined. */
+  it("read the modules", () => {
+    expect(desk.get("SET_UP_YOUR_ACCOUNT")).toBe("Set up your account");
+    expect(phone.get("SEND_A_CODE")).toBe("Send a code");
   });
 });

@@ -42,14 +42,19 @@
  * the plain sentence; `door.viaSignup` is what chooses, and `codeSentTo` has
  * the argument.
  *
- * ## Signing up draws the first screen too
+ * ## Signing up draws the same first screen, and it is now the same state
  *
- * `signup-address` and `first-address` are one branch below. They are the
- * same three controls asking the same thing, and what differs is one sentence
- * and two `data-testid`s — `signup-email` and `signup-send` against
- * `first-email` and `first-send`, which is how QA and the approved drawing
- * name them. Writing them as two branches would be this screen twice to
- * change a line.
+ * `signup-address` and `first-address` were two states drawn by one branch,
+ * telling each other apart by one sentence and two `data-testid`s. They are
+ * one state — see `setUpAnAccount` in `signin.ts` — so the branch has one
+ * set of ids, `setup-email` and `setup-send`, which is what the approved
+ * drawing names them.
+ *
+ * The sentence went with the second state. It said *the address you were
+ * invited at* on one screen and *Firetower sends a code to this address* on
+ * the other; the first is false for a stranger and the merged screen cannot
+ * know which it has, and the second sat between a field labelled *Email
+ * address* and a button that says *Send a code*.
  */
 import { Loader2 } from "lucide-react";
 import { DIGITS, digits, minutes, type Door } from "~/signin";
@@ -67,10 +72,8 @@ import {
   SEND_A_CODE,
   SET_UP_YOUR_ACCOUNT,
   THE_SAME_AGAIN,
-  WHERE_TO_SEND,
   ANOTHER_CODE,
   SENDING,
-  WHERE_TO_SEND_NEW,
   codeMaybeSent,
   codeSentTo,
 } from "~/ui/signin-copy";
@@ -118,19 +121,17 @@ export function FirstStep({
   busy: boolean;
   sending: boolean;
 }) {
-  if (door.at === "signup-address" || door.at === "first-address") {
-    /* **Two screens, one branch**, because they are the same three controls
-       asking the same thing. What differs is the sentence under the heading
-       — the invitation path says *the address you were invited at*, which is
-       false for a stranger — and the two `data-testid`s, which is what QA
-       tells them apart by and what the approved drawing names them as. */
-    const up = door.at === "signup-address";
+  if (door.at === "first-address") {
+    /* **One screen for both ways in**, because they were always the same
+       three controls asking the same thing, and which of the two requests
+       the button makes is a fact about the deployment. The heading names the
+       act and the field names the thing; the sentence that used to sit
+       between them is deleted. */
     return (
       <>
         <h1 className="mt-6">{SET_UP_YOUR_ACCOUNT}</h1>
-        <p>{up ? WHERE_TO_SEND_NEW : WHERE_TO_SEND}</p>
 
-        <label className="in !mt-4">
+        <label className="in">
           <input
             autoFocus
             type="email"
@@ -139,7 +140,7 @@ export function FirstStep({
             onKeyDown={(e) => e.key === "Enter" && email.trim() && onSend()}
             placeholder={EMAIL_FIELD}
             aria-label={EMAIL_FIELD}
-            data-testid={up ? "signup-email" : "first-email"}
+            data-testid="setup-email"
             spellCheck={false}
             autoCapitalize="off"
             autoComplete="email"
@@ -153,7 +154,7 @@ export function FirstStep({
           disabled={busy || !email.trim()}
           onClick={onSend}
           className="btn primary go"
-          data-testid={up ? "signup-send" : "first-send"}
+          data-testid="setup-send"
         >
           {busy ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} /> : SEND_A_CODE}
         </button>
