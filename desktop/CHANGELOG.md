@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.52.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.51.0...desktop-v0.52.0) (2026-12-13)
+
+
+### Features
+
+* **machines:** a rent request says which organisation is paying ([651a861](https://github.com/firetower-cloud/firetower/commit/651a861e4a0cf6253b7ed3e8efdb454391fabf50))
+* **selling:** the machine rows move under the arrow keys ([e6ae3b6](https://github.com/firetower-cloud/firetower/commit/e6ae3b6bb22ed8bb120201641595a06ba709eef0))
+* **selling:** the machines step, and a flow that fits a phone ([b969c0b](https://github.com/firetower-cloud/firetower/commit/b969c0bc0e434317263ddbfbb79e1b1d97e144e7))
+
+
+### Bug Fixes
+
+* **clients:** one line under the password form, not two ([7261175](https://github.com/firetower-cloud/firetower/commit/7261175c192cef26aab2debe11f549df6e209d9b))
+* **mobile:** draw a relayed turn as a card from the agent that sent it ([5ff7107](https://github.com/firetower-cloud/firetower/commit/5ff71075077b27067c1a75b6c75caf6b00d2814f))
+* **selling:** no supplier is three steps, not a step that says it is empty ([569a38e](https://github.com/firetower-cloud/firetower/commit/569a38e2818891756341d94651cf389ccfff6e18))
+
+
+### Performance Improvements
+
+* **selling:** the catalogue is asked twice only when the first ask failed ([54751fc](https://github.com/firetower-cloud/firetower/commit/54751fc991d9367e95177be8acb6afb703286716))
+
 ## [0.51.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.50.0...desktop-v0.51.0) (2026-12-12)
 
 

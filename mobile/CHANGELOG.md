@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.33.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.32.0...mobile-v0.33.0) (2026-12-13)
+
+
+### Features
+
+* **machines:** a rent request says which organisation is paying ([651a861](https://github.com/firetower-cloud/firetower/commit/651a861e4a0cf6253b7ed3e8efdb454391fabf50))
+* **mobile:** start a team, and file the workspace into a project ([77a1aa8](https://github.com/firetower-cloud/firetower/commit/77a1aa891be8b1c3f232a397b766dd5b66d1e840))
+* **mobile:** start a team, and file the workspace into a project ([312fab1](https://github.com/firetower-cloud/firetower/commit/312fab1d62db99345d38343e43f689202c2960a4))
+* **selling:** the machines step, and a flow that fits a phone ([b969c0b](https://github.com/firetower-cloud/firetower/commit/b969c0bc0e434317263ddbfbb79e1b1d97e144e7))
+
+
+### Bug Fixes
+
+* **clients:** one line under the password form, not two ([7261175](https://github.com/firetower-cloud/firetower/commit/7261175c192cef26aab2debe11f549df6e209d9b))
+* **mobile:** draw a relayed turn as a card from the agent that sent it ([5ff7107](https://github.com/firetower-cloud/firetower/commit/5ff71075077b27067c1a75b6c75caf6b00d2814f))
+* **mobile:** draw a relayed turn as a card from the agent that sent it ([aa002c5](https://github.com/firetower-cloud/firetower/commit/aa002c5e14128ef09923e2a4dd9b7babb67a0317))
+* **mobile:** send to a working agent without stopping it first ([7f50bfc](https://github.com/firetower-cloud/firetower/commit/7f50bfc0390cb6333a50d81d9cd7a11e368a414d))
+* **mobile:** send to a working agent without stopping it first ([5c10fcc](https://github.com/firetower-cloud/firetower/commit/5c10fcc20a205e3793a23a3046afa63cf0bfd865))
+
 ## [0.32.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.31.0...mobile-v0.32.0) (2026-12-12)
 
 

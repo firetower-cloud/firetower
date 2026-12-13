@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.81.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.80.0...firetower-v0.81.0) (2026-12-13)
+
+
+### Features
+
+* **machines:** a rent request says which organisation is paying ([651a861](https://github.com/firetower-cloud/firetower/commit/651a861e4a0cf6253b7ed3e8efdb454391fabf50))
+
 ## [0.80.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.79.0...firetower-v0.80.0) (2026-12-12)
 
 
