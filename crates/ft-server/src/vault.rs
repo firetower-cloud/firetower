@@ -74,6 +74,25 @@ pub const CONNECTOR_CLIENT: &str = "connector-client";
 /// return it and nothing in the interface can ask for it.
 pub const MAIL: &str = "mail";
 
+/// The credential this control plane presents to Firetower Cloud when it
+/// rents a machine.
+///
+/// **Nobody's, so no owner** — the same shape as [`CONNECTOR_CLIENT`] and
+/// [`MAIL`], and for the same reason: one control plane rents for every
+/// organisation on it, and a credential under a person would stop working
+/// the day they left.
+///
+/// The organisation on the key is the **installation's**, resolved from the
+/// `installation` row and never from the caller, exactly as [`MAIL`]'s is.
+/// `machines::credential::where_the_credential_is_filed` carries the whole
+/// argument, which is `mail::where_the_secret_is_filed`'s argument and is
+/// not a detail.
+///
+/// Written once, by a deployment that was given one, and read only by
+/// `machines::cloud`. There is no handler, no query and no type on the API
+/// surface that returns it.
+pub const MACHINES: &str = "machines";
+
 /// Which secret, and whose.
 ///
 /// The owner is part of the key rather than part of the name, because a token

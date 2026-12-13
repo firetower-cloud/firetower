@@ -27,7 +27,7 @@ import * as zod from 'zod';
  */
 export const RentMachineBody = zod.object({
   "shape": zod.string().describe('A code from `GET /api/v1/machines/shapes`.')
-}).describe('Which size to rent.')
+}).describe('Which size to rent. **A size, and nothing else.**\n\nThe organisation billed is the one the request is acting in. There is no\nfield here naming an organisation, an account or a subscription, a body\ncarrying one is refused rather than answered for whoever is signed in,\nand `the_rent_request_names_a_size_and_nothing_else` is why — it carries\nthe argument and fails on any field being added to this struct.')
 
 export const RentMachineResponse = zod.object({
   "reference": zod.string().describe('Firetower Cloud\'s handle. Opaque, and the only thing needed to resize\nor release.'),

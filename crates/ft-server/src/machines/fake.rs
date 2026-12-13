@@ -56,6 +56,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::{AcquireError, Acquisition, MachineSupplier};
+use crate::org::Org;
 
 /// The sizes the fake offers: code, region, cpus, memory, disk, cents,
 /// currency, term.
@@ -173,6 +174,15 @@ struct State {
     limit: Option<u32>,
     /// The keys the last `acquire` was given, so a test can read them back.
     keys_asked_for: Vec<String>,
+    /// The organisation the last `acquire` was for, so a test can read it
+    /// back.
+    ///
+    /// **This is what a test asserts the bill would land on.** The fake
+    /// charges nobody, so the organisation is the whole of what it can
+    /// record about who pays — and recording it is what makes
+    /// `api::machines`'s *renting in A bills A* assertions possible without
+    /// a Firetower Cloud behind them.
+    billed_to: Option<String>,
     /// How many more `installed` calls to lose before one gets through.
     ///
     /// **Lost on the way back**, which is the failure that matters: the
@@ -209,6 +219,15 @@ impl FakeSupplier {
     /// The keys the last `acquire` was asked to put on the machine.
     pub fn keys_asked_for(&self) -> Vec<String> {
         self.held().keys_asked_for.clone()
+    }
+
+    /// The organisation the last `acquire` was for.
+    ///
+    /// `None` until something has been rented. A real supplier would not
+    /// answer this at all — the bill lands on the far side — so this is the
+    /// fake standing in for an invoice.
+    pub fn billed_to(&self) -> Option<String> {
+        self.held().billed_to.clone()
     }
 
     /// Take a size out of stock, so the waiting-for-stock path is reachable.
@@ -348,6 +367,7 @@ impl MachineSupplier for FakeSupplier {
 
     async fn acquire(
         &self,
+        org: &Org,
         shape: &ShapeCode,
         keys: &[String],
     ) -> Result<Acquisition, AcquireError> {
@@ -359,7 +379,13 @@ impl MachineSupplier for FakeSupplier {
                 "a machine with no key on it could never be reached".into(),
             ));
         }
-        self.held().keys_asked_for = keys.to_vec();
+        {
+            let mut held = self.held();
+            held.keys_asked_for = keys.to_vec();
+            // Recorded even on the refusals below, because *who asked* is a
+            // fact about the request and the refusals are about the request.
+            held.billed_to = Some(org.as_str().to_string());
+        }
 
         if self.held().broken {
             return Err(AcquireError::Unavailable(
@@ -544,6 +570,7 @@ impl MachineSupplier for FakeSupplier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machines::an_org;
 
     fn standard() -> ShapeCode {
         ShapeCode::from_stored("standard-4x16")
@@ -569,7 +596,7 @@ mod tests {
         );
 
         let opened = supplier
-            .acquire(&standard(), &a_key())
+            .acquire(&an_org(), &standard(), &a_key())
             .await
             .expect("it opens");
         assert_eq!(opened.state, LeaseState::Provisioning);
@@ -633,7 +660,7 @@ mod tests {
         let monthly = ShapeCode::from_stored("dedicated-16x64");
 
         let opened = supplier
-            .acquire(&monthly, &a_key())
+            .acquire(&an_org(), &monthly, &a_key())
             .await
             .expect("it opens");
         let outcome = supplier.release(&opened.lease).await.expect("it releases");
@@ -675,7 +702,7 @@ mod tests {
         );
 
         let waiting = supplier
-            .acquire(&standard(), &a_key())
+            .acquire(&an_org(), &standard(), &a_key())
             .await
             .expect("it opens");
         assert_eq!(waiting.state, LeaseState::AwaitingStock);
@@ -690,7 +717,7 @@ mod tests {
 
         supplier.restock(&standard());
         let opened = supplier
-            .acquire(&standard(), &a_key())
+            .acquire(&an_org(), &standard(), &a_key())
             .await
             .expect("it opens");
         assert_eq!(opened.state, LeaseState::Provisioning);
@@ -703,17 +730,17 @@ mod tests {
 
         let unknown = ShapeCode::from_stored("standard-999x999");
         assert_eq!(
-            supplier.acquire(&unknown, &a_key()).await,
+            supplier.acquire(&an_org(), &unknown, &a_key()).await,
             Err(AcquireError::UnknownShape(unknown.clone()))
         );
 
         supplier.limit_to(1);
         supplier
-            .acquire(&standard(), &a_key())
+            .acquire(&an_org(), &standard(), &a_key())
             .await
             .expect("the first one");
         assert_eq!(
-            supplier.acquire(&standard(), &a_key()).await,
+            supplier.acquire(&an_org(), &standard(), &a_key()).await,
             Err(AcquireError::LimitReached { limit: 1 }),
             "the number is the only useful thing to say about a ceiling"
         );
@@ -727,7 +754,7 @@ mod tests {
 
         assert!(
             matches!(
-                supplier.acquire(&standard(), &a_key()).await,
+                supplier.acquire(&an_org(), &standard(), &a_key()).await,
                 Err(AcquireError::Unavailable(_))
             ),
             "a supplier that could not be asked is Unavailable, not Refused: \
@@ -747,7 +774,7 @@ mod tests {
     async fn polling_a_lease_never_charges_for_it() {
         let supplier = FakeSupplier::new();
         let opened = supplier
-            .acquire(&standard(), &a_key())
+            .acquire(&an_org(), &standard(), &a_key())
             .await
             .expect("it opens");
 
@@ -791,7 +818,7 @@ mod tests {
         let supplier = FakeSupplier::new();
         assert!(
             matches!(
-                supplier.acquire(&standard(), &[]).await,
+                supplier.acquire(&an_org(), &standard(), &[]).await,
                 Err(AcquireError::Refused(_))
             ),
             "a keyless create was allowed through, which makes a machine nobody \
@@ -805,7 +832,7 @@ mod tests {
     async fn the_keys_asked_for_are_the_ones_sent() {
         let supplier = FakeSupplier::new();
         supplier
-            .acquire(&standard(), &a_key())
+            .acquire(&an_org(), &standard(), &a_key())
             .await
             .expect("it opens");
         assert_eq!(supplier.keys_asked_for(), a_key());
@@ -821,7 +848,7 @@ mod tests {
     async fn telling_it_again_about_a_lease_that_made_it_is_a_no_op() {
         let supplier = FakeSupplier::new();
         let opened = supplier
-            .acquire(&standard(), &a_key())
+            .acquire(&an_org(), &standard(), &a_key())
             .await
             .expect("it opens");
 
@@ -851,7 +878,7 @@ mod tests {
     async fn a_lost_answer_still_charged_and_still_reads_ready() {
         let supplier = FakeSupplier::new();
         let opened = supplier
-            .acquire(&standard(), &a_key())
+            .acquire(&an_org(), &standard(), &a_key())
             .await
             .expect("it opens");
         supplier.lose_the_next_installed_answers(1);
@@ -883,7 +910,7 @@ mod tests {
     async fn telling_it_twice_that_the_worker_arrived_is_visible() {
         let supplier = FakeSupplier::new();
         let opened = supplier
-            .acquire(&standard(), &a_key())
+            .acquire(&an_org(), &standard(), &a_key())
             .await
             .expect("it opens");
 

@@ -401,6 +401,7 @@ async fn row(state: &AppState, host: &HostId) -> anyhow::Result<Host> {
 mod tests {
     use super::super::MachineSupplier;
     use super::*;
+    use crate::machines::an_org;
     use crate::machines::FakeSupplier;
 
     /// **Patience is longer than the slowest thing it waits for.**
@@ -427,7 +428,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_lost_answer_is_retried_until_it_is_acknowledged() {
         let fake = std::sync::Arc::new(FakeSupplier::new());
-        let opened = fake.acquire(&standard(), &a_key()).await.expect("it opens");
+        let opened = fake
+            .acquire(&an_org(), &standard(), &a_key())
+            .await
+            .expect("it opens");
         fake.lose_the_next_installed_answers(3);
 
         let supplier: std::sync::Arc<dyn super::super::MachineSupplier> = fake.clone();
@@ -450,7 +454,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_supplier_that_never_answers_is_given_up_on() {
         let fake = std::sync::Arc::new(FakeSupplier::new());
-        let opened = fake.acquire(&standard(), &a_key()).await.expect("it opens");
+        let opened = fake
+            .acquire(&an_org(), &standard(), &a_key())
+            .await
+            .expect("it opens");
         fake.break_it();
 
         let supplier: std::sync::Arc<dyn super::super::MachineSupplier> = fake.clone();
@@ -475,7 +482,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_answer_lost_after_the_lease_was_made_reads_as_success() {
         let fake = std::sync::Arc::new(FakeSupplier::new());
-        let opened = fake.acquire(&standard(), &a_key()).await.expect("it opens");
+        let opened = fake
+            .acquire(&an_org(), &standard(), &a_key())
+            .await
+            .expect("it opens");
 
         // One lost answer, and then the supplier stops answering at all —
         // so the only way out is `status` reading `ready`.

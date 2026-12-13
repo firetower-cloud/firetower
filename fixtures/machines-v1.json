@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "create_machine": {
+    "orgId": "o_01jf8s7k3n9q2wz4y6b0t5mxdc",
     "tenantId": "6f1b0d3a-6e9c-4a3f-9a2b-7c5d8e0f1a23",
     "shape": "standard-4x16",
     "sshKeys": [

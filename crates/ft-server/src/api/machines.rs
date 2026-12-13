@@ -127,9 +127,19 @@ fn unreachable(e: anyhow::Error) -> ApiError {
     ApiError::new(ErrorCode::SupplierUnavailable, copy::COULD_NOT_REACH)
 }
 
-/// Which size to rent.
+/// Which size to rent. **A size, and nothing else.**
+///
+/// The organisation billed is the one the request is acting in. There is no
+/// field here naming an organisation, an account or a subscription, a body
+/// carrying one is refused rather than answered for whoever is signed in,
+/// and `the_rent_request_names_a_size_and_nothing_else` is why — it carries
+/// the argument and fails on any field being added to this struct.
+//
+// The reasoning stays on that test rather than here: this doc comment is
+// published in `api/openapi.json` and lands in two generated clients, where
+// a page of our own rationale is noise to somebody writing a call.
 #[derive(Debug, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RentMachine {
     /// A code from `GET /api/v1/machines/shapes`.
     pub shape: ShapeCode,
@@ -217,6 +227,16 @@ pub(super) async fn rent_machine(
 ) -> ApiResult<(StatusCode, Json<Lease>)> {
     let me = may_rent(&principal)?;
 
+    // **Who gets the bill**, and the only place it is decided. Read off the
+    // principal, which is where `auth::admit` put the organisation this
+    // request is acting in after checking a membership for it — never from
+    // `req`, which carries a shape and has no field that could say otherwise.
+    //
+    // It is an `Org` the whole way to the wire for that reason: the type has
+    // no public constructor, so the alternative this line could have been
+    // written as does not compile.
+    let billed = acting_in(&principal)?;
+
     // **The keys that will be on the machine**, read before anything is
     // asked for. A create with none makes a machine nobody can ever reach
     // and that nothing can recover, so the key is fetched first and a
@@ -230,7 +250,7 @@ pub(super) async fn rent_machine(
         .map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))?;
 
     let got = supplier(&state)?
-        .acquire(&req.shape, &[identity.public_key])
+        .acquire(billed, &req.shape, &[identity.public_key])
         .await
         .map_err(refusal)?;
 
@@ -591,6 +611,62 @@ mod tests {
             "a call to Firetower Cloud is propagated with `?`, so its own message \
              becomes the one a customer reads: {unmapped:?}"
         );
+    }
+
+    /// **The rent request names a size and nothing else.**
+    ///
+    /// The acceptance criterion for who gets charged, held as a property of
+    /// the schema rather than as a rule somebody remembers. The organisation
+    /// billed is read off the principal — `acting_in`, which is a membership
+    /// that was checked — and the thing that would quietly undo that is a
+    /// field appearing here that a caller could put an organisation in.
+    ///
+    /// **It fails on any addition, not on a denylist.** A test that refused
+    /// `orgId`, `organisation` and `billTo` would refuse the three names
+    /// somebody already thought of; this one refuses the fourth. If a field
+    /// genuinely belongs on this body, the expected set below is where it is
+    /// argued for — in a diff a reviewer reads — rather than somewhere it
+    /// would arrive unremarked.
+    #[test]
+    fn the_rent_request_names_a_size_and_nothing_else() {
+        let schema = <RentMachine as utoipa::PartialSchema>::schema();
+        let json = serde_json::to_value(&schema).expect("the schema serialises");
+        let mut fields: Vec<String> = json["properties"]
+            .as_object()
+            .expect("an object schema with properties")
+            .keys()
+            .cloned()
+            .collect();
+        fields.sort();
+
+        assert_eq!(
+            fields,
+            ["shape"],
+            "a field has been added to the rent request. The organisation \
+             billed is the one the request is acting in, read off the \
+             principal and never off a body — a field here that could name \
+             an organisation, an account or a subscription is one a caller \
+             could use to be billed as somebody else. If the new field is \
+             genuinely not that, say so here."
+        );
+
+        // And the runtime half: a body carrying anything else is refused
+        // rather than answered for whoever is signed in.
+        let named_another: Result<RentMachine, _> = serde_json::from_value(serde_json::json!({
+            "shape": "standard-4x16",
+            "orgId": "o_01jf8s7k3n9q2wz4y6b0t5mxdc",
+        }));
+        assert!(
+            named_another.is_err(),
+            "a request naming an organisation it is not acting in was accepted"
+        );
+        // The control, so a `RentMachine` that refused everything would fail
+        // this rather than pass it.
+        let plain: RentMachine = serde_json::from_value(serde_json::json!({
+            "shape": "standard-4x16",
+        }))
+        .expect("the ordinary body is still a rent request");
+        assert_eq!(plain.shape.as_str(), "standard-4x16");
     }
 
     /// A second machine of the same size does not land on the first one.

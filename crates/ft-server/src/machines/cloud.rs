@@ -3,13 +3,39 @@
 //! Six calls, the bodies in [`wire`](super::wire), and nothing else. This is
 //! the only thing in this repository that knows Firetower Cloud has an
 //! address, and it is **not reachable at all on an installation that has not
-//! been given one** — see [`CloudSupplier::from_env`], which answers `None`
-//! and says nothing when it is not configured.
+//! been given one** — see [`CloudSupplier::where_it_is`] and
+//! [`super::switch::chosen`], which answer `None` and say nothing when it is
+//! not configured.
+//!
+//! ## The trust this wire grants, stated as a decision
+//!
+//! **This control plane is a trusted asserter of organisation identity to
+//! Firetower Cloud. A compromised control plane can rent machines billed to
+//! any organisation.**
+//!
+//! That is inherent to one shared control plane and is the cost of the
+//! architecture, not an oversight. There is one credential for the whole
+//! deployment — it has to be, because there is one deployment — so it says
+//! *which control plane* and cannot say *which organisation*. The
+//! organisation therefore travels in the body, as
+//! [`CreateMachine::org_id`](super::wire::CreateMachine::org_id), and the
+//! far side believes it.
+//!
+//! What this side owes in exchange is that the value is never a caller's.
+//! [`MachineSupplier::acquire`] takes a [`crate::org::Org`], which has no
+//! public constructor and exists only where a membership was checked — so
+//! the organisation on a rent request is the one the request was **acting
+//! in**, and a handler holding a string from a body could not produce one.
+//! `api::machines::RentMachine` is the other half: it carries a shape and
+//! nothing else, and `the_rent_request_names_a_size_and_nothing_else` fails
+//! on any field being added to it.
+//!
+//! `backend`'s `machines/mod.rs` carries the same paragraph from the far end.
 //!
 //! ## What it holds, and what it must never hold
 //!
-//! A base address, a tenant id and a credential for *Firetower Cloud*. That
-//! is the whole list.
+//! A base address, a tenant id and a handle on the credential for *Firetower
+//! Cloud*. That is the whole list.
 //!
 //! **No provider token and no money.** There is no infrastructure
 //! credential here, no Stripe key, no price this side chose and no proration
@@ -47,9 +73,12 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use ft_core::lease::{LeaseRef, ReleaseOutcome, Shape, ShapeCode};
 use reqwest::StatusCode;
+use zeroize::Zeroizing;
 
 use super::wire::{CreateMachine, MachineAccepted, MachineReleased, MachineResized, MachineStatus};
-use super::{AcquireError, Acquisition, MachineSupplier};
+use super::{credential, AcquireError, Acquisition, MachineSupplier};
+use crate::org::Org;
+use crate::vault::OrgVault;
 
 /// How long one call to Firetower Cloud gets.
 ///
@@ -60,26 +89,71 @@ use super::{AcquireError, Acquisition, MachineSupplier};
 /// which is the whole reason that method exists.
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// Where Firetower Cloud is.
+///
+/// **One constant for one variable.** `billing::cloud` reads the same name
+/// for the same estate — one address, two things said to it — and a second
+/// declaration here would be a second place for the spelling to drift.
+pub use crate::billing::cloud::URL_ENV;
+
+/// Which installation this is, as Firetower Cloud named it.
+///
+/// Not a secret: an opaque identifier that is **checked** on the far side
+/// against the credential rather than believed. See
+/// [`CloudSupplier::tenant_id`].
+pub const TENANT_ENV: &str = "FIRETOWER_CLOUD_TENANT";
+
+/// Where the credential comes from at the moment of a call.
+///
+/// **One arm in a build that ships.** The other exists only under `cfg(test)`
+/// and is what lets the two tests below read a request this type builds
+/// without a Postgres behind them — see `api::router_for`, which is shaped
+/// the same way and for the same stated reason: an acceptance criterion that
+/// needs a database to check is one that gets skipped.
+enum Credential {
+    /// The vault. See [`super::credential`] for why it is the vault and not
+    /// the digest pattern `crate::provisioning` uses.
+    InTheVault(OrgVault),
+    /// A value in hand. **Tests only**, and unbuildable in a release binary.
+    #[cfg(test)]
+    InHand(String),
+}
+
 /// Firetower Cloud, over HTTP.
 pub struct CloudSupplier {
     http: reqwest::Client,
     /// Where Firetower Cloud is, with no trailing slash.
     base: String,
     /// Which installation is asking. Opaque — see [`CreateMachine::tenant_id`].
-    tenant_id: String,
-    /// What this installation presents. Sent as a bearer token.
     ///
-    /// The credential a control plane presents is not settled yet; whatever
-    /// it turns out to be, it goes here and not in a body.
-    token: String,
+    /// **Not a secret and not a credential.** It is an identifier Firetower
+    /// Cloud issued, it is checked there against the credential rather than
+    /// believed, and it stays in the environment for that reason: putting a
+    /// non-secret in the vault would make the vault the place configuration
+    /// lives, which is a different thing from the place secrets live.
+    tenant_id: String,
+    /// How to get the credential when there is a call to make.
+    ///
+    /// **A handle, never the value.** The value is read for one call and
+    /// dropped; nothing in this type holds it between calls, which is the
+    /// whole of what moved in this ticket.
+    credential: Credential,
 }
 
 impl CloudSupplier {
-    /// Build one against a given address.
+    /// Build one against a given address, with the vault behind it.
     pub fn new(
         base: impl Into<String>,
         tenant_id: impl Into<String>,
-        token: impl Into<String>,
+        vault: OrgVault,
+    ) -> Result<Self> {
+        Self::with(base, tenant_id, Credential::InTheVault(vault))
+    }
+
+    fn with(
+        base: impl Into<String>,
+        tenant_id: impl Into<String>,
+        credential: Credential,
     ) -> Result<Self> {
         Ok(Self {
             http: reqwest::Client::builder()
@@ -89,38 +163,65 @@ impl CloudSupplier {
                 .context("building an http client for Firetower Cloud")?,
             base: base.into().trim_end_matches('/').to_string(),
             tenant_id: tenant_id.into(),
-            token: token.into(),
+            credential,
         })
     }
 
-    /// One, if this installation was given a Firetower Cloud to rent from.
+    /// Where Firetower Cloud is, and which installation this is, if this
+    /// deployment was told both.
     ///
     /// **`None` is the ordinary answer and it is silent.** No warning, no
     /// error, no line in the log: there is nothing wrong with a Firetower
     /// whose machines are its operator's own, and a start-up message saying
-    /// "no machine supplier configured" would be telling somebody they are
-    /// missing something they are not. `the_absent_supplier_is_silent`
-    /// asserts that rather than asking for it on trust.
+    /// "nothing configured here" would be telling somebody they are missing
+    /// something they are not. `the_absent_supplier_is_silent` asserts that
+    /// rather than asking for it on trust.
     ///
-    /// All three have to be present. Two out of three is a half-configured
-    /// deployment, and answering `Some` for one would mount four routes that
+    /// Both have to be present. One out of two is a half-configured
+    /// deployment, and answering `Some` for it would mount four routes that
     /// cannot work — which is worse than the absence it was trying to
     /// tolerate.
-    pub fn from_env() -> Option<Self> {
-        let base = std::env::var("FIRETOWER_CLOUD_URL").ok()?;
-        let tenant_id = std::env::var("FIRETOWER_CLOUD_TENANT").ok()?;
-        let token = std::env::var("FIRETOWER_CLOUD_TOKEN").ok()?;
-        if base.is_empty() || tenant_id.is_empty() || token.is_empty() {
-            return None;
-        }
-        // A client that will not build is worth nothing and is not worth a
-        // panic either: the installation has no supplier, which is the state
-        // almost every installation is in anyway.
-        Self::new(base, tenant_id, token).ok()
+    ///
+    /// **The credential is not here any more**, which is the one thing about
+    /// this function that changed: it lives in the vault, `switch` is what
+    /// asks whether there is one, and this answers only the half of the
+    /// question that the environment can.
+    pub fn where_it_is() -> Option<(String, String)> {
+        Self::addressed(std::env::var(URL_ENV).ok(), std::env::var(TENANT_ENV).ok())
+    }
+
+    /// The same, apart from reading the environment.
+    ///
+    /// Split out for `billing::cloud::Selling::from_values`'s reason:
+    /// `set_var` is process-global and would race every test running beside
+    /// it.
+    pub(crate) fn addressed(
+        base: Option<String>,
+        tenant_id: Option<String>,
+    ) -> Option<(String, String)> {
+        let base = base
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())?;
+        let tenant_id = tenant_id
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())?;
+        Some((base, tenant_id))
     }
 
     fn at(&self, path: &str) -> String {
         format!("{}{path}", self.base)
+    }
+
+    /// The credential, for one call.
+    ///
+    /// `what` is what the vault's access log records, so a reader of that log
+    /// sees which of the six calls opened it rather than that something did.
+    async fn credential(&self, what: &str) -> Result<Zeroizing<String>> {
+        match &self.credential {
+            Credential::InTheVault(vault) => credential::present(vault, what).await,
+            #[cfg(test)]
+            Credential::InHand(value) => Ok(Zeroizing::new(value.clone())),
+        }
     }
 
     /// Asking what this installation may rent.
@@ -156,7 +257,7 @@ impl CloudSupplier {
         what: &str,
     ) -> Result<T> {
         let answer = request
-            .bearer_auth(&self.token)
+            .bearer_auth(self.credential(what).await?.as_str())
             .send()
             .await
             .with_context(|| format!("asking Firetower Cloud to {what}"))?;
@@ -241,7 +342,7 @@ impl MachineSupplier for CloudSupplier {
     async fn catalogue(&self) -> Result<Vec<Shape>> {
         let answer = self
             .shapes_request()
-            .bearer_auth(&self.token)
+            .bearer_auth(self.credential("say what it has").await?.as_str())
             .send()
             .await
             .context("asking Firetower Cloud what it has")?;
@@ -268,6 +369,7 @@ impl MachineSupplier for CloudSupplier {
 
     async fn acquire(
         &self,
+        org: &Org,
         shape: &ShapeCode,
         keys: &[String],
     ) -> Result<Acquisition, AcquireError> {
@@ -282,11 +384,23 @@ impl MachineSupplier for CloudSupplier {
             ));
         }
 
+        // Read for this one call. A credential the vault cannot give back is
+        // `Unavailable` rather than `Refused`: nothing was decided about this
+        // request, and the next attempt may well find a database that answers.
+        let credential = self
+            .credential("rent a machine")
+            .await
+            .map_err(|e| AcquireError::Unavailable(format!("{e:#}")))?;
+
         let answer = self
             .http
             .post(self.at("/v1/machines"))
-            .bearer_auth(&self.token)
+            .bearer_auth(credential.as_str())
             .json(&CreateMachine {
+                // **The organisation that will be billed**, and it is an
+                // `Org` rather than a `String` all the way to here for that
+                // reason — see the module note.
+                org_id: org.as_str().to_string(),
                 tenant_id: self.tenant_id.clone(),
                 shape: shape.clone(),
                 ssh_keys: keys.to_vec(),
@@ -396,10 +510,20 @@ mod tests {
     /// repositories held the two halves of this contract and neither
     /// compiled against the other, so it only turned up the first time they
     /// were run together.
+    /// One built over a credential already in hand, so a request can be read
+    /// without a database behind it.
+    fn supplier() -> CloudSupplier {
+        CloudSupplier::with(
+            "https://cloud.example",
+            "t_7",
+            Credential::InHand("ftc_test_credential".into()),
+        )
+        .expect("a supplier is built")
+    }
+
     #[test]
     fn asking_what_we_may_rent_names_the_tenant() {
-        let it = CloudSupplier::new("https://cloud.example", "t_7", "secret")
-            .expect("a supplier is built");
+        let it = supplier();
         let asked = it.shapes_request().build().expect("the request is built");
 
         assert_eq!(asked.url().path(), "/v1/machines/shapes");
@@ -420,23 +544,82 @@ mod tests {
     /// normal case, not a degraded one. This asserts the `None` half; the
     /// silence half is `machines::tests::nothing_about_a_missing_supplier_is_logged`,
     /// which reads the log rather than the return value.
+    ///
+    /// Each case on its own with the both-set control beside it, so an
+    /// `addressed` that answered `None` to everything would fail rather than
+    /// pass.
     #[test]
-    fn an_installation_given_no_cloud_has_no_supplier() {
-        // Deliberately not `set_var`-and-restore: these three are read, never
+    fn an_installation_given_no_cloud_has_nowhere_to_rent_from() {
+        // Deliberately not `set_var`-and-restore: these are read, never
         // written, and a test that set them would race every other test in
-        // the binary. An installation with none of them set is what this
-        // process is, and it is the state being asserted.
-        for key in [
-            "FIRETOWER_CLOUD_URL",
-            "FIRETOWER_CLOUD_TENANT",
-            "FIRETOWER_CLOUD_TOKEN",
-        ] {
+        // the binary. An installation with neither set is what this process
+        // is, and it is the state being asserted.
+        for key in [URL_ENV, TENANT_ENV, super::super::credential::DELIVERED_BY] {
             assert!(
                 std::env::var(key).is_err(),
                 "{key} is set in this test process, so this assertion proves nothing"
             );
         }
-        assert!(CloudSupplier::from_env().is_none());
+        assert!(CloudSupplier::where_it_is().is_none());
+
+        let url = || Some("https://cloud.example".to_string());
+        let tenant = || Some("t_7".to_string());
+        assert!(CloudSupplier::addressed(None, None).is_none());
+        assert!(
+            CloudSupplier::addressed(url(), None).is_none(),
+            "an address naming no installation would be refused on every call"
+        );
+        assert!(
+            CloudSupplier::addressed(None, tenant()).is_none(),
+            "an installation with nowhere to send a request is not configured"
+        );
+        assert!(
+            CloudSupplier::addressed(Some("  ".into()), tenant()).is_none(),
+            "a variable passed as whitespace is not an address"
+        );
+        assert!(
+            CloudSupplier::addressed(url(), Some("  ".into())).is_none(),
+            "a variable passed as whitespace does not name an installation"
+        );
+        assert_eq!(
+            CloudSupplier::addressed(url(), tenant()),
+            Some(("https://cloud.example".to_string(), "t_7".to_string())),
+            "the control: both set is a deployment that has somewhere to rent from"
+        );
+        // And a trailing slash is not a different address — the one thing an
+        // operator pastes that would otherwise double every path.
+        let pasted = CloudSupplier::with(
+            "https://cloud.example/",
+            "t_7",
+            Credential::InHand("ftc_test_credential".into()),
+        )
+        .expect("a supplier is built");
+        assert_eq!(
+            pasted.at("/v1/machines"),
+            "https://cloud.example/v1/machines"
+        );
+    }
+
+    /// **The rent request names the organisation that will be billed.**
+    ///
+    /// The body, built against an `Org` that could only have come from a
+    /// membership check — see the module note. A reader checking the trust
+    /// property wants to see the field on the wire and see where its value
+    /// came from, and this is both in one place.
+    #[test]
+    fn a_rent_request_says_which_organisation_is_paying() {
+        let org = crate::org::Org::resolved("o_01jf8s7k3n9q2wz4y6b0t5mxdc");
+        let body = CreateMachine {
+            org_id: org.as_str().to_string(),
+            tenant_id: "t_7".into(),
+            shape: ShapeCode::from_stored("standard-4x16"),
+            ssh_keys: vec!["ssh-ed25519 AAAA test".into()],
+        };
+        let json = serde_json::to_value(&body).expect("it serialises");
+        assert_eq!(json["orgId"], "o_01jf8s7k3n9q2wz4y6b0t5mxdc");
+        // And the two are different fields saying different things: which
+        // installation is asking, and which organisation pays.
+        assert_eq!(json["tenantId"], "t_7");
     }
 
     /// A refusal is sorted by whether anything should try again.

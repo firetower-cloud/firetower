@@ -32,6 +32,24 @@
 //! **Firetower Cloud never connects to a machine.** It has no ssh key of its
 //! own in the arrangement, only the public halves it was given to inject.
 //!
+//! ## Who pays, and the trust that rests on
+//!
+//! A rent request says which organisation is paying, and it says it as an
+//! [`Org`] — the type with no public constructor, which exists only where a
+//! membership was checked. So the organisation billed is the one the request
+//! was **acting in**, and there is no request field anywhere on this path
+//! that could name another: `api::machines::RentMachine` carries a shape and
+//! nothing else, and `the_rent_request_names_a_size_and_nothing_else` fails
+//! on any field being added to it.
+//!
+//! **This control plane is a trusted asserter of organisation identity to
+//! Firetower Cloud. A compromised control plane can rent machines billed to
+//! any organisation.** That is inherent to one shared control plane and is
+//! the cost of the architecture, not an oversight — there is one credential
+//! for the deployment, so it says which control plane is asking and cannot
+//! say which organisation. [`cloud`] carries the whole argument and
+//! `backend`'s `machines/mod.rs` carries it from the far end.
+//!
 //! ## The two methods that are not in the agreed four
 //!
 //! The agreed set was `catalogue`, `acquire`, `resize`, `release`, and with
@@ -62,6 +80,7 @@
 
 pub mod cloud;
 pub mod copy;
+pub mod credential;
 pub mod fake;
 pub mod permission;
 pub mod provision;
@@ -76,6 +95,8 @@ pub use switch::from_env;
 use anyhow::Result;
 use async_trait::async_trait;
 use ft_core::lease::{Address, LeaseRef, LeaseState, RegionCode, Shape, ShapeCode};
+
+use crate::org::Org;
 
 /// A lease, as this side has just been told about it.
 ///
@@ -166,8 +187,15 @@ pub trait MachineSupplier: Send + Sync {
     /// not an operator. It is also unrecoverable: there is no console to
     /// fall back to. The one this side always sends is the installation's
     /// own public key, which is how the worker gets installed at all.
+    ///
+    /// **`org` is who gets the bill, and it is an [`Org`] for that reason.**
+    /// An `Org` has no public constructor and exists only where a membership
+    /// was checked, so the organisation a machine is billed to is always the
+    /// one the request was *acting in* — a handler holding a string out of a
+    /// request body could not call this at all. See the module note.
     async fn acquire(
         &self,
+        org: &Org,
         shape: &ShapeCode,
         keys: &[String],
     ) -> Result<Acquisition, AcquireError>;
@@ -216,6 +244,17 @@ pub use ft_core::lease::ReleaseOutcome;
 
 #[cfg(test)]
 mod no_provider;
+
+/// An organisation for a test, standing in for one a membership check
+/// resolved.
+///
+/// One helper for the whole module rather than one per test file, so that
+/// every test in here renting "as somebody" is renting as the same somebody
+/// — a second literal would be a second organisation nobody meant to invent.
+#[cfg(test)]
+pub(crate) fn an_org() -> Org {
+    Org::resolved("o_01jf8s7k3n9q2wz4y6b0t5mxdc")
+}
 
 /// Whether a machine's remembered host key may be dropped.
 ///
