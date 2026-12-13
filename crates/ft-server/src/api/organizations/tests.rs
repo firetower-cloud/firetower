@@ -142,6 +142,47 @@ impl Fixture {
         .await
     }
 
+    /// `POST /api/v1/organizations/for-me`, the **other** door onto
+    /// `Accounts::adopt_organization`, as a signed-in person.
+    ///
+    /// A bearer token rather than the provisioning credential, because a
+    /// session is the only credential this door takes —
+    /// `api::selling::create_my_organisation` is session-authed and reads no
+    /// header of `crate::provisioning`'s. Presenting the right credential is
+    /// what makes the answer a fact about whether the route is mounted.
+    ///
+    /// **Bytes rather than JSON**, which is the whole reason this is not
+    /// [`Self::ask_at`]: on an installation that sells nothing the path is
+    /// not in the application, so what answers is the router's own 404 with
+    /// an empty body — and `ask_at` would panic parsing it rather than
+    /// report the status the test is about.
+    async fn buy(&self, token: &str, body: Value) -> (StatusCode, Vec<u8>) {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/organizations/for-me")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(body.to_string()))
+            .expect("a request");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [203, 0, 113, 9],
+                44000,
+            ))));
+        let response = self
+            .app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("the application answered");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a body");
+        (status, bytes.to_vec())
+    }
+
     /// A `POST` to either organisation path, through the real router with
     /// `auth::require` layered on it.
     async fn ask_at(
@@ -2511,6 +2552,17 @@ fn product_call_sites(method: &str) -> std::collections::BTreeMap<String, usize>
 /// becomes the cheapest way to make a test pass, one reasonable call site at
 /// a time*.
 ///
+/// The one call site is **`api/organizations.rs`** and the provisioning
+/// credential is what stands in front of it.
+///
+/// **`api/selling.rs` is not a second one here**, which a reader of
+/// `adopting_an_organisation_has_two_product_call_sites` immediately below
+/// will want to know, because it *is* a second one there. The selling flow
+/// adopts an account that already exists and never mints one:
+/// `create_my_organisation` calls `adopt_organization` and nothing else. So
+/// that list grew and this one did not, and the difference is a fact about
+/// the product rather than an oversight in this test.
+///
 /// What counts as a product call site is [`product_call_sites`]'.
 #[test]
 fn creating_an_organisation_has_one_product_call_site() {
@@ -2538,58 +2590,220 @@ fn creating_an_organisation_has_one_product_call_site() {
 /// writes `user_sessions.current_org_id` on somebody else's behalf — the
 /// other three are *this person signed in* and *this person moved*. What
 /// keeps that from being a general-purpose session writer is two things: the
-/// `WHERE current_org_id IS NULL` the function carries, and the fact that
-/// the one place it can be reached from is behind
-/// `crate::provisioning`. The first is asserted in
+/// `WHERE user_id = $1 AND current_org_id IS NULL` the function carries, and
+/// the set of handlers that can reach it. The first is asserted in
 /// `adopting_does_not_move_a_session_that_is_looking_at_something`; this is
-/// the second, and it is also **the whole of why a self-hosted installation
-/// runs none of it**: an installation that has set no
-/// `FIRETOWER_PROVISIONING_TOKEN` cannot get past
-/// `api::organizations::adopt_organization`, and there is no other door.
+/// the second.
 ///
-/// A second caller would make that argument false without any test noticing,
+/// ## Two doors, and they are not the same door
+///
+/// There are two product call sites and **they are held shut by two
+/// different mechanisms**. Reading them as one — "the provisioning
+/// credential guards adoption" — is the mistake this comment exists to
+/// prevent, because it is true of one of them and false of the other.
+///
+/// **`api/organizations.rs` is served everywhere and refused without the
+/// credential.** `adopt_organization` opens with `permitted`, which answers
+/// 403 to any request that does not present `FIRETOWER_PROVISIONING_TOKEN`'s
+/// value — and an installation that set no token refuses every request
+/// there is. `adopting_needs_the_provisioning_credential` is that.
+///
+/// **`api/selling.rs` is never mounted, and the credential has nothing to do
+/// with it.** `create_my_organisation` is session-authed: it asks for no
+/// provisioning credential and would not read one. What keeps it off a
+/// self-hosted installation is the router — `api::router_for` merges
+/// `selling::router()` only `if selling.is_some()`, and
+/// `billing::cloud::Selling::from_env` answers `None` unless **both**
+/// `FIRETOWER_CLOUD_URL` and `FIRETOWER_TO_CLOUD_TOKEN` are set. A
+/// self-hoster sets neither, so the path is not in the application at all
+/// and the router answers it before any handler exists to have an opinion.
+///
+/// So **a self-hosted installation still runs none of this**, and that is
+/// two claims rather than one: the first door is there and shut, the second
+/// is not there. `a_self_hosted_installation_places_no_session` holds both,
+/// on one person in exactly the state the `UPDATE` exists for.
+///
+/// ## Why the second caller earns its place
+///
+/// It is session-authed, so the question is what a signed-in stranger can
+/// make it do, and the answer is: adopt themselves.
+///
+/// * **The address cannot be chosen by the caller.** `MyOrganisation` has
+///   exactly two fields, `name` and `billingEmail`. What reaches
+///   `adopt_organization` is `whoever(&principal)`'s `user.email` — the
+///   authenticated session's own. `billingEmail` travels to Firetower Cloud
+///   and never into this call.
+/// * **So the `UPDATE` can only reach the caller's own sessions**, and the
+///   statement says so itself: `WHERE user_id = $1`, where `$1` is resolved
+///   from that same address. The `ALREADY_IN_AN_ORGANISATION` refusal above
+///   it is *not* what provides this — it answers how many organisations this
+///   person is in, which is a different question, and citing it here would
+///   be resting the session bound on a membership check.
+/// * **An address names one account.** `users_by_email` has been
+///   `unique (lower(email))` since
+///   `20261210120400_a_username_is_a_persons.sql`, and the lookup matches on
+///   `lower(email)`, so `$1` is one person's id.
+/// * **A retry adopts nothing twice.** The `existing` branch hands back an
+///   organisation the person already administers rather than calling this at
+///   all, and `adopt_organization` takes `FOR SHARE` on the `users` row in
+///   the lock order its own comment states.
+///
+/// ## A third caller
+///
+/// Not forbidden, and not a line in this list either. Say in the pull
+/// request which handler it is, **what stands in front of it**, and why a
+/// self-hoster executes none of it — then widen this. The two reasons here
+/// are already two different reasons; a third that is only *it is like one
+/// of those* is the argument going soft one reasonable call site at a time,
 /// which is `creating_an_organisation_has_one_product_call_site`'s reason
 /// one endpoint along.
 #[test]
-fn adopting_an_organisation_has_one_product_call_site() {
+fn adopting_an_organisation_has_two_product_call_sites() {
     let found = product_call_sites(".adopt_organization(");
 
     assert_eq!(
         found,
-        [("api/organizations.rs".to_string(), 1)]
-            .into_iter()
-            .collect::<std::collections::BTreeMap<String, usize>>(),
-        "the product calls `adopt_organization` from {found:?}. There is one \
-         place it may be called from, and the reason is sharper here than it \
-         is for `create_organization`: this one writes a row that already \
-         existed — a session of the adopted person's — and the argument that \
-         no self-hosted installation runs that statement is exactly the \
-         argument that the only way in is the handler the provisioning \
-         credential stands in front of. A second caller is that argument \
-         gone"
+        [
+            ("api/organizations.rs".to_string(), 1),
+            ("api/selling.rs".to_string(), 1),
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeMap<String, usize>>(),
+        "the product calls `adopt_organization` from {found:?}. Two places \
+         may call it, and **they are not behind the same thing** — which is \
+         why this list is not bookkeeping. `api/organizations.rs` is served \
+         on every installation and refused without \
+         `FIRETOWER_PROVISIONING_TOKEN`; `api/selling.rs` is session-authed \
+         and asks for no credential at all, and what keeps it off a \
+         self-hosted box is that `api::router_for` never mounts it without \
+         `FIRETOWER_CLOUD_URL` and `FIRETOWER_TO_CLOUD_TOKEN`. A self-hosted \
+         installation runs neither, and that claim is the whole of why this \
+         endpoint may write a row that already existed — a session of the \
+         adopted person's. A third caller is a third door: say in the pull \
+         request which handler it is, what stands in front of it, and why a \
+         self-hoster executes none of it, then widen this list. Do not widen \
+         it by borrowing one of the two reasons above"
     );
 }
 
-/// **An installation that set no credential runs none of this**, proven on
-/// the state the new statement is for rather than argued from the gate.
+/// **A call site is pinned when something argues for it, not when it is
+/// listed.**
 ///
-/// Self-hosted installations do not set `FIRETOWER_PROVISIONING_TOKEN` —
-/// adoption is how the hosted control plane hands somebody an organisation
-/// after they have paid, and there is nothing on a self-hosted box to pay.
-/// So the claim this ticket rests on is that those installations execute
-/// nothing new at all.
+/// This is the test that was missing. The adoption list above went stale
+/// the day a second caller landed, and the cheapest way to make a list like
+/// that green again is to add a line to it — which is the exact failure
+/// those tests exist to catch, *one reasonable call site at a time*. A list
+/// that grew and a comment that did not is **worse than a stale list**,
+/// because the comment is what the next reader believes:
+/// `api/organizations.rs` is held shut by the provisioning credential and
+/// `api/selling.rs` by the selling configuration, and a reader handed the
+/// first for both would believe a self-hoster was protected by a token they
+/// have never set.
 ///
-/// **The fixture is the one where the two builds disagree**, which is what
-/// makes this more than a second test of the 403. Somebody here is in
-/// precisely the state the new `UPDATE` exists to fix: an account with no
-/// membership whose session is looking at nothing. If the statement could
-/// run on this installation, this is the person it would run for. The
-/// endpoint is called with the credential a hosted deployment would
-/// present, and the column does not move.
+/// So a path that is pinned has to be named in its own test's doc comment,
+/// and a widening that does not touch the argument fails here.
 ///
-/// Together with `adopting_an_organisation_has_one_product_call_site` that
-/// is the whole claim: the statement has one door, and this is the door
-/// shut.
+/// **The lists are read back from [`product_call_sites`]** rather than
+/// written out a second time, so this cannot agree with a copy of the list
+/// while the list disagrees with the product. And the source it reads is
+/// this file's own, which is `product_call_sites`' trick turned on the test
+/// instead of on the thing under test.
+///
+/// **Naming is all it checks**, deliberately. Whether the sentence around
+/// the name is any good is a reviewer's judgement and not a string match;
+/// what a test can hold is that somebody opened the comment and had to
+/// write the path into a sentence, which is where the thinking happens.
+#[test]
+fn every_pinned_call_site_is_argued_for() {
+    /// The doc comment immediately above a test in this file.
+    fn argument_for(src: &str, test: &str) -> String {
+        let at = src
+            .find(&format!("\nfn {test}("))
+            .unwrap_or_else(|| panic!("`{test}` is not a test in this file"));
+        src[..at]
+            .lines()
+            .rev()
+            .skip_while(|line| !line.starts_with("///"))
+            .take_while(|line| line.starts_with("///"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    let mine = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api/organizations/tests.rs"),
+    )
+    .expect("this file's own source");
+
+    for (test, method) in [
+        (
+            "creating_an_organisation_has_one_product_call_site",
+            ".create_organization(",
+        ),
+        (
+            "adopting_an_organisation_has_two_product_call_sites",
+            ".adopt_organization(",
+        ),
+    ] {
+        let argument = argument_for(&mine, test);
+        // The control: a comment this could not find would make every
+        // assertion below vacuously true.
+        assert!(
+            argument.contains("///"),
+            "`{test}` has no doc comment above it, so this test is reading \
+             nothing and proving nothing"
+        );
+        for site in product_call_sites(method).keys() {
+            assert!(
+                argument.contains(site.as_str()),
+                "`{test}` pins `{site}` as a place the product calls \
+                 `{method}` from, and its own doc comment never names it. \
+                 The list is bookkeeping; the comment is the test. Say there \
+                 what stands in front of `{site}` and why a self-hosted \
+                 installation runs none of it — and if the reason is already \
+                 written for another call site, check that it is actually \
+                 that one's reason rather than a near-enough neighbour's"
+            );
+        }
+    }
+}
+
+/// **An installation that set no credential and sells nothing runs none of
+/// this**, proven on the state the statement is for rather than argued from
+/// the gate.
+///
+/// Self-hosted installations set neither `FIRETOWER_PROVISIONING_TOKEN` nor
+/// the `FIRETOWER_CLOUD_URL` + `FIRETOWER_TO_CLOUD_TOKEN` pair — adoption is
+/// how somebody is handed an organisation after they have paid, and there is
+/// nothing on a self-hosted box to pay. So the claim this rests on is that
+/// those installations execute nothing of it at all.
+///
+/// **The fixture is the one where the builds disagree**, which is what makes
+/// this more than a second test of the 403. Somebody here is in precisely
+/// the state the `UPDATE` exists to fix: an account with no membership whose
+/// session is looking at nothing. If the statement could run on this
+/// installation, this is the person it would run for.
+///
+/// **Both doors, because there are two and they are shut differently.**
+/// `adopting_an_organisation_has_two_product_call_sites` is where that is
+/// written out; this is it held against a running application, and the two
+/// halves do not look alike:
+///
+///   * `/organizations/for-existing-account` is **served and refused** — the
+///     endpoint is in the router on every installation, is called here with
+///     the credential a hosted deployment would present, and answers 403;
+///   * `/organizations/for-me` is **not served at all** — `selling` is
+///     `None` on this fixture, as it is on a self-hosted box, so
+///     `api::router_for` never merged `selling::router()` and the
+///     application has no such path. It is called with a real session, which
+///     is the only credential that door would ever want, and the router
+///     answers before any handler does.
+///
+/// The control for the second is
+/// `the_selling_door_exists_when_it_is_configured`: without it this would
+/// pass just as well against a build where the path had been renamed, which
+/// is the same green for the opposite reason.
+///
+/// After both, the column has not moved.
 #[tokio::test]
 async fn a_self_hosted_installation_places_no_session() {
     let sink = crate::mail::sink::Sink::open().await;
@@ -2613,6 +2827,7 @@ async fn a_self_hosted_installation_places_no_session() {
          assertion below is about nothing"
     );
 
+    // ── the first door: served, and refused ───────────────────────────
     let (status, refusal) = off
         .adopt(
             Some(CREDENTIAL),
@@ -2625,13 +2840,43 @@ async fn a_self_hosted_installation_places_no_session() {
         "an installation that set no credential adopted an account: {refusal}"
     );
 
+    // ── the second door: not there at all ─────────────────────────────
+    //
+    // **With Ana's own session**, not with the provisioning credential: a
+    // session is the only credential this door takes, and the point is that
+    // presenting the right one still reaches nothing. A 401 here would mean
+    // the request was turned back at the gate and the mounting was never
+    // asked about.
+    assert!(
+        off.state.selling.is_none(),
+        "the fixture sells organisations, so it is not the self-hosted \
+         installation this test is about"
+    );
+    let (status, bytes) = off
+        .buy(
+            &token,
+            json!({ "name": "Ana's Own", "billingEmail": "ana@acme.test" }),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "an installation that sells nothing served the selling door: \
+         {}. `api::router_for` merges `selling::router()` only with a \
+         `Selling`, and that is the only thing standing in front of this \
+         call site — it asks for no provisioning credential and would not \
+         read one",
+        String::from_utf8_lossy(&bytes)
+    );
+
     assert_eq!(
         off.where_their_sessions_look(made.id.as_str()).await,
         vec![None],
         "a session moved on an installation that has set no provisioning \
-         credential. Nothing on a self-hosted installation may execute the \
-         `UPDATE user_sessions` this ticket added, and the only thing \
-         standing in front of it is the refusal above"
+         credential and sells no organisations. Nothing on a self-hosted \
+         installation may execute `adopt_organization`'s \
+         `UPDATE user_sessions`, and the two things standing in front of it \
+         are the refusal and the absent route above"
     );
     assert_eq!(
         off.acting_in(&token).await,
@@ -2641,8 +2886,45 @@ async fn a_self_hosted_installation_places_no_session() {
     assert_eq!(
         off.organisations().await,
         1,
-        "the refused call created an organisation, so the installation did \
-         reach `adopt_organization`"
+        "one of the two calls created an organisation anyway, so the \
+         installation did reach `adopt_organization`"
+    );
+}
+
+/// **The control for the door that is missing**, because absent and
+/// misspelled look identical.
+///
+/// `a_self_hosted_installation_places_no_session` asserts that
+/// `/organizations/for-me` answers 404 on an installation that sells
+/// nothing. That assertion is worth exactly as much as the certainty that
+/// the path is right, so here is the same path on a deployment that *does*
+/// sell: it is served, and the 404 next door is about the mounting rather
+/// than about a typo.
+///
+/// Asked of [`crate::api::router_for`] with no database behind it, which is
+/// `api::tests::the_machines_routes_are_absent_without_a_supplier`'s reason:
+/// an acceptance criterion that needs a Postgres is one that gets skipped.
+#[test]
+fn the_selling_door_exists_when_it_is_configured() {
+    const DOOR: &str = "/api/v1/organizations/for-me";
+
+    let (_, self_hosted) = crate::api::router_for(None, None).split_for_parts();
+    assert!(
+        !self_hosted.paths.paths.contains_key(DOOR),
+        "a deployment that sells nothing declares `{DOOR}`"
+    );
+
+    let selling = std::sync::Arc::new(
+        crate::billing::cloud::Selling::new("https://api.usefiretower.com", "a-credential")
+            .expect("a client"),
+    );
+    let (_, sold) = crate::api::router_for(None, Some(&selling)).split_for_parts();
+    assert!(
+        sold.paths.paths.contains_key(DOOR),
+        "`{DOOR}` is not the selling door's path, so the 404 \
+         `a_self_hosted_installation_places_no_session` asserts is a test of \
+         a misspelling. It serves {:?}",
+        sold.paths.paths.keys().collect::<Vec<_>>()
     );
 }
 
