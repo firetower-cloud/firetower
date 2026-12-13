@@ -552,6 +552,9 @@ function Conversation({ place, address }: { place: Workspace; address: string })
                 </>
               }
               onOpenArtifact={(id) => router.push({ pathname: "/workspace/artifact", params: { id } })}
+              /* The workspace a relayed message came from. The same route
+                 `Overview`'s team rows push, and addressed the same way. */
+              onOpenSession={(to) => router.push(`/workspace/${to}`)}
             />
           </ImagesFrom.Provider>
 
