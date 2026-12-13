@@ -397,46 +397,46 @@ export function BuyOrganisation({
   const probe = useListShapes({ query: { retry: notAfterA404 } });
 
   /**
+   * **Three steps or four**, decided by the probe alone.
+   *
+   * Read off the probe and never off whichever ask answered last, which is
+   * what keeps it steady: a second query is a fresh cache entry with no
+   * error in it, so a deployment with no supplier would otherwise answer
+   * *no* and then *unknown* and then *no* again, and the indicator would
+   * count 3, 4, 3 on the way. The probe is asked once, keeps its 404, and
+   * never moves.
+   */
+  const rents = rentsMachines(probe.error);
+  const { total: howManySteps, number: NUMBER } = stepsOf(rents);
+
+  /**
    * **And what does it offer?**
    *
-   * A second ask, because the first one usually cannot answer this half.
-   * `may_rent` wants an **administrator of an organisation** — *"what it
-   * costs is a price list for a purchase only an administrator can make"* —
-   * and somebody walking this flow is in no organisation until step 1
-   * finishes and administers one the moment it does. So the organisation is
-   * in the key and the question is put again as soon as there is one, which
-   * is also what makes step 3 open with its rows already drawn.
+   * Asked again, and **only where the probe could not answer**. `may_rent`
+   * wants an *administrator of an organisation* — *"what it costs is a
+   * price list for a purchase only an administrator can make"* — and
+   * somebody walking this flow is in no organisation until step 1 finishes
+   * and administers one the moment it does. So the probe is usually
+   * refused, and this is the same question put again by somebody now
+   * entitled to an answer.
    *
-   * The probe's own answer is still used where it got one: a person who was
-   * already an administrator is not asked twice for nothing.
+   * **The list itself is not organisation-scoped**: `list_shapes` reads the
+   * installation's own supplier, so a probe that did succeed already holds
+   * exactly what this would fetch. Hence `!probe.isSuccess` — a person who
+   * was already an administrator of something is not asked twice for a
+   * list they have. And not asked at all where the route is not mounted,
+   * because a second 404 answers nothing.
    */
   const catalogue = useListShapes({
     query: {
       queryKey: [...getListShapesQueryKey(), org?.orgId ?? ""],
-      enabled: org !== null,
+      enabled: rents && org !== null && !probe.isSuccess,
       retry: notAfterA404,
     },
   });
 
-  /**
-   * Which of the two is answering.
-   *
-   * Before there is an organisation only the probe has been asked; after,
-   * the organisation-scoped read is the one with standing to list prices.
-   */
-  const reading = org ? catalogue : probe;
-
-  /**
-   * **Three steps or four**, decided by the probe alone.
-   *
-   * Read off the probe and never off `reading`, which is what keeps it
-   * steady: the second query is a fresh cache entry with no error in it, so
-   * a deployment with no supplier would otherwise answer *no* and then
-   * *unknown* and then *no* again, and the indicator would count 3, 4, 3 on
-   * the way. The probe is asked once, keeps its 404, and never moves.
-   */
-  const rents = rentsMachines(probe.error);
-  const { total: howManySteps, number: NUMBER } = stepsOf(rents);
+  /** Whichever ask has an answer, or is going to have one. */
+  const reading = probe.isSuccess ? probe : catalogue;
 
   /**
    * **Coming back from the provider's page.**
