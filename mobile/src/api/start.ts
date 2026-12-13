@@ -28,7 +28,7 @@
  * twice, and the test is what keeps the two readings honest.
  */
 import { usable } from "~/api/accounts";
-import type { Account, Agent, AgentView, ControlKind, Host, Preferred, Repo, Role } from "~/api/generated/model";
+import type { Account, Agent, AgentTeam, AgentView, ControlKind, Host, Preferred, Project, Repo, Role } from "~/api/generated/model";
 
 /* The whole of it, uncapped: the length cap belongs to `fewWords`, which is
    the only thing that knows where a word ends. */
@@ -100,16 +100,21 @@ export function firstLine(draft: string): string {
 }
 
 /**
- * Delegating profiles first, then alphabetical.
+ * Alphabetical, and **no longer delegating-first**.
  *
- * The desk's order, from `ProfileMenu`: the lead you'd start a board as is the
- * one you reach for most. `localeCompare` rather than `<`, so an accented name
- * files where a person would look for it.
+ * This used to float the `canDelegate` profiles to the top, on the desk's own
+ * argument that the lead you would start a board as is the one you reach for
+ * most. The desk has since dropped that sort — see the head of its
+ * `ProfileMenu`: *that column is gone and a team is what delegation now is, so
+ * teams inherit the position rather than the sort*. Teams are a group above
+ * these rows now, so a delegating profile sorted up here claimed a precedence
+ * the group above it already has.
+ *
+ * `localeCompare` rather than `<`, so an accented name files where a person
+ * would look for it.
  */
 export function orderProfiles(profiles: Role[]): Role[] {
-  return [...profiles].sort(
-    (a, b) => Number(b.canDelegate) - Number(a.canDelegate) || a.name.localeCompare(b.name),
-  );
+  return [...profiles].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
@@ -138,6 +143,157 @@ export const SEARCH_ABOVE = 3;
 /** Whether this many profiles earn a search field. */
 export function searchable(count: number): boolean {
   return count > SEARCH_ABOVE;
+}
+
+/* ── What a send can start ────────────────────────────────────────────────
+
+   The desk's `ProfileMenu`, as a fold. Everything below is its reasoning and
+   its words; the sheet that draws them is `ProfileSheet`. */
+
+/**
+ * One thing the profile sheet can start.
+ *
+ * **You never talk to a team. You talk to its lead, with the team behind it.**
+ * So a team entry is a way of starting its lead, and it names that lead and
+ * says how many agents the pick can run — because picking something that
+ * quietly starts eight is the misleading case this list is shaped around.
+ *
+ * A profile that leads a team therefore appears **twice** — once bare, once as
+ * the team. They start different things and the rows say which, so that is the
+ * clearest statement available rather than a collision.
+ *
+ * A position is never here. A position only means something inside its tree.
+ */
+export type Startable =
+  | { kind: "team"; id: string; name: string; lead: string; agent: Agent | null; size: number }
+  | { kind: "profile"; id: string; name: string; does: string; agent: Agent | null };
+
+/**
+ * Everything startable, **teams first and each group alphabetical**.
+ *
+ * The desk's order, and the grouping is the whole of what the phone was
+ * missing: it drew `orderProfiles` flat and offered no way to start a team at
+ * all, so every profile a team is built out of was on screen with nothing
+ * saying which team it belonged to or how to start one.
+ *
+ * The lead is the position with no `parent`. `AgentTeam.positions` says it is
+ * always first and this does not rely on that — a team whose tree arrives in
+ * another order should name its lead, not the wrong agent.
+ */
+export function startables(profiles: Role[], teams: AgentTeam[]): Startable[] {
+  const asTeams: Startable[] = [...teams]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((t) => {
+      const lead = t.positions.find((p) => !p.parent);
+      return {
+        kind: "team" as const,
+        id: t.id,
+        name: t.name,
+        /* **A team entry that does not name its lead is a defect**, so the
+           absence is said rather than left blank. The desk's own word. */
+        lead: lead?.name ?? "nobody",
+        agent: (lead?.agent ?? null) as Agent | null,
+        size: t.positions.length,
+      };
+    });
+  const asProfiles: Startable[] = orderProfiles(profiles).map((p) => ({
+    kind: "profile" as const,
+    id: p.id,
+    name: p.name,
+    does: p.does,
+    agent: (p.agent ?? null) as Agent | null,
+  }));
+  return [...asTeams, ...asProfiles];
+}
+
+/**
+ * Whether a query leaves a startable.
+ *
+ * A team matches on its name or its lead's, a profile on its name or what it
+ * does — which is how somebody looks for one they set up months ago. It
+ * matches both groups, which is why typing `product` returns the Product team
+ * and the Product Designer profile, each under its own heading.
+ */
+export function startableMatches(x: Startable, query: string): boolean {
+  const against = x.kind === "team" ? `${x.name} ${x.lead}` : `${x.name} ${x.does ?? ""}`;
+  return profileMatches({ name: against, does: "" }, query);
+}
+
+/**
+ * What the pick commits to, said rather than implied.
+ *
+ * One agent or eight is the whole of what this choice decides, and it is not
+ * visible anywhere else on the screen — the chip shows a name, and a name says
+ * nothing about how many agents a send will start. The desk's `consequence`,
+ * word for word.
+ *
+ * Empty when nothing is chosen: the other branches are all about a *choice*,
+ * and before one is made there is none to state.
+ */
+export function consequence(
+  profiles: Role[],
+  teams: AgentTeam[],
+  profileId: string | null,
+  teamId: string | null,
+): string {
+  const team = teams.find((t) => t.id === teamId);
+  if (team) {
+    const lead = team.positions.find((p) => !p.parent);
+    const others = Math.max(0, team.positions.length - 1);
+    return others === 0
+      ? `Starts ${lead?.name ?? "its lead"}, ${team.name}'s lead. Nothing is under it yet, so it cannot hand work to anybody.`
+      : `Starts ${lead?.name ?? "its lead"}, ${team.name}'s lead. It can hand work to ${others} other agent${others === 1 ? "" : "s"} in the team.`;
+  }
+  const profile = profiles.find((p) => p.id === profileId);
+  if (profile) {
+    return `Starts ${profile.name} on its own. It cannot hand work to anybody — a team is what gives a profile somebody to hand to.`;
+  }
+  return "";
+}
+
+/**
+ * What the profile pick reads on the composer.
+ *
+ * A team wins, because a team is what will be started — the profile under it
+ * is the lead and the chip would be naming the wrong thing. The desk's
+ * `team ? team.name : profile ? profile.name : "Just an agent"`.
+ */
+export function startLabel(profile: Role | null, team: AgentTeam | null): string {
+  if (team) return team.name;
+  return profile?.name ?? "Just an agent";
+}
+
+/**
+ * The two fields a launch carries for who it starts, from the one pick.
+ *
+ * **`profile` goes out undefined when a team is named**, which is not tidiness:
+ * `NewSession.team` says *naming a team and a profile that is not its lead is
+ * refused*, so sending the profile that happened to be picked before a team was
+ * would be refused by the server for a choice nobody made. The desk sends
+ * `profile: team ? undefined : profileId` for this reason. The pick keeps both
+ * halves of state so that going back to a profile does not lose which one.
+ */
+export function startedAs(
+  profileId: string | null,
+  teamId: string | null,
+): { profile: string | undefined; team: string | undefined } {
+  return {
+    profile: teamId ? undefined : (profileId ?? undefined),
+    team: teamId ?? undefined,
+  };
+}
+
+/**
+ * What the project chip reads.
+ *
+ * **Never a bare value**, which is the desk's `COPY.chip` and its argument:
+ * set, it says a relation — `In Acme` cannot be read as a location chip, which
+ * says a bare value and never carries a preposition. Unset, it says the
+ * control's own name, because a control reading `Project` is legible and one
+ * reading nothing is furniture.
+ */
+export function projectLabel(project: Project | null): string {
+  return project ? `In ${project.name}` : "Project";
 }
 
 /** Which engine a profile pins, if it pins one. Absent means the lead chooses. */
@@ -179,7 +335,19 @@ export type Refusal = { tone: "brick" | "dim"; say: string };
 
 /** What the composer would send, and what is stopping it. */
 export type Start = {
+  /**
+   * The profile whose engine and settings are in force.
+   *
+   * **With a team picked this is the team's lead's profile**, not whatever was
+   * picked before it: a team is started as its lead, so everything downstream
+   * — the engine it pins, the settings it carries — reads the lead's. The
+   * desk's `profiles.find((p) => p.id === (lead?.profile ?? profileId))`.
+   */
   profile: Role | null;
+  /** The team that will be started, when a team is what was picked. */
+  team: AgentTeam | null;
+  /** The project the workspace is filed into. `null` is *not in a project*. */
+  project: Project | null;
   /** The engine the profile pins. Non-null means the agent is shown, not chosen. */
   pinned: Agent | null;
   /** True when the agent pick is a statement rather than a control. */
@@ -201,6 +369,15 @@ export type Start = {
 /** What has been chosen by hand, each empty until somebody chooses. */
 export type Chose = {
   profileId: string | null;
+  /**
+   * The team to start, when a team is what was picked.
+   *
+   * Beside `profileId` and not instead of it — see `startedAs`, which is what
+   * decides which of the two a launch actually carries.
+   */
+  teamId: string | null;
+  /** Which project the workspace is filed into. `null` is *not in a project*. */
+  projectId: string | null;
   repoIds: string[];
   hostId: string;
   agentKind: string;
@@ -224,6 +401,8 @@ export function resolveStart(input: {
   draft: string;
   chose: Chose;
   profiles: Role[];
+  teams: AgentTeam[];
+  projects: Project[];
   repos: Repo[];
   hosts: Host[];
   agents: AgentView[];
@@ -231,9 +410,18 @@ export function resolveStart(input: {
   /** What the server said when a create was refused, already read for words. */
   refused?: string | null;
 }): Start {
-  const { draft, chose, profiles, repos, hosts, agents, accounts, refused } = input;
+  const { draft, chose, profiles, teams, projects, repos, hosts, agents, accounts, refused } =
+    input;
 
-  const profile = profiles.find((p) => p.id === chose.profileId) ?? null;
+  /* **A team is started as its lead**, so the engine pin, the settings and the
+     account all read the lead's profile rather than whatever profile was
+     picked before the team was. The desk resolves it in exactly this order. */
+  const team = teams.find((t) => t.id === chose.teamId) ?? null;
+  const lead = team?.positions.find((p) => !p.parent) ?? null;
+  const profile = profiles.find((p) => p.id === (lead?.profile ?? chose.profileId)) ?? null;
+  /* Not defaulted to anything. A workspace in no project is the ordinary case
+     and `NewSession.projectId` omitted is how it is said. */
+  const project = projects.find((p) => p.id === chose.projectId) ?? null;
   const pinned = pinnedAgent(profile);
   const wanted = pinned ?? chose.agentKind;
 
@@ -329,6 +517,8 @@ export function resolveStart(input: {
 
   return {
     profile,
+    team,
+    project,
     pinned,
     locked: pinned !== null,
     host,

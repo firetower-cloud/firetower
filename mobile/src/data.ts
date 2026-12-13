@@ -10,6 +10,8 @@ import { useListAgents } from "~/api/generated/agents/agents";
 import { useListProviderRepos, useListProviders } from "~/api/generated/providers/providers";
 import { useListAccounts } from "~/api/generated/accounts/accounts";
 import { useListRoles } from "~/api/generated/roles/roles";
+import { useListAgentTeams } from "~/api/generated/agent-teams/agent-teams";
+import { useListProjects } from "~/api/generated/projects/projects";
 import { useMe } from "~/api/generated/auth/auth";
 import { useGetUpdates } from "~/api/generated/updates/updates";
 import { showsDot } from "~/api/updates";
@@ -24,8 +26,10 @@ import {
 import { useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
+  AgentTeam,
   DiffSince,
   FileDiff,
+  Project,
   ListTasksParams,
   Page,
   RemoteRepo,
@@ -203,6 +207,37 @@ export function useAccounts() {
  */
 export function useProfiles(): Feed<Role[]> {
   const q = useListRoles();
+  return { data: q.data ?? [], loading: q.isPending, error: q.error ? why(q.error) : null };
+}
+
+/**
+ * The agent teams, for the home composer's pick.
+ *
+ * *Teams* in the interface and `agent_teams` on the wire, which is the
+ * distinction the other two clients already draw: an **agent team** is a shape
+ * of agents, and the word *team* on its own is a tracker's scope
+ * (`useTrackerScopes`). Two different things, and the hook names say which.
+ *
+ * Generated into this client since the contract grew it, and nothing read it:
+ * the phone listed the profiles a team is built out of and offered no way to
+ * start the team. `useAgentTeams` is the desk's own name for the same answer.
+ */
+export function useAgentTeams(): Feed<AgentTeam[]> {
+  const q = useListAgentTeams();
+  return { data: q.data ?? [], loading: q.isPending, error: q.error ? why(q.error) : null };
+}
+
+/**
+ * The projects a new workspace can be filed into.
+ *
+ * Read-only here, and that is the whole of the parity gap: the desk offers
+ * *New project…* inside the same picker, which needs a name, a description and
+ * a form — a project is authored on a desk, and this client files work into one.
+ * The picker says where one is made instead. Same arrangement as
+ * `ProfileSheet`'s footer.
+ */
+export function useProjects(): Feed<Project[]> {
+  const q = useListProjects();
   return { data: q.data ?? [], loading: q.isPending, error: q.error ? why(q.error) : null };
 }
 

@@ -51,8 +51,8 @@ import { useListSchedules } from "~/api/generated/schedules/schedules";
 import type { Agent, Control, ControlKind, Session } from "~/api/generated/model";
 import { banded, childrenElsewhere, fleetLine, group, lead, useSettled, useVanished, type Workspace } from "~/api/workspaces";
 import { elapsed, minutesSince, needsYou } from "~/api/view";
-import { repoLabel, resolveStart, runLabel, seededSettings } from "~/api/start";
-import { useAccounts, useAgents, useHosts, useProfiles, useRepos, useSessions, why } from "~/data";
+import { projectLabel, repoLabel, resolveStart, runLabel, seededSettings, startLabel, startedAs } from "~/api/start";
+import { useAccounts, useAgentTeams, useAgents, useHosts, useProfiles, useProjects, useRepos, useSessions, why } from "~/data";
 import { takeConnected } from "~/workspace/connected";
 import { useServer } from "~/native/current";
 import { ServerChip } from "~/ui/ServerChip";
@@ -64,6 +64,17 @@ import { useEndWorkspace } from "~/ui/end";
 import { Peek, usePeekable } from "~/ui/Peek";
 import { Picker } from "~/ui/Picker";
 import { ProfileSheet } from "~/ui/ProfileSheet";
+
+/**
+ * *Not in a project* as a row id, because `Picker` chooses by id.
+ *
+ * `null` is what the state and the wire both use for it — `NewSession.projectId`
+ * omitted — and `Picker` has no notion of a row that stands for nothing. So the
+ * sentinel lives here, between the two, and is translated on the way in and on
+ * the way out. Not the empty string, which is what an unset `chosen` already
+ * is: a row whose id is `""` would draw as ticked before anybody picked it.
+ */
+const NO_PROJECT = "__none__";
 import { RunSheet } from "~/ui/RunSheet";
 import { Servers } from "~/ui/Servers";
 import { Unreachable } from "~/ui/Unreachable";
@@ -158,6 +169,11 @@ export default function Home() {
   const { data: hosts, loading: findingHosts } = useHosts();
   const { data: accounts, loading: findingAccounts } = useAccounts();
   const { data: profiles } = useProfiles();
+  /* The two the composer could not ask for. Both were generated into this
+     client and neither was read: a team could not be started at all, and a
+     workspace could not be filed into a project. */
+  const { data: teams } = useAgentTeams();
+  const { data: projects, loading: findingProjects } = useProjects();
   const { data: artifacts = [] } = useListArtifacts();
   const schedules = useListSchedules();
   const create = useCreateSession();
@@ -270,12 +286,17 @@ export default function Home() {
    * launch. See `~/api/start`, which is where the rules are, and where they
    * can be tested.
    */
-  const [sheet, setSheet] = useState<null | "repo" | "host" | "profile" | "run">(null);
+  const [sheet, setSheet] = useState<null | "repo" | "host" | "profile" | "project" | "run">(null);
   const [repoIds, setRepoIds] = useState<string[]>([]);
   const [hostId, setHostId] = useState("");
   const [agentKind, setAgentKind] = useState("");
   const [accountId, setAccountId] = useState("");
   const [profileId, setProfileId] = useState<string | null>(null);
+  /* **Beside `profileId`, not instead of it.** Picking a team starts its lead,
+     so the request carries one or the other — `startedAs` decides which — and
+     keeping both means going back to a profile does not lose which one it was. */
+  const [teamId, setTeamId] = useState<string | null>(null);
+  const [projectId, setProjectId] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Partial<Record<ControlKind, string>>>({});
 
   /* **The repository does not default, and it is the one thing here that
@@ -318,8 +339,10 @@ export default function Home() {
 
   const start = resolveStart({
     draft,
-    chose: { profileId, repoIds, hostId, agentKind, accountId },
+    chose: { profileId, teamId, projectId, repoIds, hostId, agentKind, accountId },
     profiles,
+    teams,
+    projects,
     repos,
     hosts,
     agents,
@@ -333,14 +356,21 @@ export default function Home() {
   const kind = start.agent?.kind;
   const controlsQ = useAgentControls(kind ?? "", { query: { enabled: !!kind } });
   const controls = (kind ? (controlsQ.data ?? []) : []) as Control[];
-  /* A fresh set each time the engine or the profile changes: a model is one
-     agent's, so carrying one across would seed a picker with a value it
+  /* A fresh set each time the engine, the profile or the team changes: a model
+     is one agent's, so carrying one across would seed a picker with a value it
      cannot offer. Seeded from what the profile pins, when it pins for this
-     engine — and still changeable before you send. */
+     engine — and still changeable before you send.
+
+     **`teamId` is in the list because picking a team changes the profile in
+     force**: the settings become the team lead's, and without it a model
+     seeded from the profile picked beforehand would survive the switch. */
   useEffect(() => {
-    setChosen(seededSettings(profiles.find((p) => p.id === profileId) ?? null, (kind as Agent) ?? null));
+    /* `start.profile`, not the raw `profileId`: with a team picked the engine
+       and the settings are the team lead's, and seeding from the profile that
+       happened to be picked first would offer a model the lead cannot run. */
+    setChosen(seededSettings(start.profile, (kind as Agent) ?? null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, profileId]);
+  }, [kind, profileId, teamId]);
   const valueOf = useCallback(
     (c: Control) => chosen[c.kind] ?? c.current ?? undefined,
     [chosen],
@@ -384,7 +414,10 @@ export default function Home() {
           prompt: draft.trim() || undefined,
           repos: start.repos.map((r) => ({ repoId: r.id })),
           agent: start.agent.kind,
-          profile: profileId ?? undefined,
+          /* One pick, two fields — and `profile` is withheld when a team is
+             named, which the server would otherwise refuse. See `startedAs`. */
+          ...startedAs(profileId, teamId),
+          projectId: projectId ?? undefined,
           accountId: start.account?.id,
           branch: start.branch,
           hostId: start.host?.id,
@@ -429,6 +462,22 @@ export default function Home() {
       icon: "host",
       want: !start.host,
       onPress: () => setSheet("host"),
+    },
+    /* **A project is a place, so it belongs on the shelf** — which carries
+       *where* the work happens — rather than beside the engine inside the
+       card. Third, and the shelf scrolls: `StartBox`'s head says three chips
+       do not fit 390 and which three is the server's business, so this is the
+       case that was already allowed for.
+
+       **Never `want`.** An outlined chip means *nothing chosen yet, and
+       choosing is the point*, which is true of a repository and false here: a
+       workspace in no project is the ordinary answer and the commonest one.
+       The label carries the whole of the state instead. */
+    {
+      id: "project",
+      label: projectLabel(start.project),
+      icon: "project",
+      onPress: () => setSheet("project"),
     },
   ];
 
@@ -646,9 +695,11 @@ export default function Home() {
   const picks: Pick_[] = [
     {
       id: "profile",
+      /* The lead's engine when a team is picked: `start.profile` is already
+         the lead's profile, which is the whole point of resolving it there. */
       glyph: (start.profile?.agent as Agent | undefined) ?? "person",
-      label: start.profile?.name ?? "Just an agent",
-      set: !!start.profile,
+      label: startLabel(start.profile, start.team),
+      set: !!start.profile || !!start.team,
       onPress: () => setSheet("profile"),
     },
     {
@@ -728,14 +779,55 @@ export default function Home() {
       {sheet === "profile" ? (
         <ProfileSheet
           profiles={profiles}
+          teams={teams}
           profileId={profileId}
-          onPick={(id) => {
-            setProfileId(id);
+          teamId={teamId}
+          /* Both halves, every time: a team row sends `(null, id)` and a
+             profile row `(id, null)`, so one pick never leaves the other
+             standing from the one before it. */
+          onPick={(profile, team) => {
+            setProfileId(profile);
+            setTeamId(team);
             setSheet(null);
           }}
           onClose={() => setSheet(null)}
         />
       ) : null}
+      <Picker
+        open={sheet === "project"}
+        title="Project"
+        waiting={findingProjects ? "Reading your projects" : undefined}
+        /* `Picker` and not a sheet of its own: this is one of these, with no
+           search field, no per-row chip and no footer to explain itself. */
+        empty="No projects yet. A project groups workspaces that belong together, and one is made in the desktop app or the web console."
+        chosen={projectId ?? NO_PROJECT}
+        choices={[
+          /* **First, and a row rather than a way to clear the chip.** Not in a
+             project is one option among the others and the commonest answer,
+             so it is picked the same way they are. The desk's `COPY.chip.none`,
+             which is its own string for exactly this reason: it has to say
+             what choosing it does, which the chip's own `Project` would not. */
+          { id: NO_PROJECT, label: "Not in a project" },
+          ...projects.map((j) => ({
+            id: j.id,
+            label: j.name,
+            /* What it holds, in the desk's words — `empty` rather than
+               `0 workspaces`, which is the kind of line that makes somebody
+               distrust the rest of a screen. */
+            detail:
+              j.workspaces === 0
+                ? "empty"
+                : j.workspaces === 1
+                  ? "1 workspace"
+                  : `${j.workspaces} workspaces`,
+          })),
+        ]}
+        onPick={(id) => {
+          setProjectId(id === NO_PROJECT ? null : id);
+          setSheet(null);
+        }}
+        onClose={() => setSheet(null)}
+      />
       {sheet === "run" ? (
         <RunSheet
           agent={start.agent}

@@ -14,20 +14,27 @@
  * sentence.
  */
 import { describe, expect, it } from "vitest";
-import type { Account, AgentView, Host, Repo, Role } from "~/api/generated/model";
+import type { Account, AgentTeam, AgentView, Host, Position, Project, Repo, Role } from "~/api/generated/model";
 import {
   branchFor,
+  consequence,
   fewWords,
   firstLine,
   nameFor,
   orderProfiles,
   pinnedAgent,
   profileMatches,
+  projectLabel,
   repoLabel,
   resolveStart,
   runLabel,
   searchable,
   seededSettings,
+  startLabel,
+  startableMatches,
+  startables,
+  startedAs,
+  type Chose,
 } from "~/api/start";
 
 const role = (over: Partial<Role> = {}): Role => ({
@@ -92,11 +99,63 @@ const account = (over: Partial<Account> = {}): Account =>
 const repo = (over: Partial<Repo> = {}): Repo =>
   ({ id: "p1", slug: "firetower-cloud/firetower", remote: "git@github.com:firetower-cloud/firetower.git", ...over }) as Repo;
 
+const at = (over: Partial<Position> = {}): Position =>
+  ({
+    id: "pos1",
+    name: "Engineer",
+    does: "writes it",
+    profile: "r1",
+    parent: null,
+    ordinal: 0,
+    extraInstructions: "",
+    redacted: false,
+    ...over,
+  }) as Position;
+
+const team = (over: Partial<AgentTeam> = {}): AgentTeam =>
+  ({
+    id: "t1",
+    name: "Product",
+    path: "u/kev/product",
+    positions: [at()],
+    mayWrite: true,
+    mayShare: true,
+    schedules: 0,
+    createdAt: "",
+    updatedAt: "",
+    ...over,
+  }) as AgentTeam;
+
+const project = (over: Partial<Project> = {}): Project =>
+  ({
+    id: "j1",
+    name: "Q4 launch",
+    path: "u/kev/q4",
+    mayWrite: true,
+    workspaces: 0,
+    createdAt: "",
+    updatedAt: "",
+    ...over,
+  }) as Project;
+
+/** Nothing chosen by hand — the state the composer opens in. */
+const NOTHING: Chose = {
+  profileId: null,
+  teamId: null,
+  projectId: null,
+  repoIds: [],
+  hostId: "",
+  agentKind: "",
+  accountId: "",
+};
+
 const world = (over: Parameters<typeof resolveStart>[0] extends infer T ? Partial<T> : never = {}) =>
   resolveStart({
     draft: "Fix the amber meter",
-    chose: { profileId: null, repoIds: [], hostId: "", agentKind: "", accountId: "" },
+    chose: { ...NOTHING },
     profiles: [],
+    teams: [],
+    projects: [],
     repos: [repo()],
     hosts: [host()],
     agents: [agentView()],
@@ -149,15 +208,19 @@ describe("the branch", () => {
   });
 
   it("is absent with nothing checked out", () => {
-    expect(world({ chose: { profileId: null, repoIds: [], hostId: "", agentKind: "", accountId: "" } }).branch)
+    expect(world({ chose: { ...NOTHING } }).branch)
       .toBeUndefined();
-    expect(world({ chose: { profileId: null, repoIds: ["p1"], hostId: "", agentKind: "", accountId: "" } }).branch)
+    expect(world({ chose: { ...NOTHING, repoIds: ["p1"] } }).branch)
       .toBe("agent/fix-the-amber-meter");
   });
 });
 
 describe("the profile list", () => {
-  it("floats the ones that can delegate, then files alphabetically", () => {
+  it("files alphabetically, and no longer floats the ones that can delegate", () => {
+    /* The desk dropped that sort when teams arrived: teams are their own
+       group above these rows, so a delegating profile sorted to the top
+       claimed a precedence the group above it already has. `Board lead` and
+       `Another lead` are the bait — under the old rule they came first. */
     const list = [
       role({ id: "1", name: "Zoe the QA" }),
       role({ id: "2", name: "Engineer" }),
@@ -170,6 +233,16 @@ describe("the profile list", () => {
       "Engineer",
       "Zoe the QA",
     ]);
+  });
+
+  it("puts a delegating profile where its name files, not at the top", () => {
+    // The assertion above cannot tell the two rules apart — both orders agree
+    // on that fixture, because `A` and `B` lead. This one separates them.
+    const list = [
+      role({ id: "1", name: "Alice" }),
+      role({ id: "2", name: "Zoe the lead", canDelegate: true }),
+    ];
+    expect(orderProfiles(list).map((p) => p.name)).toEqual(["Alice", "Zoe the lead"]);
   });
 
   it("does not disturb what it was handed", () => {
@@ -207,7 +280,7 @@ describe("what the profile pins", () => {
   it("locks the agent pick when it names an engine", () => {
     const pinning = role({ id: "r9", agent: "Codex" });
     expect(pinnedAgent(pinning)).toBe("Codex");
-    const r = world({ profiles: [pinning], chose: { profileId: "r9", repoIds: [], hostId: "", agentKind: "", accountId: "" }, agents: [agentView(), agentView({ kind: "Codex", label: "Codex", hosts: [] })] });
+    const r = world({ profiles: [pinning], chose: { ...NOTHING, profileId: "r9" }, agents: [agentView(), agentView({ kind: "Codex", label: "Codex", hosts: [] })] });
     expect(r.locked).toBe(true);
     expect(r.agent?.kind).toBe("Codex");
   });
@@ -215,7 +288,7 @@ describe("what the profile pins", () => {
   it("leaves it a control when it names none", () => {
     const plain = role({ id: "r8" });
     expect(pinnedAgent(plain)).toBeNull();
-    expect(world({ profiles: [plain], chose: { profileId: "r8", repoIds: [], hostId: "", agentKind: "", accountId: "" } }).locked).toBe(false);
+    expect(world({ profiles: [plain], chose: { ...NOTHING, profileId: "r8" } }).locked).toBe(false);
   });
 
   it("is not locked by there being no profile at all", () => {
@@ -234,7 +307,7 @@ describe("what the profile pins", () => {
     const pinning = role({ id: "r9", agent: "Codex" });
     const r = world({
       profiles: [pinning],
-      chose: { profileId: "r9", repoIds: [], hostId: "", agentKind: "", accountId: "" },
+      chose: { ...NOTHING, profileId: "r9" },
       agents: [agentView(), agentView({ kind: "Codex", label: "Codex", hosts: [] })],
     });
     expect(r.agent?.kind).toBe("Codex");
@@ -263,7 +336,7 @@ describe("resolving what was never asked for", () => {
     const pinning = role({ id: "r9", agent: "Codex" });
     const r = world({
       profiles: [pinning],
-      chose: { profileId: "r9", repoIds: [], hostId: "", agentKind: "", accountId: "" },
+      chose: { ...NOTHING, profileId: "r9" },
       hosts: [host({ id: "h1", name: "claude-box" }), host({ id: "h2", name: "codex-box" })],
       agents: [
         agentView(),
@@ -278,7 +351,7 @@ describe("resolving what was never asked for", () => {
   it("still takes a machine chosen by hand, whatever is on it", () => {
     const r = world({
       hosts: [host({ id: "localhost", name: "localhost" }), host({ id: "h1" })],
-      chose: { profileId: null, repoIds: [], hostId: "localhost", agentKind: "", accountId: "" },
+      chose: { ...NOTHING, hostId: "localhost" },
     });
     expect(r.host?.id).toBe("localhost");
     expect(r.why?.say).toBe("Claude Code is not installed on localhost.");
@@ -288,7 +361,7 @@ describe("resolving what was never asked for", () => {
     const r = world({
       hosts: [host({ id: "h1", state: "Unreachable" }), host({ id: "h2", name: "spare" })],
       agents: [agentView({ hosts: [{ hostId: "h2", hostName: "spare", installed: true, behind: false, coveredByToken: true, mayUpdate: true }] as never })],
-      chose: { profileId: null, repoIds: [], hostId: "h1", agentKind: "", accountId: "" },
+      chose: { ...NOTHING, hostId: "h1" },
     });
     expect(r.host?.id).toBe("h2");
     expect(r.ready).toBe(true);
@@ -369,5 +442,211 @@ describe("what the controls read", () => {
     expect(repoLabel([], 4)).toBe("Add a repository");
     expect(repoLabel([repo()], 4)).toBe("firetower-cloud/firetower");
     expect(repoLabel([repo(), repo({ id: "p2" }), repo({ id: "p3" })], 4)).toBe("3 repositories");
+  });
+});
+
+describe("what the sheet can start", () => {
+  it("puts the teams above the profiles, each group alphabetical", () => {
+    /* The whole of what the phone was missing. It drew the profiles flat,
+       so every profile a team is built out of was on screen with nothing
+       saying which team it belonged to — and no way to start one. */
+    const shown = startables(
+      [role({ id: "r1", name: "Zoe the QA" }), role({ id: "r2", name: "Engineer" })],
+      [team({ id: "t2", name: "Security" }), team({ id: "t1", name: "Product" })],
+    );
+    expect(shown.map((x) => `${x.kind}:${x.name}`)).toEqual([
+      "team:Product",
+      "team:Security",
+      "profile:Engineer",
+      "profile:Zoe the QA",
+    ]);
+  });
+
+  it("names the lead and counts the whole team, because that is what the pick commits to", () => {
+    const [one] = startables([], [team({ positions: [at({ name: "Maya" }), at({ id: "p2", name: "Sam", parent: "pos1" })] })]);
+    expect(one).toMatchObject({ kind: "team", lead: "Maya", size: 2 });
+  });
+
+  it("finds the lead by its missing parent, not by its position in the list", () => {
+    // `AgentTeam.positions` says the lead is always first. A team whose tree
+    // arrives in another order should still name its lead rather than the
+    // wrong agent, so this does not lean on that.
+    const [one] = startables(
+      [],
+      [team({ positions: [at({ id: "p2", name: "Sam", parent: "pos1" }), at({ name: "Maya" })] })],
+    );
+    expect(one).toMatchObject({ lead: "Maya" });
+  });
+
+  it("says so rather than going blank when a team has no lead at all", () => {
+    const [one] = startables([], [team({ positions: [at({ parent: "ghost" })] })]);
+    expect(one).toMatchObject({ kind: "team", lead: "nobody" });
+  });
+
+  it("lists a profile that leads a team twice, once as each", () => {
+    // They start different things — one agent or the whole team — and the
+    // rows say which. The desk's own reading, not a collision.
+    const shown = startables([role({ id: "r1", name: "Engineer" })], [team({ name: "Product" })]);
+    expect(shown.map((x) => x.kind)).toEqual(["team", "profile"]);
+  });
+
+  it("carries the engine the lead pins, so the mark on the row is the right one", () => {
+    const [one] = startables([], [team({ positions: [at({ agent: "codex" })] })]);
+    expect(one.agent).toBe("codex");
+  });
+});
+
+describe("searching teams and profiles together", () => {
+  const shown = startables(
+    [role({ id: "r1", name: "Product Designer", does: "draws it" })],
+    [team({ name: "Product", positions: [at({ name: "Maya" })] })],
+  );
+
+  it("returns both groups for one query, which is why they are searched as one list", () => {
+    expect(shown.filter((x) => startableMatches(x, "product")).map((x) => x.kind)).toEqual([
+      "team",
+      "profile",
+    ]);
+  });
+
+  it("finds a team by its lead's name", () => {
+    const [found] = shown.filter((x) => startableMatches(x, "maya"));
+    expect(found).toMatchObject({ kind: "team", name: "Product" });
+  });
+
+  it("finds a profile by what it does", () => {
+    const [found] = shown.filter((x) => startableMatches(x, "draws"));
+    expect(found).toMatchObject({ kind: "profile", name: "Product Designer" });
+  });
+
+  it("keeps everything for an empty query", () => {
+    expect(shown.filter((x) => startableMatches(x, "  ")).length).toBe(shown.length);
+  });
+});
+
+describe("what the pick commits to", () => {
+  const profiles = [role({ id: "r1", name: "Engineer" })];
+
+  it("counts the agents a team can hand work to, which is the misleading case", () => {
+    const teams = [
+      team({ positions: [at({ name: "Maya" }), at({ id: "p2", parent: "pos1" }), at({ id: "p3", parent: "pos1" })] }),
+    ];
+    expect(consequence(profiles, teams, null, "t1")).toBe(
+      "Starts Maya, Product's lead. It can hand work to 2 other agents in the team.",
+    );
+  });
+
+  it("says one agent rather than 1 agents", () => {
+    const teams = [team({ positions: [at({ name: "Maya" }), at({ id: "p2", parent: "pos1" })] })];
+    expect(consequence(profiles, teams, null, "t1")).toContain("1 other agent in the team");
+  });
+
+  it("says a team with nothing under it cannot hand work to anybody", () => {
+    const teams = [team({ positions: [at({ name: "Maya" })] })];
+    expect(consequence(profiles, teams, null, "t1")).toBe(
+      "Starts Maya, Product's lead. Nothing is under it yet, so it cannot hand work to anybody.",
+    );
+  });
+
+  it("says a profile starts on its own, and why", () => {
+    expect(consequence(profiles, [], "r1", null)).toBe(
+      "Starts Engineer on its own. It cannot hand work to anybody — a team is what gives a profile somebody to hand to.",
+    );
+  });
+
+  it("says nothing before a choice is made", () => {
+    // The other branches are all about a choice; this one has nothing to say.
+    expect(consequence(profiles, [team()], null, null)).toBe("");
+  });
+
+  it("lets the team win when both are held", () => {
+    // Which is the state after picking a profile and then a team — the pick
+    // keeps both halves so that going back does not lose the profile.
+    expect(consequence(profiles, [team({ positions: [at({ name: "Maya" })] })], "r1", "t1")).toContain(
+      "Product's lead",
+    );
+  });
+});
+
+describe("what the composer sends for who it starts", () => {
+  it("sends the profile when a profile is picked", () => {
+    expect(startedAs("r1", null)).toEqual({ profile: "r1", team: undefined });
+  });
+
+  it("sends the team and withholds the profile, which the server would refuse", () => {
+    /* `NewSession.team`: naming a team and a profile that is not its lead is
+       refused. A profile picked before the team was is exactly that, so
+       sending it would have the server refuse a choice nobody made. */
+    expect(startedAs("r1", "t1")).toEqual({ profile: undefined, team: "t1" });
+  });
+
+  it("sends neither for Just an agent", () => {
+    expect(startedAs(null, null)).toEqual({ profile: undefined, team: undefined });
+  });
+});
+
+describe("what the two chips read", () => {
+  it("names the team over the profile, because the team is what starts", () => {
+    expect(startLabel(role({ name: "Engineer" }), team({ name: "Product" }))).toBe("Product");
+  });
+
+  it("names the profile when there is no team", () => {
+    expect(startLabel(role({ name: "Engineer" }), null)).toBe("Engineer");
+  });
+
+  it("is Just an agent when neither is picked", () => {
+    expect(startLabel(null, null)).toBe("Just an agent");
+  });
+
+  it("never says a bare project name, so it cannot be read as a location", () => {
+    // The desk's argument: `In Acme` carries a preposition and a location
+    // chip never does, so the two cannot be confused.
+    expect(projectLabel(project({ name: "Acme" }))).toBe("In Acme");
+  });
+
+  it("names the control itself when no project is picked", () => {
+    // A control reading `Project` is legible; one reading nothing is furniture.
+    expect(projectLabel(null)).toBe("Project");
+  });
+});
+
+describe("a team resolves its lead's engine and settings", () => {
+  const leadProfile = role({ id: "r9", name: "Maya", agent: "codex" });
+  const other = role({ id: "r1", name: "Engineer", agent: "claude" });
+
+  it("reads the lead's profile and not whichever profile was picked before", () => {
+    /* A team is started as its lead, so everything downstream — the engine it
+       pins, the settings it carries — is the lead's. Picking Engineer and then
+       a team Maya leads must start as Maya. */
+    const r = world({
+      profiles: [other, leadProfile],
+      teams: [team({ positions: [at({ name: "Maya", profile: "r9", agent: "codex" })] })],
+      chose: { ...NOTHING, profileId: "r1", teamId: "t1" },
+    });
+    expect(r.profile?.id).toBe("r9");
+    expect(r.pinned).toBe("codex");
+    expect(r.team?.name).toBe("Product");
+  });
+
+  it("goes back to the picked profile when the team is cleared", () => {
+    const r = world({
+      profiles: [other, leadProfile],
+      teams: [team()],
+      chose: { ...NOTHING, profileId: "r1", teamId: null },
+    });
+    expect(r.profile?.id).toBe("r1");
+    expect(r.team).toBeNull();
+  });
+
+  it("resolves the project it was filed into, and nothing by default", () => {
+    expect(world({ projects: [project()], chose: { ...NOTHING, projectId: "j1" } }).project?.name).toBe(
+      "Q4 launch",
+    );
+    // No project is the ordinary case, and it does not default to the first.
+    expect(world({ projects: [project()] }).project).toBeNull();
+  });
+
+  it("holds no project for an id that is not in the list", () => {
+    expect(world({ projects: [project()], chose: { ...NOTHING, projectId: "gone" } }).project).toBeNull();
   });
 });
