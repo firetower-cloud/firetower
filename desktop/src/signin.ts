@@ -123,28 +123,23 @@ export type Door =
    */
   | { at: "cannot-send"; said: string }
   /**
-   * The address, for an account that has never had a password.
+   * The address, for anybody setting an account up.
    *
    * Where `code+password` starts. Reached from the password form rather than
    * replacing it: somebody who has signed in before is in the right place
-   * already, and somebody who has not was sent here by an email.
+   * already, and somebody who has not was sent here by an email or has no
+   * account at all.
+   *
+   * **One state, and it used to be two.** `signup-address` stood beside this
+   * on the argument that what the next press does is a different request.
+   * [`setUpAnAccount`] is the answer to that: the next press is one sequence
+   * whose first call is conditional on [`canSignUp`], which the client has
+   * already read off `/bootstrap` to decide whether to draw the line under
+   * the password form. Nothing about the person decides it, so nothing about
+   * the person needs a state of its own. The screen is drawn once and says
+   * one thing.
    */
   | { at: "first-address"; said?: string }
-  /**
-   * The address, for somebody who has **no account here at all**.
-   *
-   * **Its own state rather than `first-address` with a flag**, for the
-   * reason `first-code` is its own state: what the next press does is a
-   * different request. `first-address` asks for a code on an account that
-   * already exists; this one makes the account first and then asks. The two
-   * screens are drawn alike and say different things — see `WHERE_TO_SEND`
-   * against `WHERE_TO_SEND_NEW` — and they carry different `data-testid`s,
-   * which is what QA tells them apart by.
-   *
-   * **Only reached where the deployment sells organisations.** See
-   * [`canSignUp`].
-   */
-  | { at: "signup-address"; said?: string }
   /**
    * The code, for a first sign-in.
    *
@@ -166,11 +161,11 @@ export type Door =
        * Whether the address was signed up a moment ago rather than invited.
        *
        * **A flag on this state rather than a state of its own**, which is
-       * the opposite call from `signup-address` above and for the same
-       * reason: what the controls do here is identical — the same endpoint,
-       * the same field, the same *Send another code* — and only the sentence
-       * under the field differs. A second state would be `FirstStep`'s code
-       * branch written twice to change one line.
+       * the call the address screen above now makes too: what the controls
+       * do here is identical — the same endpoint, the same field, the same
+       * *Send another code* — and only the sentence under the field differs.
+       * A second state would be `FirstStep`'s code branch written twice to
+       * change one line.
        *
        * What it decides: `codeSentTo` rather than `codeMaybeSent`. Not
        * because a code is more certain on this path — it is not. A signup
@@ -226,7 +221,12 @@ export function asksForACode(boot: Pick<Bootstrap, "authModes">): boolean {
  *
  * A named function beside [`asksForACode`], which is the established shape
  * for reading `authModes`. It decides one thing: whether the password form
- * draws a way into [`firstAddress`].
+ * draws the one line under it at all. A deployment that cannot send mail
+ * draws no line and has one way in, a username and a password.
+ *
+ * **It is the union of the two conditions it replaced**, because
+ * [`canSignUp`] is `billingUrl` *and* this. So the line is drawn wherever
+ * either of the two it merges would have been.
  *
  * **It says nothing about the person in front of it**, and cannot. Who may
  * walk the way is `users.has_had_a_password`, which is a database fact the
@@ -248,13 +248,19 @@ export function canSetUpAnAccount(boot: Pick<Bootstrap, "authModes">): boolean {
  * would take an address, make an account and then dead-end.
  *
  * `api::auth::signup_is_offered` asks exactly these two, and refuses with
- * `NO_SIGNUP_HERE` where they do not hold. Drawing the control only where
- * they do is the same rule one layer up — a door that draws a control nobody
- * can use is worse than one that draws fewer.
+ * `NO_SIGNUP_HERE` where they do not hold. Asking them here before
+ * [`setUpAnAccount`] calls that endpoint is the same rule one layer up: a
+ * self-hosted installation would take the refusal and turn a working door
+ * into an error, so the call is not made there at all.
+ *
+ * **It decides a request, not a screen.** It used to draw a second line
+ * under the password form; that line is deleted and the surviving one is
+ * drawn on [`canSetUpAnAccount`], which this implies. So a deployment that
+ * sells gains nothing on screen and one that does not loses nothing.
  *
  * **It says nothing about the person in front of it**, and cannot: whether
  * that address already has an account is something only the server knows, and
- * it deliberately will not say. The control is drawn for everybody and the
+ * it deliberately will not say. The same sequence runs for everybody and the
  * server answers everybody the same.
  */
 export function canSignUp(boot: Pick<Bootstrap, "authModes" | "billingUrl">): boolean {
@@ -321,25 +327,21 @@ export function pastThePassword(door: Door): boolean {
 /**
  * Whether the door is somewhere in the first sign-in.
  *
- * `signup-address` is in it because the four screens are one card: signing up
- * is the first sign-in with one screen in front of it, which is the whole
- * argument for the shape. `Connect`'s `Who` asks this to decide whether
- * `FirstStep` is what draws.
+ * Three screens, one card, whichever of the two things the first press did:
+ * signing up is the first sign-in with one request in front of it, which is
+ * the whole argument for the shape. `Connect`'s `Who` asks this to decide
+ * whether `FirstStep` is what draws.
  */
 export function settingUp(door: Door): boolean {
   return (
-    door.at === "signup-address" ||
     door.at === "first-address" ||
     door.at === "first-code" ||
     door.at === "first-password"
   );
 }
 
-/** Where the first sign-in starts. */
+/** Where setting an account up starts, on either kind of deployment. */
 export const AT_THE_ADDRESS: Door = { at: "first-address" };
-
-/** Where signing up starts. */
-export const AT_THE_SIGNUP: Door = { at: "signup-address" };
 
 /** How long a code is worth, as the sentence under the field says it. */
 export const minutes = (seconds: number) => Math.max(1, Math.round(seconds / 60));
@@ -519,26 +521,68 @@ export async function askForAFirstCode(url: string, email: string): Promise<Door
  * answered anything about the address would be the oracle the first one
  * exists to shut.
  *
- * **A refusal from either goes back to the signup address**, not to
- * `first-address`: somebody who pressed *New here?* is in the signup flow,
- * and dropping them onto the invitation screen would change the question
- * under the field without saying so.
+ * **A refusal from either goes back to the address**, which is the screen it
+ * was asked from and the only one there is. It used to go back to a second
+ * address screen whose sub-head was written for a stranger; there is one
+ * screen now and it says nothing either kind of reader has to disown.
  *
  * **A success says nothing about what was found.** The first request answers
  * 202 for an address with no account, for one that has an account and for one
  * that has a password, in body, status and elapsed time alike. So does the
  * second. What differs is only whether a message arrives, which is a fact
  * about a mailbox this client cannot see.
+ *
+ * **Not called directly by a screen.** [`setUpAnAccount`] is what the one
+ * line under the password form reaches, and it is what keeps this off a
+ * self-hosted installation.
  */
 export async function signUp(url: string, email: string): Promise<Door> {
   const typed = email.trim();
   const made = await post(url, "/api/v1/auth/signup", { email: typed });
-  if (!made.ok) return { at: "signup-address", said: made.why };
+  if (!made.ok) return { at: "first-address", said: made.why };
 
   const next = await askForAFirstCode(url, typed);
   if (next.at === "first-code") return { ...next, viaSignup: true };
-  if (next.at === "first-address") return { at: "signup-address", said: next.said };
   return next;
+}
+
+/**
+ * The first press on the address screen, whichever deployment this is.
+ *
+ * **One control, one sequence, and the fork is a deployment flag.** The two
+ * lines under the password form were merged into one, and this is where the
+ * question the second of them used to ask went. The person is never shown
+ * it and is never asked it:
+ *
+ * * `billingUrl` set — Firetower Cloud. `POST /auth/signup` and then
+ *   `POST /auth/first-signin`. Signup makes an account where there is none
+ *   and answers identically where there is one, so the pair is correct for
+ *   somebody who was invited and for a stranger with no branch between them.
+ * * `billingUrl` null, `code+password` offered — self-hosted with mail.
+ *   `POST /auth/first-signin` alone. **`signup` must not be called here**:
+ *   `api::auth::signup_is_offered` refuses it with `NO_SIGNUP_HERE`, and a
+ *   client that asked anyway would turn a working invitation screen into an
+ *   error for every self-hoster. [`canSignUp`] is the same pair of questions
+ *   that endpoint asks, read before anything is sent.
+ * * `code+password` not offered — self-hosted without mail. This is
+ *   unreachable: `canSetUpAnAccount` is false, so the line is not drawn.
+ *
+ * **Which sentence the code screen then carries follows from this and not
+ * from the person.** `viaSignup` is set only on the first branch, and
+ * `codeSentTo` against `codeMaybeSent` is what it chooses. On a self-hosted
+ * installation no account is created, so *a code is on its way* would be
+ * false for an address that has none.
+ *
+ * It takes `boot` rather than a boolean so that the rule is read off
+ * `/bootstrap` in one place. A caller that passed its own flag would be a
+ * second answer to a question the server has already answered.
+ */
+export async function setUpAnAccount(
+  url: string,
+  boot: Pick<Bootstrap, "authModes" | "billingUrl">,
+  email: string,
+): Promise<Door> {
+  return canSignUp(boot) ? signUp(url, email) : askForAFirstCode(url, email);
 }
 
 /**

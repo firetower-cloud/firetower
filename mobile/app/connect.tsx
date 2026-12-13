@@ -71,7 +71,6 @@ import {
   SENDING,
   SET_UP_YOUR_ACCOUNT,
   sentTo,
-  WHERE_TO_SEND,
   THE_SAME_AGAIN,
   triesLeft,
 } from "~/ui/signin-copy";
@@ -741,7 +740,7 @@ function Who({
               email this is not drawn at all rather than drawn and dead. */}
           {canSetUpAnAccount(boot) ? (
             <Pressable
-              testID="first-signin"
+              testID="set-up-account"
               onPress={toTheAddress}
               className="mt-2 min-h-[44px] items-center justify-center"
             >
@@ -961,15 +960,17 @@ function FirstStep({
   if (door.at === "first-address") {
     return (
       <View>
-        <Text className="text-center font-medium text-title text-bone">
+        {/* The heading names the act and the field below names the thing.
+            The sentence that used to sit between them said *the address you
+            were invited at*, which this screen cannot claim: it is one
+            screen for an invited colleague and for somebody with no account
+            at all. See `signin-copy.ts`. */}
+        <Text className="mb-5 text-center font-medium text-title text-bone">
           {SET_UP_YOUR_ACCOUNT}
-        </Text>
-        <Text className="mb-5 mt-2 text-center font-sans text-read text-dim">
-          {WHERE_TO_SEND}
         </Text>
 
         <Field
-          testID="first-email"
+          testID="setup-email"
           autoFocus
           value={email}
           onChangeText={onEmail}

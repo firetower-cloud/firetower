@@ -430,16 +430,14 @@ describe("the same assertions on a Windows checkout", () => {
    a tenth added later without a branch is caught rather than drawn blank. */
 describe("the door's states", () => {
   /**
-   * **`signup-address` is declared here and unreachable on this client.**
-   *
-   * This file is a verbatim port of `desktop/src/signin.ts` —
-   * `signin-copy-port.test.ts` compares the two whole — so every state the
-   * desk's door can be in is declared here whether or not the phone can
-   * reach it. Signing up is web-only for now and `app/connect.tsx` draws no
-   * way into it, so nothing here ever produces this state. The day the phone
-   * offers one, the sequencer already has it.
+   * **It was nine and is eight.** `signup-address` stood beside
+   * `first-address` and was declared here without ever being reachable on
+   * this client; the two have merged into one state on both. This file is a
+   * verbatim port of `desktop/src/signin.ts` — `signin-copy-port.test.ts`
+   * compares the two whole — so every state the desk's door can be in is
+   * declared here whether or not the phone can reach it.
    */
-  it("are the nine this screen knows about", () => {
+  it("are the eight this screen knows about", () => {
     const flow = readFileSync(new URL("./signin.ts", import.meta.url), "utf8");
     const declared = [...flow.matchAll(/^\s+\|?\s*\{\s*\n?\s*at: "([a-z-]+)"/gm)].map((m) => m[1]);
     expect(new Set(declared)).toEqual(
@@ -449,7 +447,6 @@ describe("the door's states", () => {
         "no-address",
         "cannot-send",
         "first-address",
-        "signup-address",
         "first-code",
         "first-password",
         "in",
@@ -457,16 +454,27 @@ describe("the door's states", () => {
     );
   });
 
-  /* And the phone draws no way into it, which is what makes the note above
-     true rather than merely written down. */
-  it("offers no way into signing up", () => {
+  /**
+   * **The phone asks for a code and never makes an account.**
+   *
+   * `docs/which-surface.md`: *"Mobile reads and starts work. It writes no
+   * access of any kind."* So the line under the password form goes straight
+   * to `askForAFirstCode`, which is the invitation path, rather than to
+   * `setUpAnAccount`, which is the one that signs somebody up where the
+   * deployment sells. That is what ships and this work does not change it.
+   *
+   * Both names, because the way to lose this now is to reach for the
+   * sequencer's new entry point on the grounds that the desk uses it.
+   */
+  it("asks for a code without signing anybody up", () => {
     const door = readFileSync(new URL("../../app/connect.tsx", import.meta.url), "utf8");
-    expect(door).not.toContain("AT_THE_SIGNUP");
     expect(door).not.toContain("signUp(");
-    expect(door).not.toContain("SIGNUP_LINK");
-    // The control: the way into the *first sign-in* is drawn, so this is a
+    expect(door).not.toContain("setUpAnAccount");
+    expect(door).not.toContain("AT_THE_SIGNUP");
+    // The control: the way into the first sign-in is drawn, so this is a
     // fact about signing up rather than about the file being unread.
     expect(door).toContain("AT_THE_ADDRESS");
+    expect(door).toContain("await askForAFirstCode(url, typed)");
   });
 });
 

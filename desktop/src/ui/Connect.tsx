@@ -22,20 +22,17 @@ import { remember, servers } from "~/servers";
 import { holdTemporary } from "~/ui/NewPassword";
 import { SecondStep } from "~/ui/SignInCode";
 import { FirstStep } from "~/ui/FirstSignIn";
-import { FIRST_TIME_HERE, SIGNUP_LINK } from "~/ui/signin-copy";
+import { FIRST_TIME_HERE } from "~/ui/signin-copy";
 import {
   again,
   answer,
   answerFirstCode,
   anotherFirstCode,
-  askForAFirstCode,
   AT_THE_ADDRESS,
-  AT_THE_SIGNUP,
   canSetUpAnAccount,
-  canSignUp,
   chooseFirstPassword,
   settingUp,
-  signUp,
+  setUpAnAccount,
   AT_THE_PASSWORD,
   knock,
   onward,
@@ -553,25 +550,12 @@ export function Who({
 
   /* ── Setting up an account that has never had a password ──────────── */
 
-  /** Into the first sign-in, from the link under the password form. */
+  /** Into setting an account up, from the one line under the password form. */
   const toTheAddress = () => {
     setCode("");
     setChosen("");
     setChosenAgain("");
     setDoor(AT_THE_ADDRESS);
-  };
-
-  /**
-   * Into signing up, from the line under that one.
-   *
-   * The same three fields cleared for the same reason, and a different door:
-   * the first press from here makes an account before it asks for a code.
-   */
-  const toSigningUp = () => {
-    setCode("");
-    setChosen("");
-    setChosenAgain("");
-    setDoor(AT_THE_SIGNUP);
   };
 
   /**
@@ -585,17 +569,17 @@ export function Who({
     const asking = door.at === "first-code";
     if (asking) setSending(true);
     else setBusy(true);
-    /* **Three requests behind two controls, and the sequencer decides
-       which.** From the signup screen the first press makes the account and
-       then asks; from the invitation screen it only asks; and *Send another
-       code* from either never signs anybody up again — `anotherFirstCode`
-       is what carries which door this was across the resend, so the
-       sentence under the field does not change when somebody asks twice. */
+    /* **Three requests behind one control, and the sequencer decides
+       which.** `setUpAnAccount` reads `/bootstrap`: where this deployment
+       sells, the first press makes the account and then asks; where it does
+       not, it only asks, and `POST /auth/signup` — which a self-hosted
+       installation refuses with `NO_SIGNUP_HERE` — is never sent. *Send
+       another code* never signs anybody up again: `anotherFirstCode` is
+       what carries which way this was across the resend, so the sentence
+       under the field does not change when somebody asks twice. */
     const next = asking
       ? await anotherFirstCode(url, door)
-      : door.at === "signup-address"
-        ? await signUp(url, email)
-        : await askForAFirstCode(url, email);
+      : await setUpAnAccount(url, boot, email);
     setSending(false);
     setBusy(false);
     if (next.at === "first-code") setCode("");
@@ -758,37 +742,24 @@ export function Who({
       {!pastThePassword(door) && (
         <>
           <p className="alt">Forgotten it? Ask an administrator to reset it.</p>
-          {/* **Only where the deployment offers it.** `code+password` needs a
-              relay that has been proved, so on a Firetower that cannot send
-              email this is not drawn at all rather than drawn and dead. */}
+          {/* **One line, and only where the deployment offers it.**
+              `code+password` needs a relay that has been proved, so on a
+              Firetower that cannot send email this is not drawn at all
+              rather than drawn and dead.
+
+              `canSetUpAnAccount` is the union of the two conditions this
+              replaces: the line beside it was drawn on `canSignUp`, which is
+              `billingUrl` *and* this. So a deployment that sells draws the
+              same single line as one that does not, and what pressing it
+              does is `setUpAnAccount`'s to decide. */}
           {canSetUpAnAccount(boot) && (
             <button
               type="button"
               onClick={toTheAddress}
-              data-testid="first-signin"
+              data-testid="set-up-account"
               className="alt block w-full hover:text-bone"
             >
               {FIRST_TIME_HERE}
-            </button>
-          )}
-          {/* **And the line for somebody with no account at all.** Only
-              where this deployment sells organisations, which is no
-              self-hosted installation — `canSignUp` asks the same two
-              questions `api::auth::signup_is_offered` refuses on, so the
-              control is drawn only where pressing it leads somewhere.
-
-              Below the invitation line rather than above it: most people who
-              read this part of the screen have a password, the next most have
-              an invitation, and a stranger is the one who has come furthest
-              to be here. */}
-          {canSignUp(boot) && (
-            <button
-              type="button"
-              onClick={toSigningUp}
-              data-testid="signup"
-              className="alt block w-full hover:text-bone"
-            >
-              {SIGNUP_LINK}
             </button>
           )}
         </>

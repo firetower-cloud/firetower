@@ -214,13 +214,26 @@ export const BACK_TO_PASSWORD = "Enter your password again";
 /* ── Setting up an invited account ────────────────────────────────────── */
 
 /**
- * The way in to the first sign-in, under the password form.
+ * The one line under the password form.
  *
  * **It asks the question before it offers the answer**, because the people
  * who should press it have been sent here by an email and the people who
  * should not have a password and will read past it. The sibling line beside
  * it — *Forgotten it? Ask an administrator to reset it* — has the same
  * shape.
+ *
+ * **It used to be the first of two, and the second is deleted.**
+ * `SIGNUP_LINK` said *New here? Set up an account* under it: eleven
+ * characters apart, for a different reader, and with nothing in either of
+ * them a reader could act on to tell which was theirs. This one survives
+ * because it is true of both. *First time here?* holds for somebody who was
+ * invited and for somebody with no account at all, and *your account* is
+ * correct either way — the invited one is theirs already, and the
+ * stranger's will be.
+ *
+ * **What pressing it does is a fact about the deployment, never about the
+ * person.** See `setUpAnAccount` in `signin.ts`, and `canSetUpAnAccount` for
+ * whether it is drawn at all.
  */
 export const FIRST_TIME_HERE = "First time here? Set up your account";
 
@@ -233,8 +246,11 @@ export const FIRST_TIME_HERE = "First time here? Set up your account";
  */
 export const SET_UP_YOUR_ACCOUNT = "Set up your account";
 
-/** Which address, and what pressing the button does. */
-export const WHERE_TO_SEND = "Firetower sends a code to the address you were invited at.";
+/* `WHERE_TO_SEND` was here and said *Firetower sends a code to the address
+   you were invited at.* It is deleted with the screen it belonged to: there
+   is one address screen now, and it cannot claim anybody was invited. The
+   field below names the thing and the button names the act, which is the
+   whole of what the sentence between them was adding. */
 
 /** The address field. */
 export const EMAIL_FIELD = "Email address";
@@ -319,27 +335,21 @@ export const BACK_TO_SIGN_IN = "Sign in with a password";
 
 /* ── Signing up, where the deployment sells organisations ─────────────── */
 
-/**
- * The way in to signing up, under the password form.
- *
- * **The shape of the line beside it**, which already ships: *First time here?
- * Set up your account*. Asking the question before offering the answer is
- * what lets the people it is not for read past it — most of whom have a
- * password.
- *
- * Only drawn where `/bootstrap` carries a `billingUrl`, which is no
- * self-hosted installation. See `canSignUp` in `signin.ts`.
- */
-export const SIGNUP_LINK = "New here? Set up an account";
+/* Two strings were here and both are deleted.
 
-/**
- * Which address, on the signup screen rather than the invitation one.
- *
- * [`WHERE_TO_SEND`] says *the address you were invited at*, which is false
- * for a stranger: nobody invited them. This says what the button does and
- * nothing else.
- */
-export const WHERE_TO_SEND_NEW = "Firetower sends a code to this address.";
+   `SIGNUP_LINK` — *New here? Set up an account* — was the second of two
+   lines under the password form. [`FIRST_TIME_HERE`] is the one that
+   survives, and carries the argument for why it is that one.
+
+   `WHERE_TO_SEND_NEW` — *Firetower sends a code to this address.* — was the
+   signup screen's sub-head, and that screen has merged with the invitation
+   one. It goes the way of `WHERE_TO_SEND` above, and for the extra reason
+   that it sat between a field labelled *Email address* and a button that
+   says *Send a code*, saying both again.
+
+   What is left in this section is the one sentence that still belongs to the
+   signup path alone, and which of it and [`codeMaybeSent`] is drawn is a
+   fact about the deployment rather than about the person. */
 
 /**
  * What the signup path says about the code.
