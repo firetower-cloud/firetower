@@ -1,5 +1,5 @@
 /**
- * Three steps, a page on somebody else's domain, and an organisation.
+ * Four steps, or three, a page on somebody else's domain, and an organisation.
  *
  * What replaces `openExternal(billingUrl)`. The control on the
  * no-organisation door used to open a browser at a billing site; there was
@@ -20,22 +20,44 @@
  * |---|---|---|
  * | 1 Organisation | the organisation, the membership, one customer at the provider. **Nothing charged** | here |
  * | 2 Seats | nothing. Held in this component until the hand-off | here |
- * | 3 Card | nothing on this side | → the provider's page |
- * | return | the subscription, recorded. **Charged** | here |
+ * | 3 Machines | nothing. Optional, skippable, held with the seats — **and absent where the deployment rents no machines** | here |
+ * | 4 Summary | nothing on this side | → the provider's page |
+ * | return | the subscription, recorded. **Charged.** Then the machine, if one was chosen | here |
  *
- * The artifact draws the third step as Checkout in **setup** mode, storing a
+ * The artifact draws the last step as Checkout in **setup** mode, storing a
  * card, with the charge taken afterwards by the control plane. Stripe refuses
  * two of the options the product owner then settled in that mode — asked of
  * Stripe rather than read off a page — so the page subscribes instead and the
  * return records what it made. Nothing on this surface changes: the screens,
  * the copy and the order are the artifact's.
  *
- * **The artifact's machine step is not built here.** It is optional,
- * skippable, writes nothing, and the brief is explicit that it is out of
- * scope unless it is needed to reach a charge. It is not. So the flow is
- * three steps rather than four, and the indicator says *of 3* — a *Step 2 of
- * 4* over a flow with three steps is a lie about how much is left, on a
- * screen where somebody is about to be charged.
+ * **Which is why that step is no longer called *Add a card*.** The heading
+ * described the `setup`-mode model and outlived it; the screen draws no card
+ * field in any state and leaves for the provider, so it names what is under
+ * it instead. See [`copy.WHAT_YOU_ARE_BUYING`].
+ *
+ * **The machine step is `config/CreateCloudMachine` reduced to one
+ * decision.** It reads `GET /v1/machines/shapes`, writes nothing, and is
+ * skippable. It draws no region, no name, no image contents and **no machine
+ * ceiling**: `maxMachines` is advertised and enforced by nothing, and a
+ * ceiling the server will not hold gets discovered by a customer who rented
+ * a sixth.
+ *
+ * **And where there is no supplier the step does not exist.** The
+ * rented-machine routes are mounted only on an installation that has one,
+ * so the catalogue answers 404 rather than an empty list — which is what
+ * Firetower Cloud answers today. Those are two different facts and the flow
+ * draws them differently: no supplier is three steps and no mention of
+ * machines, an empty catalogue is four steps and a step that says there is
+ * nothing to rent. Anything else that goes wrong is *not proven absent* and
+ * keeps the step. See [`rentsMachines`].
+ *
+ * **The lease is opened after the subscription is recorded**, which is the
+ * artifact's order and the right one — a machine asked for before the
+ * subscription exists would belong to an organisation that may never be paid
+ * for. That is why [`Held`] carries the chosen shape across the hand-off,
+ * and why a held value written by an older build, which has no shape in it,
+ * has to read as *none chosen* rather than fail.
  *
  * **One plan.** The artifact draws Team and Business; the product owner's
  * instruction is one plan for now, so only Team is purchasable. The
@@ -50,14 +72,22 @@
  * it is navigate. That is what keeps this repository out of PCI scope.
  */
 import { useEffect, useRef, useState } from "react";
-import { Building2, Check, Loader2, Mail, Minus, Plus, Receipt } from "lucide-react";
+import { Building2, Check, Loader2, Mail, Minus, Plus, Receipt, Server } from "lucide-react";
 import {
   useCreateMyOrganisation,
   useOpenPaymentPage,
   useRecordSubscription,
 } from "~/api/generated/organization/organization";
+import {
+  getListShapesQueryKey,
+  useListShapes,
+  useRentMachine,
+} from "~/api/generated/machines/machines";
+import type { Shape, ShapeCode } from "~/api/generated/model";
+import { perMonth as pricePerMonth } from "~/api/money";
 import { Icon } from "~/components/ui";
 import * as copy from "~/ui/org-copy";
+import * as machines from "~/ui/config/machines-copy";
 
 /**
  * The seat ceiling, which is `Subscribe.seats`' maximum on the far side.
@@ -89,6 +119,37 @@ const TEAM = { name: "Team", centsPerSeat: 2500, retentionDays: 90 };
 /** Enterprise, for the line that explains the ceiling. Not purchasable. */
 const ENTERPRISE_FLOOR_CENTS = 150_000;
 
+/**
+ * The sizes step 3 offers, in the order it offers them.
+ *
+ * **One kind.** `LINUX_FOR` and `MAC_FOR` belong to the kind card the create
+ * sheet draws first, and onboarding draws no kind card: Apple hardware is a
+ * different production line carrying `READY_IN_HOURS`, at about eight times
+ * the price, and it is not a first-ninety-seconds decision.
+ *
+ * **And one term.** `A_FULL_MONTH` is the one string that tells a price you
+ * cannot stop from a price you can, and this step has no slot for it — the
+ * approved drawing has a single line under the rows and it is
+ * `CHARGED_ONCE_READY`. Firetower Cloud's catalogue is prorated throughout,
+ * so this removes nothing today; the day it carries a monthly shape, that
+ * shape is rented from the full sheet with its term beside it rather than
+ * offered here without one.
+ *
+ * **In stock first, and nothing is hidden.** `inStock` is documented as a
+ * hint that under-reports — a size reported unavailable has been created
+ * successfully and the machine booted — so it orders the list and labels the
+ * row. The row stays choosable, and a lease that waits is `awaiting_stock`,
+ * which is not a failure and charges nothing.
+ *
+ * `filter` before `sort`, so the catalogue's own array is never reordered
+ * under the query cache that holds it.
+ */
+export function offeredShapes(shapes: Shape[]): Shape[] {
+  return shapes
+    .filter((s) => s.kind === "general" && s.term === "prorated")
+    .sort((a, b) => Number(b.inStock) - Number(a.inStock));
+}
+
 /** Integer money, formatted. Nothing here multiplies a float by a seat count. */
 export function money(cents: number): string {
   const whole = Math.trunc(cents / 100);
@@ -96,20 +157,66 @@ export function money(cents: number): string {
   return part === 0 ? `$${whole}` : `$${whole}.${String(part).padStart(2, "0")}`;
 }
 
-/** Which screen the flow is on. `card` is the third and last. */
-type Step = "organisation" | "seats" | "card";
+/** Which screen the flow is on. `card` is the last, third or fourth. */
+type Step = "organisation" | "seats" | "machines" | "card";
 
-/** What the card step is doing, which the artifact names as its states. */
+/** What the last step is doing, which the artifact names as its states. */
 type Pay = "summary" | "redirecting" | "finishing" | "down" | "declined";
 
-const STEPS = 3;
-const NUMBER: Record<Step, number> = { organisation: 1, seats: 2, card: 3 };
+/**
+ * Whether this deployment rents machines at all, read off the catalogue's
+ * own refusal.
+ *
+ * **404 and nothing else.** `api::router_for` mounts the rented-machine
+ * routes only where the installation has a supplier, so on one without, the
+ * route is not there and the request never reaches a handler. Production is
+ * in exactly that state today: `GET /api/v1/machines/shapes` answers
+ * `404 NotFound` while `/api/v1/organizations/for-me` answers 401, which is
+ * the pair that tells *not mounted* from *mounted and refusing me*.
+ *
+ * **Every other refusal means not proven absent**, and that is the half
+ * worth writing down. A 500, a timeout, a dropped connection and a
+ * `Forbidden` are all deployments that do rent machines and could not say so
+ * this second; reading any of them as *no supplier* would make the shape of
+ * the flow depend on a flaky request, so somebody retrying a purchase would
+ * be offered three steps and then four. The step stays, and an answer that
+ * never arrives is drawn the way an empty catalogue is.
+ */
+export function rentsMachines(catalogueError: unknown): boolean {
+  return statusOf(catalogueError) !== 404;
+}
 
-/** The four rules, which is three here. See the module note. */
-function Steps({ on }: { on: number }) {
+/**
+ * How many rules the indicator draws, and which one each step lights.
+ *
+ * **Both halves move together or neither does.** A total of four over a
+ * flow that delivers three is the lie this flow's copy module already
+ * argues against; a total of three with the last step still numbered four
+ * is a dead number and an unlit rule. They are returned from one place so
+ * that they cannot disagree.
+ */
+export function stepsOf(rents: boolean): { total: number; number: Record<Step, number> } {
+  return {
+    total: rents ? 4 : 3,
+    number: { organisation: 1, seats: 2, machines: 3, card: rents ? 4 : 3 },
+  };
+}
+
+/**
+ * The client retries once by default; a 404 is not worth the second ask.
+ *
+ * It is a fact about the deployment rather than a request that went wrong,
+ * and asking again doubles how long the indicator spends drawing a step
+ * that does not exist.
+ */
+const notAfterA404 = (count: number, error: unknown) =>
+  statusOf(error) !== 404 && count < 1;
+
+/** The rules. Three of them where this deployment rents no machines. */
+function Steps({ on, of }: { on: number; of: number }) {
   return (
-    <div className="steps" role="img" aria-label={copy.stepOf(on, STEPS)}>
-      {Array.from({ length: STEPS }, (_, i) => (
+    <div className="steps" role="img" aria-label={copy.stepOf(on, of)}>
+      {Array.from({ length: of }, (_, i) => (
         <i key={i} data-on={i + 1 <= on ? "true" : "false"} />
       ))}
     </div>
@@ -127,6 +234,102 @@ function Bad({ id, children }: { id: string; children: React.ReactNode }) {
     <div className="bad" role="alert" data-testid={id}>
       {children}
     </div>
+  );
+}
+
+/**
+ * Arrow keys between the rows of a radiogroup, which is what a radiogroup
+ * is for.
+ *
+ * **A choice between three things is a radiogroup, not a stack of buttons**,
+ * and a radiogroup where the arrow keys do nothing is the markup claiming
+ * something the behaviour does not do. Tab still reaches every row — they
+ * are real buttons and the roving `tabindex` that would stop it buys
+ * nothing here — so this adds the movement and nothing else.
+ *
+ * Moving **selects**, which is what a radiogroup does and is also what the
+ * prototype demonstrates: arrowing onto a row chooses it. It never clears,
+ * which is the one case the two differ in and only with a single row —
+ * clearing a choice is what a second press on the row itself is for.
+ */
+function moveBetweenRows(e: React.KeyboardEvent<HTMLDivElement>) {
+  const by = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+  if (by === undefined) return;
+  const rows = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+  const at = rows.indexOf(e.target as HTMLButtonElement);
+  if (at < 0 || rows.length === 0) return;
+  e.preventDefault();
+  const to = rows[(at + by + rows.length) % rows.length];
+  to.focus();
+  if (to.getAttribute("aria-checked") !== "true") to.click();
+}
+
+/**
+ * One size, as the row shape every pane in this product uses.
+ *
+ * **`CreateCloudMachine`'s six columns reduced to three facts**, because the
+ * decision here is not the decision there. The full sheet is for somebody
+ * choosing a machine; this is somebody ninety seconds into a signup, on a
+ * phone, who wants to know how big and how much. So: the catalogue's own
+ * display name, the disk under it — the one specification the name leaves
+ * out — and the price.
+ *
+ * **Out of stock is marked, never hidden and never disabled.** The flag
+ * under-reports, a row that vanishes says the size does not exist, and
+ * asking for one is how a lease comes to be waiting for stock. Nothing is
+ * charged while it waits.
+ */
+function MachineRow({
+  shape,
+  on,
+  where,
+  onPick,
+}: {
+  shape: Shape;
+  on: boolean;
+  /** Whether the catalogue answered with more than one region. */
+  where: boolean;
+  onPick: () => void;
+}) {
+  const said = [
+    copy.diskOf(shape.diskGb),
+    where ? shape.regionLabel || shape.region : null,
+    shape.inStock ? null : machines.NONE_RIGHT_NOW,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <button
+      className="r"
+      role="radio"
+      aria-checked={on}
+      data-testid={`machine-shape-${shape.code}`}
+      data-stock={shape.inStock ? undefined : "none"}
+      onClick={onPick}
+    >
+      <span className="g">
+        <Icon of={Server} size={16} />
+      </span>
+      <span className="tx">
+        <b>{shape.displayName}</b>
+        <s>{said}</s>
+      </span>
+      {/* One dim line, which is how `Configuration → Machines` already draws
+          a machine's price — so the row chosen here is the row seen there.
+          The amount carries its own currency from the catalogue; there is no
+          symbol written down in this file. */}
+      <span className="said text-right">{pricePerMonth(shape.pricePerMonth)}</span>
+      {/* **The fill is the state, and the tick is the confirmation.** A tick
+          at the end of a row is the last thing read on a phone and the row
+          is being pressed by a thumb that is covering it, so
+          `.first .r[aria-checked="true"]` fills the row as well. */}
+      {on && (
+        <span className="g text-bone">
+          <Icon of={Check} size={16} />
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -158,6 +361,16 @@ export function BuyOrganisation({
   const [name, setName] = useState("");
   const [billingEmail, setBillingEmail] = useState(email);
   const [seats, setSeats] = useState(returning?.seats ?? 1);
+  /**
+   * The machine chosen at step 3, if one was.
+   *
+   * `?? null` and not `?.shape`: a build that returns from the provider
+   * holding a purchase written **before this step existed** has no `shape`
+   * key at all, and somebody mid-purchase when this deploys must come back
+   * to a finished organisation rather than a broken screen. No shape is
+   * *none chosen*, which is a state the step already has.
+   */
+  const [shape, setShape] = useState<ShapeCode | null>(returning?.shape ?? null);
   const [org, setOrg] = useState<{ orgId: string; name: string } | null>(
     returning ? { orgId: returning.orgId, name: returning.name } : null,
   );
@@ -167,6 +380,63 @@ export function BuyOrganisation({
   const create = useCreateMyOrganisation();
   const openPage = useOpenPaymentPage();
   const record = useRecordSubscription();
+  const rent = useRentMachine();
+
+  /**
+   * **Does this deployment rent machines at all?**
+   *
+   * Asked before anything is drawn, because the answer decides how many
+   * steps the flow has and an indicator that said four and then three would
+   * have lied to somebody about to be charged. It does not need an
+   * organisation and does not need to succeed: the routes are not mounted
+   * without a supplier, so the 404 arrives without a handler ever running.
+   *
+   * Firetower Cloud is in exactly that state today, which is why this
+   * exists — see [`rentsMachines`].
+   */
+  const probe = useListShapes({ query: { retry: notAfterA404 } });
+
+  /**
+   * **Three steps or four**, decided by the probe alone.
+   *
+   * Read off the probe and never off whichever ask answered last, which is
+   * what keeps it steady: a second query is a fresh cache entry with no
+   * error in it, so a deployment with no supplier would otherwise answer
+   * *no* and then *unknown* and then *no* again, and the indicator would
+   * count 3, 4, 3 on the way. The probe is asked once, keeps its 404, and
+   * never moves.
+   */
+  const rents = rentsMachines(probe.error);
+  const { total: howManySteps, number: NUMBER } = stepsOf(rents);
+
+  /**
+   * **And what does it offer?**
+   *
+   * Asked again, and **only where the probe could not answer**. `may_rent`
+   * wants an *administrator of an organisation* — *"what it costs is a
+   * price list for a purchase only an administrator can make"* — and
+   * somebody walking this flow is in no organisation until step 1 finishes
+   * and administers one the moment it does. So the probe is usually
+   * refused, and this is the same question put again by somebody now
+   * entitled to an answer.
+   *
+   * **The list itself is not organisation-scoped**: `list_shapes` reads the
+   * installation's own supplier, so a probe that did succeed already holds
+   * exactly what this would fetch. Hence `!probe.isSuccess` — a person who
+   * was already an administrator of something is not asked twice for a
+   * list they have. And not asked at all where the route is not mounted,
+   * because a second 404 answers nothing.
+   */
+  const catalogue = useListShapes({
+    query: {
+      queryKey: [...getListShapesQueryKey(), org?.orgId ?? ""],
+      enabled: rents && org !== null && !probe.isSuccess,
+      retry: notAfterA404,
+    },
+  });
+
+  /** Whichever ask has an answer, or is going to have one. */
+  const reading = probe.isSuccess ? probe : catalogue;
 
   /**
    * **Coming back from the provider's page.**
@@ -186,17 +456,15 @@ export function BuyOrganisation({
   useEffect(() => {
     if (started.current || !returning) return;
     started.current = true;
-    void finish(returning.orgId, returning.seats);
+    void finish(returning.orgId, returning.seats, returning.shape ?? null);
     // Once, on arrival. Re-running it would be a second attempt at recording
     // a payment that is already being recorded.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function finish(orgId: string, forSeats: number) {
+  async function finish(orgId: string, forSeats: number, forShape: ShapeCode | null) {
     try {
       await record.mutateAsync({ orgId, data: { plan: PLAN, seats: forSeats } });
-      window.sessionStorage.removeItem(HELD);
-      onDone();
     } catch (e) {
       // **Declined and unreachable are two different sentences**, and giving
       // somebody the wrong one costs: a decline is permanent and wants a
@@ -204,10 +472,51 @@ export function BuyOrganisation({
       // again. The status is what tells them apart — the server answers 402
       // for one and 502 for the other.
       setPay(outcomeOf(e));
+      return;
     }
+    /* **The machine is asked for after the subscription exists**, which is
+       the artifact's order: a lease opened before it would belong to an
+       organisation that may never be paid for.
+
+       **And a lease that fails does not fail the purchase.** The
+       subscription is recorded and the card has been charged; nothing is
+       charged for a machine that was never made, the step it was chosen on
+       was optional, and `Configuration → Machines` is where one is rented
+       with every control this step left out. Turning that into a refusal on
+       this screen would tell somebody their payment went wrong when it did
+       not. */
+    if (forShape) {
+      await rent.mutateAsync({ data: { shape: forShape } }).catch(() => undefined);
+    }
+    window.sessionStorage.removeItem(HELD);
+    onDone();
   }
 
   const total = seats * TEAM.centsPerSeat;
+
+  const offered = offeredShapes(reading.data ?? []);
+
+  /**
+   * An empty catalogue, **told apart from a slow one**.
+   *
+   * Firetower Cloud publishes nothing while stock is being arranged, which
+   * is a state and not an error. A catalogue still in flight is not that
+   * state, so the question is only asked once the query has settled.
+   */
+  const nothingToRent = rents && !reading.isPending && offered.length === 0;
+
+  /** The chosen size, for the row the summary draws. */
+  const chosenShape = offered.find((s) => s.code === shape) ?? null;
+
+  /**
+   * Whether a row has to say where it is.
+   *
+   * One shared control plane, so there is no region to pick and no region
+   * control on this step. Where the catalogue does answer with more than
+   * one, the row carries `regionLabel` — the choice being made is then a
+   * choice about a place, and it should be visible rather than silent.
+   */
+  const manyRegions = new Set(offered.map((s) => s.region)).size > 1;
 
   // ── step 1 ───────────────────────────────────────────────────────────────
   async function createOrganisation() {
@@ -240,7 +549,7 @@ export function BuyOrganisation({
       // origin; anything written after `assign` may never run.
       window.sessionStorage.setItem(
         HELD,
-        JSON.stringify({ orgId: org.orgId, name: org.name, seats } satisfies Held),
+        JSON.stringify({ orgId: org.orgId, name: org.name, seats, shape } satisfies Held),
       );
       window.location.assign(page.url);
     } catch (e) {
@@ -261,12 +570,29 @@ export function BuyOrganisation({
         ? seats >= MAX_SEATS
           ? "at-ceiling"
           : "team"
-        : pay;
+        : step === "machines"
+          ? /* Four states, and they are ordered rather than independent: an
+               empty catalogue has no rows to choose from, a chosen row is
+               what the step is for, and an out-of-stock row is a fact about
+               the list that only shows while nothing is chosen. A catalogue
+               still in flight is `none-chosen`, because nothing is. */
+            nothingToRent
+            ? "catalogue-empty"
+            : shape
+              ? "chosen"
+              : offered.some((s) => !s.inStock)
+                ? "out-of-stock-row"
+                : "none-chosen"
+          : /* The summary says whether it has a second row, because that is
+               the difference a test is asserting about it. */
+            pay === "summary" && chosenShape
+            ? "summary-with-machine"
+            : pay;
 
   return (
     <div className="first" data-testid="org-step" data-step={number} data-state={state}>
       <div className="card">
-        <Steps on={number} />
+        <Steps on={number} of={howManySteps} />
 
         {step === "organisation" && (
           <>
@@ -318,12 +644,14 @@ export function BuyOrganisation({
             <h1>{copy.SEATS}</h1>
 
             <div role="radiogroup" aria-label="Plan" className="mt-5">
-              <button
-                className="r w-full"
-                role="radio"
-                aria-checked="true"
-                data-testid="plan-team"
-              >
+              {/* **No `w-full`.** `.r` is `width: calc(100% + 28px); margin:
+                  0 -14px` — a deliberate symmetric bleed, so the row's fill
+                  reaches past the text. A utility class beats a
+                  component-layer rule, so `w-full` took the width back to
+                  100% and left the negative margin: the row sat 14px left of
+                  everything around it and stopped 14px short on the right.
+                  Invisible inside 40px of desk padding, and not at 16px. */}
+              <button className="r" role="radio" aria-checked="true" data-testid="plan-team">
                 <span className="g">
                   <Icon of={Building2} size={16} />
                 </span>
@@ -355,8 +683,12 @@ export function BuyOrganisation({
 
             <div className="mt-5 flex items-center gap-3">
               <div className="flex items-center gap-1 rounded-[11px] bg-overlay p-[3px]">
+                {/* 30px is right for a pointer and is under half the area
+                    of a fingertip. The variant and not a stylesheet rule,
+                    because the size is already an arbitrary utility here and
+                    a rule in the sheet cannot win against one. */}
                 <button
-                  className="btn plain h-[30px] w-[30px] justify-center p-0"
+                  className="btn plain h-[30px] w-[30px] max-[560px]:h-11 max-[560px]:w-11 justify-center p-0"
                   data-testid="seats-less"
                   aria-label={copy.FEWER_SEATS}
                   disabled={seats <= 1}
@@ -373,7 +705,7 @@ export function BuyOrganisation({
                   {seats}
                 </span>
                 <button
-                  className="btn plain h-[30px] w-[30px] justify-center p-0"
+                  className="btn plain h-[30px] w-[30px] max-[560px]:h-11 max-[560px]:w-11 justify-center p-0"
                   data-testid="seats-more"
                   aria-label={copy.MORE_SEATS}
                   disabled={seats >= MAX_SEATS}
@@ -397,7 +729,15 @@ export function BuyOrganisation({
               </span>
             </div>
 
-            <button onClick={() => setStep("card")} className="btn primary go">
+            {/* **Where there is no supplier there is no step 3**, so the
+                seats step hands straight over to the summary and the
+                indicator above has already said three all along. Nobody is
+                told anything: a step that was never offered needs no
+                explanation. */}
+            <button
+              onClick={() => setStep(rents ? "machines" : "card")}
+              className="btn primary go"
+            >
               {copy.CONTINUE}
             </button>
             <button
@@ -410,10 +750,83 @@ export function BuyOrganisation({
           </>
         )}
 
+        {step === "machines" && (
+          <>
+            <h1>{copy.MACHINES}</h1>
+
+            {nothingToRent ? (
+              /* **Not an error, and not a skipped step.** The indicator may
+                 not say four and deliver three, on the screen before a
+                 charge. The forward control is Continue rather than Not now
+                 — *not now* is a word for declining something offered, and
+                 nothing is offered. `AGENTS_RUN_ON` goes with the list:
+                 *Rent one now* is false when there is nothing to rent. */
+              <p data-testid="machines-none">{machines.NOTHING_TO_RENT}</p>
+            ) : (
+              <>
+                <p>{copy.AGENTS_RUN_ON}</p>
+                <div
+                  role="radiogroup"
+                  aria-label={copy.MACHINES}
+                  data-testid="machines-list"
+                  className="mt-5"
+                  onKeyDown={moveBetweenRows}
+                >
+                  {offered.map((s) => (
+                    <MachineRow
+                      key={`${s.code}:${s.region}`}
+                      shape={s}
+                      on={shape === s.code}
+                      where={manyRegions}
+                      /* A second press on the chosen row clears it, which is
+                         what makes this a choice somebody can take back
+                         without leaving the step. */
+                      onPick={() => setShape((at) => (at === s.code ? null : s.code))}
+                    />
+                  ))}
+                </div>
+                <p className="alt mt-3 text-left">{machines.CHARGED_ONCE_READY}</p>
+              </>
+            )}
+
+            <button
+              data-testid="machines-continue"
+              disabled={!nothingToRent && !shape}
+              onClick={() => setStep("card")}
+              className="btn primary go"
+            >
+              {copy.CONTINUE}
+            </button>
+            {/* **A dead Continue beside a live Not now is the whole of how
+                the step says it is optional.** No sentence underneath says
+                so: a line explaining that a button does what it says is
+                reassurance about something the interface demonstrates. */}
+            {!nothingToRent && (
+              <button
+                data-testid="machines-skip"
+                onClick={() => {
+                  setShape(null);
+                  setStep("card");
+                }}
+                className="alt block w-full bg-transparent hover:text-bone"
+              >
+                {copy.NOT_NOW}
+              </button>
+            )}
+            <button
+              data-testid="org-back"
+              onClick={() => setStep("seats")}
+              className="alt block w-full bg-transparent hover:text-bone"
+            >
+              {copy.BACK}
+            </button>
+          </>
+        )}
+
         {step === "card" && (
           <>
             <h1 data-testid="pay-state">
-              {pay === "finishing" ? copy.settingUp(org?.name ?? "") : copy.ADD_A_CARD}
+              {pay === "finishing" ? copy.settingUp(org?.name ?? "") : copy.WHAT_YOU_ARE_BUYING}
             </h1>
 
             <div className="found" data-testid="pay-total-seats">
@@ -425,6 +838,25 @@ export function BuyOrganisation({
                 <s>{copy.planSeats(TEAM.name, seats)}</s>
               </span>
             </div>
+
+            {/* **Two charges on two clocks, and no second sentence.** The
+                artifact proposed one — *The machine is charged once it is
+                ready.* — and it is not written: `onceItIsReady` puts the
+                rule on the machine's own figure, so the line under these
+                rows needs no clause saying which charge it means. It is also
+                the row `Configuration → Machines` draws five minutes later,
+                so the machine chosen here is the machine seen there. */}
+            {chosenShape && (
+              <div className="found" data-testid="pay-total-machine">
+                <span className="text-dim">
+                  <Icon of={Server} size={16} />
+                </span>
+                <span className="tx">
+                  <b>{machines.onceItIsReady(pricePerMonth(chosenShape.pricePerMonth))}</b>
+                  <s>{chosenShape.displayName}</s>
+                </span>
+              </div>
+            )}
 
             {pay !== "finishing" && (
               <p className="alt mt-3 text-left" data-testid="pay-today">
@@ -474,7 +906,7 @@ export function BuyOrganisation({
             {pay !== "finishing" && (
               <button
                 data-testid="org-back"
-                onClick={() => setStep("seats")}
+                onClick={() => setStep(rents ? "machines" : "seats")}
                 className="alt block w-full bg-transparent hover:text-bone"
               >
                 {copy.BACK}
@@ -500,14 +932,22 @@ export function BuyOrganisation({
     if (!org) return;
     if (window.sessionStorage.getItem(HELD)) {
       setPay("finishing");
-      return finish(org.orgId, seats);
+      return finish(org.orgId, seats, shape);
     }
     return goToTheProvider();
   }
 }
 
-/** What is carried across the hand-off to the provider's page. */
-type Held = { orgId: string; name: string; seats: number };
+/**
+ * What is carried across the hand-off to the provider's page.
+ *
+ * **`shape` is optional because an older one does not have it.** Somebody
+ * mid-purchase when this build deploys left with `{ orgId, name, seats }`
+ * and comes back to a reader that knows about machines; reading that as a
+ * failure would strand a payment that has already been taken. Absent is
+ * *none chosen*, which is what it was.
+ */
+type Held = { orgId: string; name: string; seats: number; shape?: ShapeCode | null };
 const HELD = "firetower.buying-an-organisation";
 
 /**
@@ -522,13 +962,32 @@ const HELD = "firetower.buying-an-organisation";
 function heldReturn(): Held | null {
   if (typeof window === "undefined") return null;
   if (!window.location.hash.startsWith("#/organisation/paid")) return null;
-  const held = window.sessionStorage?.getItem(HELD);
-  if (!held) return null;
+  return heldFrom(window.sessionStorage?.getItem(HELD) ?? null);
+}
+
+/**
+ * The held purchase, read from what `sessionStorage` has.
+ *
+ * **A value written by an older build still reads.** Somebody mid-purchase
+ * when a build deploys left with `{ orgId, name, seats }` and comes back to
+ * a reader that also knows about machines; `shape` is absent, which is
+ * *none chosen* and is exactly what it was. Refusing it would strand a
+ * payment that has already been taken, on the one screen where that is the
+ * most expensive thing this product can do.
+ *
+ * A value that cannot be parsed at all is a different thing and is still
+ * refused: it is not a purchase to finish, and the summary step is where
+ * they land with nothing charged twice.
+ */
+export function heldFrom(raw: string | null): Held | null {
+  if (!raw) return null;
   try {
-    return JSON.parse(held) as Held;
+    const held = JSON.parse(raw) as Held;
+    /* The three the hand-off has always written. Anything missing one of
+       them is not a purchase this build left with. */
+    if (typeof held?.orgId !== "string" || typeof held?.seats !== "number") return null;
+    return held;
   } catch {
-    // A value this build cannot read is not a purchase to finish. The card
-    // step is where they land, with nothing charged twice.
     return null;
   }
 }
@@ -592,4 +1051,14 @@ function messageOf(error: unknown): string | undefined {
  * One named export instead of several, so what a test may see is a list in
  * this file rather than whatever happens to be exported.
  */
-export const __test = { money, isAnAddress, outcomeOf, MAX_SEATS, TEAM };
+export const __test = {
+  money,
+  isAnAddress,
+  outcomeOf,
+  offeredShapes,
+  rentsMachines,
+  stepsOf,
+  heldFrom,
+  MAX_SEATS,
+  TEAM,
+};
