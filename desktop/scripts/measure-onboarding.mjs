@@ -36,7 +36,24 @@ const STEPS = (process.env.STEPS ?? "1,2,3,4").split(",");
 /* The width the sweep over every `.first` screen is taken at. A desk by
    default, because that is where nothing may move; `SWEEP=390x664` is how
    the other four were checked below the breakpoint. */
-const [SW, SH] = (process.env.SWEEP ?? "1280x824").split("x").map(Number);
+const SWEEP = process.env.SWEEP ?? "1280x824";
+const [SW, SH] = SWEEP.includes("x") ? SWEEP.split("x").map(Number) : [];
+
+/**
+ * What `GET /api/v1/machines/shapes` answers.
+ *
+ * * `shapes` — a supplier with stock. Four steps.
+ * * `none` — a supplier with nothing published: a **200 and an empty list**.
+ *   Four steps, and the third says there is nothing to rent.
+ * * `404` — **no supplier at all**, which is what the route not being
+ *   mounted looks like and what Firetower Cloud answers today. Three steps,
+ *   and no machine step anywhere.
+ * * `403-then-shapes` — the live shape of it: the probe before an
+ *   organisation exists is refused because `may_rent` wants an
+ *   administrator, and the ask after step 1 succeeds.
+ * * `down` — a 502. Not proven absent, so the step stays.
+ */
+const CATALOGUE = process.env.CATALOGUE ?? "shapes";
 const WIDTHS = (process.env.WIDTHS ?? "390x664,375x553,320x568")
   .split(",")
   .filter((s) => s.includes("x"))
@@ -98,6 +115,8 @@ const SETUP = { needsPassword: false, needsOrganization: true, needsGithub: fals
  * by asking one a question.
  */
 async function open(size, { connected = true, me = ME, boot = BOOT, setup = SETUP, hash = "" } = {}) {
+  /* Whether step 1 has run yet, which is what `403-then-shapes` turns on. */
+  let madeAnOrganisation = false;
   const page = await browser.newPage({ viewport: size, colorScheme: "dark", deviceScaleFactor: 2 });
   page.on("pageerror", (e) => console.log("  pageerror:", String(e).slice(0, 200)));
   await page.addInitScript(
@@ -120,9 +139,20 @@ async function open(size, { connected = true, me = ME, boot = BOOT, setup = SETU
     if (path === "/api/v1/bootstrap") return send({ ...boot, publicUrl: origin });
     if (path === "/api/v1/auth/me") return send(me);
     if (path === "/api/v1/setup") return send({ ...setup, publicUrl: origin });
-    if (path === "/api/v1/organizations/for-me" && method === "POST")
+    if (path === "/api/v1/organizations/for-me" && method === "POST") {
+      madeAnOrganisation = true;
       return send({ orgId: "o_acme", name: "Acme Robotics" });
-    if (path === "/api/v1/machines/shapes") return send(SHAPES);
+    }
+    if (path === "/api/v1/machines/shapes") {
+      if (CATALOGUE === "404") return send({ code: "NotFound", message: "no such endpoint" }, 404);
+      if (CATALOGUE === "down") return send({ code: "Internal", message: "nope" }, 502);
+      if (CATALOGUE === "none") return send([]);
+      /* The probe carries no organisation; the ask after step 1 does, and
+         is the one `may_rent` lets through. */
+      if (CATALOGUE === "403-then-shapes" && !madeAnOrganisation)
+        return send({ code: "Forbidden", message: "only an administrator rents machines" }, 403);
+      return send(SHAPES);
+    }
     if (path.endsWith("/checkout-session")) return send({ url: `${origin}/#/organisation/paid` });
     return send([], 200);
   });
@@ -135,20 +165,35 @@ try {
     const page = await open(size, { hash: "#/organisation/pay" });
     await page.waitForSelector('[data-testid="org-step"]', { timeout: 20_000 });
 
-    for (const step of STEPS) {
+    /* The indicator is read rather than assumed: a deployment with no
+       supplier has three steps and the last of them is the summary. */
+    const total = await page.$eval('[data-testid="org-step"] .steps', (el) =>
+      Number(el.getAttribute("aria-label").match(/of (\d)/)[1]),
+    );
+    console.log(`  ${size.width}px · the indicator says ${total} steps`);
+    for (const step of STEPS.filter((n) => Number(n) <= total)) {
       await page.waitForSelector(`[data-testid="org-step"][data-step="${step}"]`, { timeout: 20_000 });
       if (step === "1") await page.fill('[data-testid="org-name"] input', "Acme Robotics");
-      await page.waitForTimeout(120);
+      /* Long enough for the client's one retry and its backoff to finish,
+         or a step measured mid-retry is measured in its loading drawing
+         rather than in the state it settles into. */
+      await page.waitForTimeout(step === "3" ? 2500 : 120);
       rows.push(await measure(page, size, step));
       if (step === "1") await page.click('[data-testid="org-create"]');
       if (step === "2") await page.click("button.btn.primary.go");
+      if (step === "3" && total === 3) break;
       /* The machine step, where there is one. On a build that has none, step
          3 is the summary and there is nothing left to press that does not
          leave for the provider. */
       if (step === "3" && (await page.locator('[data-testid="machines-continue"]').count())) {
-        await page.click('[data-testid="machine-shape-standard-4x16"]');
-        await page.waitForTimeout(120);
-        rows.push(await measure(page, size, "3 chosen"));
+        /* An empty catalogue has no row to choose and a live Continue; a
+           full one has a dead Continue until a row is pressed. */
+        const row = page.locator('[data-testid="machine-shape-standard-4x16"]');
+        if (await row.count()) {
+          await row.click();
+          await page.waitForTimeout(120);
+          rows.push(await measure(page, size, "3"));
+        }
         await page.click('[data-testid="machines-continue"]');
       }
     }
@@ -166,7 +211,7 @@ try {
      The media query cannot fire above 560px, so the only rule that reaches
      them at a window's width is `min-width: 0` on a pane that is already
      wider than its content. That is an argument; this is the measurement. */
-  for (const [what, how] of [
+  for (const [what, how] of SW === undefined ? [] : [
     ["door", { connected: false }],
     ["replace-password", { me: { ...ME, user: { ...ME.user, mustChangePassword: true } } }],
     ["setup", { me: { ...ME, organizations: [{ id: "o_1", name: "Acme", role: "admin" }], current: { id: "o_1", name: "Acme" } } }],
@@ -192,12 +237,12 @@ try {
 const pad = (s, n) => String(s).padEnd(n);
 console.log(
   "\n" +
-    pad("viewport", 11) + pad("step", 18) + pad("off screen", 12) + pad("card", 13) +
+    pad("viewport", 11) + pad("step", 24) + pad("off screen", 12) + pad("card", 13) +
     pad("pane", 16) + pad("scrolls x", 11) + pad("reach", 7) + "under 44px",
 );
 for (const r of rows) {
   console.log(
-    pad(`${r.viewport}`, 11) + pad(r.step, 18) +
+    pad(`${r.viewport}`, 11) + pad(r.step, 24) +
       pad(r.cut ? `${r.cut}px ${r.worst}` : "none", 12) +
       pad(`${r.card.w}×${r.card.h}`, 13) +
       pad(`${r.pane.w} pad ${r.pad}`, 16) +
@@ -266,6 +311,9 @@ async function measure(page, size, step) {
       card: { w: Math.round(c.width), h: Math.round(c.height) },
       pane: { w: Math.round(p.width) },
       pad: style.paddingLeft,
+      /* `data-state` off the pane, so a row of this table says which of the
+         step's states was measured rather than only how big it was. */
+      state: pane.getAttribute("data-state") ?? "",
       /* How much of the pane is reachable sideways at all. The shell clips
          at the window, so anything past the window is gone whatever this
          says — it is here because *"there is a scrollbar"* and *"it is
@@ -273,5 +321,9 @@ async function measure(page, size, step) {
       sideways: Math.round(pane.scrollWidth - pane.clientWidth),
     };
   });
-  return { ...got, viewport: `${size.width}×${size.height}`, step };
+  return {
+    ...got,
+    viewport: `${size.width}×${size.height}`,
+    step: got.state ? `${step} ${got.state}` : step,
+  };
 }

@@ -22,6 +22,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getMeQueryKey } from "~/api/generated/auth/auth";
 import { getSetupStateQueryKey } from "~/api/generated/setup/setup";
 import { getBootstrapQueryKey } from "~/api/generated/meta/meta";
+import { getListShapesQueryKey } from "~/api/generated/machines/machines";
 import * as copy from "~/ui/org-copy";
 import * as machines from "~/ui/config/machines-copy";
 import type { Backend } from "~/fleet";
@@ -52,11 +53,61 @@ function stubWindow(hash: string, held: string | null = null) {
 
 const ACME = { id: "o_acme", name: "Acme Probe", role: "admin" };
 
+/**
+ * What `GET /api/v1/machines/shapes` answered, seeded rather than fetched.
+ *
+ * **The two that look alike and are not.** `no-supplier` is the route not
+ * being mounted — `api::router_for` only mounts the rented-machine routes
+ * where the installation has one, which is Firetower Cloud's state today —
+ * and `empty` is a supplier with nothing published. One means the flow has
+ * three steps and never mentions machines; the other means it has four and
+ * the third says there is nothing to rent.
+ *
+ * `down` is every other way the question fails to get an answer, and is
+ * **not** either of them.
+ */
+type Catalogue = "unasked" | "no-supplier" | "empty" | "shapes" | "down";
+
+const SHAPE = {
+  code: "standard-4x16",
+  cpus: 4,
+  diskGb: 160,
+  displayName: "4 vCPU · 16 GB",
+  inStock: true,
+  kind: "general",
+  memoryMb: 16_384,
+  pricePerMonth: { cents: 3200, currency: "USD" },
+  region: "eu",
+  term: "prorated",
+};
+
+/** A refusal shaped the way `client/http.ts` builds one. */
+const refusal = (code: string, status: number) => Object.assign(new Error(code), { code, status });
+
+function seedCatalogue(c: QueryClient, what: Catalogue) {
+  const key = getListShapesQueryKey();
+  if (what === "unasked") return;
+  if (what === "shapes") return void c.setQueryData(key, [SHAPE]);
+  if (what === "empty") return void c.setQueryData(key, []);
+  c.getQueryCache()
+    .build(c, { queryKey: key })
+    .setState({
+      status: "error",
+      fetchStatus: "idle",
+      error: what === "no-supplier" ? refusal("NotFound", 404) : refusal("Internal", 502),
+    });
+}
+
 /** Signed in, on a deployment that sells organisations. */
-function cache(billingUrl: string | null = BILLING, orgs: (typeof ACME)[] = []) {
+function cache(
+  billingUrl: string | null = BILLING,
+  orgs: (typeof ACME)[] = [],
+  catalogue: Catalogue = "unasked",
+) {
   const c = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false, retryOnMount: false } },
   });
+  seedCatalogue(c, catalogue);
   c.setQueryData(getMeQueryKey(), {
     user: {
       id: "u_ana",
@@ -94,6 +145,7 @@ async function at(
     billingUrl = BILLING as string | null,
     held = null as string | null,
     orgs = [] as (typeof ACME)[],
+    catalogue = "unasked" as Catalogue,
   } = {},
 ) {
   vi.resetModules();
@@ -103,7 +155,7 @@ async function at(
     import("~/ui/orgs"),
   ]);
   return renderToStaticMarkup(
-    <QueryClientProvider client={cache(billingUrl, orgs)}>
+    <QueryClientProvider client={cache(billingUrl, orgs, catalogue)}>
       <OrgProvider backendId={BACKEND.id} reach="live">
         <Gate backend={BACKEND} onForgot={() => {}}>
           <main data-testid="the-work">the work</main>
@@ -501,6 +553,168 @@ describe("the ids the approved artifact declares", () => {
   });
 });
 
+/* ── 6b · A deployment with no machine supplier at all ───────────────── */
+
+describe("a deployment that rents no machines", () => {
+  /** How many rules the indicator drew, and what it called itself. */
+  const rules = (html: string) => [...html.matchAll(/<i data-on=/g)].length;
+  const says = (html: string) => html.match(/aria-label="(Step 1 of \d)"/)?.[1];
+
+  /**
+   * **The step is not drawn, and the flow is three steps.**
+   *
+   * `api::router_for` mounts the rented-machine routes only where the
+   * installation has a supplier, so on one without, `GET
+   * /api/v1/machines/shapes` is a 404 and not an empty list — the route is
+   * not there. **Firetower Cloud is in that state today**, measured against
+   * production: the catalogue 404s while `/organizations/for-me` answers
+   * 401, which is the pair that tells *not mounted* from *mounted and
+   * refusing me*.
+   *
+   * So the indicator says three, draws three, and nothing anywhere mentions
+   * a machine. A step that was never offered needs no explanation, and a
+   * screen saying *there is nothing to rent* on a deployment that rents
+   * nothing is an answer to a question nobody was asked.
+   */
+  it("draws three steps and never mentions machines", async () => {
+    const html = await at("#/organisation/pay", { catalogue: "no-supplier" });
+    expect(says(html)).toBe("Step 1 of 3");
+    expect(rules(html), "the indicator drew a rule for a step that does not exist").toBe(3);
+    expect(html).not.toContain(copy.MACHINES);
+    expect(html).not.toContain(copy.AGENTS_RUN_ON);
+    expect(html).not.toContain(machines.NOTHING_TO_RENT);
+    /* And the flow still works: this is the ordinary first step. */
+    expect(html).toContain('data-step="1"');
+    expect(html).toContain(`>${copy.YOUR_ORGANISATION}<`);
+  });
+
+  /**
+   * **The control, and it is the whole point of the pair.**
+   *
+   * A supplier that has published nothing is four steps and a third step
+   * that says so. Without this assertion the one above passes against a
+   * build that simply deleted the machine step.
+   */
+  it("still draws four where the catalogue is merely empty", async () => {
+    const html = await at("#/organisation/pay", { catalogue: "empty" });
+    expect(says(html)).toBe("Step 1 of 4");
+    expect(rules(html)).toBe(4);
+  });
+
+  /** And four where it has something to offer, which is the happy case. */
+  it("draws four where there are shapes", async () => {
+    const html = await at("#/organisation/pay", { catalogue: "shapes" });
+    expect(says(html)).toBe("Step 1 of 4");
+    expect(rules(html)).toBe(4);
+  });
+
+  /**
+   * **Not proven absent is not absent.**
+   *
+   * A 502, a timeout or a dropped connection is a deployment that does rent
+   * machines and could not say so this second. Dropping the step on one
+   * would make the shape of the flow depend on a flaky request — somebody
+   * retrying a purchase would be offered three steps and then four — so the
+   * step stays and the failure is drawn the way an empty catalogue is.
+   */
+  it("keeps the step when the question merely failed", async () => {
+    const html = await at("#/organisation/pay", { catalogue: "down" });
+    expect(says(html)).toBe("Step 1 of 4");
+    expect(rules(html)).toBe(4);
+  });
+
+  /** And before the question has been answered at all, which is every
+   *  first paint: the step is there until something says otherwise. */
+  it("keeps the step before anything has answered", async () => {
+    const html = await at("#/organisation/pay", { catalogue: "unasked" });
+    expect(says(html)).toBe("Step 1 of 4");
+    expect(rules(html)).toBe(4);
+  });
+
+  /**
+   * **404 and nothing else**, asserted on the rule rather than on a render.
+   *
+   * This is the line the whole distinction rests on, and the mutation that
+   * breaks it is a wider comparison: `catalogueError != null`, or
+   * `status >= 400`, or reading `code === "NotFound"` — each of which turns
+   * one flaky request into a flow that silently loses a step. Every status
+   * a deployment with a supplier can answer with is named here.
+   */
+  it("reads only a 404 as no supplier", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    expect(__test.rentsMachines({ status: 404 })).toBe(false);
+    for (const other of [
+      null,
+      undefined,
+      {},
+      "x",
+      new Error("network"),
+      { status: 0 },
+      { status: 400 },
+      { status: 401 },
+      { status: 403 },
+      { status: 408 },
+      { status: 500 },
+      { status: 502 },
+      { status: 504 },
+      /* The code without the status: a refusal read by its words rather
+         than by its number is the other way to get this wrong, and
+         `supplier()` answers `NotFound` for a mounted route too. */
+      { code: "NotFound" },
+    ]) {
+      expect(
+        __test.rentsMachines(other),
+        `${JSON.stringify(other)} was read as a deployment with no supplier`,
+      ).toBe(true);
+    }
+  });
+
+  /**
+   * **A total and a map that disagree is how an indicator draws four rules
+   * and lights the wrong one.** Both halves come from one function so that
+   * they cannot, and both are asserted — a mutation that left the total at
+   * four would leave *Step 3 of 4* on the last step of a three-step flow.
+   */
+  it("numbers the steps it has, with no gap and no dead number", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+
+    const four = __test.stepsOf(true);
+    expect(four.total).toBe(4);
+    expect(four.number).toEqual({ organisation: 1, seats: 2, machines: 3, card: 4 });
+
+    const three = __test.stepsOf(false);
+    expect(three.total).toBe(3);
+    expect(three.number.card, "the last step is numbered past the end of the indicator").toBe(3);
+    expect(three.number.organisation).toBe(1);
+    expect(three.number.seats).toBe(2);
+    /* Every number the flow can draw is a rule the indicator drew. */
+    for (const [step, n] of Object.entries(three.number)) {
+      if (step === "machines") continue;
+      expect(n, `${step} is numbered ${n} of ${three.total}`).toBeLessThanOrEqual(three.total);
+    }
+  });
+
+  /**
+   * **And the flow walks past the step rather than through it.**
+   *
+   * Read off the source, because reaching the seats step needs a press and
+   * there is no DOM here. Both directions, because a forward route that
+   * skipped and a back route that did not would strand somebody on a step
+   * the indicator does not have.
+   */
+  it("walks past the step in both directions", () => {
+    const code = source();
+    expect(code).toContain('setStep(rents ? "machines" : "card")');
+    expect(code).toContain('setStep(rents ? "machines" : "seats")');
+    /* And the empty-catalogue state cannot be reached without a supplier,
+       which is what stops *no sizes to rent right now* being the answer on
+       a deployment that rents nothing at all. */
+    expect(code).toContain(
+      "const nothingToRent = rents && !reading.isPending && offered.length === 0;",
+    );
+  });
+});
+
 /* ── 7 · The machine step, which is step 3 of four ───────────────────── */
 
 describe("the machines step", () => {
@@ -510,20 +724,18 @@ describe("the machines step", () => {
    * It said *of 3* while the machine step was unbuilt, on the argument that
    * a *Step 2 of 4* over a flow with three steps is a lie about how much is
    * left on a screen where somebody is about to be charged. The step is
-   * built, so the argument now points the other way — and both halves are
-   * asserted, because a total and a map that disagree is how an indicator
-   * comes to draw four rules and fill the wrong one.
+   * built, so where there is a supplier the total is four — and where there
+   * is not, the same argument puts it back to three. Both are pinned in
+   * *a deployment that rents no machines* above; this is the step existing
+   * at all.
    */
-  it("is the third of four", () => {
+  it("is a step of its own", () => {
     const code = source();
-    expect(code).toContain("const STEPS = 4;");
-    expect(code).toContain(
-      'const NUMBER: Record<Step, number> = { organisation: 1, seats: 2, machines: 3, card: 4 };',
-    );
     expect(code).toContain('type Step = "organisation" | "seats" | "machines" | "card";');
-    /* The flow walks through it rather than past it: seats hands over to
-       machines, and the summary's Back goes there and not to seats. */
-    expect(code).toContain('onClick={() => setStep("machines")}');
+    expect(code).toContain('{step === "machines" && (');
+    expect(code).toContain("const { total: howManySteps, number: NUMBER } = stepsOf(rents);");
+    /* The flow walks through it rather than past it, where there is one. */
+    expect(code).toContain('setStep(rents ? "machines" : "card")');
     expect(code).not.toContain('<button onClick={() => setStep("card")} className="btn primary go">');
   });
 
@@ -619,7 +831,9 @@ describe("the machines step", () => {
    */
   it("draws an empty catalogue rather than skipping it", () => {
     const code = source();
-    expect(code).toContain("const nothingToRent = !catalogue.isPending && offered.length === 0;");
+    expect(code).toContain(
+      "const nothingToRent = rents && !reading.isPending && offered.length === 0;",
+    );
     expect(code).toContain('<p data-testid="machines-none">{machines.NOTHING_TO_RENT}</p>');
     /* No list and no skip where there is nothing to decline, and no
        `AGENTS_RUN_ON`: *Rent one now* is false when there is nothing to

@@ -1,5 +1,5 @@
 /**
- * Four steps, a page on somebody else's domain, and an organisation.
+ * Four steps, or three, a page on somebody else's domain, and an organisation.
  *
  * What replaces `openExternal(billingUrl)`. The control on the
  * no-organisation door used to open a browser at a billing site; there was
@@ -20,7 +20,7 @@
  * |---|---|---|
  * | 1 Organisation | the organisation, the membership, one customer at the provider. **Nothing charged** | here |
  * | 2 Seats | nothing. Held in this component until the hand-off | here |
- * | 3 Machines | nothing. Optional, skippable, and held with the seats | here |
+ * | 3 Machines | nothing. Optional, skippable, held with the seats — **and absent where the deployment rents no machines** | here |
  * | 4 Summary | nothing on this side | → the provider's page |
  * | return | the subscription, recorded. **Charged.** Then the machine, if one was chosen | here |
  *
@@ -42,6 +42,15 @@
  * ceiling**: `maxMachines` is advertised and enforced by nothing, and a
  * ceiling the server will not hold gets discovered by a customer who rented
  * a sixth.
+ *
+ * **And where there is no supplier the step does not exist.** The
+ * rented-machine routes are mounted only on an installation that has one,
+ * so the catalogue answers 404 rather than an empty list — which is what
+ * Firetower Cloud answers today. Those are two different facts and the flow
+ * draws them differently: no supplier is three steps and no mention of
+ * machines, an empty catalogue is four steps and a step that says there is
+ * nothing to rent. Anything else that goes wrong is *not proven absent* and
+ * keeps the step. See [`rentsMachines`].
  *
  * **The lease is opened after the subscription is recorded**, which is the
  * artifact's order and the right one — a machine asked for before the
@@ -69,7 +78,11 @@ import {
   useOpenPaymentPage,
   useRecordSubscription,
 } from "~/api/generated/organization/organization";
-import { useListShapes, useRentMachine } from "~/api/generated/machines/machines";
+import {
+  getListShapesQueryKey,
+  useListShapes,
+  useRentMachine,
+} from "~/api/generated/machines/machines";
 import type { Shape, ShapeCode } from "~/api/generated/model";
 import { perMonth as pricePerMonth } from "~/api/money";
 import { Icon } from "~/components/ui";
@@ -144,20 +157,66 @@ export function money(cents: number): string {
   return part === 0 ? `$${whole}` : `$${whole}.${String(part).padStart(2, "0")}`;
 }
 
-/** Which screen the flow is on. `card` is the fourth and last. */
+/** Which screen the flow is on. `card` is the last, third or fourth. */
 type Step = "organisation" | "seats" | "machines" | "card";
 
 /** What the last step is doing, which the artifact names as its states. */
 type Pay = "summary" | "redirecting" | "finishing" | "down" | "declined";
 
-const STEPS = 4;
-const NUMBER: Record<Step, number> = { organisation: 1, seats: 2, machines: 3, card: 4 };
+/**
+ * Whether this deployment rents machines at all, read off the catalogue's
+ * own refusal.
+ *
+ * **404 and nothing else.** `api::router_for` mounts the rented-machine
+ * routes only where the installation has a supplier, so on one without, the
+ * route is not there and the request never reaches a handler. Production is
+ * in exactly that state today: `GET /api/v1/machines/shapes` answers
+ * `404 NotFound` while `/api/v1/organizations/for-me` answers 401, which is
+ * the pair that tells *not mounted* from *mounted and refusing me*.
+ *
+ * **Every other refusal means not proven absent**, and that is the half
+ * worth writing down. A 500, a timeout, a dropped connection and a
+ * `Forbidden` are all deployments that do rent machines and could not say so
+ * this second; reading any of them as *no supplier* would make the shape of
+ * the flow depend on a flaky request, so somebody retrying a purchase would
+ * be offered three steps and then four. The step stays, and an answer that
+ * never arrives is drawn the way an empty catalogue is.
+ */
+export function rentsMachines(catalogueError: unknown): boolean {
+  return statusOf(catalogueError) !== 404;
+}
 
-/** The four rules. */
-function Steps({ on }: { on: number }) {
+/**
+ * How many rules the indicator draws, and which one each step lights.
+ *
+ * **Both halves move together or neither does.** A total of four over a
+ * flow that delivers three is the lie this flow's copy module already
+ * argues against; a total of three with the last step still numbered four
+ * is a dead number and an unlit rule. They are returned from one place so
+ * that they cannot disagree.
+ */
+export function stepsOf(rents: boolean): { total: number; number: Record<Step, number> } {
+  return {
+    total: rents ? 4 : 3,
+    number: { organisation: 1, seats: 2, machines: 3, card: rents ? 4 : 3 },
+  };
+}
+
+/**
+ * The client retries once by default; a 404 is not worth the second ask.
+ *
+ * It is a fact about the deployment rather than a request that went wrong,
+ * and asking again doubles how long the indicator spends drawing a step
+ * that does not exist.
+ */
+const notAfterA404 = (count: number, error: unknown) =>
+  statusOf(error) !== 404 && count < 1;
+
+/** The rules. Three of them where this deployment rents no machines. */
+function Steps({ on, of }: { on: number; of: number }) {
   return (
-    <div className="steps" role="img" aria-label={copy.stepOf(on, STEPS)}>
-      {Array.from({ length: STEPS }, (_, i) => (
+    <div className="steps" role="img" aria-label={copy.stepOf(on, of)}>
+      {Array.from({ length: of }, (_, i) => (
         <i key={i} data-on={i + 1 <= on ? "true" : "false"} />
       ))}
     </div>
@@ -324,21 +383,60 @@ export function BuyOrganisation({
   const rent = useRentMachine();
 
   /**
-   * The catalogue, **asked for only once there is an organisation to ask
-   * in**.
+   * **Does this deployment rent machines at all?**
    *
-   * `GET /v1/machines/shapes` is behind `may_rent`, which wants an
-   * administrator of an organisation; at step 1 there is neither, and a
-   * refusal cached there would still be cached at step 3. Step 2 is the
-   * first moment both exist, and asking there means the step opens with its
-   * rows already drawn.
+   * Asked before anything is drawn, because the answer decides how many
+   * steps the flow has and an indicator that said four and then three would
+   * have lied to somebody about to be charged. It does not need an
+   * organisation and does not need to succeed: the routes are not mounted
+   * without a supplier, so the 404 arrives without a handler ever running.
    *
-   * It is **not** asked for on the return from the provider: that path goes
-   * straight to recording a payment and the shape it needs is the held one.
+   * Firetower Cloud is in exactly that state today, which is why this
+   * exists — see [`rentsMachines`].
+   */
+  const probe = useListShapes({ query: { retry: notAfterA404 } });
+
+  /**
+   * **And what does it offer?**
+   *
+   * A second ask, because the first one usually cannot answer this half.
+   * `may_rent` wants an **administrator of an organisation** — *"what it
+   * costs is a price list for a purchase only an administrator can make"* —
+   * and somebody walking this flow is in no organisation until step 1
+   * finishes and administers one the moment it does. So the organisation is
+   * in the key and the question is put again as soon as there is one, which
+   * is also what makes step 3 open with its rows already drawn.
+   *
+   * The probe's own answer is still used where it got one: a person who was
+   * already an administrator is not asked twice for nothing.
    */
   const catalogue = useListShapes({
-    query: { enabled: step === "seats" || step === "machines" },
+    query: {
+      queryKey: [...getListShapesQueryKey(), org?.orgId ?? ""],
+      enabled: org !== null,
+      retry: notAfterA404,
+    },
   });
+
+  /**
+   * Which of the two is answering.
+   *
+   * Before there is an organisation only the probe has been asked; after,
+   * the organisation-scoped read is the one with standing to list prices.
+   */
+  const reading = org ? catalogue : probe;
+
+  /**
+   * **Three steps or four**, decided by the probe alone.
+   *
+   * Read off the probe and never off `reading`, which is what keeps it
+   * steady: the second query is a fresh cache entry with no error in it, so
+   * a deployment with no supplier would otherwise answer *no* and then
+   * *unknown* and then *no* again, and the indicator would count 3, 4, 3 on
+   * the way. The probe is asked once, keeps its 404, and never moves.
+   */
+  const rents = rentsMachines(probe.error);
+  const { total: howManySteps, number: NUMBER } = stepsOf(rents);
 
   /**
    * **Coming back from the provider's page.**
@@ -396,7 +494,7 @@ export function BuyOrganisation({
 
   const total = seats * TEAM.centsPerSeat;
 
-  const offered = offeredShapes(catalogue.data ?? []);
+  const offered = offeredShapes(reading.data ?? []);
 
   /**
    * An empty catalogue, **told apart from a slow one**.
@@ -405,7 +503,7 @@ export function BuyOrganisation({
    * is a state and not an error. A catalogue still in flight is not that
    * state, so the question is only asked once the query has settled.
    */
-  const nothingToRent = !catalogue.isPending && offered.length === 0;
+  const nothingToRent = rents && !reading.isPending && offered.length === 0;
 
   /** The chosen size, for the row the summary draws. */
   const chosenShape = offered.find((s) => s.code === shape) ?? null;
@@ -494,7 +592,7 @@ export function BuyOrganisation({
   return (
     <div className="first" data-testid="org-step" data-step={number} data-state={state}>
       <div className="card">
-        <Steps on={number} />
+        <Steps on={number} of={howManySteps} />
 
         {step === "organisation" && (
           <>
@@ -631,7 +729,15 @@ export function BuyOrganisation({
               </span>
             </div>
 
-            <button onClick={() => setStep("machines")} className="btn primary go">
+            {/* **Where there is no supplier there is no step 3**, so the
+                seats step hands straight over to the summary and the
+                indicator above has already said three all along. Nobody is
+                told anything: a step that was never offered needs no
+                explanation. */}
+            <button
+              onClick={() => setStep(rents ? "machines" : "card")}
+              className="btn primary go"
+            >
               {copy.CONTINUE}
             </button>
             <button
@@ -800,7 +906,7 @@ export function BuyOrganisation({
             {pay !== "finishing" && (
               <button
                 data-testid="org-back"
-                onClick={() => setStep("machines")}
+                onClick={() => setStep(rents ? "machines" : "seats")}
                 className="alt block w-full bg-transparent hover:text-bone"
               >
                 {copy.BACK}
@@ -950,6 +1056,8 @@ export const __test = {
   isAnAddress,
   outcomeOf,
   offeredShapes,
+  rentsMachines,
+  stepsOf,
   heldFrom,
   MAX_SEATS,
   TEAM,
