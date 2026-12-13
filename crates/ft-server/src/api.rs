@@ -1360,7 +1360,8 @@ mod tests {
     /// test in this binary, including the two that assert an absence.
     #[tokio::test]
     async fn the_machines_routes_are_there_when_the_fake_is_switched_on() {
-        let supplier = crate::machines::switch::chosen(Some("fake"), None)
+        let supplier = crate::machines::switch::chosen(Some("fake"), None, None, None)
+            .await
             .expect("FIRETOWER_MACHINES=fake did not produce a supplier");
 
         let (_, with) = router_for(Some(&supplier), None).split_for_parts();
@@ -1445,6 +1446,14 @@ mod tests {
             // added. It does log — about a value somebody *set* — and none
             // of those lines is about an absence.
             ("machines/switch.rs", include_str!("machines/switch.rs")),
+            // And the file that now holds the credential, which is the other
+            // place a start-up line about an absence would be added — this
+            // one does not log at all, and the assertion is what keeps that
+            // true.
+            (
+                "machines/credential.rs",
+                include_str!("machines/credential.rs"),
+            ),
         ] {
             for line in source.lines() {
                 let code = line.trim_start();

@@ -625,6 +625,26 @@ pub async fn run(config: Config) -> Result<()> {
     // would at the first knock.
     let sign_in = auth::SignIn::opened(policy.clone(), db_pool.clone()).await?;
 
+    // **`None` unless this deployment was told otherwise**, and almost none
+    // are. Renting is this deployment's own relationship with Firetower
+    // Cloud; a Firetower whose machines are its operator's own has none and
+    // needs none, so there is no configuration field, no default to override
+    // and nothing said at start-up.
+    //
+    // `FIRETOWER_MACHINES` is what says otherwise, and it exists for two
+    // installations: `fake`, for looking at the rent flow locally with
+    // nothing behind it, and `cloud`, for a deployment that has been told
+    // where its Firetower Cloud is and holds a credential for it. Unset is
+    // every other installation and is indistinguishable from the build that
+    // had no renting in it — `machines::switch` is where that is written down
+    // and asserted.
+    //
+    // The vault goes in because the credential lives there rather than in a
+    // variable: see `machines::credential`. It is the **installation's**
+    // vault — one control plane rents for every organisation on it, and the
+    // credential it presents is the deployment's.
+    let machines = machines::from_env(Some(&org_vault)).await;
+
     let state = AppState {
         db,
         fleet,
@@ -653,19 +673,9 @@ pub async fn run(config: Config) -> Result<()> {
         public_url: public_url(&config).into(),
         api_url: api_url(&config).into(),
         updates: updates::Updates::new(db_pool),
-        // **`None` unless this deployment was told otherwise**, and almost
-        // none are. A supplier is this deployment's own account with a
-        // machine provider; a Firetower whose machines are its operator's own
-        // has no such account and needs none, so there is no configuration
-        // field, no default to override and nothing said at start-up.
-        //
-        // `FIRETOWER_MACHINES` is what says otherwise, and it exists for two
-        // installations: `fake`, for looking at the rent flow locally with
-        // nothing behind it, and `cloud`, for a tenant that has been told
-        // where its Firetower Cloud is. Unset is every other installation and
-        // is indistinguishable from the build that had no renting in it —
-        // `machines::switch` is where that is written down and asserted.
-        machines: machines::from_env(),
+        // Read above, where the vault it needs is in scope. Unset is every
+        // self-hosted installation and is silent.
+        machines,
 
         // And the same again for selling one. `FIRETOWER_CLOUD_URL` plus
         // `FIRETOWER_TO_CLOUD_TOKEN` is what says otherwise; unset is every

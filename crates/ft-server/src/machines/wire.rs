@@ -73,17 +73,49 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a field is removed or changes meaning, never for an addition.
 ///
 /// **Not `ft_proto::PROTOCOL_VERSION`.** See the module note.
+/// **An addition that is required, which this number deliberately does not
+/// record.** `orgId` arrived on `CreateMachine` in the slice that moved
+/// billing onto an organisation, and a sender that omits it is refused —
+/// which is a break an old peer cannot survive. It is left at 1 because the
+/// rule above says additions do not bump, and because there was no sender to
+/// break: the rented-machine routes mount only where a control plane has a
+/// supplier, and no deployment had one when this landed. If that rule should
+/// have given way here, this is the line to change.
 pub const MACHINES_WIRE_VERSION: u32 = 1;
 
 /// `POST /v1/machines` — ask for a machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateMachine {
+    /// **Which organisation is paying.**
+    ///
+    /// The one the request was *acting in*, and there is no way for it to be
+    /// anything else: `MachineSupplier::acquire` takes a
+    /// [`crate::org::Org`], which has no public constructor and exists only
+    /// where a membership was checked. A handler holding a string out of a
+    /// request body cannot produce one, and `api::machines::RentMachine`
+    /// carries a shape and nothing else.
+    ///
+    /// **Believed on the far side**, which is the decision rather than the
+    /// oversight: one shared control plane holds one credential, so the
+    /// credential says which control plane and cannot say which
+    /// organisation. `cloud.rs`'s module note states the property and what it
+    /// costs; `backend`'s `machines/mod.rs` states it from the other end.
+    ///
+    /// **Opaque here and not a uuid.** It is this control plane's own id —
+    /// `o_01jf…`, a prefixed lowercase ULID from `ft-core/src/ids.rs` — and a
+    /// `String` because the type that proves it is [`crate::org::Org`] and
+    /// the type that crosses a wire should not be the one that proves
+    /// anything.
+    pub org_id: String,
     /// Which installation is asking.
     ///
-    /// In the body rather than taken from the credential, because the
-    /// credential a control plane presents is not settled yet — whatever it
-    /// turns out to be, this field does not move.
+    /// In the body and **checked** there rather than believed: the far side
+    /// compares it against the credential and answers 404 when the two
+    /// disagree. It says which *installation* is asking, which with one
+    /// shared control plane is one answer for the whole deployment — so it
+    /// is not, and can no longer be, what says who is billed. That is
+    /// [`CreateMachine::org_id`], one field up.
     ///
     /// **Opaque here.** It is whatever this installation was given when
     /// Firetower Cloud provisioned it — a UUID, as it happens — and nothing

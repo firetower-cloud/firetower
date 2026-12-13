@@ -8,7 +8,13 @@
 import type { ShapeCode } from './shapeCode.ts';
 
 /**
- * Which size to rent.
+ * Which size to rent. **A size, and nothing else.**
+ *
+ * The organisation billed is the one the request is acting in. There is no
+ * field here naming an organisation, an account or a subscription, a body
+ * carrying one is refused rather than answered for whoever is signed in,
+ * and `the_rent_request_names_a_size_and_nothing_else` is why — it carries
+ * the argument and fails on any field being added to this struct.
  */
 export interface RentMachine {
   /** A code from `GET /api/v1/machines/shapes`. */
