@@ -70,7 +70,7 @@ import type { Agent, Attached, Control, ControlKind } from "~/api/generated/mode
 import { getSessionControlsQueryKey, useChooseControl, useSessionControls } from "~/api/generated/conversation/conversation";
 import { Picker } from "~/ui/Picker";
 import { SkillSheet } from "~/ui/SkillSheet";
-import { STOW_SLOP, cornerAction, planPick, putsAway, shownValue } from "~/ui/controls";
+import { STOW_SLOP, cornerAction, dragBelongsToBox, planPick, putsAway, shownValue } from "~/ui/controls";
 import { useSessionSkillIds } from "~/data";
 import { chipLabel, chipShows } from "~/skills";
 import { useQueryClient } from "@tanstack/react-query";
@@ -308,7 +308,11 @@ export function Composer({
    */
   const scrolling = useMemo(() => Gesture.Native(), []);
 
-  const drag = useMemo(() => Gesture.Pan()
+  /** Whether the drag outranks the field. See `StartBox`, which says why. */
+  const [dragWins, setDragWins] = useState(true);
+
+  const drag = useMemo(() => {
+    const pan = Gesture.Pan()
     .activeOffsetY(STOW_SLOP)
     .failOffsetY(-STOW_SLOP)
     .onEnd((e) => {
@@ -334,8 +338,22 @@ export function Composer({
      * scrolls, because `failOffsetY` gives an upward drag away before this
      * claims it, and the words are kept either way.
      */
-    .blocksExternalGesture(scrolling)
-    .runOnJS(true), [scrolling]);
+    .runOnJS(true);
+    /**
+     * **At the top of the draft the drag is the composer's; below it, the
+     * draft's.** `dragBelongsToBox` has the argument and the test.
+     *
+     * Without the relation at all this stopped working the moment somebody
+     * wrote six lines: a `multiline` `TextInput` is a `UITextView`, which is
+     * a `UIScrollView`, and the instant it has anything to scroll its own pan
+     * claims the drag about fourteen points in. Measured, not assumed — a
+     * long draft and a pull downward left the card open with the keyboard up,
+     * under a header that says this file has three ways out. With the
+     * relation always on, the opposite went wrong: the pull-down somebody
+     * uses to re-read the top of a long draft put the composer away instead.
+     */
+    return dragWins ? pan.blocksExternalGesture(scrolling) : pan;
+  }, [scrolling, dragWins]);
 
   const send = () => {
     const said = text.trim();
@@ -587,6 +605,10 @@ export function Composer({
                     multiline
                     value={text}
                     onChangeText={setText}
+                    /* Where the draft is scrolled to, which decides whose
+                       drag it is. Both platforms report `contentOffset`;
+                       Android omits `contentSize` and nothing here wants it. */
+                    onScroll={(e) => setDragWins(dragBelongsToBox({ offsetY: e.nativeEvent.contentOffset.y }))}
                     onFocus={() => {
                       setStowed(false);
                       setFocused(true);

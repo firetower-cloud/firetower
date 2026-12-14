@@ -92,7 +92,7 @@
  * place in the app that drew one. See the head of `app/new.tsx`, which
  * carries the rest of that argument and the half of it that did not change.
  */
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Keyboard, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 /* See the note in `app/workspace/[id].tsx`: 0.88 wants the instance type on a ref. */
 import type { TextInputInstance } from "react-native";
@@ -112,7 +112,7 @@ import { KeyboardStickyView } from "react-native-keyboard-controller";
 import * as Haptics from "expo-haptics";
 import type { Agent } from "~/api/generated/model";
 import { AgentMark } from "~/ui/AgentMark";
-import { STOW_SLOP, putsAway } from "~/ui/controls";
+import { STOW_SLOP, dragBelongsToBox, putsAway } from "~/ui/controls";
 import { useTheme } from "~/design/theme";
 import { size } from "~/design/tokens.generated";
 
@@ -290,7 +290,18 @@ export function StartBox({
    */
   const scrolling = useMemo(() => Gesture.Native(), []);
 
-  const drag = useMemo(() => Gesture.Pan()
+  /**
+   * Whether the drag outranks the field right now.
+   *
+   * `true` until the draft is scrolled, which is every draft that fits —
+   * `onScroll` does not fire on a field with nothing to scroll. Held as the
+   * answer rather than as the offset so that scrolling a long draft is one
+   * re-render at the moment the answer changes, not one per frame.
+   */
+  const [dragWins, setDragWins] = useState(true);
+
+  const drag = useMemo(() => {
+    const pan = Gesture.Pan()
     .activeOffsetY(STOW_SLOP)
     .failOffsetY(-STOW_SLOP)
     .onEnd((e) => {
@@ -310,8 +321,19 @@ export function StartBox({
      * touching the box again brings all of it back. A way out that stops
      * working once you have written a lot is the trap this change is about.
      */
-    .blocksExternalGesture(scrolling)
-    .runOnJS(true), [scrolling]);
+    .runOnJS(true);
+    /**
+     * **At the top of the draft the drag is the box's; below it, the
+     * draft's.** `dragBelongsToBox` has the argument and the test.
+     *
+     * The relation has to be set before the finger lands, which is why it is
+     * a rebuild rather than a check inside `onEnd`: by the time the gesture
+     * could ask, the field has already taken the touch. `dragWins` only
+     * changes when a draft is scrolled, so this never rebuilds under a
+     * gesture that is already running.
+     */
+    return dragWins ? pan.blocksExternalGesture(scrolling) : pan;
+  }, [scrolling, dragWins]);
 
   return (
     /* `flex:none` under a `flex:1` scroller is the whole mechanism: the
@@ -389,6 +411,10 @@ export function StartBox({
             ref={field}
             value={value}
             onChangeText={onChange}
+            /* Where the draft is scrolled to, which decides whose drag it is.
+               Both platforms report `contentOffset`; Android omits
+               `contentSize` from the event and nothing here wants it. */
+            onScroll={(e) => setDragWins(dragBelongsToBox({ offsetY: e.nativeEvent.contentOffset.y }))}
             placeholder="Start something new…"
             placeholderTextColor={color.mute}
             /* `⏎` is a newline and the button sends. Inverting that on a phone

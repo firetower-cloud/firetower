@@ -7,7 +7,7 @@
  * setting on the next turn, Kimi applies it by RPC and may refuse.
  */
 import { describe, expect, it } from "vitest";
-import { STOW_SLOP, cornerAction, planPick, putsAway, shownValue } from "./controls";
+import { STOW_SLOP, cornerAction, dragBelongsToBox, planPick, putsAway, shownValue } from "./controls";
 
 const model = { kind: "model" as const, current: "kimi-k2" };
 
@@ -221,5 +221,53 @@ describe("what puts a box away", () => {
        gesture would never arrive at it. The two numbers have to stay in this
        order and nothing else checks that they do. */
     expect(STOW_SLOP).toBeLessThan(29);
+  });
+});
+
+describe("whose drag it is", () => {
+  /* The numbers here are measured, not invented. They are what a field on an
+     iPhone 17e actually reported, read out of the running app. */
+
+  it("is the box's for a draft that fits, which never scrolls at all", () => {
+    expect(dragBelongsToBox({ offsetY: 0 })).toBe(true);
+  });
+
+  it("is the box's for a long draft sitting at its top", () => {
+    /* **The bait.** A seven-line draft, visibly at its first line, reported
+       `0.333` — not zero. `offsetY === 0` and `offsetY > 0` are both the
+       obvious spelling and both would answer *scrolled* here, which disables
+       the drag on a box that looks exactly like one where it works. That is
+       the silent half of this: it would still pass every other case. */
+    expect(dragBelongsToBox({ offsetY: 0.333 })).toBe(true);
+  });
+
+  it("is the draft's once it is actually scrolled", () => {
+    // Caret at the end of a four-paragraph draft, measured the same way.
+    expect(dragBelongsToBox({ offsetY: 132.667 })).toBe(false);
+  });
+
+  it("changes hands within a point of the top", () => {
+    /* The boundary, stated both ways so widening the slack to absorb a
+       future off-by-something reddens here rather than passing quietly. */
+    expect(dragBelongsToBox({ offsetY: 1 })).toBe(true);
+    expect(dragBelongsToBox({ offsetY: 2 })).toBe(false);
+  });
+
+  it("is the box's above the top, where a bouncing field reports a negative", () => {
+    /* iOS reports a negative offset while a scroll view bounces past its own
+       first line. `Math.abs` would read that as scrolled by 30 points and
+       hand the drag to a draft that is further from scrolled than it has
+       ever been. */
+    expect(dragBelongsToBox({ offsetY: -30 })).toBe(true);
+  });
+
+  it("hands the common case to the box, which is what makes the rule free", () => {
+    /* The claim the whole trade rests on: a draft short enough not to scroll
+       is always at its top, so nothing changes for the person who writes one
+       sentence — and that is almost everybody. Said as its own assertion
+       because it is the reason this is not a regression. */
+    for (const offsetY of [0, 0.333, 0.5, 1]) {
+      expect(dragBelongsToBox({ offsetY }), `a draft at ${offsetY} is at its top`).toBe(true);
+    }
   });
 });

@@ -62,16 +62,32 @@ describe.each(Object.entries(boxes))("%s", (_name, source) => {
     expect(pan(source)).toContain(".failOffsetY(-STOW_SLOP)");
   });
 
-  it("outranks the field's own scrolling, which is the whole of it working", () => {
+  it("can outrank the field's own scrolling, which is the whole of it working", () => {
     /* A `multiline` `TextInput` is a scroll view, and its own pan claims a
-       downward drag about fourteen points in. Without this the gesture
-       compiles, type-checks, and is cancelled before it ever activates —
-       which is exactly what the first cut of this fix did, and what the
-       workspace composer did for any draft past six lines. Nothing else in
-       the suite can see that, because there is no renderer to drag. */
-    expect(pan(source)).toContain(".blocksExternalGesture(scrolling)");
+       downward drag about fourteen points in. Without a relation saying who
+       wins, the gesture compiles, type-checks, and is cancelled before it
+       ever activates — which is exactly what the first cut of this fix did,
+       and what the workspace composer did for any draft past six lines.
+       Nothing else in the suite can see that, because there is no renderer
+       to drag. */
     expect(source).toContain("const scrolling = useMemo(() => Gesture.Native(), []);");
     expect(source).toContain("<GestureDetector gesture={scrolling}>");
+    expect(source).toContain("pan.blocksExternalGesture(scrolling)");
+  });
+
+  it("outranks it only at the top of the draft, and asks the shared rule", () => {
+    /* The relation is conditional, and the condition is `dragBelongsToBox`'s
+       to decide — not a comparison written out here, which is how the first
+       version of the *other* rule came to exist in one file and no other.
+       Always-on is the thing this replaced: it put the box away under
+       somebody pulling down to re-read the top of a long draft. */
+    expect(source).toContain("dragWins ? pan.blocksExternalGesture(scrolling) : pan");
+    expect(source).toContain("setDragWins(dragBelongsToBox({ offsetY: e.nativeEvent.contentOffset.y }))");
+    expect(source).toMatch(/import \{[^}]*\bdragBelongsToBox\b[^}]*\} from "~\/ui\/controls"/);
+    /* And the field reports it. Without `onScroll` the condition is frozen
+       at its initial `true` and the rule is decoration — green, and doing
+       nothing, which is the shape `AGENTS.md` names. */
+    expect(source).toMatch(/onScroll=\{\(e\) =>/);
   });
 
   it("takes the keyboard down, which is the whole of being put away", () => {

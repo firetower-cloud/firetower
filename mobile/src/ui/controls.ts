@@ -141,3 +141,42 @@ export const STOW_SLOP = 12;
 export function putsAway(drag: { translationY: number; velocityY: number }): boolean {
   return drag.translationY > 28 || drag.velocityY > 500;
 }
+
+/**
+ * How far down a draft still counts as the top of it.
+ *
+ * Not `=== 0`. A text view reports a fractional offset after layout and can
+ * sit a hair above zero while bouncing, and a rule that answers *scrolled*
+ * to a box that is visibly at its top is the silent half of this fix: the
+ * drag would work on most drafts and stop on some, with nothing to see.
+ */
+const TOP_OF_DRAFT = 1;
+
+/**
+ * Whose drag is it — the box's, or the draft inside it?
+ *
+ * **The box's while the draft is at its top, and the draft's below that.**
+ * This is the rule a scrollable thing inside a dismissible one has
+ * everywhere: a sheet with a list in it goes away when you pull down from
+ * the top of the list, and scrolls when you pull down from the middle. It is
+ * already in people's fingers, so it needs no teaching.
+ *
+ * Why it is a rule and not simply *the box always wins*: a draft long enough
+ * to scroll is the work of the person who has written the most, and taking
+ * their pull-down to re-read their first paragraph and putting the keyboard
+ * away instead is the control doing something other than what was asked.
+ * Nothing is lost — the words are kept — but it is a sharp edge on exactly
+ * the wrong person.
+ *
+ * It costs nothing in the common case, which is the whole reason it is
+ * affordable: a draft that fits never scrolls, so it is always at its top,
+ * so the drag is always the box's. Below the top there are still three ways
+ * out — the controls row, which is not the field; blurring; and a tap on the
+ * page behind.
+ *
+ * A negative offset is the top too. iOS reports one while a scroll view
+ * bounces above its content, and `> 0` would read that as *scrolled*.
+ */
+export function dragBelongsToBox(draft: { offsetY: number }): boolean {
+  return draft.offsetY <= TOP_OF_DRAFT;
+}
