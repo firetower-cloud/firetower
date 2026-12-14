@@ -800,6 +800,10 @@ function Conversation({ place, address }: { place: Workspace; address: string })
       ) : (
       <Composer
         sessionId={speaker.id}
+        // Whose limit policy governs. A child started into its lead's
+        // workspace is the case this exists for, and its `workspaceId` is not
+        // its own id — see `workspaceOf`.
+        workspaceId={speaker.workspaceId ?? place.id}
         // Which token budget the skills meter is drawn against. `acp` asks a
         // different question about the same field, so neither derives the other.
         agent={speaker.agent}
@@ -809,6 +813,9 @@ function Conversation({ place, address }: { place: Workspace; address: string })
         working={interruptible(conversation)}
         model={conversation.model}
         mode={conversation.mode}
+        // What the last finished turn said about the model's own window. The
+        // fold already holds it; nothing drew it until now.
+        usage={conversation.usage}
         onSend={say}
         onRemember={remember}
         onAttach={carry}

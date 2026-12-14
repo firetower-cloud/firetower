@@ -414,19 +414,48 @@ function poster(look) {
  * the three shapes the section has to handle: a percentage with a reset, a
  * percentage over ninety, and an agent that reports no percentage at all.
  */
+/* **`state: "connected"`, and it was `"ready"`.** The control plane only ever
+   writes `connected` — `accounts.rs` asserts it in four places — and both
+   clients' `usable()` is `enabled && state === "connected" && credentialSet`.
+   So every account here was unusable by the rule the real ones pass, and the
+   composer's account picker could not offer one of them. `switchable` and
+   `canReportLimits` are required on `Account` and were simply missing, which
+   drew every plan as one the switcher may not use. */
 const ACCOUNTS = [
-  { id: "a_1", kind: "ClaudeCode", name: "Acme · Max", mode: "subscription", isDefault: true, enabled: true, state: "ready", revision: 1, credentialSet: true, identity: "kevin@acme.com", path: "u/kevin/perso_01m4anp7",
+  { id: "a_1", kind: "ClaudeCode", name: "Acme · Max", mode: "subscription", isDefault: true, enabled: true, state: "connected", revision: 1, credentialSet: true, switchable: true, canReportLimits: true, identity: "kevin@acme.com", path: "u/kevin/perso_01m4anp7",
     limits: [
-      { observedAt: "2026-11-26T09:12:00Z", scope: "five_hour", status: "allowed", usedPercent: 68, resetsAt: Math.floor(Date.now() / 1000) + 4320 },
-      { observedAt: "2026-11-26T09:12:00Z", scope: "seven_day", status: "allowed", usedPercent: 41, resetsAt: Math.floor(Date.now() / 1000) + 273_600 },
+      { observedAt: new Date(Date.now() - 22 * 60_000).toISOString(), scope: "five_hour", status: "allowed", usedPercent: 68, resetsAt: Math.floor(Date.now() / 1000) + 4320 },
+      { observedAt: new Date(Date.now() - 22 * 60_000).toISOString(), scope: "seven_day", status: "allowed", usedPercent: 41, resetsAt: Math.floor(Date.now() / 1000) + 273_600 },
     ] },
-  { id: "a_2", kind: "Codex", name: "Acme · Plus", mode: "subscription", isDefault: true, enabled: true, state: "ready", revision: 1, credentialSet: true, identity: "kevin@acme.com", path: "d/platform/acct_01m4anp8",
-    limits: [{ observedAt: "2026-11-26T09:12:00Z", scope: "month", status: "allowed", usedPercent: 91, resetsAt: Math.floor(Date.now() / 1000) + 367_200 }] },
+  { id: "a_2", kind: "Codex", name: "Acme · Plus", mode: "subscription", isDefault: true, enabled: true, state: "connected", revision: 1, credentialSet: true, switchable: true, canReportLimits: true, identity: "kevin@acme.com", path: "d/platform/acct_01m4anp8",
+    limits: [{ observedAt: new Date(Date.now() - 40 * 60_000).toISOString(), scope: "month", status: "allowed", usedPercent: 91, resetsAt: Math.floor(Date.now() / 1000) + 367_200 }] },
   /* Claude Code reports no percentage on this one. The empty space where a
      meter would be is the finding, not a gap to fill. */
-  { id: "a_3", kind: "ClaudeCode", name: "Acme · Ops", mode: "subscription", isDefault: false, enabled: true, state: "ready", revision: 1, credentialSet: true, identity: "ops@acme.com", path: "d/ops/acct_01m4anp9",
-    limits: [{ observedAt: "2026-11-25T18:04:00Z", scope: "account", status: "allowed" }] },
+  { id: "a_3", kind: "ClaudeCode", name: "Acme · Ops", mode: "subscription", isDefault: false, enabled: true, state: "connected", revision: 1, credentialSet: true, switchable: true, canReportLimits: true, identity: "ops@acme.com", path: "d/ops/acct_01m4anp9",
+    limits: [{ observedAt: new Date(Date.now() - 9 * 3_600_000).toISOString(), scope: "account", status: "allowed" }] },
 ];
+
+/**
+ * Which plans a workspace may spend, and what happens when they run out.
+ *
+ * Nothing answered `/api/v1/workspaces/:id/limit-policy` or
+ * `/limit-policy/new-workspace`, so the plan control drew nothing at all —
+ * which is indistinguishable from a control that throws. Held in a variable
+ * because the sheet writes the mode back and the chip has to show the answer.
+ *
+ * `a_2` is deliberately **outside** the selection: it is the case the mobile
+ * composer used to offer and the server used to refuse.
+ */
+let POLICY = {
+  mode: "smart",
+  selection: ["a_1", "a_3"],
+  order: [],
+  selections: [{ name: "Acme", accountIds: ["a_1", "a_3"] }],
+  switchingEnabled: true,
+  stopped: null,
+  hidden: 0,
+  revision: 3,
+};
 
 /* ── What the fleet spent ─────────────────────────────────────────────
    `/api/v1/consumption` answers the Organisation → Usage pane, and nothing
@@ -741,7 +770,28 @@ const conversation = () => ({
       "i_2",
       "I've read `web/src/auth/session.ts` and `api/src/tokens.rs`. They share the key id but not the code that reads it, so this is two changes that have to land together.\n\nStarting with the API, since the web app follows whatever it accepts.",
     ),
-    { lineNo: 40, type: "TurnCompleted", turn: "t_1", status: "Completed", usage: null },
+    /* **What the turn cost, and how full the window got.** `usage: null` on
+       every turn here meant the composer's context strip had nothing to draw
+       and drew nothing, which is the same picture as a strip that throws.
+       `contextUsed` is input plus both kinds of cache plus what it wrote,
+       which is the number somebody deciding whether a session has room is
+       actually looking at. */
+    {
+      lineNo: 40,
+      type: "TurnCompleted",
+      turn: "t_1",
+      status: "Completed",
+      usage: {
+        inputTokens: 18_204,
+        outputTokens: 2_911,
+        cacheReadTokens: 96_400,
+        cacheWriteTokens: 8_830,
+        contextUsed: 126_345,
+        contextWindow: 200_000,
+        costUsd: 0.42,
+        durationMs: 41_200,
+      },
+    },
               ],
 });
 
@@ -1197,6 +1247,24 @@ const server = createServer(async (req, res) => {
      `path in routes`, with no method in it — so a PUT to a path the table
      also serves would come back as the GET fixture and the write would
      silently do nothing. That is what these two are above it for. */
+  /* The limit policy, both ways. The sheet writes the on-limit mode back on
+     the spot and no Save step — so a mock that answered the GET and dropped
+     the PUT would show the mode springing back under somebody's thumb, which
+     is the one thing the write exists to avoid. The server merges an absent
+     field from what is stored; so does this. */
+  if (/^\/api\/v1\/workspaces\/[^/]+\/limit-policy$/.test(path) || path === "/api/v1/limit-policy/new-workspace" || path === "/api/v1/limit-policy/default") {
+    if (req.method === "PUT" || req.method === "POST") {
+      const body = await new Promise((done) => {
+        let raw = "";
+        req.on("data", (c) => (raw += c));
+        req.on("end", () => done(raw ? JSON.parse(raw) : {}));
+      });
+      POLICY = { ...POLICY, ...body, revision: POLICY.revision + 1 };
+      return json(res, POLICY);
+    }
+    return json(res, POLICY);
+  }
+
   /* Confirming a selection. The whole set, never a delta — and it answers
      with the session's skills as they now are, which is what the real handler
      returns and what lets a client settle without a second request. */
@@ -1317,7 +1385,15 @@ const server = createServer(async (req, res) => {
             limits: [{ scope: "weekly", status: "exhausted", usedPercent: 100, resetsAt: Math.floor(Date.now() / 1000) + 3 * 3600, window: "this week" }],
             switches: [ACCOUNTS[1] ?? ACCOUNTS[0]],
           }
-        : { account: ACCOUNTS[0], limits: [], switches: [] },
+        : {
+            account: ACCOUNTS[0],
+            limits: [],
+            switches: [],
+            /* The order the sweep would take, server-computed. The plan sheet
+               reads this and never sorts it — a client that worked the order
+               out for itself is the defect the field exists to end. */
+            chain: [{ accountId: "a_3", next: true, position: 0 }],
+          },
     "/api/v1/sessions/s_1/annotations": [],
     /* `throws` answers the right path with the wrong shape, which is what a
        real client meets when a server drifts — and is the one way to get
@@ -1682,7 +1758,7 @@ const server = createServer(async (req, res) => {
 
   const account_of = /^\/api\/v1\/sessions\/([^/]+)\/account$/.exec(path);
   if (account_of && account_of[1] !== "s_1") {
-    return json(res, { account: ACCOUNTS[0], limits: [], switches: [] });
+    return json(res, { account: ACCOUNTS[0], limits: [], switches: [], chain: [] });
   }
 
   const review_of = /^\/api\/v1\/skills\/([^/]+)\/review$/.exec(path);
