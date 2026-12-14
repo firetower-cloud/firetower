@@ -7,7 +7,7 @@
  * setting on the next turn, Kimi applies it by RPC and may refuse.
  */
 import { describe, expect, it } from "vitest";
-import { cornerAction, planPick, shownValue } from "./controls";
+import { STOW_SLOP, cornerAction, planPick, putsAway, shownValue } from "./controls";
 
 const model = { kind: "model" as const, current: "kimi-k2" };
 
@@ -166,5 +166,60 @@ describe("what the composer's corner offers", () => {
     // somebody a turn, and `toBe("send")` above would still pass if a fourth
     // state were added that also interrupted.
     expect(cornerAction({ working: true, written: true })).not.toBe("stop");
+  });
+});
+
+describe("what puts a box away", () => {
+  /* A drag that only travelled, and a flick that only had speed. The two are
+     the separate halves of the rule and each case below is the other one's
+     control: slow-and-far must go on distance alone, fast-and-short on speed
+     alone, so an `&&` written where the `||` is reddens both. */
+  const far = { translationY: 40, velocityY: 0 };
+  const quick = { translationY: 14, velocityY: 900 };
+
+  it("goes on a long pull, however slowly the finger left", () => {
+    expect(putsAway(far)).toBe(true);
+  });
+
+  it("goes on a flick too short to have passed the distance", () => {
+    // The gesture people actually do: the finger is gone before it has
+    // travelled 28pt. Requiring distance as well refuses it.
+    expect(putsAway(quick)).toBe(true);
+  });
+
+  it("stays for a drag that reached the threshold and no further", () => {
+    // Exactly 28, which the rule does not accept — `>=` here would be a
+    // different control and this is the assertion that can tell.
+    expect(putsAway({ translationY: 28, velocityY: 0 })).toBe(false);
+    expect(putsAway({ translationY: 29, velocityY: 0 })).toBe(true);
+  });
+
+  it("stays for a flick that reached the speed and no further", () => {
+    expect(putsAway({ translationY: 0, velocityY: 500 })).toBe(false);
+    expect(putsAway({ translationY: 0, velocityY: 501 })).toBe(true);
+  });
+
+  it("stays for a nudge that is neither far enough nor fast enough", () => {
+    // The bait: everything below is one number short of going, so a rule
+    // that had lost a threshold entirely would be red here and nowhere else.
+    expect(putsAway({ translationY: 27, velocityY: 499 })).toBe(false);
+  });
+
+  it("never goes on an upward gesture, however hard it is thrown", () => {
+    /* Reaching *up* into the box is fast and long and means the opposite.
+       `Math.abs` on either half — the obvious spelling, and wrong — puts the
+       composer away on the one movement that was asking for it. */
+    expect(putsAway({ translationY: -120, velocityY: -1800 })).toBe(false);
+    expect(putsAway({ translationY: -120, velocityY: 0 })).toBe(false);
+    expect(putsAway({ translationY: 0, velocityY: -1800 })).toBe(false);
+  });
+
+  it("will not fire before the gesture is the box's to read", () => {
+    /* `STOW_SLOP` is what the pan waits for and `putsAway` is what it then
+       decides, so a slop raised past the distance threshold would make the
+       slow drag above unreachable — the rule would still be green and the
+       gesture would never arrive at it. The two numbers have to stay in this
+       order and nothing else checks that they do. */
+    expect(STOW_SLOP).toBeLessThan(29);
   });
 });
