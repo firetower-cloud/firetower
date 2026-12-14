@@ -87,6 +87,7 @@ export function RunSheet({
   agents,
   host,
   accounts,
+  authorised,
   accountId,
   locked,
   controls,
@@ -105,6 +106,19 @@ export function RunSheet({
   host: Host | null;
   /** Every account, not only the usable ones: the rest are shown with a reason. */
   accounts: Account[];
+  /**
+   * Which plans the workspace this starts would be allowed to spend.
+   *
+   * **Shown and blocked, not hidden.** A plan that is simply absent is a plan
+   * somebody goes looking for — they know they have it, and the picker not
+   * offering it says nothing about why. The row stays, greyed, with the
+   * reason on it, which is the same answer this picker already gives for a
+   * disabled account and a disconnected one.
+   *
+   * `null` until the policy has been read, and nothing is blocked then: *I do
+   * not know yet* and *you may not spend this* are different sentences.
+   */
+  authorised?: string[] | null;
   accountId: string;
   /** The profile pinned the engine; it is shown, not chosen. */
   locked: boolean;
@@ -137,7 +151,14 @@ export function RunSheet({
         ? "Account disabled"
         : a.state !== "connected" || !a.credentialSet
           ? "Account not connected"
-          : undefined,
+          : /* The boundary, last of the three: the other two are things this
+               person can go and fix, and this one is a setting somebody made
+               about the workspace. `accounts::authorised_by` refuses a launch
+               named at a plan outside it, so a row offered here is a press
+               that comes back as a refusal. */
+            authorised && !authorised.includes(a.id)
+            ? "Not one of this workspace's plans"
+            : undefined,
     }));
 
   const account = accounts.find((a) => a.id === accountId);

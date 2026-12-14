@@ -430,6 +430,82 @@ describe("why it will not send", () => {
   });
 });
 
+/**
+ * The boundary, which the server enforces and this client used not to ask
+ * about.
+ *
+ * **The composer offered every connected subscription and resolved its
+ * default from all of them**, so a person whose selection was narrower than
+ * their account list pressed ↑ and got *this workspace is not set up to use
+ * that plan* back from `accounts::authorised_by` — with nothing on the screen
+ * having said which plan or why. Picking another one "worked" because that
+ * one happened to be inside the selection.
+ *
+ * Every case below plants `Northwind` as the account this fold would have
+ * chosen on its own: it is the **default**, it is first in the list, and it
+ * is usable. A fixture whose only account is the authorised one would pass
+ * with the filter deleted, which is the shape of a check that cannot fail.
+ */
+describe("the plans a workspace may actually spend", () => {
+  /** Two connected plans for the same engine, and only one of them ticked. */
+  const two = {
+    accounts: [
+      /* The bait. Default and first, so dropping the filter resolves to it.
+         `isDefault: false` on the other half, because the two cannot both be
+         the default and the one the fold prefers has to be the wrong one. */
+      account({ id: "northwind", name: "Northwind", isDefault: true }),
+      account({ id: "acme", name: "Acme", isDefault: false }),
+    ],
+    authorised: ["acme"],
+  };
+
+  it("resolves the account inside the selection, not the default outside it", () => {
+    const r = world(two);
+    expect(r.account?.id).toBe("acme");
+    expect(r.ready).toBe(true);
+  });
+
+  it("refuses a plan named by hand that the selection does not hold", () => {
+    const r = world({ ...two, chose: { ...NOTHING, accountId: "northwind" } });
+    expect(r.account?.id).toBe("acme");
+  });
+
+  it("keeps the unticked plan in the list, so the picker can say why", () => {
+    const r = world(two);
+    expect(r.mine.map((a) => a.id)).toEqual(["northwind", "acme"]);
+    expect(r.spendable.map((a) => a.id)).toEqual(["acme"]);
+  });
+
+  /* **`null` is *not read yet*, and is not an empty selection.** The two are
+     different sentences and a surface cannot tell them apart once a fallback
+     has happened — an empty default would blank the account and claim the
+     workspace has no plan, for the moment before it knew. */
+  it("filters nothing until the policy has been read", () => {
+    const r = world({ accounts: two.accounts, authorised: null });
+    expect(r.spendable).toHaveLength(2);
+    expect(r.account?.id).toBe("northwind");
+  });
+
+  /* The server refuses this case rather than falling back to whatever
+     credential is on the machine, so the composer says so before the press —
+     and it says the one thing a phone can do about it as well as the one it
+     cannot. */
+  it("says so when a plan exists for this engine and none of it is ticked", () => {
+    const r = world({ accounts: two.accounts, authorised: [] });
+    expect(r.ready).toBe(false);
+    expect(r.why?.say).toBe(
+      "None of this workspace's plans can run Claude Code. Choose another agent, or tick a plan for it from the desktop or the web console.",
+    );
+  });
+
+  /* Holding no plan at all is host-local authentication, which names no plan
+     and is a different sentence. The two were one branch and must not be. */
+  it("still says something else when there is no account at all", () => {
+    const r = world({ accounts: [], authorised: [] });
+    expect(r.why?.say).toMatch(/^No account for Claude Code\./);
+  });
+});
+
 describe("what the controls read", () => {
   it("prefers the model to the engine, and says so when there is neither", () => {
     expect(runLabel(agentView(), "Opus 5")).toBe("Opus 5");
