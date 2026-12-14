@@ -5309,16 +5309,40 @@ async fn a_team_list_says_which_profiles_leave_a_field_open() {
 
 /// A subscription of this owner's, connected and with a credential the vault
 /// actually holds — which `switch_for` checks and `spawn`'s path does not.
+///
+/// **It is named after its own id**, which is convenient everywhere except in
+/// a test about what a refusal *says*: there it makes the assertion vacuous,
+/// because an implementation that echoed the raw id back would satisfy it.
+/// Those tests use [`a_subscription_called`] instead.
 async fn a_subscription(state: &AppState, owner: &str, id: &str, kind: Agent) -> String {
+    a_subscription_called(state, owner, id, id, kind).await
+}
+
+/// The same subscription under a name that is **not** its id.
+///
+/// A guard must not share a premise with the thing it guards. Three
+/// assertions here check that the boundary's refusal names the plan it
+/// refused, and with `name = id` all three stayed green against an
+/// implementation that named nothing and echoed the id — which is the whole
+/// of what the reword was for. A name with no substring in common with the
+/// id is what makes those assertions able to fail.
+async fn a_subscription_called(
+    state: &AppState,
+    owner: &str,
+    id: &str,
+    name: &str,
+    kind: Agent,
+) -> String {
     sqlx::query(
         "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,path)
-         SELECT $1,u.id,m.org_id,$3,$1,'Subscription',$1,'connected',true,
+         SELECT $1,u.id,m.org_id,$3,$4,'Subscription',$1,'connected',true,
                 ('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree
            FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id=$2",
     )
     .bind(id)
     .bind(owner)
     .bind(format!("{kind:?}"))
+    .bind(name)
     .execute(state.db.pool())
     .await
     .unwrap();
@@ -14882,6 +14906,16 @@ async fn a_refusal_whose_window_has_reset_moves_nothing() {
     state.fleet.stop_supervising(&host.id).await;
 }
 
+/// The name a planted plan wears, which is **not** its id.
+///
+/// Three assertions below check that the boundary's refusal names the plan
+/// it refused. `a_subscription` names a plan after its own id, so with it
+/// those assertions passed against an implementation that named nothing and
+/// echoed the id back — a guard sharing a premise with the thing it guards.
+/// This shares no substring with any id in these tests, so only a refusal
+/// that really read the account's name can contain it.
+const PLANT: &str = "Thameswater Ltd";
+
 // ─── The selection boundary, asked of every execution path ──────────────────
 //
 // **The gap the security review found, and the shape of the test that let it
@@ -14901,7 +14935,8 @@ async fn a_switch_is_refused_onto_a_plan_outside_the_selection() {
     let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
     // Spendable by this very person — the account ACL is satisfied. Only the
     // workspace's boundary says no.
-    let northwind = a_subscription(&state, &owner, "a_northwind", Agent::ClaudeCode).await;
+    let northwind =
+        a_subscription_called(&state, &owner, "a_northwind", PLANT, Agent::ClaudeCode).await;
     let id = a_session_on(&state, &host, &owner, &acme).await;
     ticked(&state, &id, &[acme.as_str()]).await;
 
@@ -14931,8 +14966,15 @@ async fn a_switch_is_refused_onto_a_plan_outside_the_selection() {
     responsible for — so the name is asserted rather than the shape, and a
     refusal that goes back to describing instead of naming is red. */
     assert!(
-        refused.message.contains(&northwind),
+        refused.message.contains(PLANT),
         "the refusal names the plan it refused: {}",
+        refused.message
+    );
+    /* And the way out, positively — the twin of the assertion on
+    `still_authorised`'s sentence, and for the same reason. */
+    assert!(
+        refused.message.contains("Choose one that is."),
+        "the refusal says what to do instead: {}",
         refused.message
     );
     assert_eq!(
@@ -14964,7 +15006,8 @@ async fn starting_on_a_plan_outside_the_remembered_default_is_refused_by_name() 
     let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
     // Connected, enabled, spendable by this very person, and the *default* —
     // which is precisely what the phone's composer resolved to.
-    let northwind = a_subscription(&state, &owner, "a_northwind", Agent::ClaudeCode).await;
+    let northwind =
+        a_subscription_called(&state, &owner, "a_northwind", PLANT, Agent::ClaudeCode).await;
 
     // What the desk's new-workspace bar writes when somebody narrows it.
     state
@@ -15015,8 +15058,15 @@ async fn starting_on_a_plan_outside_the_remembered_default_is_refused_by_name() 
         refused.message
     );
     assert!(
-        refused.message.contains(&northwind),
+        refused.message.contains(PLANT),
         "the refusal names the plan it refused: {}",
+        refused.message
+    );
+    /* And the way out, positively — the twin of the assertion on
+    `still_authorised`'s sentence, and for the same reason. */
+    assert!(
+        refused.message.contains("Choose one that is."),
+        "the refusal says what to do instead: {}",
         refused.message
     );
 
@@ -15130,7 +15180,7 @@ async fn an_unticked_plan_is_not_handed_its_credential() {
 async fn unticking_the_plan_in_use_refuses_the_next_turn() {
     let (state, _principal, host, ready, owner) = fixture().await;
     ready.store(true, Ordering::SeqCst);
-    let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
+    let acme = a_subscription_called(&state, &owner, "a_acme", PLANT, Agent::ClaudeCode).await;
     let id = a_session_on(&state, &host, &owner, &acme).await;
     ticked(&state, &id, &[acme.as_str()]).await;
     crate::api::accounts::still_authorised(&state, &owner, &id)
@@ -15145,6 +15195,27 @@ async fn unticking_the_plan_in_use_refuses_the_next_turn() {
     assert!(
         refused.message.contains("no longer one of the plans"),
         "{}",
+        refused.message
+    );
+    /* **It names the plan, and the name is not the id.** This is the refusal
+    a phone meets most — it is on the write path — so what it says is the
+    whole of what that person gets. `PLANT` shares no substring with any id
+    here, so an implementation that echoed the id cannot satisfy this. */
+    assert!(
+        refused.message.contains(PLANT),
+        "the refusal names the plan: {}",
+        refused.message
+    );
+    /* **And it says the way out, positively.** This was `!contains("Tick it
+    again")` — a negative with nothing planted behind it, which a sentence
+    saying nothing at all would have satisfied just as well. The same rule
+    the name assertions above are here for, one clause along: ask for the one
+    good thing rather than the absence of a bad one. */
+    assert!(
+        refused
+            .message
+            .contains("Tick it again, or move this task to one that is."),
+        "the refusal says what would unstick the task: {}",
         refused.message
     );
 
@@ -15162,7 +15233,8 @@ async fn a_child_in_its_own_workspace_cannot_widen_its_leads_selection() {
     let (state, _principal, host, ready, owner) = fixture().await;
     let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
     let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
-    let northwind = a_subscription(&state, &owner, "a_northwind", Agent::ClaudeCode).await;
+    let northwind =
+        a_subscription_called(&state, &owner, "a_northwind", PLANT, Agent::ClaudeCode).await;
     // The lead is restricted to one client. The owner can spend both.
     ticked(&state, &lead, &[acme.as_str()]).await;
     saved_profile(
@@ -15233,8 +15305,15 @@ async fn a_child_in_its_own_workspace_cannot_widen_its_leads_selection() {
         refused.message
     );
     assert!(
-        refused.message.contains(&northwind),
+        refused.message.contains(PLANT),
         "the refusal names the plan it refused: {}",
+        refused.message
+    );
+    /* And the way out, positively — the twin of the assertion on
+    `still_authorised`'s sentence, and for the same reason. */
+    assert!(
+        refused.message.contains("Choose one that is."),
+        "the refusal says what to do instead: {}",
         refused.message
     );
 

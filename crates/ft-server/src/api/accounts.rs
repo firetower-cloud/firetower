@@ -491,9 +491,25 @@ pub(crate) async fn still_authorised(
     };
     let policy = state.limits.of_session(session.as_str()).await?;
     if !policy.authorises(&account.id) {
+        /* **The twin of `authorised_by`'s sentence, and they are one voice.**
+        This is the refusal a phone meets most: it is on the write path, so
+        it answers an ordinary send in a conversation that was running a
+        moment ago.
+
+        What was wrong with the sentence above was that it named a *place* —
+        *tick it in the workspace's limit setting first* — and the mobile
+        client has no such screen, so its only instruction pointed somewhere
+        that is not there. This one never did: it names actions. A reader on
+        a phone may have to be at a desk to carry them out, which is a gap in
+        that client rather than a fault in the words, and knowing what would
+        unstick the task beats being told only that it is stuck.
+
+        So both say the plan, then the way out, and both end on *one that is*
+        so they read as the pair they are. `move` rather than `switch`, which
+        is the word the account pane uses for something else. */
         return Err(invalid(format!(
             "\"{}\" is no longer one of the plans this workspace may use. Tick it again, or \
-             switch this task to a plan that is.",
+             move this task to one that is.",
             account.name
         )));
     }
