@@ -15,6 +15,16 @@
 //! than the person's: one switch for the whole install, so turning it off means
 //! off rather than off-for-me-but-not-my-colleagues.
 //!
+//! **And on a deployment that sells organisations it is a tenant's least of
+//! all.** Somebody administering an organisation on Firetower Cloud
+//! administers a tenant, not an installation. The installation is the
+//! operator's, the digest is about the installation — `telemetry_digests` is
+//! keyed on `day` alone, with no `org_id` — so one tenant's administrator
+//! turning it off would turn it off for every other tenant on the same box.
+//! [`set_telemetry_settings`] refuses that write. See
+//! [`TELEMETRY_IS_NOT_A_TENANTS`] for which signal decides it, and the
+//! comment in the handler for why it is `billing` and not `selling`.
+//!
 //! ## There is no flag for the client to check
 //!
 //! A disabled install simply has nothing in its outbox — `sweep` stops
@@ -29,6 +39,35 @@ use crate::AppState;
 use axum::{extract::Query, Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
+
+/// What a tenant is told when they ask to turn telemetry off on a deployment
+/// that sells organisations.
+///
+/// **The only string this change adds, anywhere.** The client draws no
+/// control where the choice is not offered, so nothing on the hosted product
+/// routinely renders this — what reaches it is a direct call, an old build
+/// whose bundle still has the control, or a script. `ApiError` takes a
+/// message, so a refusal with no sentence is not one of the options.
+///
+/// Two facts, and no third: the rule, and the one place the setting still
+/// exists. Without the second, somebody reads the first as the setting having
+/// been removed from the product.
+///
+/// **It names no variable**, which is where it parts company with
+/// [`crate::billing::copy`]. Those are start-up refusals read by an operator
+/// who can set `FIRETOWER_BILLING_URL`; this is read by a tenant who cannot,
+/// and naming it would offer a remedy that is somebody else's to apply.
+///
+/// It does not say *Firetower Cloud* either. The rule is
+/// [`crate::billing::Billing::is_on`] — *this deployment sells
+/// organisations* — and another operator running this build with a billing
+/// URL is hosting for their own customers, for whom the sentence is still
+/// true and the brand name would not be.
+///
+/// Through `human-ui-copy`.
+const TELEMETRY_IS_NOT_A_TENANTS: &str =
+    "Telemetry stays on where Firetower is hosted for you. Turn it off on a Firetower you run \
+     yourself.";
 
 /// The signed-in administrator, or a refusal.
 fn admin(principal: &Principal) -> ApiResult<()> {
@@ -236,6 +275,35 @@ pub async fn set_telemetry_settings(
 ) -> ApiResult<Json<Settings>> {
     admin(&principal)?;
 
+    // **The rule, and it lives here rather than in the client.** A control
+    // the interface does not draw is still an endpoint anybody can call, so
+    // hiding the switch would leave the hosted product's telemetry switchable
+    // with one `curl`. The client's half of this change is cosmetic on top of
+    // this one condition.
+    //
+    // **`billing.is_on()` and not `selling.is_some()`**, which are not the
+    // same question. `selling` is a credential for calling Firetower Cloud
+    // about money, and a deployment can hold one while offering nobody
+    // anything; `is_on` is *this deployment sells organisations*, which is
+    // the fact that makes the person at the screen a tenant rather than an
+    // operator. It is also the only one of the two the client can see — it is
+    // `billingUrl` on `/bootstrap` — so server and interface answer from one
+    // fact instead of two that can disagree.
+    //
+    // The direction that would be a bug is covered at boot: `Billing::load`
+    // refuses to start when the URL is set and `selling` is not, so this
+    // never catches a deployment that is not wired to Firetower Cloud. The
+    // other direction — selling configured, nothing sold — keeps its switch.
+    //
+    // Only the write that turns it *off*. Turning it on is permitted
+    // everywhere, so an install that got here already off is not stranded.
+    if !body.enabled && state.billing.is_on() {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            TELEMETRY_IS_NOT_A_TENANTS,
+        ));
+    }
+
     telemetry::set_enabled(&state.accounts, body.enabled).await?;
 
     if body.enabled {
@@ -262,4 +330,191 @@ pub async fn set_telemetry_settings(
     Ok(Json(Settings {
         enabled: body.enabled,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    //! The one rule this file enforces that no client can be trusted with.
+    //!
+    //! Handlers called directly against a real database, which is
+    //! `api::mail::tests`' arrangement: the question is about the handler,
+    //! not about a request, and nothing here needs a forged header.
+    //!
+    //! **Both directions, against a known answer**, because that is the
+    //! shape of the defect this is guarding. A refusal written as *refuse
+    //! unless the deployment looks self-hosted* passes every cloud assertion
+    //! and silently takes the switch away from almost every installation
+    //! Firetower has — so the self-hoster is pinned first and in full, on,
+    //! off and back.
+    use super::*;
+    use crate::db::Db;
+    use std::sync::Arc;
+
+    struct Fixture {
+        state: AppState,
+        admin: Principal,
+    }
+
+    async fn fixture() -> Fixture {
+        let db = Db::open_for_test().await.unwrap();
+        let accounts = crate::accounts::Accounts::new(db.pool().clone());
+        let user = accounts
+            .create_first_admin("dan", "first-password")
+            .await
+            .unwrap();
+        let org = crate::org::of_installation(db.pool()).await.unwrap();
+
+        let vault = Arc::new(crate::vault::Vault::new(
+            db.pool().clone(),
+            crate::vault::crypto::RootKey::generate(),
+        ));
+        let names = crate::preview::Names::from_vault(&vault, &org);
+        let connections = crate::providers::Connections::opened(db.pool().clone())
+            .await
+            .unwrap();
+        let fleet = crate::fleet::Fleet::new(db.clone());
+
+        let state = AppState {
+            // Off, which is every deployment that has not set the variable —
+            // and the state the no-regression test below is about.
+            provisioning: Default::default(),
+            billing: Default::default(),
+            invitations: crate::invitations::Invitations::new(db.pool().clone()),
+            skills: crate::skills::Skills::new(db.pool().clone()),
+            roles: crate::roles::Roles::new(db.pool().clone()),
+            agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+            projects: crate::projects::Projects::new(db.pool().clone()),
+            limits: crate::limits::Limits::new(db.pool().clone()),
+            updates: crate::updates::Updates::new(db.pool().clone()),
+            policy: crate::auth::Policy::open(),
+            sign_in: crate::auth::SignIn::new(crate::auth::Policy::open(), db.pool().clone()),
+            access: crate::access::Access::new(db.pool().clone()),
+            connections,
+            db,
+            accounts,
+            fleet,
+            vault,
+            names,
+            key_source: "test".into(),
+            home: std::env::temp_dir(),
+            pending: Default::default(),
+            renewals: Default::default(),
+            forwards: Default::default(),
+            previews: Default::default(),
+            mail: Default::default(),
+            public_url: "http://localhost:3000".into(),
+            api_url: "http://localhost:4400".into(),
+            machines: None,
+            // Not read by the rule under test, deliberately. See the comment
+            // in `set_telemetry_settings` on why it is `billing` and not this.
+            selling: None,
+        };
+
+        Fixture {
+            state,
+            admin: Principal {
+                subject: "dan".into(),
+                via: crate::auth::Via::Session,
+                user: Some(user),
+                org: Some(org),
+            },
+        }
+    }
+
+    /// A day in the outbox, so "the refusal changed nothing" has something to
+    /// be about.
+    ///
+    /// **The bait.** `enabled` answers `true` for a row that was never
+    /// written as well as for one that says so, so an assertion on it alone
+    /// passes against a handler that refused *after* doing the damage. The
+    /// off path calls `discard_undelivered`, so a pending digest is the thing
+    /// that would already be gone.
+    async fn plant_a_pending_digest(db: &Db) {
+        sqlx::query(
+            "INSERT INTO telemetry_digests (day, payload) VALUES ('2026-12-01', '{\"day\":\"2026-12-01\"}'::jsonb)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn set(f: &Fixture, enabled: bool) -> ApiResult<Json<Settings>> {
+        set_telemetry_settings(
+            Acting(f.state.clone()),
+            Extension(f.admin.clone()),
+            Json(SetSettings { enabled }),
+        )
+        .await
+    }
+
+    /// **The constraint that outranks the feature.**
+    ///
+    /// Almost every Firetower is self-hosted and nothing about this change
+    /// may reach one. On, off, and back on again — all three, because a
+    /// refusal that leaked here would most likely show up as the second of
+    /// them, and a test that only turned it off would not notice a handler
+    /// that then refused to turn it on.
+    #[tokio::test]
+    async fn a_self_hosted_install_still_turns_it_off_and_on_again() {
+        let f = fixture().await;
+        assert!(!f.state.billing.is_on(), "the fixture is a self-hoster");
+
+        assert!(
+            telemetry::enabled(&f.state.accounts).await.unwrap(),
+            "an install that has set nothing collects"
+        );
+
+        let off = set(&f, false).await.expect("a self-hoster may turn it off");
+        assert!(!off.enabled);
+        assert!(!telemetry::enabled(&f.state.accounts).await.unwrap());
+
+        let on = set(&f, true).await.expect("and may turn it back on");
+        assert!(on.enabled);
+        assert!(telemetry::enabled(&f.state.accounts).await.unwrap());
+    }
+
+    /// **The feature.** A deployment that sells organisations refuses the
+    /// write that turns collection off, and refuses it before anything has
+    /// happened.
+    #[tokio::test]
+    async fn a_deployment_that_sells_organisations_refuses_to_turn_it_off() {
+        let mut f = fixture().await;
+        f.state.billing = crate::billing::Billing::at("https://firetower.com/new-organisation");
+        plant_a_pending_digest(&f.state.db).await;
+
+        let refused = set(&f, false)
+            .await
+            .expect_err("a tenant may not turn it off");
+        assert_eq!(refused.code, ErrorCode::Forbidden, "{refused:?}");
+        assert_eq!(refused.message, TELEMETRY_IS_NOT_A_TENANTS);
+
+        // Nothing happened, which is the half an error alone does not say.
+        assert!(
+            telemetry::enabled(&f.state.accounts).await.unwrap(),
+            "the setting is untouched"
+        );
+        assert_eq!(
+            telemetry::undelivered(&f.state.db, 60).await.unwrap().len(),
+            1,
+            "the refusal came before `discard_undelivered`, not after it"
+        );
+    }
+
+    /// And it is a rule about the *direction*, not about the endpoint.
+    ///
+    /// A hosted installation that was already off — one an operator switched
+    /// before this shipped — would otherwise be stranded off with no way back,
+    /// which is the opposite of what the ticket asks for.
+    #[tokio::test]
+    async fn a_deployment_that_sells_organisations_may_still_turn_it_on() {
+        let mut f = fixture().await;
+        telemetry::set_enabled(&f.state.accounts, false)
+            .await
+            .unwrap();
+        f.state.billing = crate::billing::Billing::at("https://firetower.com/new-organisation");
+
+        let on = set(&f, true).await.expect("on is permitted everywhere");
+        assert!(on.enabled);
+        assert!(telemetry::enabled(&f.state.accounts).await.unwrap());
+    }
 }
