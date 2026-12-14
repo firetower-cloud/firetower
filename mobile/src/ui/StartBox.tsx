@@ -266,6 +266,18 @@ export function StartBox({
    * Nothing else closes, unlike `Composer` — the sheets this box opens are
    * root-level `Modal`s drawn by the home screen, and the card is behind
    * them, so a drag cannot reach this while one is up.
+   *
+   * **Whatever this does, it must read nothing that changes.** The gesture
+   * that calls it is `useMemo`'d over `[scrolling, dragWins]`, so it closes
+   * over the `put` that existed when the drag was last built — correct only
+   * while this touches refs and state *setters*, both stable for the life of
+   * the component. Add a read of a state *value* here and the drag keeps the
+   * first one it ever saw: a stale closure `tsc` cannot see, that every rule
+   * in `put-away-wiring.test.ts` passes over, and that surfaces as a drag
+   * doing something subtly out of date. If this has to read changing state,
+   * hold the current one in a ref rather than adding `put` to that list — an
+   * inline arrow is a new function every render and would rebuild the gesture
+   * on each one.
    */
   const put = () => {
     field.current?.blur();
@@ -333,6 +345,8 @@ export function StartBox({
      * gesture that is already running.
      */
     return dragWins ? pan.blocksExternalGesture(scrolling) : pan;
+    /* The list holds no `put`. See `put` itself for what that assumes and
+       what to do instead if it stops being true. */
   }, [scrolling, dragWins]);
 
   return (

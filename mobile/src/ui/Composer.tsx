@@ -287,6 +287,21 @@ export function Composer({
     if (dictation.trouble) Alert.alert("Dictation", dictation.trouble);
   }, [dictation.trouble]);
 
+  /**
+   * Put it away, with the words still in it.
+   *
+   * **Whatever this does, it must read nothing that changes.** The gesture
+   * that calls it is `useMemo`'d over `[scrolling, dragWins]`, so it closes
+   * over the `put` that existed when the drag was last built — correct only
+   * while this touches refs and state *setters*, both stable for the life of
+   * the component. Add a read of a state *value* here and the drag keeps the
+   * first one it ever saw: a stale closure `tsc` cannot see, that every rule
+   * in `put-away-wiring.test.ts` passes over, and that surfaces as a drag
+   * doing something subtly out of date. If this has to read changing state,
+   * hold the current one in a ref rather than adding `put` to that list — an
+   * inline arrow is a new function every render and would rebuild the gesture
+   * on each one.
+   */
   const put = () => {
     field.current?.blur();
     Keyboard.dismiss();
@@ -353,6 +368,8 @@ export function Composer({
      * uses to re-read the top of a long draft put the composer away instead.
      */
     return dragWins ? pan.blocksExternalGesture(scrolling) : pan;
+    /* The list holds no `put`. See `put` itself for what that assumes and
+       what to do instead if it stops being true. */
   }, [scrolling, dragWins]);
 
   const send = () => {
