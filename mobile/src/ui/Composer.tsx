@@ -69,8 +69,8 @@ import { ArrowUp, ChevronDown, Diamond, Mic, Paperclip, Plus, Square, X } from "
 import type { Agent, Attached, Control, ControlKind, Usage } from "~/api/generated/model";
 import { getSessionControlsQueryKey, useChooseControl, useSessionControls } from "~/api/generated/conversation/conversation";
 import { Picker } from "~/ui/Picker";
-import { ContextStrip } from "~/ui/limits/ContextStrip";
-import { PlanControl } from "~/ui/limits/PlanControl";
+import { ContextChip, ContextSheet } from "~/ui/limits/ContextStrip";
+import { PlanChip, PlanSheet } from "~/ui/limits/PlanControl";
 import { SkillSheet } from "~/ui/SkillSheet";
 import { STOW_SLOP, cornerAction, dragBelongsToBox, planPick, putsAway, shownValue } from "~/ui/controls";
 import { useSessionSkillIds } from "~/data";
@@ -243,6 +243,20 @@ export function Composer({
    */
   const [choosing, setChoosing] = useState(false);
   const skills = useSessionSkillIds(sessionId);
+
+  /**
+   * The two readings' sheets, opened from the strip and mounted at the root.
+   *
+   * **A `Modal` inside the control strip is clipped by it.** The strip is a
+   * horizontal `ScrollView`, and a modal presented from inside one comes up
+   * bounded by the scroller rather than by the screen: the plan sheet lost
+   * everything after its first block and the context sheet opened to its
+   * heading with the counts missing. Held here for the same reason
+   * `choosing` is — `SkillSheet` has always been mounted out here while its
+   * chip sits in the strip, and these two now follow it.
+   */
+  const [planOpen, setPlanOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
 
   const offered: Control[] = controls.data ?? [];
   const inForce = (c: Control) => shownValue({ acp, control: c, chosen, model, mode });
@@ -715,7 +729,7 @@ export function Composer({
                           How much allowance is left and what happens when it
                           is gone, on one control, said where the account is
                           chosen rather than in a hint row underneath. */}
-                      <PlanControl session={{ id: sessionId, workspaceId }} />
+                      <PlanChip session={{ id: sessionId, workspaceId }} onOpen={() => setPlanOpen(true)} />
 
                       {/* A different quantity entirely, and drawn so it
                           cannot be read as the same one: the plan drains on
@@ -723,7 +737,7 @@ export function Composer({
                           else running on it; this fills inside one
                           conversation and resets when it ends. Upright
                           segments against the plan's lying-down bars. */}
-                      <ContextStrip usage={usage} />
+                      <ContextChip usage={usage} onOpen={() => setContextOpen(true)} />
 
                       {/* Before the session's own controls, and inside the
                           scroller rather than beside it, for the same reason.
@@ -786,6 +800,17 @@ export function Composer({
         {/* Mounted only once it is open, so a conversation nobody asked about
             skills in never reads the library. */}
         {choosing ? <SkillSheet session={{ id: sessionId, agent }} onClose={() => setChoosing(false)} /> : null}
+
+        {/* Out here with `SkillSheet`, not in the strip their chips live in:
+            a modal presented from inside that horizontal scroller is clipped
+            by it — which left the plan sheet's `On limit` row an empty band,
+            inert to taps, and opened the context sheet on its heading with
+            the counts missing. Mounted only while open, so a conversation
+            nobody asked about its plan in reads no policy. */}
+        {planOpen ? (
+          <PlanSheet session={{ id: sessionId, workspaceId }} onClose={() => setPlanOpen(false)} />
+        ) : null}
+        {contextOpen ? <ContextSheet usage={usage} onClose={() => setContextOpen(false)} /> : null}
 
         {/* The same sheet the repository picker uses — one shape for "choose
             one of these" everywhere in the app. */}

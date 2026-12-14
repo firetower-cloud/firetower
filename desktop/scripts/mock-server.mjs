@@ -433,6 +433,17 @@ const ACCOUNTS = [
      meter would be is the finding, not a gap to fill. */
   { id: "a_3", kind: "ClaudeCode", name: "Acme · Ops", mode: "subscription", isDefault: false, enabled: true, state: "connected", revision: 1, credentialSet: true, switchable: true, canReportLimits: true, identity: "ops@acme.com", path: "d/ops/acct_01m4anp9",
     limits: [{ observedAt: new Date(Date.now() - 9 * 3_600_000).toISOString(), scope: "account", status: "allowed" }] },
+  /* **A selection of more than two, which is the ordinary case and the one
+     that fills a sheet.** With one plan to fall back on, the phone's plan
+     sheet fits whatever height it is given and a scroller that cannot scroll
+     looks exactly like one that can. Four plans is what a person with a
+     client's subscription and their own has, and it is the shape that found
+     the overflow. */
+  { id: "a_4", kind: "ClaudeCode", name: "Northwind · Max", mode: "subscription", isDefault: false, enabled: true, state: "connected", revision: 1, credentialSet: true, switchable: true, canReportLimits: true, identity: "kevin@northwind.com", path: "d/northwind/acct_01m4anpa",
+    limits: [{ observedAt: new Date(Date.now() - 6 * 60_000).toISOString(), scope: "five_hour", status: "allowed", usedPercent: 12, resetsAt: Math.floor(Date.now() / 1000) + 9_000 }] },
+  /* Refusing right now, so it is below the rule rather than in the order. */
+  { id: "a_5", kind: "ClaudeCode", name: "Acme · Research", mode: "subscription", isDefault: false, enabled: true, state: "connected", revision: 1, credentialSet: true, switchable: false, canReportLimits: true, identity: "research@acme.com", path: "d/research/acct_01m4anpb",
+    limits: [{ observedAt: new Date(Date.now() - 3 * 60_000).toISOString(), scope: "five_hour", status: "blocked", usedPercent: 100, resetsAt: Math.floor(Date.now() / 1000) + 2_400 }] },
 ];
 
 /**
@@ -448,9 +459,9 @@ const ACCOUNTS = [
  */
 let POLICY = {
   mode: "smart",
-  selection: ["a_1", "a_3"],
+  selection: ["a_1", "a_3", "a_4", "a_5"],
   order: [],
-  selections: [{ name: "Acme", accountIds: ["a_1", "a_3"] }],
+  selections: [{ name: "Acme", accountIds: ["a_1", "a_3", "a_4", "a_5"] }],
   switchingEnabled: true,
   stopped: null,
   hidden: 0,
@@ -1392,7 +1403,11 @@ const server = createServer(async (req, res) => {
             /* The order the sweep would take, server-computed. The plan sheet
                reads this and never sorts it — a client that worked the order
                out for itself is the defect the field exists to end. */
-            chain: [{ accountId: "a_3", next: true, position: 0 }],
+            chain: [
+              { accountId: "a_4", next: true, position: 0 },
+              { accountId: "a_3", next: false, position: 1 },
+              { accountId: "a_5", next: false, excluded: "blocked" },
+            ],
           },
     "/api/v1/sessions/s_1/annotations": [],
     /* `throws` answers the right path with the wrong shape, which is what a

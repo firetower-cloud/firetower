@@ -6,6 +6,23 @@
  * desk puts all three on one button for the reason its own head gives — they
  * are one subject — and this is that button at phone size.
  *
+ * ## The chip is in the bar; the sheet is not
+ *
+ * **A `Modal` rendered inside the composer's horizontal control strip is
+ * clipped by it.** That strip is a `ScrollView`, and on iOS a modal presented
+ * from inside one comes up bounded by the scroller rather than by the screen:
+ * the plan sheet lost everything after its first block and the context sheet
+ * opened to its heading and nothing else, with the rows that survived inert
+ * to taps. Yoga's own numbers looked right throughout — the layout was never
+ * wrong, the paint was — which is why the web build showed it correct and a
+ * device did not.
+ *
+ * So this file exports the two halves separately: `PlanChip`, which belongs
+ * in the strip, and `PlanSheet`, which the composer mounts at its own root
+ * beside `SkillSheet` and `AttachMenu`. The skills chip is the precedent and
+ * it sits directly beside this one — it has always opened a sheet it does
+ * not contain.
+ *
  * ## It is a sheet of rows, not a nested popover
  *
  * The desk nests the on-limit pane inside the plan menu's own card; a phone
@@ -138,12 +155,16 @@ export function usePlanState(session: Workspaceish) {
   };
 }
 
-export function PlanControl({ session }: { session: Workspaceish }) {
+/**
+ * The control in the composer's strip: how much is left, at a glance.
+ *
+ * It opens the sheet and does not contain it — see the head. `onOpen` rather
+ * than state of its own, because the thing being opened is mounted two levels
+ * up, outside the scroller that would clip it.
+ */
+export function PlanChip({ session, onOpen }: { session: Workspaceish; onOpen: () => void }) {
   const { color } = useTheme();
-  const [open, setOpen] = useState(false);
-  const { now, account, pool, chain, policy, state, last, loaded, engineLabel } =
-    usePlanState(session);
-  const save = useSaveLimitPolicy(session);
+  const { now, account, policy, state, loaded, engineLabel } = usePlanState(session);
 
   /* Nothing to say until the answer arrives. A control drawn before it would
      report headroom for an account that may not be the one in use. */
@@ -164,15 +185,14 @@ export function PlanControl({ session }: { session: Workspaceish }) {
           : color.mute;
 
   return (
-    <>
-      <Pressable
-        testID="composer-plan"
+    <Pressable
+      testID="composer-plan"
         accessibilityLabel={
           account && !empty ? planTitle(account, state, label, now) : COPY.plan.cannotStart
         }
         onPress={() => {
           Haptics.selectionAsync();
-          setOpen(true);
+          onOpen();
         }}
         className="flex-row items-center gap-1.5 px-2 py-2"
         hitSlop={4}
@@ -217,33 +237,8 @@ export function PlanControl({ session }: { session: Workspaceish }) {
             {COPY.plan.noneTicked}
           </Text>
         )}
-        <ChevronDown color={color.mute} size={13} />
-      </Pressable>
-
-      {open ? (
-        <PlanSheet
-          account={account}
-          engineLabel={label}
-          pool={pool}
-          chain={chain}
-          mode={(policy.mode ?? "smart") as LimitMode}
-          stopped={!policy.switchingEnabled}
-          history={switchSaid(last, pool)}
-          now={now}
-          trouble={save.error ? why(save.error) : null}
-          engineLabelOf={engineLabel}
-          /* Saved on the spot, no Save button, and the sheet stays open. The
-             setting is one value and this is the control for it; a staged
-             edit would be a second state to be wrong about.
-
-             `consistent` because the order has to stay inside the selection
-             whatever else moved — the server refuses a write whose order
-             names a plan outside it. */
-          onMode={(mode) => save.mutate(consistent(policy, { mode }))}
-          onClose={() => setOpen(false)}
-        />
-      ) : null}
-    </>
+      <ChevronDown color={color.mute} size={13} />
+    </Pressable>
   );
 }
 
@@ -254,44 +249,38 @@ export function PlanControl({ session }: { session: Workspaceish }) {
  * first, because people come here worried about running out, not to audit a
  * policy.
  */
-function PlanSheet({
-  account,
-  engineLabel,
-  pool,
-  chain,
-  mode,
-  stopped,
-  history,
-  now,
-  trouble,
-  engineLabelOf,
-  onMode,
-  onClose,
-}: {
-  account: Plan | null;
-  engineLabel: string;
-  /** Only what is ticked **and runnable**, for looking a row's plan up. */
-  pool: Plan[];
-  /**
-   * What this session would try, in order, **as the server computed it**.
-   *
-   * `accounts::ranked_chain`, which is the same call the sweep picks its
-   * target from. Nothing here sorts it, renumbers it or decides which row is
-   * next: a client that worked any of that out for itself is how the desk's
-   * menu came to label one plan and the sweep take another.
-   */
-  chain: RankedPlan[];
-  mode: LimitMode;
-  stopped: boolean;
-  history?: string;
-  now: number;
-  trouble?: string | null;
-  engineLabelOf: (kind: string) => string;
-  onMode: (mode: LimitMode) => void;
-  onClose: () => void;
-}) {
+export function PlanSheet({ session, onClose }: { session: Workspaceish; onClose: () => void }) {
   const { color } = useTheme();
   const [picking, setPicking] = useState(false);
+  /* Read here rather than handed down from the chip. The two are no longer
+     parent and child — the chip is in the composer's strip and this is at the
+     composer's root — and react-query answers both from one cache, so asking
+     twice costs nothing and threading a dozen props through two levels of
+     somebody else's component would. */
+  const { now, account, pool, chain, policy, state, last, loaded, engineLabel } =
+    usePlanState(session);
+  const save = useSaveLimitPolicy(session);
+
+  /* The same guard the chip has: nothing until the answer is in. Mounted only
+     while it is open, so this is the moment after a cold tap rather than a
+     state anybody sits in. */
+  if (!loaded || !policy) return null;
+
+  const mode = (policy.mode ?? "smart") as LimitMode;
+  const stopped = !policy.switchingEnabled;
+  const label = account ? engineLabel(account.kind) : "";
+  const history = switchSaid(last, pool);
+  const trouble = save.error ? why(save.error) : null;
+  const engineLabelOf = engineLabel;
+  const onMode = (next: LimitMode) =>
+    /* Saved on the spot, no Save button, and the sheet stays open. The
+       setting is one value and this is the control for it; a staged edit
+       would be a second state to be wrong about.
+
+       `consistent` because the order has to stay inside the selection
+       whatever else moved — the server refuses a write whose order names a
+       plan outside it. */
+    save.mutate(consistent(policy, { mode: next }));
 
   const bind = account ? binding(account) : null;
   const checked = account ? checkedAt(account) : null;
@@ -328,7 +317,7 @@ function PlanSheet({
               </Text>
             </View>
             <Text numberOfLines={1} className="mt-0.5 font-sans text-meta text-mute">
-              {engineLabel}
+              {label}
               {account.isDefault ? ` · ${COPY.menu.isDefault}` : ""}
             </Text>
 
@@ -351,7 +340,7 @@ function PlanSheet({
                 what is above it. */}
             {!reports ? (
               <Text testID="plan-no-signal" className="mt-3 font-sans text-meta text-amber">
-                {COPY.menu.noSignalLine(engineLabel)}
+                {COPY.menu.noSignalLine(label)}
               </Text>
             ) : null}
 
