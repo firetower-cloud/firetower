@@ -187,56 +187,63 @@ export function PlanChip({ session, onOpen }: { session: Workspaceish; onOpen: (
   return (
     <Pressable
       testID="composer-plan"
-        accessibilityLabel={
-          account && !empty ? planTitle(account, state, label, now) : COPY.plan.cannotStart
-        }
-        onPress={() => {
-          Haptics.selectionAsync();
-          onOpen();
-        }}
-        className="flex-row items-center gap-1.5 px-2 py-2"
-        hitSlop={4}
-      >
-        {account && !empty ? (
-          state.switching ? (
-            <>
-              {/* **The plan being moved to, not the one being left.** The
-                  server claims the switch before it moves the session, so
-                  during `switching` the session still holds the source plan. */}
-              <ArrowLeftRight color={color.slate} size={13} />
-              <Text numberOfLines={1} className="max-w-[150px] font-medium text-ui text-dim">
-                {COPY.plan.switchingTo(state.movingTo ?? account.name)}
-              </Text>
-            </>
-          ) : (
-            <>
-              {/* The amber pip, and never ember: ember means an agent is
-                  waiting on you, and a switcher that has turned itself off is
-                  not that. */}
-              {state.stopped ? (
-                <View className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: color.amber }} />
-              ) : state.switched ? (
-                <ArrowLeftRight color={color.slate} size={13} />
-              ) : null}
-              <Twin account={account} now={now} />
-              <Text
-                testID="composer-plan-figure"
-                numberOfLines={1}
-                className="font-medium"
-                style={{ color: fig, fontSize: size.ui, fontVariant: ["tabular-nums"] }}
-              >
-                {r?.fig}
-              </Text>
-              <Text numberOfLines={1} className="max-w-[110px] font-sans text-ui text-mute">
-                · {qualifier(account, state, now)}
-              </Text>
-            </>
-          )
+      accessibilityLabel={
+        account && !empty ? planTitle(account, state, label, now) : COPY.plan.cannotStart
+      }
+      onPress={() => {
+        Haptics.selectionAsync();
+        onOpen();
+      }}
+      className="flex-row items-center gap-1.5 px-2 py-2"
+      hitSlop={4}
+    >
+      {account && !empty ? (
+        state.switching ? (
+          <>
+            {/* **The plan being moved to, not the one being left.** The
+                server claims the switch before it moves the session, so
+                during `switching` the session still holds the source plan. */}
+            <ArrowLeftRight color={color.slate} size={13} />
+            <Text numberOfLines={1} className="max-w-[150px] font-medium text-ui text-dim">
+              {COPY.plan.switchingTo(state.movingTo ?? account.name)}
+            </Text>
+          </>
         ) : (
-          <Text testID="composer-plan-figure" className="font-medium text-ui text-mute">
-            {COPY.plan.noneTicked}
-          </Text>
-        )}
+          <>
+            {/* The amber pip, and never ember: ember means an agent is
+                waiting on you, and a switcher that has turned itself off is
+                not that. */}
+            {state.stopped ? (
+              <View className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: color.amber }} />
+            ) : state.switched ? (
+              <ArrowLeftRight color={color.slate} size={13} />
+            ) : null}
+            <Twin account={account} now={now} />
+            <Text
+              testID="composer-plan-figure"
+              numberOfLines={1}
+              className="font-medium"
+              style={{ color: fig, fontSize: size.ui, fontVariant: ["tabular-nums"] }}
+            >
+              {r?.fig}
+            </Text>
+            {/* **No cap on the one word the chip exists to carry.** The
+                qualifier is a closed vocabulary of five short phrases and
+                the longest, `Switching off`, measures 90 against the 110
+                this used to clamp it to — slack a larger Dynamic Type
+                setting spends, and spends on the reading that says the
+                switcher has stopped. The strip scrolls; a cap here buys
+                tidiness at the price of the thing being said. */}
+            <Text numberOfLines={1} className="font-sans text-ui text-mute">
+              · {qualifier(account, state, now)}
+            </Text>
+          </>
+        )
+      ) : (
+        <Text testID="composer-plan-figure" className="font-medium text-ui text-mute">
+          {COPY.plan.noneTicked}
+        </Text>
+      )}
       <ChevronDown color={color.mute} size={13} />
     </Pressable>
   );

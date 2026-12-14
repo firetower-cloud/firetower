@@ -34,6 +34,31 @@ import { useTheme } from "~/design/theme";
 const OLD_ENOUGH_TO_SAY = 30 * 60_000;
 
 /**
+ * The readout column's **floor**, not its width.
+ *
+ * The desk fixes this column so that a plan with a figure and a plan with a
+ * phrase line up and a mixed list stays a column, and that is worth keeping.
+ * Fixing it outright is not: `No reading yet` measures 84 against 96, so the
+ * column had twelve points of slack, and anything that widens text on a
+ * device — a larger Dynamic Type setting, a font measured a shade wider than
+ * the metrics say — spends them. It did.
+ *
+ * **And the string it spends them on is the one that must not be cut.**
+ * `No reading yet` ellipsised to `No reading…`, which is not a shortening: it
+ * is the *other* phrase in the same two-word vocabulary, with the opposite
+ * meaning. `rules.ts` is explicit that *yet* is a promise one is coming and
+ * that on an engine which can never report it is a lie — telling the two
+ * apart is the whole requirement, and a column narrow enough to collapse
+ * them defeats it from the layout side.
+ *
+ * So the column is a minimum: short figures still line up, a long phrase
+ * takes the room it needs, and the name beside it gives way — which is the
+ * half you can still recognise from its first few characters, where this one
+ * cannot be recognised from anything but its last word.
+ */
+const READOUT_FLOOR = 96;
+
+/**
  * The short form, for a line that already says plenty.
  *
  * The desk's `AGENT_SHORT`, retyped. There is no module the two clients
@@ -132,7 +157,7 @@ export function PlanRow({
           {sub}
         </Text>
       </View>
-      <View className="w-24 items-end gap-1.5">
+      <View className="items-end gap-1.5" style={{ minWidth: READOUT_FLOOR }}>
         <Text
           numberOfLines={1}
           className="font-sans"
