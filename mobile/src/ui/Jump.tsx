@@ -35,6 +35,23 @@ import { useTheme } from "~/design/theme";
  * What VoiceOver is told, which is the pill's own words plus whatever the dot
  * is saying beside them.
  *
+ * **The two beat sentences are the desk's own `title=` strings, trimmed — not
+ * written again here.** `Chat.tsx` says *The agent is waiting on you below. Go
+ * to it* and *The agent is still writing below. Go to the end*, and two things
+ * come off each of them:
+ *
+ * - **`below`**, because the button is already called *Jump to latest*. On the
+ *   desk the title is the only text on a control that carries an icon and a
+ *   label it does not repeat; here the label is read first, so *below* is the
+ *   second time in one breath that the thing is said to be down there.
+ * - **the `Go to…` clause**, because VoiceOver appends the `button` trait and
+ *   a name that also states the action reads as a stutter — *Jump to latest,
+ *   go to the end, button*. A label names the thing; the trait says it can be
+ *   pressed.
+ *
+ * What survives is the half the dot is drawing and a screen reader cannot see,
+ * which is the whole reason this slot is being used at all.
+ *
  * Idle says nothing extra on purpose: the dot is absent, so there is nothing
  * to translate, and a sentence explaining that the button goes where the
  * button says it goes is the kind of padding a screen reader has to sit
