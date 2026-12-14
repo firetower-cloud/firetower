@@ -1,6 +1,6 @@
 //! The one thing in this repository that calls Firetower Cloud about money.
 //!
-//! Four calls, server to server, over [`TOKEN_ENV`]. It is the layer the
+//! Five calls, server to server, over [`TOKEN_ENV`]. It is the layer the
 //! onboarding design found missing: *"the cloud API is finished and the
 //! Firetower half of it is almost entirely missing"*, which is why the thing
 //! that takes money was not on the surface it belongs on.
@@ -141,6 +141,32 @@ pub struct Subscribed {
     /// one.
     #[serde(default)]
     pub invoice: Option<FirstInvoice>,
+}
+
+/// What ending an organisation's subscription did, as Firetower Cloud
+/// reports it.
+///
+/// **Two fields, and neither is an amount.** This is the one call here that
+/// could plausibly have carried a figure — a refund, a credit, a remaining
+/// balance — and it carries none, because nothing in this repository may
+/// learn what an organisation was paying. An organisation id goes out and a
+/// result comes back. Firetower Cloud's own `SubscriptionCancelled` has no
+/// amount on it either, so this is the split held on both sides rather than
+/// a field dropped on arrival.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cancelled {
+    /// True when **that call** ended a subscription that was still running.
+    ///
+    /// False for an organisation that never had one, and false for every
+    /// call after the first. Either way the organisation is not being
+    /// billed, which is the only thing the caller branches on — this is for
+    /// the log line that records what a delete actually did.
+    pub cancelled: bool,
+    /// The payment provider's own word for the subscription now, or `None`
+    /// for an organisation that never had one.
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 /// Why a call to Firetower Cloud did not do what was asked.
@@ -369,6 +395,32 @@ impl Selling {
             self.http
                 .get(self.at(&format!("/v1/organisations/{org_id}/subscription"))),
             "reading the subscription",
+        )
+        .await
+    }
+
+    /// Stop billing this organisation, because it is being deleted.
+    ///
+    /// **Ends it now and refunds nothing**, which is Firetower Cloud's
+    /// decision and is documented on the route there. Nothing on this side
+    /// chooses it, and nothing on this side could: a refund is an amount, and
+    /// an amount is the thing this client is drawn to never see.
+    ///
+    /// **Safe to call twice**, and safe at any distance — there is no
+    /// idempotency window here, because the call takes no money and the far
+    /// side asks the provider what it is holding every time. A second call
+    /// answers `cancelled: false` and charges nothing.
+    ///
+    /// **An error means the organisation may still be being billed**, and
+    /// the caller must not go on to delete it. That is the whole contract of
+    /// this call: a failed read at the far side is reported as a failure
+    /// rather than as *there was nothing to cancel*, so there is no answer
+    /// here that means "we could not find out".
+    pub async fn cancel_subscription(&self, org_id: &str) -> Result<Cancelled, CloudError> {
+        self.send(
+            self.http
+                .delete(self.at(&format!("/v1/organisations/{org_id}/subscription"))),
+            "ending the subscription",
         )
         .await
     }

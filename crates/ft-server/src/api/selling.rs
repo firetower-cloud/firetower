@@ -1,4 +1,5 @@
-//! Buying an organisation: the four calls between this surface and the money.
+//! An organisation's whole life: the five calls between this surface and the
+//! money.
 //!
 //! The layer the onboarding design found missing. Every `/v1/organisations*`
 //! route on Firetower Cloud is `provisioning`-authed server-to-server, so a
@@ -22,13 +23,35 @@
 //!
 //! ## What each call may do, which is less than it looks
 //!
-//! Three of the four name an organisation in the path, and every one of them
+//! Four of the five name an organisation in the path, and every one of them
 //! checks that **the caller administers it** before anything leaves this
 //! process. That check is the whole authorization story here: Firetower Cloud
 //! believes this deployment about which organisations exist, so a route that
 //! forwarded an id without checking would let anybody with a session open a
-//! payment page for — or read the billing of — any organisation on the
-//! installation.
+//! payment page for — or read the billing of, or **delete** — any
+//! organisation on the installation.
+//!
+//! ## The fifth, which ends the relationship rather than beginning it
+//!
+//! `DELETE /api/v1/organizations/{orgId}` destroys an organisation and
+//! everything filed under it. It sits here, beside the four that sell one,
+//! for two reasons that are the same reason: it is mounted on the same
+//! condition, and it has to be.
+//!
+//! **Cloud-only, deliberately.** It is in [`router`], so it exists only where
+//! `FIRETOWER_CLOUD_URL` and `FIRETOWER_TO_CLOUD_TOKEN` are both set. A
+//! self-hoster gets no new route, no new control and no behaviour change —
+//! the hardest standing constraint on this seam — and that is not a cost
+//! being paid here. The delete **must** cancel a subscription before it runs,
+//! and the thing that cancels is the client this module is built around; a
+//! version of this route mounted without one would be a delete that silently
+//! skipped the money, which is the state this whole change exists to prevent.
+//! A self-hosted installation almost always has exactly one organisation, and
+//! it is the installation's own, which this route refuses anyway.
+//!
+//! Making it general later is moving one registration. Making it general now
+//! and narrowing later is taking a button away from somebody who has used
+//! it.
 //!
 //! The fourth creates one, and is the one that reverses a prior decision.
 //! `NoOrganisation.tsx` said: *"`provisioning.rs` rejected letting a tenant
@@ -132,13 +155,30 @@ fn whoever(principal: &Principal) -> ApiResult<&crate::accounts::User> {
 /// one repository along: an organisation somebody may not administer and one
 /// that does not exist should be the same answer, or the refusal is an oracle
 /// for which organisations are on this installation.
-async fn administered(state: &AppState, principal: &Principal, org_id: &str) -> ApiResult<()> {
+/// **It answers with the organisation**, which is the entitlement rather
+/// than a courtesy. `crate::org::Org` has no public constructor, so the only
+/// way a handler here can name an organisation to act in is to have been
+/// handed one by this function — and the id it carries is read back out of
+/// the **membership**, not the one that came in on the URL. They are equal by
+/// the comparison above; taking it from the row is what makes it a thing that
+/// was found rather than a thing that was sent, which is the discipline
+/// `org::of_membership` states one module along.
+///
+/// The callers that only need the check ignore it, and that costs them
+/// nothing. The one that deletes an organisation cannot: without this it
+/// would have to mint an `Org` from the path, which is the bug the type
+/// exists to prevent.
+async fn administered(
+    state: &AppState,
+    principal: &Principal,
+    org_id: &str,
+) -> ApiResult<crate::org::Org> {
     let user = whoever(principal)?;
     let mine = state.accounts.memberships_of(&user.id).await?;
     let found = mine
         .iter()
-        .any(|m| m.id.as_str() == org_id && m.role == "admin");
-    if !found {
+        .find(|m| m.id.as_str() == org_id && m.role == "admin");
+    let Some(found) = found else {
         tracing::debug!(
             organization = %org_id,
             "somebody asked about the billing of an organisation they do not administer"
@@ -147,8 +187,8 @@ async fn administered(state: &AppState, principal: &Principal, org_id: &str) -> 
             ErrorCode::NotFound,
             copy::NO_SUCH_ORGANISATION,
         ));
-    }
-    Ok(())
+    };
+    Ok(crate::org::Org::resolved(found.id.as_str()))
 }
 
 /// The configured client, or the 404 an unconfigured deployment gives.
@@ -397,12 +437,156 @@ pub(super) async fn read_subscription(
     Ok(Json(subscription))
 }
 
-/// The four routes, for a deployment that sells organisations.
+/// Delete the organisation, and everything filed under it.
+///
+/// **The money is stopped first and the delete does not happen if it
+/// cannot be.** See the order below, which is the whole of this handler.
+#[utoipa::path(
+    delete, path = "/api/v1/organizations/{orgId}", tag = "organization",
+    params(("orgId" = String, Path, description = "The organisation to delete.")),
+    responses(
+        (status = 204,
+         description = "Deleted. **Everything the organisation owned is \
+                        gone**: every workspace, session, transcript, agent, \
+                        project, skill, connected repository, machine, \
+                        membership, invitation and stored credential. There \
+                        is no undo and no retention period.\n\n\
+                        Accounts are not deleted. Somebody who was only in \
+                        this organisation keeps their sign-in and is in no \
+                        organisation.\n\n\
+                        The subscription at Firetower Cloud was ended before \
+                        anything here was deleted. **Nothing is refunded**; \
+                        the remainder of the period already paid for is not \
+                        credited back."),
+        (status = 400, body = ApiError,
+         description = "This is the installation's own organisation, or it \
+                        still holds machines rented from Firetower Cloud. \
+                        **Nothing was deleted and nothing was cancelled.**"),
+        (status = 401, body = ApiError, description = "Nobody is signed in"),
+        (status = 404, body = ApiError, description = "No such organisation, or you do not administer it"),
+        (status = 502, body = ApiError,
+         description = "Firetower Cloud did not answer, so the subscription \
+                        could not be ended. **Nothing was deleted** — the \
+                        organisation is intact and the same request can be \
+                        sent again."),
+    ),
+)]
+pub(super) async fn delete_my_organisation(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(org_id): Path<String>,
+) -> ApiResult<axum::http::StatusCode> {
+    let selling = selling(&state)?;
+
+    // ── 1. May this caller delete this organisation? ──────────────────────
+    //
+    // **An administrator of *this* organisation.** Not an administrator of
+    // any organisation and not a member of this one, which is what
+    // `administered` checks and which is the only thing standing between a
+    // session and somebody else's entire account. It answers `NotFound`
+    // rather than `Forbidden` so that the refusal does not say which
+    // organisations exist here, and it hands back the `Org` — the one way
+    // anything below can name an organisation it was entitled to act in.
+    let org = administered(&state, &principal, &org_id).await?;
+
+    // ── 2. Two organisations that may not be deleted ──────────────────────
+    //
+    // **The installation's own.** `installation.org_id` cascades from
+    // `organizations`, so deleting it takes the `installation` row and the
+    // control plane comes back up unconfigured. Reachable by the most
+    // privileged account on the box, which is the whole reason it is checked
+    // rather than assumed: on a cloud deployment the first administrator
+    // administers exactly this organisation and nothing else would stop
+    // them. `Accounts::delete_organization` refuses it again, because a
+    // second route onto that delete is one registration away.
+    let here = state.db.org().await?;
+    if org.as_str() == here {
+        tracing::warn!(
+            organization = %org_id,
+            "somebody asked to delete the organisation this Firetower runs as"
+        );
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            copy::THE_INSTALLATIONS_OWN_ORGANISATION,
+        ));
+    }
+
+    // **And one that is still renting.** A machine rented from Firetower
+    // Cloud is held by a lease on the `hosts` row; `hosts` cascades from
+    // `organizations`. Deleting the organisation would destroy the only
+    // record of the lease while the machine goes on being charged, with
+    // nothing left that could ever release it — the same failure the
+    // subscription cancellation below exists to prevent, on a second
+    // charge that the cancellation does not touch.
+    //
+    // Refused rather than released, because releasing is not always
+    // immediate: `ReleaseOutcome::AtEndOfTerm` keeps the machine and the
+    // charge to the end of a term already paid for, which is exactly the
+    // orphan being avoided. On an installation that rents nothing this
+    // reads no rows.
+    let renting = state.db.as_org(org.clone()).leased_hosts().await?;
+    if !renting.is_empty() {
+        tracing::info!(
+            organization = %org_id,
+            machines = renting.len(),
+            "a delete was refused because the organisation is still renting"
+        );
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            copy::STILL_RENTING_MACHINES,
+        ));
+    }
+
+    // ── 3. Stop the money, and stop here if it cannot be stopped ──────────
+    //
+    // **First, and the order is the point.** Reversed, a crash or an outage
+    // between the two leaves a customer billed every month for an
+    // organisation that no longer exists, with nothing in this database that
+    // names it and no screen that could cancel it. This way round, the same
+    // crash leaves an organisation that is not being billed — which the
+    // person can simply delete again, and which costs nobody anything in the
+    // meantime.
+    //
+    // The retry is safe because the far side is: a second cancel answers
+    // `cancelled: false`, charges nothing and refunds nothing.
+    let cancelled = selling
+        .cancel_subscription(&org_id)
+        .await
+        .map_err(|e| translate(e, "ending an organisation's subscription"))?;
+
+    // ── 4. Then everything else ───────────────────────────────────────────
+    let destroyed = state
+        .accounts
+        .delete_organization(&org)
+        .await
+        .map_err(|e| {
+            // **Loud**, because the subscription has already been cancelled.
+            // Somebody is now not being billed for an organisation that is
+            // still here, and the way out is to send the same request again.
+            tracing::error!(
+                organization = %org_id,
+                "the subscription was ended and the organisation could not \
+                 be deleted: {e:#}"
+            );
+            ApiError::from(e)
+        })?;
+
+    tracing::info!(
+        organization = %org_id,
+        subscription_ended = cancelled.cancelled,
+        credentials = destroyed.credentials,
+        "an organisation was deleted"
+    );
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// The five routes, for a deployment that sells organisations.
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(create_my_organisation))
         .routes(routes!(open_payment_page))
         .routes(routes!(record_subscription, read_subscription))
+        .routes(routes!(delete_my_organisation))
 }
 
 #[cfg(test)]

@@ -4414,6 +4414,72 @@
         }
       }
     },
+    "/api/v1/organizations/{orgId}": {
+      "delete": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Delete the organisation, and everything filed under it.",
+        "description": "**The money is stopped first and the delete does not happen if it\ncannot be.** See the order below, which is the whole of this handler.",
+        "operationId": "delete_my_organisation",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "description": "The organisation to delete.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted. **Everything the organisation owned is gone**: every workspace, session, transcript, agent, project, skill, connected repository, machine, membership, invitation and stored credential. There is no undo and no retention period.\n\nAccounts are not deleted. Somebody who was only in this organisation keeps their sign-in and is in no organisation.\n\nThe subscription at Firetower Cloud was ended before anything here was deleted. **Nothing is refunded**; the remainder of the period already paid for is not credited back."
+          },
+          "400": {
+            "description": "This is the installation's own organisation, or it still holds machines rented from Firetower Cloud. **Nothing was deleted and nothing was cancelled.**",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation, or you do not administer it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Firetower Cloud did not answer, so the subscription could not be ended. **Nothing was deleted** — the organisation is intact and the same request can be sent again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/organizations/{orgId}/checkout-session": {
       "post": {
         "tags": [
