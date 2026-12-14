@@ -549,8 +549,12 @@ pub(super) async fn delete_my_organisation(
     //
     // The retry is safe because the far side is: a second cancel answers
     // `cancelled: false`, charges nothing and refunds nothing.
+    // **`org.as_str()` and not the path**, which are equal by the check above
+    // — taking it from the organisation `administered` resolved is what makes
+    // the id that leaves this process one that was *found* rather than one
+    // that was sent. `org::of_membership` states the discipline.
     let cancelled = selling
-        .cancel_subscription(&org_id)
+        .cancel_subscription(org.as_str())
         .await
         .map_err(|e| translate(e, "ending an organisation's subscription"))?;
 
@@ -568,7 +572,13 @@ pub(super) async fn delete_my_organisation(
                 "the subscription was ended and the organisation could not \
                  be deleted: {e:#}"
             );
-            ApiError::from(e)
+            // **Its own sentence rather than the error's.**
+            // `From<anyhow::Error>` would pass the database's words through
+            // to somebody who has just typed a word to destroy their
+            // company's work, and they would not say the one thing that
+            // matters — that the billing has stopped and the delete has not.
+            // The detail stays in the line above.
+            ApiError::new(ErrorCode::Internal, copy::ENDED_BUT_NOT_DELETED)
         })?;
 
     tracing::info!(

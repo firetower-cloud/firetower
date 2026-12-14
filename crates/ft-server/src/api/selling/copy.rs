@@ -104,6 +104,29 @@ pub const THE_INSTALLATIONS_OWN_ORGANISATION: &str =
 pub const STILL_RENTING_MACHINES: &str =
     "This organisation is still renting machines. Release them first.";
 
+/// The subscription was ended and the organisation was not deleted.
+///
+/// The one window this route has, and the only outcome in it that a person
+/// has to be told about rather than shown: `delete_organization` failed after
+/// `cancel_subscription` succeeded, so somebody is no longer being billed for
+/// an organisation that is still here.
+///
+/// **It replaces the error's own sentence**, which would otherwise be
+/// whatever the database said — `api::ApiError`'s `From<anyhow::Error>`
+/// passes it through, and "error returned from database: ..." is not
+/// something to put in front of somebody who has just typed a word to
+/// destroy their company's work. The detail is in the log line beside it,
+/// which is where an operator looks.
+///
+/// **Both facts, because both change what happens next.** That the billing
+/// stopped is the one they cannot see from the screen, and sending the same
+/// request again is what finishes it — safely, because Firetower Cloud
+/// answers a second cancellation with *nothing happened* and charges
+/// nothing.
+pub const ENDED_BUT_NOT_DELETED: &str =
+    "The subscription was cancelled and the organisation was not deleted. \
+     Delete it again to finish.";
+
 /// No session.
 ///
 /// `api::auth::me`'s own words, reused rather than rephrased: it is the same
