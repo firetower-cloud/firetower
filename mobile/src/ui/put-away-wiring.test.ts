@@ -4,9 +4,10 @@
  * `controls.test.ts` asks whether `putsAway` answers correctly. This asks the
  * other half, which is the half the defect actually was: the rule was spelled
  * out inside `Composer` and the home's `StartBox` had no gesture at all — no
- * `Gesture`, no `blur`, no `Keyboard.dismiss`. With the system tab bar under
- * the keyboard, a person who focused that box had no way back to the rest of
- * the app, which is how it was reported.
+ * `Gesture`, no `blur`, no `Keyboard.dismiss`. The system tab bar is under
+ * the keyboard, so the only way back to the rest of the app was a tap on a
+ * patch of page that advertises nothing, and somebody who reached for the
+ * drag instead found a screen they could not leave.
  *
  * **A rule rather than a test, because no test can enter this region.**
  * `vitest.config.ts` stubs `react-native` out, so there is no renderer to

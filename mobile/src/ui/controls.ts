@@ -135,8 +135,8 @@ export const STOW_SLOP = 12;
  * a person moving between them must not have to learn a second behaviour,
  * and four numbers copied into two files is how that stops being true. The
  * home box had none of them at all — no gesture, no blur, no dismissal — so
- * once its keyboard was up it covered the tab bar and there was no way out
- * of the screen.
+ * once its keyboard was up it covered the tab bar, and the only way off that
+ * screen was a tap on a patch of page that advertises nothing.
  */
 export function putsAway(drag: { translationY: number; velocityY: number }): boolean {
   return drag.translationY > 28 || drag.velocityY > 500;
