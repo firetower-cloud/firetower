@@ -69,6 +69,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCreateSession } from "~/api/generated/sessions/sessions";
 import type { Agent } from "~/api/generated/model";
 import { useAccounts, useAgents, useHosts, useRepos, why } from "~/data";
+import { useNewWorkspaceLimitPolicy } from "~/api/limit-policy";
 import { leaveDraft } from "~/workspace/draft";
 import { takeConnected } from "~/workspace/connected";
 import { Field, Picker, Trigger, type Choice } from "~/ui/Picker";
@@ -114,6 +115,11 @@ export default function NewWorkspace() {
   const { data: hosts, loading: findingHosts } = useHosts();
   const { data: agents, loading: findingAgents } = useAgents();
   const { data: accounts, loading: findingAccounts } = useAccounts();
+  /* Which plans a workspace started from here could spend. The same read the
+     home composer makes, and the same reason: `POST /sessions` refuses an
+     `accountId` outside the boundary, so a picker that offers one offers a
+     press that comes back as a refusal. */
+  const authorised = useNewWorkspaceLimitPolicy().data?.selection ?? null;
   const create = useCreateSession();
   const [wrong, setWrong] = useState<string | null>(null);
 
@@ -174,9 +180,14 @@ export default function NewWorkspace() {
           id: a.id,
           label: a.name,
           detail: a.identity ?? (a.isDefault ? "default" : undefined),
-          blocked: !a.enabled ? "Account disabled" : a.state !== "connected" || !a.credentialSet ? "Account not connected" : undefined,
+          /* The boundary last of the three, for `RunSheet`'s reason: the
+             first two are things this person can go and fix, and this one is
+             a setting somebody made about the workspace. Shown rather than
+             hidden, because a plan that is simply absent is a plan somebody
+             goes looking for. */
+          blocked: !a.enabled ? "Account disabled" : a.state !== "connected" || !a.credentialSet ? "Account not connected" : authorised && !authorised.includes(a.id) ? "Not one of this workspace's plans" : undefined,
         })),
-    [agent, accounts],
+    [agent, accounts, authorised],
   );
 
   /* **A repository is not required.** With none, this is a bare agent: a

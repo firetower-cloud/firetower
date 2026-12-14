@@ -66,9 +66,11 @@ import { KeyboardStickyView, useReanimatedKeyboardAnimation } from "react-native
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import { ArrowUp, ChevronDown, Diamond, Mic, Paperclip, Plus, Square, X } from "lucide-react-native";
-import type { Agent, Attached, Control, ControlKind } from "~/api/generated/model";
+import type { Agent, Attached, Control, ControlKind, Usage } from "~/api/generated/model";
 import { getSessionControlsQueryKey, useChooseControl, useSessionControls } from "~/api/generated/conversation/conversation";
 import { Picker } from "~/ui/Picker";
+import { ContextChip, ContextSheet } from "~/ui/limits/ContextStrip";
+import { PlanChip, PlanSheet } from "~/ui/limits/PlanControl";
 import { SkillSheet } from "~/ui/SkillSheet";
 import { STOW_SLOP, cornerAction, dragBelongsToBox, planPick, putsAway, shownValue } from "~/ui/controls";
 import { useSessionSkillIds } from "~/data";
@@ -129,11 +131,13 @@ const TAP_REST = "h-9 w-9 items-center justify-center rounded-full";
 
 export function Composer({
   sessionId,
+  workspaceId,
   agent,
   acp = false,
   working,
   model,
   mode,
+  usage,
   above,
   onRemember,
   onSend,
@@ -142,6 +146,17 @@ export function Composer({
 }: {
   /** Whose composer this is — the key a seeded draft was left under. */
   sessionId: string;
+  /**
+   * Which workspace's limit policy governs this conversation.
+   *
+   * **Its workspace's, never its own.** The two ids are the same string for a
+   * workspace's own agent and different for a child started into its lead's
+   * workspace, which is exactly the case the plan control exists for: a
+   * delegated agent running out of allowance. Passed in rather than resolved
+   * here, because this component holds a session id and the screen above it
+   * holds the session.
+   */
+  workspaceId?: string | null;
   /**
    * Which agent is in there.
    *
@@ -163,6 +178,13 @@ export function Composer({
    */
   model?: string;
   mode?: string;
+  /**
+   * What the last finished turn reported about the model's own window.
+   *
+   * Absent until a turn has finished, and drawn as absent: see
+   * `contextFigure`, which is where the decision not to draw lives.
+   */
+  usage?: Usage;
   /** What rides up with the composer — the approval card. */
   above?: React.ReactNode;
   /** Show a setting as chosen before the agent confirms it. */
@@ -221,6 +243,20 @@ export function Composer({
    */
   const [choosing, setChoosing] = useState(false);
   const skills = useSessionSkillIds(sessionId);
+
+  /**
+   * The two readings' sheets, opened from the strip and mounted at the root.
+   *
+   * **A `Modal` inside the control strip is clipped by it.** The strip is a
+   * horizontal `ScrollView`, and a modal presented from inside one comes up
+   * bounded by the scroller rather than by the screen: the plan sheet lost
+   * everything after its first block and the context sheet opened to its
+   * heading with the counts missing. Held here for the same reason
+   * `choosing` is — `SkillSheet` has always been mounted out here while its
+   * chip sits in the strip, and these two now follow it.
+   */
+  const [planOpen, setPlanOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
 
   const offered: Control[] = controls.data ?? [];
   const inForce = (c: Control) => shownValue({ acp, control: c, chosen, model, mode });
@@ -676,14 +712,38 @@ export function Composer({
                       className="flex-1"
                       contentContainerStyle={{ alignItems: "center", paddingRight: 4 }}
                     >
-                      {/* First, before the session's own controls, and inside
-                          the scroller rather than beside it: the strip already
-                          scrolls because four pickers do not fit next to a
-                          `+`, a microphone and send, and pinning a fifth fixed
-                          object into the most crowded row on the phone is how
-                          that row stops fitting at 390. It is the same kind of
-                          object as the model and the mode — a thing that
-                          decides how the next turn is answered. */}
+                      {/* **The two readings lead, and the controls follow.**
+                          Inside the scroller rather than pinned beside it,
+                          for the skills chip's reason — a fifth fixed object
+                          in the most crowded row on the phone is how that row
+                          stops fitting at 390 — but *first* in it, which is
+                          where the phone parts company with the desk's
+                          left-to-right order. A bar that scrolls makes
+                          position a priority rather than a layout: the
+                          pickers are things you go looking for and open, and
+                          these two are things you glance at. A reading that
+                          has to be scrolled to is a reading nobody takes, and
+                          *how much is left* is the whole question this
+                          control exists to answer.
+
+                          How much allowance is left and what happens when it
+                          is gone, on one control, said where the account is
+                          chosen rather than in a hint row underneath. */}
+                      <PlanChip session={{ id: sessionId, workspaceId }} onOpen={() => setPlanOpen(true)} />
+
+                      {/* A different quantity entirely, and drawn so it
+                          cannot be read as the same one: the plan drains on
+                          the provider's clock and is shared with everything
+                          else running on it; this fills inside one
+                          conversation and resets when it ends. Upright
+                          segments against the plan's lying-down bars. */}
+                      <ContextChip usage={usage} onOpen={() => setContextOpen(true)} />
+
+                      {/* Before the session's own controls, and inside the
+                          scroller rather than beside it, for the same reason.
+                          It is the same kind of object as the model and the
+                          mode — a thing that decides how the next turn is
+                          answered. */}
                       {!chipShows(skills) ? null : (
                         <Pressable
                           testID="skills"
@@ -740,6 +800,17 @@ export function Composer({
         {/* Mounted only once it is open, so a conversation nobody asked about
             skills in never reads the library. */}
         {choosing ? <SkillSheet session={{ id: sessionId, agent }} onClose={() => setChoosing(false)} /> : null}
+
+        {/* Out here with `SkillSheet`, not in the strip their chips live in:
+            a modal presented from inside that horizontal scroller is clipped
+            by it — which left the plan sheet's `On limit` row an empty band,
+            inert to taps, and opened the context sheet on its heading with
+            the counts missing. Mounted only while open, so a conversation
+            nobody asked about its plan in reads no policy. */}
+        {planOpen ? (
+          <PlanSheet session={{ id: sessionId, workspaceId }} onClose={() => setPlanOpen(false)} />
+        ) : null}
+        {contextOpen ? <ContextSheet usage={usage} onClose={() => setContextOpen(false)} /> : null}
 
         {/* The same sheet the repository picker uses — one shape for "choose
             one of these" everywhere in the app. */}

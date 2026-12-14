@@ -12,6 +12,15 @@
  * Everything stays changeable. A resolved default is drawn as a *value*, not
  * as a decision somebody made for you — `StartBox`'s picks open over it.
  *
+ * ## One of those answers is not ours to give
+ *
+ * **The account is resolved inside the workspace's limit policy.** `POST
+ * /sessions` holds a named `accountId` to the boundary somebody ticked and
+ * refuses anything outside it, so an answer given here without asking the
+ * policy is an answer the server will throw back — which is exactly what it
+ * did: *this workspace is not set up to use that plan*, on a phone, for a
+ * plan the phone had chosen. See `authorised` below.
+ *
  * ## Why it is here and not in the screen
  *
  * `react-native` is stubbed under the test runner and there is no renderer, so
@@ -357,6 +366,20 @@ export type Start = {
   account: Account | null;
   /** Only this agent's accounts, and only the ones that can actually spend. */
   mine: Account[];
+  /**
+   * Of those, the ones the limit policy actually authorises.
+   *
+   * **The boundary, and the whole of the refusal this exists to stop.**
+   * `POST /sessions` resolves a governing policy and refuses any `accountId`
+   * outside its selection — so a composer that offers one is a composer
+   * offering an action it already knows cannot succeed. `accounts::
+   * authorised_by` is the gate; `Limits::seed_for` is the policy it reads,
+   * and `useNewWorkspaceLimitPolicy` is that same call on this side.
+   *
+   * The rest of `mine` is still drawn, blocked and with the reason on it:
+   * a plan that is quietly absent is a plan somebody goes looking for.
+   */
+  spendable: Account[];
   /** The repositories that will be checked out, in the order they were picked. */
   repos: Repo[];
   name: string;
@@ -407,10 +430,25 @@ export function resolveStart(input: {
   hosts: Host[];
   agents: AgentView[];
   accounts: Account[];
+  /**
+   * Which plans a workspace started right now would be allowed to spend.
+   *
+   * `useNewWorkspaceLimitPolicy().data?.selection` — what the *server* will
+   * hold the launch to, read from the same call workspace creation makes, so
+   * what this offers and what the control plane accepts cannot drift.
+   *
+   * **`null` is *not read yet* and is not an empty selection.** The two are
+   * different sentences and a surface cannot tell them apart once a fallback
+   * has happened: an empty default would blank the account on every cold open
+   * and say the workspace has no plan, for the moment before it knew. Until
+   * the answer arrives nothing is filtered, which is the desk's rule for the
+   * same read.
+   */
+  authorised?: string[] | null;
   /** What the server said when a create was refused, already read for words. */
   refused?: string | null;
 }): Start {
-  const { draft, chose, profiles, teams, projects, repos, hosts, agents, accounts, refused } =
+  const { draft, chose, profiles, teams, projects, repos, hosts, agents, accounts, authorised, refused } =
     input;
 
   /* **A team is started as its lead**, so the engine pin, the settings and the
@@ -471,8 +509,19 @@ export function resolveStart(input: {
      Offering a Codex login to a Claude Code session is a choice that cannot
      work, which is what `new.tsx`'s own filter says. */
   const mine = accounts.filter((a) => !!agent && a.kind === agent.kind && usable(a));
+  /* And then the boundary. Nothing outside the selection is offered or
+     resolved to, which is the desk's `pool` and the reason that client never
+     produces the refusal this one did. */
+  const spendable = authorised ? mine.filter((a) => authorised.includes(a.id)) : mine;
+  /* **Resolved inside the boundary, never outside it.** The default is
+     whichever plan this person usually uses and knows nothing about any
+     policy, so a selection holding only one client's plan would still have
+     started on the other — named explicitly in the request, and refused. */
   const account =
-    mine.find((a) => a.id === chose.accountId) ?? mine.find((a) => a.isDefault) ?? mine[0] ?? null;
+    spendable.find((a) => a.id === chose.accountId) ??
+    spendable.find((a) => a.isDefault) ??
+    spendable[0] ??
+    null;
 
   const chosenRepos = chose.repoIds
     .map((id) => repos.find((r) => r.id === id))
@@ -495,6 +544,16 @@ export function resolveStart(input: {
     why = { tone: "dim", say: "No agent this server supports is installed." };
   } else if (!installed) {
     why = { tone: "brick", say: `${agent.label} is not installed on ${host.name}.` };
+  } else if (needsAccount && !account && mine.length > 0) {
+    /* A plan exists and none of it is ticked, as against holding none at all.
+       The server draws the same distinction one line apart and refuses this
+       case rather than falling back to whatever credential is on the machine
+       — so it is said here, before the press, and it says the one thing a
+       phone can do about it as well as the one it cannot. */
+    why = {
+      tone: "dim",
+      say: `None of this workspace's plans can run ${agent.label}. Choose another agent, or tick a plan for it from the desktop or the web console.`,
+    };
   } else if (needsAccount && !account) {
     why = {
       tone: "dim",
@@ -525,6 +584,7 @@ export function resolveStart(input: {
     agent,
     account,
     mine,
+    spendable,
     repos: chosenRepos,
     name,
     branch,

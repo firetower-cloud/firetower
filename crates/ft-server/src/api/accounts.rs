@@ -427,13 +427,28 @@ pub(crate) async fn authorised_by(
     kind: Agent,
 ) -> Result<Account, ApiError> {
     if !policy.authorises(id) {
-        // Named rather than described: the person reading this has a list in
-        // front of them and needs to know this plan is not on it, as against
-        // being disconnected or spent.
-        return Err(invalid(
-            "this workspace is not set up to use that plan; tick it in the workspace's limit \
-             setting first",
-        ));
+        /* **Named, which it was not.** The sentence said *that plan* to
+        somebody who had just chosen one by name, and then sent them to the
+        workspace's limit setting — a screen the mobile client does not have,
+        so on a phone the only advice in it was advice you could not take.
+        `still_authorised` below was already writing the better half of this
+        and is where the shape comes from: say which plan, then the one
+        recovery every client has.
+
+        Looked up **after** the refusal has been decided, never before it. The
+        order of the three questions is the gate's own and must not move: the
+        policy is asked first so that an id outside the boundary is refused
+        whether or not it exists. `usable` is scoped to this person, so an id
+        that is not theirs simply has no name here and the sentence falls back
+        to the one that does not need one — no account is confirmed or denied
+        by the difference. */
+        let named = usable(&state.db, owner, id).await.ok().map(|a| a.name);
+        return Err(invalid(match named {
+            Some(name) => format!(
+                "\"{name}\" is not one of the plans this workspace may use. Choose one that is."
+            ),
+            None => "That plan is not one this workspace may use. Choose one that is.".to_string(),
+        }));
     }
     validate(state, org, owner, id, kind).await
 }
@@ -476,9 +491,25 @@ pub(crate) async fn still_authorised(
     };
     let policy = state.limits.of_session(session.as_str()).await?;
     if !policy.authorises(&account.id) {
+        /* **The twin of `authorised_by`'s sentence, and they are one voice.**
+        This is the refusal a phone meets most: it is on the write path, so
+        it answers an ordinary send in a conversation that was running a
+        moment ago.
+
+        What was wrong with the sentence above was that it named a *place* —
+        *tick it in the workspace's limit setting first* — and the mobile
+        client has no such screen, so its only instruction pointed somewhere
+        that is not there. This one never did: it names actions. A reader on
+        a phone may have to be at a desk to carry them out, which is a gap in
+        that client rather than a fault in the words, and knowing what would
+        unstick the task beats being told only that it is stuck.
+
+        So both say the plan, then the way out, and both end on *one that is*
+        so they read as the pair they are. `move` rather than `switch`, which
+        is the word the account pane uses for something else. */
         return Err(invalid(format!(
             "\"{}\" is no longer one of the plans this workspace may use. Tick it again, or \
-             switch this task to a plan that is.",
+             move this task to one that is.",
             account.name
         )));
     }

@@ -76,6 +76,7 @@ import { ProfileSheet } from "~/ui/ProfileSheet";
  */
 const NO_PROJECT = "__none__";
 import { RunSheet } from "~/ui/RunSheet";
+import { useNewWorkspaceLimitPolicy } from "~/api/limit-policy";
 import { Servers } from "~/ui/Servers";
 import { Unreachable } from "~/ui/Unreachable";
 import { WorkspaceRow } from "~/ui/WorkspaceRow";
@@ -168,6 +169,12 @@ export default function Home() {
   const { data: agents, loading: findingAgents } = useAgents();
   const { data: hosts, loading: findingHosts } = useHosts();
   const { data: accounts, loading: findingAccounts } = useAccounts();
+  /* **Which plans a workspace started right now could spend.** Read from
+     `Limits::seed_for`, the same call `POST /sessions` makes to resolve the
+     boundary it holds a named plan to — so what this composer offers and what
+     the control plane accepts cannot drift. Undefined until it arrives, which
+     is not an empty selection; see `resolveStart`. */
+  const authorised = useNewWorkspaceLimitPolicy().data?.selection ?? null;
   const { data: profiles } = useProfiles();
   /* The two the composer could not ask for. Both were generated into this
      client and neither was read: a team could not be started at all, and a
@@ -347,6 +354,7 @@ export default function Home() {
     hosts,
     agents,
     accounts,
+    authorised,
     refused,
   });
 
@@ -834,6 +842,7 @@ export default function Home() {
           agents={agents}
           host={start.host}
           accounts={accounts}
+          authorised={authorised}
           accountId={start.account?.id ?? ""}
           locked={start.locked}
           controls={controls}
