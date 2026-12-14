@@ -50,7 +50,7 @@
  * - **Dictating replaces the controls with a wave**, and the words appear
  *   above it as they are heard. See `Waveform`.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Image, Keyboard, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 /* See the note in `app/workspace/[id].tsx`: 0.88 wants the instance type on a ref. */
 import type { TextInputInstance } from "react-native";
@@ -70,7 +70,7 @@ import type { Agent, Attached, Control, ControlKind } from "~/api/generated/mode
 import { getSessionControlsQueryKey, useChooseControl, useSessionControls } from "~/api/generated/conversation/conversation";
 import { Picker } from "~/ui/Picker";
 import { SkillSheet } from "~/ui/SkillSheet";
-import { cornerAction, planPick, shownValue } from "~/ui/controls";
+import { STOW_SLOP, cornerAction, planPick, putsAway, shownValue } from "~/ui/controls";
 import { useSessionSkillIds } from "~/data";
 import { chipLabel, chipShows } from "~/skills";
 import { useQueryClient } from "@tanstack/react-query";
@@ -300,17 +300,42 @@ export function Composer({
    *
    * The gesture people reach for without being told. It keeps whatever is in
    * the box — a draft truncated into the pill is still there when you tap it.
+   *
+   * The thresholds are `controls.ts`'s rather than this file's, because the
+   * home's `StartBox` is the same control somewhere else and has to answer a
+   * finger the same way. They were spelled out here and nowhere else, which
+   * is most of why that box shipped with no way out at all.
    */
-  const drag = Gesture.Pan()
-    .activeOffsetY(12)
-    .failOffsetY(-12)
+  const scrolling = useMemo(() => Gesture.Native(), []);
+
+  const drag = useMemo(() => Gesture.Pan()
+    .activeOffsetY(STOW_SLOP)
+    .failOffsetY(-STOW_SLOP)
     .onEnd((e) => {
-      if (e.translationY > 28 || e.velocityY > 500) {
-        Haptics.selectionAsync();
-        put();
-      }
+      if (!putsAway(e)) return;
+      Haptics.selectionAsync();
+      put();
     })
-    .runOnJS(true);
+    /**
+     * **A downward drag on the box is the box's**, and the field waits for
+     * this to fail before it scrolls.
+     *
+     * Without that line this worked right up to the moment somebody wrote
+     * six lines, and then stopped: a `multiline` `TextInput` is a
+     * `UITextView`, which is a `UIScrollView`, and the instant it has
+     * anything to scroll its own pan claims the drag about fourteen points
+     * in. Measured, not assumed — a long draft and a pull downward left the
+     * card open with the keyboard up, which is the trap this file's header
+     * says it does not have. The home's `StartBox` was in that state from the
+     * first character, which is how this was found.
+     *
+     * The cost is that pulling *down* through a long draft puts the composer
+     * away rather than scrolling back to the top of it. Pulling up still
+     * scrolls, because `failOffsetY` gives an upward drag away before this
+     * claims it, and the words are kept either way.
+     */
+    .blocksExternalGesture(scrolling)
+    .runOnJS(true), [scrolling]);
 
   const send = () => {
     const said = text.trim();
@@ -553,6 +578,9 @@ export function Composer({
                       them at all — and the wrapper holds `flex` so the field
                       itself is free to be exactly as tall as its text. */}
                   <View style={{ flex: 1 }}>
+                  {/* Wrapped so the drag above can name what it outranks.
+                      Nothing else about the field changes. */}
+                  <GestureDetector gesture={scrolling}>
                   <TextInput
                     testID="composer"
                     ref={field}
@@ -587,6 +615,7 @@ export function Composer({
                       if (native.key === "Enter" && native.metaKey) send();
                     }}
                   />
+                  </GestureDetector>
                   </View>
 
                   {!open ? Action() : null}

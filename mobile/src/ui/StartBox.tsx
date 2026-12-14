@@ -58,6 +58,33 @@
  * send. That rule is `Composer`'s and this keeps it, because a person moving
  * between the two boxes should not have to learn a second one.
  *
+ * ## Drag it down to put it away
+ *
+ * `Composer`'s header calls its three ways out — sending, blurring, dragging
+ * it down — *because a card you cannot put away is a trap*. This box had two
+ * of them. It sends, and a tap on the page behind it blurs the field, because
+ * the home's scroller carries `keyboardShouldPersistTaps="handled"`.
+ *
+ * The missing one is the one that matters, and the reason is the tab bar.
+ * It is the system's, at the foot of the screen, and the keyboard covers it
+ * whole — so with the keys up, the only way off the home is a tap on a patch
+ * of page that advertises nothing. Somebody who reaches for the gesture
+ * instead, which is what people do, finds a screen they cannot leave. That is
+ * how this was reported: not as a control misbehaving, as the app being
+ * stuck.
+ *
+ * So the drag is `Composer`'s, down to the numbers — they live in
+ * `controls.ts` so the two boxes cannot drift apart, which is what happened
+ * the first time they were written out in one file only.
+ *
+ * **A dismissal and not a mode.** What you typed is kept: the draft belongs
+ * to the home screen rather than to this component, so putting the keyboard
+ * away does not touch it and touching the box again carries on. `Composer`
+ * needs a `stowed` flag to say the same thing, because there the draft is
+ * what holds the card open; **the home's box is the card always** — see
+ * below — so there is nothing for a flag to gate and the blur is the whole
+ * of it.
+ *
  * **And it sends.** The box used to hand what you typed to `/new` as a title;
  * it now creates the workspace and the sentence travels with it as the first
  * prompt, which is what the desk does. A filled ↑ that does not send is the
@@ -65,7 +92,10 @@
  * place in the app that drew one. See the head of `app/new.tsx`, which
  * carries the rest of that argument and the half of it that did not change.
  */
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useMemo, useRef } from "react";
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+/* See the note in `app/workspace/[id].tsx`: 0.88 wants the instance type on a ref. */
+import type { TextInputInstance } from "react-native";
 import {
   ArrowUp,
   ChevronDown,
@@ -77,10 +107,12 @@ import {
   Sparkles,
   UserRound,
 } from "lucide-react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import * as Haptics from "expo-haptics";
 import type { Agent } from "~/api/generated/model";
 import { AgentMark } from "~/ui/AgentMark";
+import { STOW_SLOP, putsAway } from "~/ui/controls";
 import { useTheme } from "~/design/theme";
 import { size } from "~/design/tokens.generated";
 
@@ -222,6 +254,64 @@ export function StartBox({
   const { color } = useTheme();
   const typed = value.trim().length > 0;
   const live = ready !== false;
+  const field = useRef<TextInputInstance>(null);
+
+  /**
+   * Put it away, with the words still in it.
+   *
+   * Both halves are needed and neither is redundant: `blur` lets the field
+   * know it lost focus, and `Keyboard.dismiss` is what actually takes the
+   * keys down on Android, where blurring a field does not.
+   *
+   * Nothing else closes, unlike `Composer` — the sheets this box opens are
+   * root-level `Modal`s drawn by the home screen, and the card is behind
+   * them, so a drag cannot reach this while one is up.
+   */
+  const put = () => {
+    field.current?.blur();
+    Keyboard.dismiss();
+  };
+
+  /**
+   * The field's own scrolling, named so the drag can outrank it.
+   *
+   * A `multiline` `TextInput` is a `UITextView`, which is a `UIScrollView`,
+   * and once it has anything to scroll its pan claims a downward drag about
+   * fourteen points in and cancels ours. That is not a theory: with the
+   * gesture traced, a drag begun on the field reported two touch-moves, 14pt
+   * of travel and a cancel; the identical drag begun 34pt lower — on the
+   * controls row, off the field — reported twenty-nine moves, 266pt, and put
+   * the box away.
+   *
+   * This box's field is in that state from the first character, because it
+   * has no padding of its own and sits exactly as tall as its text. So the
+   * drag did not merely misbehave here, it could not be started from the one
+   * part of the box a thumb is already on.
+   */
+  const scrolling = useMemo(() => Gesture.Native(), []);
+
+  const drag = useMemo(() => Gesture.Pan()
+    .activeOffsetY(STOW_SLOP)
+    .failOffsetY(-STOW_SLOP)
+    .onEnd((e) => {
+      if (!putsAway(e)) return;
+      Haptics.selectionAsync();
+      put();
+    })
+    /**
+     * **A downward drag on the box is the box's.** The field waits for this
+     * to fail before it scrolls, which is what makes the way out work at any
+     * length of draft rather than only while the box is small enough.
+     *
+     * What it costs, which is real: with more than six lines written, pulling
+     * *down* inside the text puts the box away instead of scrolling back up
+     * to the top of it. Pulling up still scrolls — `failOffsetY` gives an
+     * upward drag away before this ever claims it — and the draft is kept, so
+     * touching the box again brings all of it back. A way out that stops
+     * working once you have written a lot is the trap this change is about.
+     */
+    .blocksExternalGesture(scrolling)
+    .runOnJS(true), [scrolling]);
 
   return (
     /* `flex:none` under a `flex:1` scroller is the whole mechanism: the
@@ -258,6 +348,10 @@ export function StartBox({
           </Text>
         ) : null}
 
+        {/* The card is what the drag is on, and the shelf above it is not —
+            the chips scroll sideways and `Composer` keeps whatever it hangs
+            above itself outside the detector for the same reason. */}
+        <GestureDetector gesture={drag}>
         <View
           /**
            * **The home's box is the card, always.** The workspace composer is a
@@ -287,8 +381,12 @@ export function StartBox({
             shadowOffset: { width: 0, height: 10 },
           }}
         >
+          {/* The field is wrapped so the drag above can name what it
+              outranks. Nothing else about it changes. */}
+          <GestureDetector gesture={scrolling}>
           <TextInput
             testID="start-text"
+            ref={field}
             value={value}
             onChangeText={onChange}
             placeholder="Start something new…"
@@ -299,6 +397,7 @@ export function StartBox({
             className="px-1.5 font-sans text-bone"
             style={{ fontSize: size.read, maxHeight: size.read * 1.6 * 6, paddingTop: 0, paddingBottom: 0 }}
           />
+          </GestureDetector>
 
           <View className="flex-row items-center gap-1.5">
             <Pressable
@@ -380,6 +479,7 @@ export function StartBox({
             )}
           </View>
         </View>
+        </GestureDetector>
       </View>
     </KeyboardStickyView>
   );
