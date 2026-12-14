@@ -120,17 +120,23 @@ function Conversation({ place, address }: { place: Workspace; address: string })
    */
   const seen = useRef<Scroll>({ offset: 0, viewport: 0, content: 0 });
   /**
-   * The pill's own travel, while it is in flight.
+   * **Any scroll this file asked for, while it is in flight.**
    *
    * `scrollToEnd({ animated: true })` emits scroll events the whole way down,
-   * and every one of them is a long way from the end. Read as a hand they
-   * would put the pill straight back up over its own animation and drop the
-   * stick at the far end of it. So the handler stands down while this is set,
-   * and it is cleared by whichever comes first: arriving, a finger, or the
-   * momentum ending — three because a travel that lands short must not be able
-   * to freeze the rule.
+   * and every one of them is a long way from the end. Read as a hand they put
+   * the pill back up over an animation this file started and drop the stick at
+   * the far end of it. So the handler stands down while this is set, and it is
+   * cleared by whichever comes first: arriving, a finger, or the momentum
+   * ending — three because a travel that lands short must not freeze the rule.
+   *
+   * **The rule is "every animated scroll this file makes sets this", and all
+   * three of them do.** It was named `jumping` and set only by the pill, which
+   * read as a fact about the pill rather than about the animation, and the
+   * stick's own catch-up was left unguarded underneath that name. It is a
+   * phone-only hazard: the desk sticks with one `scrollTop` write, which has no
+   * frames in the middle for anything to misread.
    */
-  const jumping = useRef(false);
+  const travelling = useRef(false);
 
   /* The run the address named, or the one that speaks for the place when it
      named the place. */
@@ -352,7 +358,7 @@ function Conversation({ place, address }: { place: Workspace; address: string })
    * by letting the stick rule do it.
    */
   const toLatest = () => {
-    jumping.current = true;
+    travelling.current = true;
     setAtEnd(true);
     setAway(false);
     scroller.current?.scrollToEnd({ animated: true });
@@ -373,7 +379,13 @@ function Conversation({ place, address }: { place: Workspace; address: string })
         },
       },
     );
-    setTimeout(() => scroller.current?.scrollToEnd({ animated: true }), 60);
+    /* The third of the three, and it carries the flag for the same reason the
+       other two do. Sending a long message grows the transcript by more than
+       `BACK` in one layout pass, and this scroll is the one that chases it. */
+    setTimeout(() => {
+      travelling.current = true;
+      scroller.current?.scrollToEnd({ animated: true });
+    }, 60);
   };
 
   /* A file goes into the workspace rather than into the message: the agent
@@ -521,20 +533,20 @@ function Conversation({ place, address }: { place: Workspace; address: string })
                have to be careful. */
             if (contentOffset.y < layoutMeasurement.height) older();
             const end = reachedEnd(now);
-            /* The pill's own travel is this file scrolling, and nothing here
-               may read it as a hand. See `jumping`. */
-            if (jumping.current) {
+            /* A travel this file asked for is this file scrolling, and nothing
+               here may read it as a hand. See `travelling`. */
+            if (travelling.current) {
               if (!end) return;
-              jumping.current = false;
+              travelling.current = false;
             }
             setAtEnd(end);
             setAway(wayBack(end, now));
           }}
-          /* A finger during the pill's travel is somebody who changed their
+          /* A finger during any of those travels is somebody who changed their
              mind, and they win it: from the next event the rule reads the real
              numbers again. */
           onScrollBeginDrag={() => {
-            jumping.current = false;
+            travelling.current = false;
           }}
           /* And the backstop, for a travel that never reaches the end —
              `scrollToEnd` aims at the content size it was given, so a
@@ -542,8 +554,8 @@ function Conversation({ place, address }: { place: Workspace; address: string })
              ever comes. Without this the rule would be frozen from then on,
              with the pill down over an end that is no longer there. */
           onMomentumScrollEnd={() => {
-            if (!jumping.current) return;
-            jumping.current = false;
+            if (!travelling.current) return;
+            travelling.current = false;
             const end = reachedEnd(seen.current);
             setAtEnd(end);
             setAway(wayBack(end, seen.current));
@@ -584,7 +596,25 @@ function Conversation({ place, address }: { place: Workspace; address: string })
           onContentSizeChange={(_width, height) => {
             seen.current = { ...seen.current, content: height };
             setAway(wayBack(atEnd, seen.current));
-            if (atEnd) scroller.current?.scrollToEnd({ animated: true });
+            if (!atEnd) return;
+            /* **The stick's catch-up is a travel too, and it is the one this
+               screen does oftenest.** One growth bigger than `BACK` while
+               somebody is at the end leaves them that far below the fold for
+               as long as the scroll takes — so the frames in the middle read
+               as a hand, the pill goes up over an animation nobody asked for,
+               and it drops again when the scroll lands. A flash.
+
+               Measured rather than argued, on a 390×844 phone against a mock
+               writing 16 rows at once: 549 pt of growth, the pill up 33 ms in
+               at `below=545` and still up at 174 ms and `below=275`, on every
+               burst. With this line, fifteen consecutive bursts and none.
+
+               The desk cannot reach it. `Chat.tsx` sticks with a single
+               `el.scrollTop = el.scrollHeight`, which has no frames in the
+               middle for anything to misread — so this is the phone's own
+               hazard, bought with the animated catch-up, not inherited. */
+            travelling.current = true;
+            scroller.current?.scrollToEnd({ animated: true });
           }}
           /* Pull to read it again from nothing.
              A conversation holds on to whatever it first folded and claims to
