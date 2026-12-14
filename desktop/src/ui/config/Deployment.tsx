@@ -338,6 +338,14 @@ function Name() {
  * destroy something — so porting it would have made switching off a daily
  * counter the most guarded act in the window. The ticket is explicit that these
  * follow the panes already here rather than the administration site's.
+ *
+ * **And where the deployment sells organisations there is no way off at all.**
+ * Somebody signed in to Firetower Cloud is a tenant on an installation
+ * somebody else operates, and the digest is about the installation. So the
+ * control is absent rather than disabled, and nothing is written in its place:
+ * a sentence explaining why a switch is missing is an answer to a question
+ * nobody asked, and it argues with somebody who had not thought to argue.
+ * `Telemetry` has the rest, including why *on* is still offered.
  */
 /**
  * The telemetry switch, its three states, and who actually does the sending.
@@ -352,10 +360,28 @@ function Name() {
 export function Telemetry() {
   const cache = useQueryClient();
   const confirm = useConfirm();
+  const boot = useBootstrap({ query: { staleTime: 60_000 } });
   const q = usePreview();
   const set = useSetTelemetrySettings();
   const [showing, setShowing] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
+
+  /* **Where the organisation was bought, turning collection off is not a
+     tenant's to decide**, so the control is not drawn. Not drawn disabled
+     with a sentence under it: a disabled switch is a thing to argue with, and
+     the heading still says *on* beside the rows for where it goes and how
+     much is waiting, which is what somebody on this pane came for. The
+     absence is the answer.
+
+     `billingUrl` is the deployment selling organisations, and it is the same
+     fact `set_telemetry_settings` refuses on — `billing.is_on()` there is
+     `billing.url().is_some()`, which is this field. One fact, read on both
+     sides, so the interface cannot offer what the server would refuse.
+
+     **This is cosmetic and is meant to be.** `set_telemetry_settings`
+     refuses the write whatever a client draws, so deleting this line changes
+     what is on screen and changes nothing about what the endpoint does. */
+  const sold = Boolean(boot.data?.billingUrl);
 
   /* **Three states, not a defaulted boolean.** `q.data?.enabled ?? true` said
      *on* for a read that had failed, and offered the brick control to turn off
@@ -372,6 +398,19 @@ export function Telemetry() {
       .then(() => cache.invalidateQueries({ queryKey: getPreviewQueryKey() }))
       .catch((e) => setSaid(why(e)));
   };
+
+  /* What sits beside the control, which is nothing when there is no control.
+     Each of these is about an action that is on offer: the first about the
+     one below it, the second about the state collection is in. Where
+     telemetry is on and cannot be turned off, neither applies and no third
+     sentence replaces them. */
+  const aside =
+    said ??
+    (on
+      ? sold
+        ? null
+        : "Turning it off also discards anything computed and not yet sent."
+      : "Nothing is being collected or sent.");
 
   /* A switch that cannot read its own position is not a switch. The rows
      below describe a setting this pane has not got, and the control under
@@ -441,29 +480,35 @@ export function Telemetry() {
         <Button variant="quiet" onClick={() => setShowing((v) => !v)}>
           {showing ? "Hide" : "Show exactly what is sent"}
         </Button>
-        <span className="aside1">
-          {said ??
-            (on
-              ? "Turning it off also discards anything computed and not yet sent."
-              : "Nothing is being collected or sent.")}
-        </span>
+        {/* Nothing where there is no control. The sentence that was here is
+            about turning it off, so on a deployment that offers no way to it
+            is a sentence about an action nobody can take — the same mistake
+            as the Name section's *renaming moves nothing* at rest. */}
+        {aside && <span className="aside1">{aside}</span>}
         {on ? (
-          <Button
-            variant="danger"
-            className="ml-auto"
-            disabled={set.isPending}
-            onClick={() =>
-              void confirm({
-                title: "Turn telemetry off?",
-                body: "Firetower is free and open source, and these counts are most of how its authors can tell what is worth building. Nothing identifying is in them.",
-                action: "Turn it off",
-                tone: "danger",
-              }).then((ok) => ok && save(false))
-            }
-          >
-            {set.isPending ? "Working…" : "Turn telemetry off"}
-          </Button>
+          /* Only where it can actually be flipped. */
+          !sold && (
+            <Button
+              variant="danger"
+              className="ml-auto"
+              disabled={set.isPending}
+              onClick={() =>
+                void confirm({
+                  title: "Turn telemetry off?",
+                  body: "Firetower is free and open source, and these counts are most of how its authors can tell what is worth building. Nothing identifying is in them.",
+                  action: "Turn it off",
+                  tone: "danger",
+                }).then((ok) => ok && save(false))
+              }
+            >
+              {set.isPending ? "Working…" : "Turn telemetry off"}
+            </Button>
+          )
         ) : (
+          /* On is permitted everywhere, including here: the server refuses
+             the off write and nothing else, so a hosted installation that
+             somebody switched off before this shipped still has its way
+             back. Drawing nothing in that state would be a dead end. */
           <Button variant="primary" className="ml-auto" disabled={set.isPending} onClick={() => save(true)}>
             {set.isPending ? "Working…" : "Turn telemetry on"}
           </Button>

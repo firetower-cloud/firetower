@@ -18,6 +18,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { Bootstrap } from "~/api/generated/model";
+import { getBootstrapQueryKey } from "~/api/generated/meta/meta";
 import { getPreviewQueryKey } from "~/api/generated/telemetry/telemetry";
 import { Telemetry } from "./Deployment";
 
@@ -29,13 +31,30 @@ const preview = (enabled?: boolean) => ({
   example: { day: "2026-11-25" },
 });
 
-function draw(data?: ReturnType<typeof preview>): string {
+/**
+ * What `/bootstrap` answers, with the one field this pane reads varied.
+ *
+ * **`null` is stated rather than left out.** An absent `billingUrl` and a
+ * `billingUrl` of `null` draw the same thing, and only one of them is the
+ * claim worth making: *this deployment sells nothing and keeps its switch*.
+ * A fixture that omitted the field would pass against a pane that had not
+ * read `/bootstrap` at all.
+ */
+const bootstrap = (billingUrl: string | null): Bootstrap => ({
+  version: "0.81.0",
+  eventsPath: "/api/v1/events",
+  authModes: ["password"],
+  billingUrl,
+});
+
+function draw(data?: ReturnType<typeof preview>, boot?: Bootstrap): string {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false } },
   });
   // Nothing seeded is the read that has not landed, which is one of the three
   // states and the one a defaulted boolean cannot express.
   if (data) cache.setQueryData(getPreviewQueryKey(), data);
+  if (boot) cache.setQueryData(getBootstrapQueryKey(), boot);
   return renderToStaticMarkup(
     <QueryClientProvider client={cache}>
       <Telemetry />
@@ -157,5 +176,81 @@ describe("what the pane says about who sends it", () => {
     expect(html).toContain("this page in a browser");
     expect(html).toContain("machine");
     expect(html).toContain("This server never connects out.");
+  });
+});
+
+/**
+ * Whether the way off is drawn at all, which is the deployment's to answer and
+ * not the person's.
+ *
+ * **The server is where this rule lives** — `set_telemetry_settings` refuses
+ * the write on a deployment that sells organisations, and
+ * `a_deployment_that_sells_organisations_refuses_to_turn_it_off` is that
+ * asserted. What is here is the other half: a client that does not offer what
+ * the server would refuse. Deleting every line of it would leave the product
+ * correct and rude.
+ *
+ * **The self-hoster is pinned first and in full**, because that is the
+ * constraint that outranks the feature. Almost every Firetower is one, the
+ * switch has to keep working on all of them, and the failure this guards is a
+ * refusal written slightly too wide. A `sold` that answered `true` for every
+ * deployment, or one that read a field `/bootstrap` does not carry, takes the
+ * control away from everybody — and both pass a suite that only renders the
+ * hosted case.
+ */
+describe("whether the pane offers a way off at all", () => {
+  it("keeps the switch, both ways, where the deployment sells nothing", () => {
+    const on = draw(preview(true), bootstrap(null));
+    expect(on).toContain("Turn telemetry off");
+    expect(on).toContain("Turning it off also discards anything computed and not yet sent.");
+
+    const off = draw(preview(false), bootstrap(null));
+    expect(off).toContain("Turn telemetry on");
+    expect(off).toContain("Nothing is being collected or sent.");
+  });
+
+  it("draws no way off where the deployment sells organisations", () => {
+    const html = draw(preview(true), bootstrap("https://usefiretower.com/new"));
+    expect(html).not.toContain("Turn telemetry off");
+    // Nor the other one, which would be a control for a state it is not in.
+    expect(html).not.toContain("Turn telemetry on");
+  });
+
+  /**
+   * And nothing is written where the control was.
+   *
+   * A disabled switch with *your administrator has turned this off* under it
+   * is the shape this deliberately is not: it answers a question nobody asked
+   * and argues with somebody who had not thought to argue. The state is still
+   * said — the heading carries *on*, and the rows carry where it goes and how
+   * much is waiting — which is what somebody on this pane came for.
+   */
+  it("says the state, and explains nothing, where there is no control", () => {
+    const html = draw(preview(true), bootstrap("https://usefiretower.com/new"));
+    expect(html).toContain("Waiting");
+    expect(html).toContain("2 days");
+    expect(html).toContain("Goes to");
+
+    // The sentence beside the control goes with the control: it is about
+    // turning it off, and there is no turning it off here.
+    expect(html).not.toContain("Turning it off also discards");
+    // Nothing took its place. These are the sentences a later change would
+    // most plausibly reach for.
+    expect(html).not.toMatch(/administrator has|cannot be turned off|required on|not available on/i);
+  });
+
+  /**
+   * **On is still offered, so a hosted installation is never stranded off.**
+   *
+   * The server refuses the write that turns collection *off* and nothing
+   * else, so this mirrors it. An installation that somebody switched off
+   * before this shipped would otherwise show no control in either direction
+   * and have no way back — a rule that was supposed to keep telemetry on
+   * holding it off for good.
+   */
+  it("still offers the way on where a selling deployment is somehow off", () => {
+    const html = draw(preview(false), bootstrap("https://usefiretower.com/new"));
+    expect(html).toContain("Turn telemetry on");
+    expect(html).toContain("Nothing is being collected or sent.");
   });
 });
