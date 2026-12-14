@@ -82,7 +82,7 @@ pub async fn read() -> Capacity {
 /// `/proc/meminfo` is the fallback and is not namespaced, so in a container
 /// with no ceiling it correctly reports the machine the container is on.
 #[cfg(not(target_os = "macos"))]
-fn memory() -> Option<(u64, u64)> {
+pub(crate) fn memory() -> Option<(u64, u64)> {
     let limit = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
@@ -124,7 +124,7 @@ fn memory() -> Option<(u64, u64)> {
 /// counters instead; free and inactive pages are reclaimable, compressed pages
 /// remain used. No subprocess is needed on the periodic reporting path.
 #[cfg(target_os = "macos")]
-fn memory() -> Option<(u64, u64)> {
+pub(crate) fn memory() -> Option<(u64, u64)> {
     // mach2 exposes task ports and deallocation, but not this host-port entry.
     unsafe extern "C" {
         fn mach_host_self() -> libc::mach_port_t;
