@@ -174,6 +174,17 @@ export const CreateMyOrganisationResponse = zod.object({
 }).describe('The organisation that now exists, and what the caller is in it.')
 
 /**
+ * **The money is stopped first and the delete does not happen if it
+ * cannot be.** See the order below, which is the whole of this handler.
+ * @summary Delete the organisation, and everything filed under it.
+ */
+export const DeleteMyOrganisationParams = zod.object({
+  "orgId": zod.string().describe('The organisation to delete.')
+})
+
+export const DeleteMyOrganisationResponse = zod.void()
+
+/**
  * **Firetower draws no card field in any state.** What comes back is a URL
  * on the payment provider's own domain; the money moves there.
  * @summary Open the page that takes a card and subscribes the organisation.

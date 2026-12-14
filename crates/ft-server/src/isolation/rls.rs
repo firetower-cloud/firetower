@@ -799,7 +799,7 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "accounts.rs",
-        13,
+        14,
         "deployment_claimed, which has to agree with create_first_admin about \
          whether anybody exists anywhere; create_first_admin itself, which \
          writes the organisation a policy would hold it to; \
@@ -898,7 +898,29 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          constructor. Keying the handle to that `Org` instead was tried and \
          is wrong in the other direction: it refuses the person acting in an \
          organisation their identity is not filed in, who is precisely the \
-         person `/auth/me` and `/auth/logout` exist for",
+         person `/auth/me` and `/auth/logout` exist for; \
+         and delete_organization, which is the newest and the one with the \
+         most behind it. **The guard would make the destructive statement \
+         silently do nothing.** `secrets` carries the `org_isolation` policy \
+         and has no foreign key to `organizations`, so it is the one table a \
+         cascade cannot empty and this function has to delete by hand — and \
+         on a guarded handle whose key did not match, `DELETE FROM secrets \
+         WHERE org_id = $1` removes **no rows, reports success, and leaves \
+         every git token and agent credential the organisation held behind**, \
+         readable by nothing and removable by nothing. There is no read that \
+         could catch it either: the verifying `SELECT` is filtered by the \
+         same policy and would agree. A destructive statement that can \
+         silently affect nothing is the shape this programme keeps finding, \
+         and it is worse here than anywhere else it has been found. \
+         What replaces the guard is the caller: `api::selling`'s \
+         `administered` resolves the organisation from the caller's own \
+         membership row before this is reached, every statement in the \
+         transaction names that organisation explicitly, and the \
+         `rows_affected` check on the `organizations` delete turns an id \
+         that names nothing into an error rather than a quiet success. The \
+         installation's own organisation is refused here as well as at the \
+         route, because `installation.org_id` cascades and a second route \
+         onto this function is one registration away",
     ),
     (
         "auth/policy.rs",
@@ -1069,10 +1091,23 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
 /// what an offer that has run out is worth. `World::audit`'s reason applies
 /// to all three — a test about a filter that checks itself through the
 /// filter is marking its own homework.
+///
+/// **`api/selling/tests.rs` joined when an organisation became something a
+/// test could delete**, and it is the same shape a third time: a whole file
+/// of `#[cfg(test)]`, declared `mod tests;` beside the module it belongs to.
+///
+/// What it turns the guard off for is one thing, and it is `World::audit`'s
+/// reason exactly. The question those tests ask is *did the delete empty
+/// these six tables for this organisation, and leave the one next door
+/// alone* — and a guarded read would be filtered by the very policy the
+/// delete runs under, so every count would be zero before the delete as well
+/// as after and every assertion would hold against a build that deleted
+/// nothing. The only read that can answer it is one no request can make.
 const FIXTURES: &[&str] = &[
     "api/execution_tests.rs",
     "api/invitations/tests.rs",
     "api/organizations/tests.rs",
+    "api/selling/tests.rs",
     "db/pool.rs",
     "db/tx_overhead.rs",
     "invitations/tests.rs",

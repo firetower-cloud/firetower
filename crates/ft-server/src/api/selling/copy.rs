@@ -72,6 +72,61 @@ pub const NO_SUCH_ORGANISATION: &str = "No such organisation.";
 /// and because a second way to reach one is one route registration away.
 pub const NOT_SOLD_HERE: &str = "Organisations are not sold here.";
 
+/// Asked to delete the organisation this Firetower runs as.
+///
+/// `installation.org_id` references `organizations(id)` with `on delete
+/// cascade`, so that delete takes the `installation` row with it and the
+/// control plane comes back up with nothing to be. Reachable by the most
+/// privileged account there is: on a cloud deployment the first
+/// administrator administers exactly this organisation.
+///
+/// **Two sentences, and the second is the one that stops somebody looking
+/// for a way round it.** Without it this reads as a permission the right
+/// person could be given. There is no remedy because there is nothing to do,
+/// and inventing one would be worse than saying so.
+pub const THE_INSTALLATIONS_OWN_ORGANISATION: &str =
+    "This is the installation's own organisation. Deleting it would delete \
+     the installation.";
+
+/// Asked to delete an organisation that still holds rented machines.
+///
+/// A machine rented from Firetower Cloud is held by a lease on the `hosts`
+/// row, and `hosts` cascades from `organizations`. So deleting the
+/// organisation destroys the only record of the lease while the machine goes
+/// on being billed, with nothing left anywhere that could release it. The
+/// subscription this delete cancels is a separate charge and cancelling it
+/// does not stop a machine.
+///
+/// **A refusal rather than releasing them here**, because releasing is not
+/// always immediate: a release can answer *at the end of the term already
+/// paid for*, which would leave exactly the orphaned lease this is avoiding.
+/// The remedy is a screen that already exists.
+pub const STILL_RENTING_MACHINES: &str =
+    "This organisation is still renting machines. Release them first.";
+
+/// The subscription was ended and the organisation was not deleted.
+///
+/// The one window this route has, and the only outcome in it that a person
+/// has to be told about rather than shown: `delete_organization` failed after
+/// `cancel_subscription` succeeded, so somebody is no longer being billed for
+/// an organisation that is still here.
+///
+/// **It replaces the error's own sentence**, which would otherwise be
+/// whatever the database said — `api::ApiError`'s `From<anyhow::Error>`
+/// passes it through, and "error returned from database: ..." is not
+/// something to put in front of somebody who has just typed a word to
+/// destroy their company's work. The detail is in the log line beside it,
+/// which is where an operator looks.
+///
+/// **Both facts, because both change what happens next.** That the billing
+/// stopped is the one they cannot see from the screen, and sending the same
+/// request again is what finishes it — safely, because Firetower Cloud
+/// answers a second cancellation with *nothing happened* and charges
+/// nothing.
+pub const ENDED_BUT_NOT_DELETED: &str =
+    "The subscription was cancelled and the organisation was not deleted. \
+     Delete it again to finish.";
+
 /// No session.
 ///
 /// `api::auth::me`'s own words, reused rather than rephrased: it is the same

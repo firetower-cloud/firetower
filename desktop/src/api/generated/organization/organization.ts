@@ -731,6 +731,81 @@ export const useCreateMyOrganisation = <TError = ApiError,
       > => {
       return useMutation(getCreateMyOrganisationMutationOptions(options), queryClient);
     }
+    export const getDeleteMyOrganisationUrl = (orgId: string,) => {
+
+
+
+
+  return `/api/v1/organizations/${orgId}`
+}
+
+/**
+ * **The money is stopped first and the delete does not happen if it
+ * cannot be.** See the order below, which is the whole of this handler.
+ * @summary Delete the organisation, and everything filed under it.
+ */
+export const deleteMyOrganisation = async (orgId: string, options?: Parameters<typeof http>[1]): Promise<void> => {
+
+  return http<void>(getDeleteMyOrganisationUrl(orgId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteMyOrganisationMutationKey = () => ['deleteMyOrganisation'] as const;
+
+export const getDeleteMyOrganisationMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteMyOrganisation>>, TError,DeleteMyOrganisationMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteMyOrganisation>>, TError,DeleteMyOrganisationMutationVariables, TContext> => {
+
+const mutationKey = getDeleteMyOrganisationMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteMyOrganisation>>, DeleteMyOrganisationMutationVariables> = (props) => {
+          const {orgId} = props ?? {};
+
+          return  deleteMyOrganisation(orgId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteMyOrganisationMutationResult = NonNullable<Awaited<ReturnType<typeof deleteMyOrganisation>>>
+
+    export type DeleteMyOrganisationMutationError = ApiError
+    export type DeleteMyOrganisationMutationVariables = {orgId: string}
+
+    /**
+ * @summary Delete the organisation, and everything filed under it.
+ */
+export const useDeleteMyOrganisation = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteMyOrganisation>>, TError,DeleteMyOrganisationMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteMyOrganisation>>,
+        TError,
+        DeleteMyOrganisationMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteMyOrganisationMutationOptions(options), queryClient);
+    }
     export const getOpenPaymentPageUrl = (orgId: string,) => {
 
 
