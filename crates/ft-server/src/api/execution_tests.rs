@@ -14920,8 +14920,19 @@ async fn a_switch_is_refused_onto_a_plan_outside_the_selection() {
     .await
     .expect_err("a plan outside the selection is not switchable onto");
     assert!(
-        refused.message.contains("not set up to use that plan"),
+        refused
+            .message
+            .contains("is not one of the plans this workspace may use"),
         "{}",
+        refused.message
+    );
+    /* **And it says which plan.** The sentence said *that plan* to somebody
+    who had just named one, which is the half of the confusion the words were
+    responsible for — so the name is asserted rather than the shape, and a
+    refusal that goes back to describing instead of naming is red. */
+    assert!(
+        refused.message.contains(&northwind),
+        "the refusal names the plan it refused: {}",
         refused.message
     );
     assert_eq!(
@@ -14929,6 +14940,104 @@ async fn a_switch_is_refused_onto_a_plan_outside_the_selection() {
         Some(acme.as_str()),
         "and nothing moved"
     );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **The refusal the phone was producing, reproduced.**
+///
+/// A person who has ever narrowed the new-workspace selection has a
+/// *remembered default*, and `Limits::seed_for` hands it to every launch that
+/// does not already belong to a workspace. So `POST /sessions` naming a plan
+/// outside it is refused — which is what the mobile client was doing on every
+/// start, because its composer resolved the account from everything connected
+/// and never asked the policy at all. Picking a different subscription
+/// "worked" because that one happened to be inside the selection.
+///
+/// This is the server half; the client half is `resolveStart`'s own filter,
+/// held by `start.test.ts`.
+#[tokio::test]
+async fn starting_on_a_plan_outside_the_remembered_default_is_refused_by_name() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
+    // Connected, enabled, spendable by this very person, and the *default* —
+    // which is precisely what the phone's composer resolved to.
+    let northwind = a_subscription(&state, &owner, "a_northwind", Agent::ClaudeCode).await;
+
+    // What the desk's new-workspace bar writes when somebody narrows it.
+    state
+        .limits
+        .remember_default(
+            &owner,
+            &crate::limits::PolicyEdit {
+                selection: Some(vec![acme.clone()]),
+                ..Default::default()
+            },
+            &crate::limits::Policy::default(),
+        )
+        .await
+        .expect("a remembered default");
+
+    let seed = state
+        .limits
+        .seed_for(&owner, &[acme.clone(), northwind.clone()])
+        .await
+        .expect("what a workspace started now would get");
+    assert_eq!(
+        seed.selection,
+        vec![acme.clone()],
+        "the launch is held to the remembered default, which is the whole setup"
+    );
+
+    let refused = super::sessions::create_session_as(
+        state.clone(),
+        org_of(&state).await,
+        owner.clone(),
+        "admin".into(),
+        serde_json::from_value(serde_json::json!({
+            "prompt": "fix the amber meter",
+            "hostId": host.id.as_str(),
+            "agent": "ClaudeCode",
+            "accountId": northwind.as_str(),
+        }))
+        .unwrap(),
+        super::sessions::Launch::default(),
+    )
+    .await
+    .expect_err("a plan outside the boundary cannot start work");
+    assert!(
+        refused
+            .message
+            .contains("is not one of the plans this workspace may use"),
+        "{}",
+        refused.message
+    );
+    assert!(
+        refused.message.contains(&northwind),
+        "the refusal names the plan it refused: {}",
+        refused.message
+    );
+
+    // And the one inside it starts, so the refusal is about the boundary and
+    // not about anything else in the fixture.
+    super::sessions::create_session_as(
+        state.clone(),
+        org_of(&state).await,
+        owner.clone(),
+        "admin".into(),
+        serde_json::from_value(serde_json::json!({
+            "prompt": "fix the amber meter",
+            "hostId": host.id.as_str(),
+            "agent": "ClaudeCode",
+            "accountId": acme.as_str(),
+        }))
+        .unwrap(),
+        super::sessions::Launch::default(),
+    )
+    .await
+    .expect("the ticked plan starts");
 
     state.fleet.stop_supervising(&host.id).await;
 }
@@ -15117,8 +15226,15 @@ async fn a_child_in_its_own_workspace_cannot_widen_its_leads_selection() {
     .await
     .expect_err("the child cannot be moved outside its lead's boundary");
     assert!(
-        refused.message.contains("not set up to use that plan"),
+        refused
+            .message
+            .contains("is not one of the plans this workspace may use"),
         "{}",
+        refused.message
+    );
+    assert!(
+        refused.message.contains(&northwind),
+        "the refusal names the plan it refused: {}",
         refused.message
     );
 
