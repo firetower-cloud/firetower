@@ -246,6 +246,20 @@ pub struct AdoptedOrganization {
     pub email_already_proven: bool,
 }
 
+/// What deleting an organisation destroyed that the schema could not.
+///
+/// **One number, and it is the vault's.** Everything else goes by cascade and
+/// counting it would be counting rows nobody asked about; the credentials are
+/// the one thing a foreign key does not reach, so they are the one thing
+/// worth saying out loud in a log line that somebody will read after the
+/// fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeletedOrganization {
+    /// Secrets destroyed: git tokens, agent credentials, anything the vault
+    /// held for this organisation.
+    pub credentials: u64,
+}
+
 /// An organisation somebody belongs to, and what they are in it.
 ///
 /// An [`Organization`] with the one fact that is about the *pair* rather than
@@ -1167,6 +1181,164 @@ impl Accounts {
             id: OrgId::from_stored(org.as_str().to_string()),
             name: name.to_string(),
         })
+    }
+
+    /// Delete the organisation and everything filed under it.
+    ///
+    /// ## What goes, and it is almost all the schema's doing
+    ///
+    /// Thirty-eight tables reference `organizations(id)` with `on delete
+    /// cascade`, and the transitive closure of that is fifty-five tables that
+    /// lose rows — every workspace, session, transcript, agent, project,
+    /// skill, repository, host, membership and invitation the organisation
+    /// had. So the delete is mostly already written, in the schema, and this
+    /// function exists for the two parts that are not.
+    ///
+    /// **The vault, which no foreign key reaches.** `secrets` and
+    /// `secret_access` carry an `org_id` and nothing else: no foreign key to
+    /// `organizations`, nothing tying their lifetime to that row.
+    /// `20261202140000_vault_per_org.sql` says so in its own words, having
+    /// been bitten by it. So deleting the organisation and stopping there
+    /// leaves every git token and agent credential it held sitting in the
+    /// table — readable by nothing, because every read of the vault is `where
+    /// org_id = $1` and the organisation has gone, and removable by nothing,
+    /// because no screen can name an organisation that does not exist. A
+    /// credential nobody can reach is still a credential nobody can rotate.
+    /// [`Self::delete_user_in`] makes the same argument one scope down and
+    /// deletes the same two tables for it.
+    ///
+    /// **And a refusal.** The installation's own organisation is refused
+    /// here, not only at the route: `installation.org_id` is itself `on
+    /// delete cascade`, so deleting that organisation takes the
+    /// `installation` row with it and the control plane comes back up with
+    /// nothing to be. That is a refusal a route can be added around, so it is
+    /// a refusal in the one function that does the deleting.
+    ///
+    /// ## What survives, deliberately
+    ///
+    /// **Accounts.** `users` carries no organisation and nothing cascades
+    /// into it; a membership goes and the person stays. That is right for
+    /// somebody in two organisations and it is right for somebody in one: an
+    /// account with no organisation is a state this product already has a
+    /// screen for, and destroying a colleague's login because an
+    /// administrator deleted a workspace is not a thing an administrator
+    /// asked for.
+    ///
+    /// **Open sessions**, whose `current_org_id` is `on delete set null`
+    /// rather than cascade. Somebody signed in stays signed in and is no
+    /// longer anywhere, which is the same state a new account is in.
+    ///
+    /// **`blobs`.** Content-addressed and shared between organisations;
+    /// `skill_files` references it with no cascade. Nothing here may remove a
+    /// blob another organisation's skill is still pointing at.
+    ///
+    /// ## Unguarded, and the reason is the delete itself
+    ///
+    /// `secrets` carries a row-level-security policy, so a scoped connection
+    /// deleting from it is filtered by the organisation the pool is keyed to.
+    /// That is the right default everywhere else and it is actively dangerous
+    /// here: a key that did not match would make `DELETE FROM secrets` remove
+    /// **nothing**, report success, and leave the credentials behind — and
+    /// there is no read that could detect it, because the verifying `SELECT`
+    /// is filtered by the same policy. A destructive statement that can
+    /// silently affect no rows is the shape this programme keeps finding.
+    ///
+    /// So this is the deployment's statement rather than a tenant's, in the
+    /// second of the three shapes [`crate::db::Pool::unguarded`] admits. Every
+    /// statement names the organisation explicitly, the organisation was
+    /// proved by the caller before this was reached, and the count below is
+    /// what makes a wrong id an error instead of a quiet success.
+    pub async fn delete_organization(&self, org: &crate::org::Org) -> Result<DeletedOrganization> {
+        let pool = self.pool.unguarded();
+        let mut tx = pool.begin().await?;
+
+        // **Read inside the transaction**, so that nothing can repoint the
+        // installation between the check and the delete.
+        let here: Option<String> = sqlx::query_scalar("SELECT org_id FROM installation FOR SHARE")
+            .fetch_optional(&mut **tx.tx())
+            .await
+            .context("reading which organisation this Firetower is")?;
+        if here.as_deref() == Some(org.as_str()) {
+            bail!(
+                "{} is the organisation this Firetower runs as, and deleting \
+                 it would delete the installation",
+                org.as_str()
+            );
+        }
+
+        // Before the organisation, because afterwards there is no row to
+        // name and `secrets.org_id` has no foreign key to tell anybody.
+        let credentials = sqlx::query("DELETE FROM secrets WHERE org_id = $1")
+            .bind(org.as_str())
+            .execute(&mut **tx.tx())
+            .await
+            .context("removing the organisation's credentials")?
+            .rows_affected();
+
+        // The log of who opened which credential. It goes with the
+        // credentials it is about: keeping it would be keeping a record of
+        // reads against secrets that no longer exist, filed under an
+        // organisation that no longer exists.
+        sqlx::query("DELETE FROM secret_access WHERE org_id = $1")
+            .bind(org.as_str())
+            .execute(&mut **tx.tx())
+            .await
+            .context("removing the organisation's credential history")?;
+
+        // **The access rules, which cascade in the wrong order to survive
+        // this on their own.** `grants.directory_id` cascades from
+        // `directories`, so the organisation's grants do go — but
+        // `grants.subject_id` and `grants.granted_by` reference
+        // `principals(id)` with **no** action, and `principals` cascades from
+        // `organizations` too. Postgres has no obligation to empty
+        // `directories` before `principals`, and when it does not, the delete
+        // fails on `grants_subject_id_fkey` and the organisation cannot be
+        // deleted at all. Found by
+        // `api::selling::tests::an_organisation_still_renting_machines_is_not_deleted`,
+        // which deletes one for real.
+        //
+        // `delete_user_in` has the same two foreign keys in view and says "a
+        // principal is never deleted". That was true of deleting a *user* and
+        // it is not true here: this is the one operation that removes a
+        // principal, so the grants naming it have to go first.
+        //
+        // **By directory, which is the organisation a grant belongs to.** Not
+        // by subject: a grant on another organisation's directory naming a
+        // principal here would be a cross-organisation access rule, nothing
+        // in this product creates one, and deleting somebody else's access
+        // rule to make this statement succeed is a worse answer than failing
+        // loudly.
+        sqlx::query(
+            "DELETE FROM grants WHERE directory_id IN \
+               (SELECT id FROM directories WHERE org_id = $1)",
+        )
+        .bind(org.as_str())
+        .execute(&mut **tx.tx())
+        .await
+        .context("removing the organisation's access rules")?;
+
+        // And the row the other thirty-eight tables hang off.
+        let gone = sqlx::query("DELETE FROM organizations WHERE id = $1")
+            .bind(org.as_str())
+            .execute(&mut **tx.tx())
+            .await
+            .context("deleting the organisation")?
+            .rows_affected();
+
+        // **A delete that removed no organisation is an error.** Without
+        // this, an id that names nothing commits a transaction that did
+        // nothing and answers success, and the caller reports an
+        // organisation destroyed that never existed. `administered` has
+        // already shown the caller is in this one, so reaching here with no
+        // row means something removed it in between.
+        anyhow::ensure!(
+            gone == 1,
+            "deleting {} removed {gone} organisations",
+            org.as_str()
+        );
+
+        tx.commit().await?;
+        Ok(DeletedOrganization { credentials })
     }
 
     /// Everyone in the organisation, administrators first, then by name.
@@ -6540,5 +6712,93 @@ mod tests {
             .set_role(&here, &user.id, "member")
             .await
             .expect("with somebody else to administer it, they may step down");
+    }
+
+    /// **The installation's own organisation is refused by the function that
+    /// deletes, not only by the route in front of it.**
+    ///
+    /// `installation.org_id` references `organizations(id)` with `on delete
+    /// cascade`, so that delete takes the `installation` row with it and the
+    /// control plane comes back up with nothing to be. `api::selling` refuses
+    /// it too and that refusal is the one a person reads — this is the half
+    /// that survives a second route onto this function, which is one
+    /// registration away and has no reason to remember.
+    ///
+    /// The `installation` row is counted afterwards, because that row is what
+    /// the deployment loses and a test that only counted organisations would
+    /// be about a branch rather than about the consequence.
+    #[tokio::test]
+    async fn the_installations_own_organisation_cannot_be_deleted() {
+        let (db, _admin) = Db::open_for_test_owned().await.unwrap();
+        let accounts = Accounts::new(db.pool().clone());
+        let here = home(&accounts).await;
+
+        let refused = accounts
+            .delete_organization(&here)
+            .await
+            .expect_err("the organisation this Firetower runs as was deleted");
+        assert!(
+            refused.to_string().contains("runs as"),
+            "refused by the wrong thing, so this would stop refusing the \
+             moment that other thing went away: {refused}"
+        );
+
+        let installation: i64 = sqlx::query_scalar("SELECT count(*) FROM installation")
+            .fetch_one(&db.pool().unguarded())
+            .await
+            .expect("counting the installation row");
+        assert_eq!(
+            installation, 1,
+            "the installation row is gone, so this deployment no longer \
+             knows which organisation it is"
+        );
+
+        // **The control.** A second organisation on the same installation
+        // deletes, so the refusal above is about *which* organisation and
+        // not about `delete_organization` refusing everything.
+        accounts
+            .create_signup_user("owner@beech.example")
+            .await
+            .expect("an account with no organisation");
+        let made = accounts
+            .adopt_organization("Beech", "owner@beech.example")
+            .await
+            .expect("a second organisation");
+        let theirs = crate::org::Org::resolved(made.organization.id.as_str());
+        accounts
+            .delete_organization(&theirs)
+            .await
+            .expect("an organisation that is not the installation's own");
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM organizations WHERE id = $1")
+            .bind(theirs.as_str())
+            .fetch_one(&db.pool().unguarded())
+            .await
+            .expect("counting");
+        assert_eq!(left, 0);
+    }
+
+    /// **Deleting an organisation that is not there is an error, not a quiet
+    /// success.**
+    ///
+    /// The caller has already shown the person administers this organisation,
+    /// so reaching here with no row means something removed it in between.
+    /// Without the `rows_affected` check the transaction commits having done
+    /// nothing and the caller reports an organisation destroyed that never
+    /// existed — and on the route above, that is a 204 to somebody who is
+    /// then told their data is gone.
+    #[tokio::test]
+    async fn deleting_an_organisation_that_is_not_there_is_an_error() {
+        let (db, _admin) = Db::open_for_test_owned().await.unwrap();
+        let accounts = Accounts::new(db.pool().clone());
+        let invented = crate::org::Org::resolved("o_01jf8s7k3n9q2wz4y6b0t5mxdc");
+
+        let refused = accounts
+            .delete_organization(&invented)
+            .await
+            .expect_err("deleting nothing answered success");
+        assert!(
+            refused.to_string().contains("removed 0 organisations"),
+            "refused by the wrong thing: {refused}"
+        );
     }
 }
