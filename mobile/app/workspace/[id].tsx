@@ -22,7 +22,7 @@ import { ChevronLeft, Eye, MoreHorizontal, PanelRight, TriangleAlert } from "luc
 import { delegating, interruptible, useConversation } from "~/api/conversation";
 import { useListEvents } from "~/api/generated/events/events";
 import { useListArtifacts } from "~/api/generated/artifacts/artifacts";
-import type { Attached, Event, Session } from "~/api/generated/model";
+import type { Attached, Event, Session, SessionStatus } from "~/api/generated/model";
 import { ready, stepLines } from "~/api/steps-bringup";
 import { Bringup } from "~/ui/Bringup";
 import { WorkspaceMenu } from "~/ui/WorkspaceMenu";
@@ -39,6 +39,8 @@ import { AgentMark } from "~/ui/AgentMark";
 import { Approval } from "~/ui/Approval";
 import { Changes } from "~/ui/Changes";
 import { Composer } from "~/ui/Composer";
+import { Jump } from "~/ui/Jump";
+import { reachedEnd, wayBack, type Scroll } from "~/ui/follow";
 import { Sheen } from "~/ui/Sheen";
 import { Signal } from "~/ui/Signal";
 import { Transcript } from "~/ui/Transcript";
@@ -104,6 +106,31 @@ function Conversation({ place, address }: { place: Workspace; address: string })
   const edges = useEdges({ gutter: BLEED });
   const scroller = useRef<ScrollViewInstance>(null);
   const [atEnd, setAtEnd] = useState(true);
+  /* Whether the way back is being offered. The one part of the scroll rule
+     that is drawn, so the one part that is state — see `~/ui/follow`. */
+  const [away, setAway] = useState(false);
+  /**
+   * The three numbers the scroller last reported, so the two things that can
+   * change them can be answered with one rule.
+   *
+   * A ref and not state: nothing re-renders because the pane scrolled, only
+   * because the answer to {@link wayBack} changed. `onScroll` sets all three;
+   * `onContentSizeChange` sets the last one, and it is the only thing on this
+   * screen that could ever see the transcript grow under a still finger.
+   */
+  const seen = useRef<Scroll>({ offset: 0, viewport: 0, content: 0 });
+  /**
+   * The pill's own travel, while it is in flight.
+   *
+   * `scrollToEnd({ animated: true })` emits scroll events the whole way down,
+   * and every one of them is a long way from the end. Read as a hand they
+   * would put the pill straight back up over its own animation and drop the
+   * stick at the far end of it. So the handler stands down while this is set,
+   * and it is cleared by whichever comes first: arriving, a finger, or the
+   * momentum ending — three because a travel that lands short must not be able
+   * to freeze the rule.
+   */
+  const jumping = useRef(false);
 
   /* The run the address named, or the one that speaks for the place when it
      named the place. */
@@ -287,6 +314,49 @@ function Conversation({ place, address }: { place: Workspace; address: string })
      like a web page with a fixed footer. */
   const keyboard = useReanimatedKeyboardAnimation();
   const room = useAnimatedStyle(() => ({ height: Math.abs(keyboard.height.value) }));
+  /* And so does the pill, off the same shared value in the same frame. It is
+     anchored to the bottom of the transcript, which is where the composer
+     stops — so at rest it clears the box and the home indicator for free, and
+     adding `insets.bottom` to it would hold air open twice. The keyboard is
+     the one case that does not come out in the layout: `KeyboardStickyView`
+     translates the composer up over the transcript rather than shortening it,
+     so anything that must stay visible has to travel with it. */
+  const lift = useAnimatedStyle(() => ({
+    transform: [{ translateY: -Math.abs(keyboard.height.value) }],
+  }));
+
+  /**
+   * What the pill's dot says, off the same two facts the mark in the header
+   * has carried all along.
+   *
+   * Waiting on you is a question nobody has answered, not merely a turn that
+   * is open — a turn stays open for as long as the question sits there.
+   */
+  const beat: SessionStatus | null =
+    conversation.questions.length + conversation.asked.length > 0
+      ? "NeedsYou"
+      : conversation.working
+        ? "Working"
+        : null;
+
+  /**
+   * The way back, taken.
+   *
+   * The end is taken back *before* the travel rather than after it, and two
+   * things turn on that. The pill goes at once instead of at the far end of
+   * the animation, which is the difference between a button and a button that
+   * seems not to have worked. And `onContentSizeChange` starts sticking again
+   * immediately, so a transcript that grows *during* the jump is chased to its
+   * new end rather than landing wherever it was when the finger came down —
+   * which is the desk's reason for reading the end every frame, reached here
+   * by letting the stick rule do it.
+   */
+  const toLatest = () => {
+    jumping.current = true;
+    setAtEnd(true);
+    setAway(false);
+    scroller.current?.scrollToEnd({ animated: true });
+  };
 
   const say = (text: string, images: Attached[] = []) => {
     echo(text, images);
@@ -433,7 +503,15 @@ function Conversation({ place, address }: { place: Workspace; address: string })
              not yanked back. */
           onScroll={(e) => {
             const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-            setAtEnd(contentOffset.y + layoutMeasurement.height >= contentSize.height - 80);
+            /* The rule is in `~/ui/follow` and the threshold went with it, beside
+               the one the pill is drawn from — the two numbers have a
+               relationship and it has a test. */
+            const now: Scroll = {
+              offset: contentOffset.y,
+              viewport: layoutMeasurement.height,
+              content: contentSize.height,
+            };
+            seen.current = now;
             /* And the other edge. A transcript opens on its last few
                exchanges, so reaching the top is a request for the ones before
                them rather than the beginning of the conversation. Asked for
@@ -442,7 +520,37 @@ function Conversation({ place, address }: { place: Workspace; address: string })
                nothing to read or a page is already coming, so this does not
                have to be careful. */
             if (contentOffset.y < layoutMeasurement.height) older();
+            const end = reachedEnd(now);
+            /* The pill's own travel is this file scrolling, and nothing here
+               may read it as a hand. See `jumping`. */
+            if (jumping.current) {
+              if (!end) return;
+              jumping.current = false;
+            }
+            setAtEnd(end);
+            setAway(wayBack(end, now));
           }}
+          /* A finger during the pill's travel is somebody who changed their
+             mind, and they win it: from the next event the rule reads the real
+             numbers again. */
+          onScrollBeginDrag={() => {
+            jumping.current = false;
+          }}
+          /* And the backstop, for a travel that never reaches the end —
+             `scrollToEnd` aims at the content size it was given, so a
+             transcript that grew past it lands short and no arriving event
+             ever comes. Without this the rule would be frozen from then on,
+             with the pill down over an end that is no longer there. */
+          onMomentumScrollEnd={() => {
+            if (!jumping.current) return;
+            jumping.current = false;
+            const end = reachedEnd(seen.current);
+            setAtEnd(end);
+            setAway(wayBack(end, seen.current));
+          }}
+          /* 64ms, which is ~15 readings a second. Left as it was: the pill is
+             gated by 240pt of travel rather than by this, so it cannot arrive
+             more than a frame or two after the distance it answers. */
           scrollEventThrottle={64}
           /* Prepending to a scrolled list moves everything below it down, and
              what somebody was reading goes with it. This pins the content
@@ -465,7 +573,19 @@ function Conversation({ place, address }: { place: Workspace; address: string })
              row. It holds because `Transcript` draws all of that leading
              content as exactly one subview — which is what `lead` is for. */
           maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
-          onContentSizeChange={() => atEnd && scroller.current?.scrollToEnd({ animated: true })}
+          /* Growth is the second way the end gets away from somebody, and the
+             one nothing on this screen could see. Sitting still 100pt up while
+             the agent writes two thousand points of transcript leaves you a
+             long way from the end without a single scroll event — so a pill
+             driven off `onScroll` alone would still be answering the distance
+             as it stood the last time a finger moved, and would never arrive
+             for the case people actually get stranded by. This is the only
+             other place the three numbers change. */
+          onContentSizeChange={(_width, height) => {
+            seen.current = { ...seen.current, content: height };
+            setAway(wayBack(atEnd, seen.current));
+            if (atEnd) scroller.current?.scrollToEnd({ animated: true });
+          }}
           /* Pull to read it again from nothing.
              A conversation holds on to whatever it first folded and claims to
              be up to date afterwards, so a transcript that came out short
@@ -590,6 +710,33 @@ function Conversation({ place, address }: { place: Workspace; address: string })
 
           <Animated.View style={room} />
         </ScrollView>
+
+        {/* The way back, over the transcript and inside it — so it sits above
+            whatever the composer currently is. The composer is in the flow
+            below this box rather than over it, so an approval card appearing
+            shortens the box and carries the pill up with it, and no part of
+            this has to measure anything. `box-none`, or the strip it is in
+            would eat the flicks aimed at the conversation behind it. */}
+        {away ? (
+          <Animated.View
+            pointerEvents="box-none"
+            style={[
+              {
+                position: "absolute",
+                left: 0,
+                right: 0,
+                bottom: 12,
+                alignItems: "flex-end",
+                /* The transcript's own gutter, not the screen's: the pill
+                   floats over that content and lines up with it. */
+                paddingHorizontal: 16,
+              },
+              lift,
+            ]}
+          >
+            <Jump beat={beat} onPress={toLatest} />
+          </Animated.View>
+        ) : null}
       </View>
 
       {session ? (
