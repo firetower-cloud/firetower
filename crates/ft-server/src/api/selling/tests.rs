@@ -962,7 +962,11 @@ async fn an_organisation_still_renting_machines_is_not_deleted() {
         .ensure_test_host("fire-01", &owner)
         .await
         .expect("a machine");
-    let owned = scoped
+    // A machine of the organisation's own beside it, which stays for the
+    // whole test: the refusal has to be about the **lease** and not about
+    // having machines, and the control at the foot deletes with this one
+    // still here.
+    scoped
         .ensure_test_host("their-own-01", &owner)
         .await
         .expect("a second machine");
@@ -1018,8 +1022,8 @@ async fn an_organisation_still_renting_machines_is_not_deleted() {
     assert_eq!(
         status,
         StatusCode::NO_CONTENT,
-        "an organisation whose machines are its own was still refused: \
-         {body}"
+        "an organisation whose machines are its own was still refused, so \
+         the refusal above is about having machines rather than about \
+         renting them: {body}"
     );
-    let _ = owned;
 }

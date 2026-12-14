@@ -39,8 +39,7 @@ import { useBootstrap } from "~/api/generated/meta/meta";
 import { useDeleteMyOrganisation } from "~/api/generated/organization/organization";
 import { why } from "~/data";
 import { useConfirmByName } from "~/ui/Confirm";
-import { copy } from "~/ui/config/delete-organisation";
-import { deletableOrganisation } from "~/ui/config/delete-organisation";
+import { copy, deletableOrganisation } from "~/ui/config/delete-organisation";
 
 export function DeleteOrganisation() {
   const me = useMe();
