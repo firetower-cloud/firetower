@@ -2491,11 +2491,24 @@ async fn every_path_outside_the_gate_carries_only_the_operations_it_declares() {
 fn product_call_sites(method: &str) -> std::collections::BTreeMap<String, usize> {
     /// Files that are `#[cfg(test)]` in their entirety, so there is no line
     /// where their product code stops. `isolation/` is gated in `lib.rs`;
-    /// the two `tests.rs` files are test modules by their name.
+    /// the `tests.rs` files are test modules by their name, each declared
+    /// `#[cfg(test)] mod tests;` by the module beside them.
+    ///
+    /// **`api/selling/tests.rs` was missing rather than excluded.** It met
+    /// this criterion from the day it was written and was simply not on the
+    /// list, because nothing in it called either of the two methods pinned
+    /// below — so the omission could not show. The first fixture there to
+    /// make an organisation counted as a third product door and failed
+    /// `adopting_an_organisation_has_two_product_call_sites` with a message
+    /// about a handler, which is the wrong thing to be told.
+    ///
+    /// Adding it is not a widening of what is pinned: a `#[cfg(test)]`
+    /// module is not a door, and a build of the product contains none of it.
     const FIXTURES: &[&str] = &[
         "api/execution_tests.rs",
         "api/invitations/tests.rs",
         "api/organizations/tests.rs",
+        "api/selling/tests.rs",
         "isolation.rs",
         "isolation/resolution.rs",
         "isolation/rls.rs",

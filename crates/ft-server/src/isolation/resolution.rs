@@ -1373,6 +1373,25 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
          by the same `administered`. Nothing in this process is touched",
     ),
     (
+        "api/selling.rs",
+        "delete_my_organisation",
+        "**The organisation it destroys is the one in the path, and it is \
+         resolved from the caller's memberships** — `administered` hands \
+         back the `Org`, built from the id on the membership row rather than \
+         from the URL, which is the one way this handler can name an \
+         organisation at all. `Acting<AppState>` would resolve whichever one \
+         the *session* is looking at and then delete something else, which \
+         is the worst possible version of this defect: a destroy keyed to a \
+         path and authorized against a different organisation. \
+         Everything below that point is keyed to the resolved `Org` — \
+         `state.db.as_org(org)` for the rented-machine check and \
+         `Accounts::delete_organization(&org)` for the delete itself — so \
+         nothing in this handler reads or writes through the installation's \
+         own organisation. It also refuses that organisation outright, \
+         twice: here with the sentence a person reads, and again in \
+         `delete_organization`",
+    ),
+    (
         "api/connectors.rs",
         "connector_callback",
         "**Not for the others' reason.** This one does organisation-scoped \
