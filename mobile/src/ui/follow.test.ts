@@ -31,7 +31,15 @@ describe("how far below the fold the rest of it runs", () => {
     // somebody standing on the last line was 590 pt from it, stop sticking,
     // and raise the pill over an end they are already looking at.
     expect(below(up(0))).toBe(0);
-    expect(below({ offset: 3410, viewport: 590, content: 4000 })).toBe(0);
+  });
+
+  it("reads one point short as one point, with no band in it", () => {
+    // A different mutation from the one above, which is the only reason this
+    // is a second case: an epsilon anywhere in here — `d < 2 ? 0 : d`, a
+    // `Math.floor`, a clamp that rounds a near-arrival down — leaves the line
+    // above green and reddens this one. The band belongs to `reachedEnd`; the
+    // distance is just the distance.
+    expect(below(up(1))).toBe(1);
   });
 
   it("counts what is actually below the pane", () => {
@@ -143,10 +151,24 @@ describe("growth, which is the second way the end gets away from somebody", () =
  */
 describe("the pill is never offered from inside the band that would undo it", () => {
   it("has no distance at which the pane sticks and the pill is drawn", () => {
+    let stuck = 0;
     for (let d = 0; d <= 1200; d++) {
       const s = up(d);
-      if (reachedEnd(s)) expect(wayBack(false, s)).toBe(false);
+      if (!reachedEnd(s)) continue;
+      stuck++;
+      expect(wayBack(false, s)).toBe(false);
     }
+    // **The sweep has to say it entered the band it claims to cover.** Without
+    // this it is green on a `reachedEnd` that never fires — the assertion is
+    // inside the condition, so nothing runs and nothing fails. That is a guard
+    // sharing a premise with the thing it guards, which is `AGENTS.md`'s own
+    // standing example, and QA defeated the earlier version exactly there: it
+    // stayed green while its neighbours went red.
+    //
+    // `STICK + 1` and not `> 0`: the band is every distance from 0 to `STICK`
+    // inclusive, so the count is the shape of the band and not merely proof
+    // that the loop body ran once.
+    expect(stuck).toBe(STICK + 1);
   });
 
   it("leaves a quiet stretch in between, where you are detached and told nothing", () => {
