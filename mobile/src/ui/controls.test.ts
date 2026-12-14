@@ -7,7 +7,7 @@
  * setting on the next turn, Kimi applies it by RPC and may refuse.
  */
 import { describe, expect, it } from "vitest";
-import { cornerAction, planPick, shownValue } from "./controls";
+import { STOW_SLOP, cornerAction, dragBelongsToBox, planPick, putsAway, shownValue } from "./controls";
 
 const model = { kind: "model" as const, current: "kimi-k2" };
 
@@ -166,5 +166,108 @@ describe("what the composer's corner offers", () => {
     // somebody a turn, and `toBe("send")` above would still pass if a fourth
     // state were added that also interrupted.
     expect(cornerAction({ working: true, written: true })).not.toBe("stop");
+  });
+});
+
+describe("what puts a box away", () => {
+  /* A drag that only travelled, and a flick that only had speed. The two are
+     the separate halves of the rule and each case below is the other one's
+     control: slow-and-far must go on distance alone, fast-and-short on speed
+     alone, so an `&&` written where the `||` is reddens both. */
+  const far = { translationY: 40, velocityY: 0 };
+  const quick = { translationY: 14, velocityY: 900 };
+
+  it("goes on a long pull, however slowly the finger left", () => {
+    expect(putsAway(far)).toBe(true);
+  });
+
+  it("goes on a flick too short to have passed the distance", () => {
+    // The gesture people actually do: the finger is gone before it has
+    // travelled 28pt. Requiring distance as well refuses it.
+    expect(putsAway(quick)).toBe(true);
+  });
+
+  it("stays for a drag that reached the threshold and no further", () => {
+    // Exactly 28, which the rule does not accept — `>=` here would be a
+    // different control and this is the assertion that can tell.
+    expect(putsAway({ translationY: 28, velocityY: 0 })).toBe(false);
+    expect(putsAway({ translationY: 29, velocityY: 0 })).toBe(true);
+  });
+
+  it("stays for a flick that reached the speed and no further", () => {
+    expect(putsAway({ translationY: 0, velocityY: 500 })).toBe(false);
+    expect(putsAway({ translationY: 0, velocityY: 501 })).toBe(true);
+  });
+
+  it("stays for a nudge that is neither far enough nor fast enough", () => {
+    // The bait: everything below is one number short of going, so a rule
+    // that had lost a threshold entirely would be red here and nowhere else.
+    expect(putsAway({ translationY: 27, velocityY: 499 })).toBe(false);
+  });
+
+  it("never goes on an upward gesture, however hard it is thrown", () => {
+    /* Reaching *up* into the box is fast and long and means the opposite.
+       `Math.abs` on either half — the obvious spelling, and wrong — puts the
+       composer away on the one movement that was asking for it. */
+    expect(putsAway({ translationY: -120, velocityY: -1800 })).toBe(false);
+    expect(putsAway({ translationY: -120, velocityY: 0 })).toBe(false);
+    expect(putsAway({ translationY: 0, velocityY: -1800 })).toBe(false);
+  });
+
+  it("will not fire before the gesture is the box's to read", () => {
+    /* `STOW_SLOP` is what the pan waits for and `putsAway` is what it then
+       decides, so a slop raised past the distance threshold would make the
+       slow drag above unreachable — the rule would still be green and the
+       gesture would never arrive at it. The two numbers have to stay in this
+       order and nothing else checks that they do. */
+    expect(STOW_SLOP).toBeLessThan(29);
+  });
+});
+
+describe("whose drag it is", () => {
+  /* The numbers here are measured, not invented. They are what a field on an
+     iPhone 17e actually reported, read out of the running app. */
+
+  it("is the box's for a draft that fits, which never scrolls at all", () => {
+    expect(dragBelongsToBox({ offsetY: 0 })).toBe(true);
+  });
+
+  it("is the box's for a long draft sitting at its top", () => {
+    /* **The bait.** A seven-line draft, visibly at its first line, reported
+       `0.333` — not zero. `offsetY === 0` and `offsetY > 0` are both the
+       obvious spelling and both would answer *scrolled* here, which disables
+       the drag on a box that looks exactly like one where it works. That is
+       the silent half of this: it would still pass every other case. */
+    expect(dragBelongsToBox({ offsetY: 0.333 })).toBe(true);
+  });
+
+  it("is the draft's once it is actually scrolled", () => {
+    // Caret at the end of a four-paragraph draft, measured the same way.
+    expect(dragBelongsToBox({ offsetY: 132.667 })).toBe(false);
+  });
+
+  it("changes hands within a point of the top", () => {
+    /* The boundary, stated both ways so widening the slack to absorb a
+       future off-by-something reddens here rather than passing quietly. */
+    expect(dragBelongsToBox({ offsetY: 1 })).toBe(true);
+    expect(dragBelongsToBox({ offsetY: 2 })).toBe(false);
+  });
+
+  it("is the box's above the top, where a bouncing field reports a negative", () => {
+    /* iOS reports a negative offset while a scroll view bounces past its own
+       first line. `Math.abs` would read that as scrolled by 30 points and
+       hand the drag to a draft that is further from scrolled than it has
+       ever been. */
+    expect(dragBelongsToBox({ offsetY: -30 })).toBe(true);
+  });
+
+  it("hands the common case to the box, which is what makes the rule free", () => {
+    /* The claim the whole trade rests on: a draft short enough not to scroll
+       is always at its top, so nothing changes for the person who writes one
+       sentence — and that is almost everybody. Said as its own assertion
+       because it is the reason this is not a regression. */
+    for (const offsetY of [0, 0.333, 0.5, 1]) {
+      expect(dragBelongsToBox({ offsetY }), `a draft at ${offsetY} is at its top`).toBe(true);
+    }
   });
 });

@@ -50,7 +50,7 @@
  * - **Dictating replaces the controls with a wave**, and the words appear
  *   above it as they are heard. See `Waveform`.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Image, Keyboard, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 /* See the note in `app/workspace/[id].tsx`: 0.88 wants the instance type on a ref. */
 import type { TextInputInstance } from "react-native";
@@ -70,7 +70,7 @@ import type { Agent, Attached, Control, ControlKind } from "~/api/generated/mode
 import { getSessionControlsQueryKey, useChooseControl, useSessionControls } from "~/api/generated/conversation/conversation";
 import { Picker } from "~/ui/Picker";
 import { SkillSheet } from "~/ui/SkillSheet";
-import { cornerAction, planPick, shownValue } from "~/ui/controls";
+import { STOW_SLOP, cornerAction, dragBelongsToBox, planPick, putsAway, shownValue } from "~/ui/controls";
 import { useSessionSkillIds } from "~/data";
 import { chipLabel, chipShows } from "~/skills";
 import { useQueryClient } from "@tanstack/react-query";
@@ -287,6 +287,21 @@ export function Composer({
     if (dictation.trouble) Alert.alert("Dictation", dictation.trouble);
   }, [dictation.trouble]);
 
+  /**
+   * Put it away, with the words still in it.
+   *
+   * **Whatever this does, it must read nothing that changes.** The gesture
+   * that calls it is `useMemo`'d over `[scrolling, dragWins]`, so it closes
+   * over the `put` that existed when the drag was last built — correct only
+   * while this touches refs and state *setters*, both stable for the life of
+   * the component. Add a read of a state *value* here and the drag keeps the
+   * first one it ever saw: a stale closure `tsc` cannot see, that every rule
+   * in `put-away-wiring.test.ts` passes over, and that surfaces as a drag
+   * doing something subtly out of date. If this has to read changing state,
+   * hold the current one in a ref rather than adding `put` to that list — an
+   * inline arrow is a new function every render and would rebuild the gesture
+   * on each one.
+   */
   const put = () => {
     field.current?.blur();
     Keyboard.dismiss();
@@ -300,17 +315,62 @@ export function Composer({
    *
    * The gesture people reach for without being told. It keeps whatever is in
    * the box — a draft truncated into the pill is still there when you tap it.
+   *
+   * The thresholds are `controls.ts`'s rather than this file's, because the
+   * home's `StartBox` is the same control somewhere else and has to answer a
+   * finger the same way. They were spelled out here and nowhere else, which
+   * is most of why that box shipped with no way out at all.
    */
-  const drag = Gesture.Pan()
-    .activeOffsetY(12)
-    .failOffsetY(-12)
+  const scrolling = useMemo(() => Gesture.Native(), []);
+
+  /** Whether the drag outranks the field. See `StartBox`, which says why. */
+  const [dragWins, setDragWins] = useState(true);
+
+  const drag = useMemo(() => {
+    const pan = Gesture.Pan()
+    .activeOffsetY(STOW_SLOP)
+    .failOffsetY(-STOW_SLOP)
     .onEnd((e) => {
-      if (e.translationY > 28 || e.velocityY > 500) {
-        Haptics.selectionAsync();
-        put();
-      }
+      if (!putsAway(e)) return;
+      Haptics.selectionAsync();
+      put();
     })
+    /**
+     * **A downward drag on the box is the box's**, and the field waits for
+     * this to fail before it scrolls.
+     *
+     * Without that line this worked right up to the moment somebody wrote
+     * six lines, and then stopped: a `multiline` `TextInput` is a
+     * `UITextView`, which is a `UIScrollView`, and the instant it has
+     * anything to scroll its own pan claims the drag about fourteen points
+     * in. Measured, not assumed — a long draft and a pull downward left the
+     * card open with the keyboard up, which is the trap this file's header
+     * says it does not have. The home's `StartBox` was in that state from the
+     * first character, which is how this was found.
+     *
+     * The cost is that pulling *down* through a long draft puts the composer
+     * away rather than scrolling back to the top of it. Pulling up still
+     * scrolls, because `failOffsetY` gives an upward drag away before this
+     * claims it, and the words are kept either way.
+     */
     .runOnJS(true);
+    /**
+     * **At the top of the draft the drag is the composer's; below it, the
+     * draft's.** `dragBelongsToBox` has the argument and the test.
+     *
+     * Without the relation at all this stopped working the moment somebody
+     * wrote six lines: a `multiline` `TextInput` is a `UITextView`, which is
+     * a `UIScrollView`, and the instant it has anything to scroll its own pan
+     * claims the drag about fourteen points in. Measured, not assumed — a
+     * long draft and a pull downward left the card open with the keyboard up,
+     * under a header that says this file has three ways out. With the
+     * relation always on, the opposite went wrong: the pull-down somebody
+     * uses to re-read the top of a long draft put the composer away instead.
+     */
+    return dragWins ? pan.blocksExternalGesture(scrolling) : pan;
+    /* The list holds no `put`. See `put` itself for what that assumes and
+       what to do instead if it stops being true. */
+  }, [scrolling, dragWins]);
 
   const send = () => {
     const said = text.trim();
@@ -553,12 +613,19 @@ export function Composer({
                       them at all — and the wrapper holds `flex` so the field
                       itself is free to be exactly as tall as its text. */}
                   <View style={{ flex: 1 }}>
+                  {/* Wrapped so the drag above can name what it outranks.
+                      Nothing else about the field changes. */}
+                  <GestureDetector gesture={scrolling}>
                   <TextInput
                     testID="composer"
                     ref={field}
                     multiline
                     value={text}
                     onChangeText={setText}
+                    /* Where the draft is scrolled to, which decides whose
+                       drag it is. Both platforms report `contentOffset`;
+                       Android omits `contentSize` and nothing here wants it. */
+                    onScroll={(e) => setDragWins(dragBelongsToBox({ offsetY: e.nativeEvent.contentOffset.y }))}
                     onFocus={() => {
                       setStowed(false);
                       setFocused(true);
@@ -587,6 +654,7 @@ export function Composer({
                       if (native.key === "Enter" && native.metaKey) send();
                     }}
                   />
+                  </GestureDetector>
                   </View>
 
                   {!open ? Action() : null}
