@@ -33,6 +33,7 @@ import { Roles } from "~/ui/config/Roles";
 import { AgentTeams } from "~/ui/config/AgentTeams";
 import { Secrets } from "~/ui/config/Secrets";
 import { Deployment } from "~/ui/config/Deployment";
+import { DeleteOrganisation } from "~/ui/config/DeleteOrganisation";
 import { People } from "~/ui/config/People";
 import { Teams } from "~/ui/config/Teams";
 import { Directories } from "~/ui/config/Directories";
@@ -148,7 +149,19 @@ function Pane({ at, open }: { at: string; open: string | null }) {
     case "vault":
       return <Secrets />;
     case "server":
-      return <Deployment />;
+      /* **Two components on one pane, and the second is its own file.** The
+         organisation's name is edited here and deleting it belongs beside
+         that — but a parallel change is rewriting `Deployment`, and a
+         control whose worst outcome is unbounded is better read on its own
+         than found halfway down a pane about sign-in modes. It draws
+         nothing at all unless this deployment sells organisations; see
+         `DeleteOrganisation`. */
+      return (
+        <>
+          <Deployment />
+          <DeleteOrganisation />
+        </>
+      );
     /* **The arm nothing reaches, kept because the type requires one.** `at`
        is a `string` — `paneAt` cannot narrow it without `PANES` being a
        literal — so the switch needs a fallback, and the honest fallback is
