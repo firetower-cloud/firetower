@@ -51,6 +51,28 @@ pub mod paywall;
 /// Unset is the default and means this deployment sells nothing.
 pub const URL_ENV: &str = "FIRETOWER_BILLING_URL";
 
+/// How long a plan keeps a customer's analytics data, in days.
+///
+/// **Six months, and three places have to say so.** The signup card draws
+/// *Analytics data retention · 6 months*, `plans.retention_days` is 180 on
+/// Team in the backend, and this is what bounds every read of
+/// `consumption_events` here. Change one and the other two are wrong with
+/// nothing failing to say so.
+///
+/// **Held here rather than read, which is the same known limitation the seat
+/// price has.** `GET /v1/plans` is Firetower Cloud's and no Firetower route
+/// proxies it, so there is nothing on this side to read — the client holds
+/// the figure in `TEAM.retentionDays` for exactly that reason. The follow-on
+/// ticket is a plans proxy, and when it lands all three read the catalogue.
+///
+/// **It names `consumption_events` and nothing else.** That table is built to
+/// be *kept after everything that produced it is gone*, which is the one
+/// long-lived thing a window can honestly bound. A conversation is not: see
+/// [`crate::reclaim`], which takes a workspace within a minute of its last
+/// session ending and takes the conversation with it. That is why the row on
+/// the card says *analytics data* and must never say *history*.
+pub const RETENTION_DAYS: i64 = 180;
+
 /// Whether this deployment sells organisations, and where.
 #[derive(Clone, Default)]
 pub struct Billing {
@@ -168,6 +190,24 @@ impl Billing {
     pub fn is_on(&self) -> bool {
         self.where_to.is_some()
     }
+
+    /// How long this deployment keeps analytics data, or `None` for as long
+    /// as it has.
+    ///
+    /// **A retention window is a thing a plan has**, and a deployment that
+    /// sells no plans has none. Almost every Firetower installation is
+    /// self-hosted and sells nothing, so almost every one of them answers
+    /// `None` and goes on showing every row it has ever written — which is
+    /// what it does today and what it must go on doing. A window shortening
+    /// somebody's analytics to honour a plan they are not on would be the
+    /// regression this whole flow is kept behind one variable to avoid.
+    ///
+    /// The fourth thing [`URL_ENV`] decides, and it comes apart from the
+    /// other three the day `GET /v1/plans` is proxied and the catalogue can
+    /// say — see [`RETENTION_DAYS`].
+    pub fn retention_days(&self) -> Option<i64> {
+        self.is_on().then_some(RETENTION_DAYS)
+    }
 }
 
 impl std::fmt::Debug for Billing {
@@ -206,6 +246,49 @@ mod tests {
             .expect("an address");
         assert!(on.is_on());
         assert_eq!(on.url(), Some("https://firetower.com/new"));
+    }
+
+    /// **A deployment that sells nothing keeps everything**, which is the
+    /// hardest standing rule this module exists to hold.
+    ///
+    /// Almost every Firetower installation is self-hosted and sells no
+    /// plans. A retention window is a thing a plan has, so those have none —
+    /// and a change that shortened their analytics to honour a plan they are
+    /// not on would be the regression the whole flow is kept behind one
+    /// variable to avoid. `Db::keeping(None)` then adds no predicate at all,
+    /// so the statements they run are the statements they ran before.
+    ///
+    /// Both sides asserted. One alone passes against a build that answers
+    /// the same thing to everybody, which is the same green for opposite
+    /// reasons.
+    #[test]
+    fn a_deployment_that_sells_nothing_keeps_everything() {
+        let off = Billing::from_env(None, EVERYTHING, true).expect("no variable is not an error");
+        assert_eq!(
+            off.retention_days(),
+            None,
+            "a self-hoster was given a window"
+        );
+
+        let on = Billing::from_env(Some("https://firetower.com/new".into()), EVERYTHING, true)
+            .expect("an address");
+        assert_eq!(on.retention_days(), Some(RETENTION_DAYS));
+    }
+
+    /// **The card says six months and this is what makes it true.**
+    ///
+    /// Three places carry the figure — this, `plans.retention_days` on Team
+    /// in the backend, and `TEAM.retentionDays` in the desktop client — and
+    /// nothing fails when they disagree. The other two cannot be read from
+    /// here, so what this pins is the one that can be: the number, and that
+    /// it divides into whole months, because the row is rendered through
+    /// `keptFor(days)` and a figure that does not would be drawn as
+    /// *185 days* under a card that promised six months.
+    #[test]
+    fn the_window_is_the_six_months_the_card_sells() {
+        assert_eq!(RETENTION_DAYS, 180);
+        assert_eq!(RETENTION_DAYS % 30, 0, "the card would draw this as days");
+        assert_eq!(RETENTION_DAYS / 30, 6);
     }
 
     /// `Default` and "the variable is unset" are the same deployment.

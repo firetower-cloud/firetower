@@ -24,7 +24,7 @@ import type { Money } from "~/api/generated/model";
  * price is not a float, and `/100` is the only arithmetic this does.
  *
  * **No fraction digits on a whole amount.** Every price in the catalogue is
- * a whole number of units and `$29.00 a month` reads like a form field; a
+ * a whole number of units and `$29.00/mo` reads like a form field; a
  * price that is not whole keeps its two digits, because dropping them would
  * be rounding somebody's bill on screen.
  */
@@ -60,14 +60,27 @@ export function money(price: Money): string {
 }
 
 /**
- * The same, with the unit of time on it. `$29 a month`.
+ * The same, with the unit of time on it. `$29/mo`.
  *
  * One function rather than callers concatenating, so that the two halves
  * cannot drift apart and so there is one place to change if a shape is ever
  * sold by anything but the month.
+ *
+ * **`/mo` rather than *a month*, and the reason is a seam rather than a
+ * preference.** There are two of these in the product — this one, which
+ * feeds the create sheet, `AddMachine`, `RentedMachine` and the Machines
+ * pane, and `ui/org-copy.perMonth`, which feeds the two seat totals in the
+ * signup flow. They moved together. Somebody who buys a machine at
+ * `$18/mo` and lands in the pane that manages it should not read
+ * *$18 a month* there: one vocabulary, or two products.
+ *
+ * Four strings are composed from this and all four read correctly with it —
+ * `onceItIsReady` (*$32/mo, once it is ready*), `priceStops`
+ * (*$39/mo stops.*), `priceRunsTo` and `priceMoves`. `A_FULL_MONTH` is
+ * prose about a term rather than a figure, and does not move.
  */
 export function perMonth(price: Money): string {
-  return `${money(price)} a month`;
+  return `${money(price)}/mo`;
 }
 
 /**

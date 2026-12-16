@@ -18,7 +18,7 @@
  *
  * ## The money sentence on the dialog is one of two
  *
- * A prorated shape's charge simply ends — `$39 a month stops.` is already
+ * A prorated shape's charge simply ends — `$39/mo stops.` is already
  * true and already complete, and adding *you pay for the days it ran* would
  * explain a policy that works in the reader's favour and that no decision
  * turns on. A shape sold by the month runs to a **date**, and that date is

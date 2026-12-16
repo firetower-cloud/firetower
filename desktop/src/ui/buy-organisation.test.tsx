@@ -65,8 +65,19 @@ const ACME = { id: "o_acme", name: "Acme Probe", role: "admin" };
  *
  * `down` is every other way the question fails to get an answer, and is
  * **not** either of them.
+ *
+ * **`empty` and `all-out-of-stock` are now the same answer as
+ * `no-supplier`**, which is the owner's change: nothing offerable means no
+ * step. They are kept as separate fixtures because they arrive by three
+ * different routes and a build could get any one of them wrong on its own.
  */
-type Catalogue = "unasked" | "no-supplier" | "empty" | "shapes" | "down";
+type Catalogue =
+  | "unasked"
+  | "no-supplier"
+  | "empty"
+  | "all-out-of-stock"
+  | "shapes"
+  | "down";
 
 const SHAPE = {
   code: "standard-4x16",
@@ -89,6 +100,10 @@ function seedCatalogue(c: QueryClient, what: Catalogue) {
   if (what === "unasked") return;
   if (what === "shapes") return void c.setQueryData(key, [SHAPE]);
   if (what === "empty") return void c.setQueryData(key, []);
+  /* A supplier with a catalogue, every row of which this screen removes.
+     The list the step would draw is empty, so there is no step. */
+  if (what === "all-out-of-stock")
+    return void c.setQueryData(key, [{ ...SHAPE, inStock: false }]);
   c.getQueryCache()
     .build(c, { queryKey: key })
     .setState({
@@ -351,57 +366,291 @@ describe("somebody who already has the organisation they paid for", () => {
   });
 });
 
-/* ── 4 · The seat count, and the ceiling it stops at ─────────────────── */
+/* ── 3c · Coming back to a step 1 that has already happened ─────────── */
 
-describe("the seats step", () => {
+describe("a step 2 somebody was sent back to", () => {
   /**
-   * **The stepper stops at fifty**, which is `Subscribe.seats`' maximum on
-   * the far side and is a product decision about when a purchase should be a
-   * conversation instead.
+   * **The organisation already exists, so the way back would make a second
+   * one.**
    *
-   * Asserted as the disabled control at the ceiling **and** as an enabled one
-   * below it. Either alone passes against a build that disables the control
-   * always or never, which is the same green for opposite reasons.
+   * Two doors onto the same place, and both have to be shut. Step 1 writes
+   * the organisation at its end, because Checkout needs a customer — so
+   * somebody who comes back from the provider and whose subscription cannot
+   * be recorded can walk back from the summary onto step 2, and somebody
+   * the paywall routes here with an `unpaid` organisation opens on step 2
+   * directly.
    *
-   * Nothing new appears to explain the stop: the Enterprise line above
-   * already says *More than 50 seats*, and that is the answer.
+   * In both, the chevron would lead to a form whose only button is
+   * `org-create`, which is not guarded: it would make a **second**
+   * organisation for somebody who already has one they have not paid for.
+   * The name being pre-filled makes that likelier rather than safer — the
+   * form looks finished and the button reads as *continue*.
+   *
+   * **And nothing announces it.** No banner, no *finish setting up*, no
+   * amber anything: the person is looking at a form they half finished,
+   * which is the finding. A screen that announces the abandonment is a
+   * screen that tells somebody off for closing a tab.
    */
-  it("stops at the ceiling and says why above it", async () => {
+  it("has no way back to a step that is done, and says nothing about it", () => {
+    const code = source();
+    /* **Both doors, in one expression.** A build that covered only the
+       return would leave the paywall's route able to make a duplicate, and
+       that is the more reachable of the two. */
+    expect(code).toContain("const stepOneIsDone = returning !== null || unpaid !== null;");
+    expect(code).toContain(
+      'if (at === "seats") return stepOneIsDone ? undefined : () => setStep("organisation");',
+    );
+    /* The state is named, so a QA pass and the artifact agree on it. */
+    expect(code).toContain('? "resumed"');
+    /* Nothing is added to the screen to explain it. */
+    expect(code).not.toContain("finish setting up");
+    expect(code).not.toContain("abandon");
+  });
+
+  /**
+   * **The paywall's own door opens on step 2, and draws it as resumed.**
+   *
+   * `Gate` hands an `unpaid` organisation straight to this component, which
+   * opens on the seat step with `org` already set. That is the artifact's
+   * *resumed* state arriving by the route the paywall built, so it has to
+   * draw the same way as the one that arrives from a failed return.
+   */
+  it("draws the paywall's route as the same state", () => {
+    const code = source();
+    expect(code).toContain('returning ? "card" : unpaid ? "seats" : "organisation"');
+    /* And the organisation it was handed is the one it works with, so
+       nothing on the flow tries to create another. */
+    expect(code).toContain("returning ? { orgId: returning.orgId, name: returning.name } : unpaid,");
+  });
+
+  /**
+   * **Rule 1 is still filled**, which is the whole of what the screen says
+   * about what already happened.
+   *
+   * The control on the test above: a build that removed the chevron by
+   * removing the header would pass that one and fail this.
+   */
+  it("still draws the indicator", async () => {
+    const html = await at("#/organisation/paid", {
+      held: JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }),
+      catalogue: "shapes",
+    });
+    expect(html).toContain('class="steps mb-0 flex-1"');
+    expect(html).toContain('<i data-on="true"');
+  });
+
+  /**
+   * **And the chevron is absent while a payment is being recorded**, which
+   * is a third reason and not the same one: the money has moved and the
+   * flow is no longer somebody's to walk.
+   */
+  it("offers no way back while the payment is being recorded", async () => {
+    const html = await at("#/organisation/paid", {
+      held: JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }),
+    });
+    expect(html).toContain('data-state="finishing"');
+    expect(html).not.toContain('data-testid="org-back"');
+  });
+});
+
+/* ── 4 · The pricing card, which step 2 now is ──────────────────────── */
+
+describe("the pricing card", () => {
+  /**
+   * **Five facts, each with its own id, and the one that is not always
+   * there is how a test tells two states apart.**
+   *
+   * The artifact declares these names and a QA pass compares them; the
+   * priced row is absent where there is nothing offerable, which is the
+   * difference between `ready` and `no-machines-to-rent`.
+   */
+  it("draws the five rows and no chooser", () => {
+    const code = source();
+    for (const id of [
+      "plan-seats",
+      "plan-machines-own",
+      "plan-unmetered",
+      "plan-retention",
+      "plan-machines-cloud",
+    ]) {
+      expect(code, `${id} is not drawn`).toContain(`id="${id}"`);
+    }
+    /* **The radiogroup with one permanently checked radio is gone**, and so
+       is the line that explained a ceiling that has been raised. The markup
+       claimed a choice the screen did not have. */
+    expect(code).not.toContain('"plan-team"');
+    expect(code).not.toContain('"plan-enterprise"');
+    expect(code).not.toContain('"plan-business"');
+    expect(code).not.toContain("ENTERPRISE_FLOOR_CENTS");
+    /* And no sentence survives on the step: the card is four labels, four
+       values, a number and a total. */
+    expect(code).not.toContain("WHAT_A_SEAT_IS");
+    expect(code).not.toContain("historyOf");
+  });
+
+  /**
+   * **The card reads downward as a receipt**, which is the whole of why the
+   * rate moved off the total and into the list above it.
+   *
+   * `$15/mo each`, then `3 seats`, then `$45/mo`. Asserted as the three
+   * strings in order, because each is right on its own and the sequence is
+   * the thing that was designed.
+   */
+  it("reads as a receipt: a rate, a quantity, a sum", async () => {
     const { __test } = await import("~/ui/BuyOrganisation");
-    expect(__test.MAX_SEATS).toBe(50);
+    expect(__test.TEAM.centsPerSeat).toBe(1500);
 
-    /* The Enterprise line is the explanation, and it names the same
-       ceiling. A line that said a different number would leave a disabled
-       **+** with nothing on screen explaining it. */
-    expect(copy.enterpriseBody(__test.MAX_SEATS, "$1500")).toBe(
-      "More than 50 seats. From $1500 a month.",
-    );
+    const rate = copy.eachSeat(copy.perMonth(__test.money(__test.TEAM.centsPerSeat)));
+    expect(rate).toBe("$15/mo each");
+    expect(copy.seatsOf(3)).toBe("3 seats");
+    expect(copy.perMonth(__test.money(3 * __test.TEAM.centsPerSeat))).toBe("$45/mo");
 
-    /* The rest off the source: the seats step is reached by pressing and
-       there is no DOM here to press in. Both bounds, each named. */
-    const buy = SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-    expect(buy, "the + is not bounded by the ceiling").toContain(
-      "disabled={seats >= MAX_SEATS}",
-    );
+    const code = source();
+    const at = (s: string) => code.indexOf(s);
+    expect(at("copy.eachSeat(")).toBeGreaterThan(-1);
+    expect(at("copy.seatsOf(seats)")).toBeGreaterThan(at("copy.eachSeat("));
+    expect(at('data-testid="seats-total"')).toBeGreaterThan(at("copy.seatsOf(seats)"));
+  });
+
+  /**
+   * **The total is one line.** It carried `Team · 3 seats` underneath,
+   * which was a tier name distinguishing one tier from the one tier there
+   * is, and before that the rate — the sum explaining its own arithmetic.
+   *
+   * A test asserting on the id and the amount is unaffected; one asserting
+   * on the sub-line is what changes.
+   */
+  it("puts one figure under the stepper", () => {
+    const code = source();
+    const total = code.slice(code.indexOf('data-testid="seats-total"'));
+    const line = total.slice(0, total.indexOf("</div>"));
+    expect(line).toContain("copy.perMonth(money(total))");
+    expect(line).not.toContain("copy.planSeats");
+    expect(line).not.toContain("<s>");
+  });
+
+  /**
+   * **The rows are facts, not choices**, and the markup has to say so.
+   *
+   * `.r` is the row shape the machine step's radios use. Reusing it without
+   * taking the role off would announce *radio group* over four statements,
+   * and `.r:hover` would make a fact look pressable.
+   */
+  it("draws them as statements rather than controls", () => {
+    const code = source();
+    const fact = code.slice(code.indexOf("function FactRow("), code.indexOf("export function BuyOrganisation"));
+    expect(fact).toContain('className="r pointer-events-none"');
+    expect(fact).not.toContain('role="radio"');
+    expect(fact).not.toContain("aria-checked");
+  });
+
+  /**
+   * **Retention is rendered, not written down.**
+   *
+   * `6 months` is `keptFor(180)`, so a catalogue that moves re-words its own
+   * card. A test that asserted the literal would pass against a build that
+   * had stopped reading the plan.
+   */
+  it("renders the retention row from the plan's own figure", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    expect(__test.TEAM.retentionDays).toBe(180);
+    expect(copy.keptFor(__test.TEAM.retentionDays)).toBe("6 months");
+    expect(copy.keptFor(365)).toBe("365 days");
+    expect(copy.keptFor(30)).toBe("30 days");
+    expect(source()).toContain("copy.keptFor(TEAM.retentionDays)");
+    /* **And it says analytics data, never history.** Conversations are
+       reclaimed within a minute of a workspace ending, so no window of any
+       length applies to them; `consumption_events` is what the row names and
+       is built to outlive the work that produced it. */
+    expect(copy.RETENTION).toBe("Analytics data retention");
+    expect(copy.RETENTION.toLowerCase()).not.toContain("history");
+  });
+
+  /**
+   * **The one priced row prices and excuses itself in the same breath.**
+   *
+   * Without *(optional)*, a priced row inside a list of what a plan includes
+   * reads as part of what is being bought — and the reader has not met the
+   * machines step yet.
+   */
+  it("marks the only row that costs extra as optional", () => {
+    expect(copy.optional(machines.from("$18/mo"))).toBe("From $18/mo (optional)");
+    expect(source()).toContain("copy.optional(machines.from(pricePerMonth(cheapestShape)))");
+    /* Absent when there is no price to put in it, which is also how a test
+       tells `no-machines-to-rent` from `ready`. */
+    expect(source()).toContain("{cheapestShape && (");
+  });
+});
+
+/* ── 4b · The ceiling, which moved ──────────────────────────────────── */
+
+describe("the seat ceiling", () => {
+  /**
+   * **It was 50, and the 50 existed to route larger teams to a line that
+   * has been deleted.**
+   *
+   * The approved artifact let the **+** stop in silence on exactly one
+   * argument: the Enterprise line above already said *More than 50 seats*,
+   * and that was the answer. The line is gone, so the answer is gone — a
+   * team of sixty met a dead control with no destination and no way to say
+   * they wanted to pay.
+   *
+   * Raised rather than explained, because any sentence written under a
+   * disabled control would have to end by pointing at the thing that was
+   * removed.
+   *
+   * Asserted as the disabled control at the ceiling **and** as an enabled
+   * one below it. Either alone passes against a build that disables the
+   * control always or never, which is the same green for opposite reasons.
+   */
+  it("is raised, and the dead explanation is not replaced by a sentence", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    expect(__test.MAX_SEATS).toBeGreaterThan(50);
+    expect(__test.MAX_SEATS).toBe(500);
+
+    const buy = source();
+    expect(buy, "the + is not bounded by the ceiling").toContain("disabled={seats >= MAX_SEATS}");
     expect(buy, "the − is not bounded at one seat").toContain("disabled={seats <= 1}");
     expect(buy).toContain("Math.min(MAX_SEATS, n + 1)");
     expect(buy).toContain("Math.max(1, n - 1)");
-    /* And the line that explains the stop is on the same screen as the stop,
-       with its own id. */
-    expect(buy).toContain('data-testid="plan-enterprise"');
-    expect(buy).toContain("copy.enterpriseBody(MAX_SEATS");
+    /* Nothing new appears beside the stop, and nothing old survives. */
+    expect(buy).not.toContain("ENTERPRISE");
+    expect(buy).not.toContain("enterpriseBody");
+    expect(buy).not.toContain("TALK_TO_US");
   });
 
-  /** One seat to start, and the total is the seat price. */
+  /**
+   * **The ceiling and the formatter move together, and that is not a
+   * coincidence.**
+   *
+   * `money` was a second local formatter with a hard-coded `$` and no digit
+   * grouping. Its one symptom was `$1500` in the Enterprise line, and with
+   * that line gone the defect went latent: 50 seats at $15 is `$750`, three
+   * digits, so no total the flow could produce reached a separator.
+   *
+   * Raising the cap puts a four-figure total back on the screen. 500 seats
+   * is `$7,500`, which the old formatter printed as `$7500`.
+   */
+  it("prints a four-figure total with its separator", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    expect(__test.money(__test.MAX_SEATS * __test.TEAM.centsPerSeat)).toBe("$7,500");
+    expect(__test.money(150_000)).toBe("$1,500");
+    /* Through `api/money`, which is where the grouping, the placement and
+       *the symbol is never ours* already live. A second formatter is a
+       second thing to be wrong. */
+    expect(source()).toContain("formatMoney({ cents, currency: \"USD\" })");
+    expect(source()).not.toMatch(/`\$\$\{/);
+  });
+
+  /** One seat to start, and the total is then the seat price. */
   it("starts at one seat", async () => {
     const { __test } = await import("~/ui/BuyOrganisation");
-    expect(__test.TEAM.centsPerSeat).toBe(2500);
-    const buy = SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-    expect(buy, "the flow does not start at one seat").toContain(
+    expect(source(), "the flow does not start at one seat").toContain(
       "useState(returning?.seats ?? 1)",
     );
-    expect(copy.planSeats("Team", 1)).toBe("Team · 1 seat");
-    expect(copy.planSeats("Team", 3)).toBe("Team · 3 seats");
+    expect(copy.seatsOf(1)).toBe("1 seat");
+    expect(copy.seatsOf(2)).toBe("2 seats");
+    expect(copy.perMonth(__test.money(__test.TEAM.centsPerSeat))).toBe("$15/mo");
   });
 });
 
@@ -419,9 +668,8 @@ describe("what the card step says about money", () => {
    */
   it("formats integer cents without a float anywhere near it", async () => {
     const { __test } = await import("~/ui/BuyOrganisation");
-    expect(__test.money(2500)).toBe("$25");
-    expect(__test.money(7500)).toBe("$75");
-    expect(__test.money(150_000)).toBe("$1500");
+    expect(__test.money(1500)).toBe("$15");
+    expect(__test.money(4500)).toBe("$45");
     /* **The case that is wrong by forty-five cents if the remainder is not
        padded**, and the one a mutation run showed was missing: five cents
        rendered as `.5` reads as fifty. */
@@ -431,7 +679,30 @@ describe("what the card step says about money", () => {
     expect(__test.money(0)).toBe("$0");
     /* And a whole number keeps no trailing `.00`, which is what the screens
        beside this one do. */
-    expect(__test.money(2500)).not.toContain(".");
+    expect(__test.money(1500)).not.toContain(".");
+  });
+
+  /**
+   * **`/mo`, in both of them, because a customer meets both.**
+   *
+   * `org-copy.perMonth` writes the seat totals on this flow and
+   * `api/money.perMonth` writes every machine price in the product.
+   * Somebody who buys at `$18/mo` here and lands in a Machines pane saying
+   * *$18 a month* has met two products. Changing one and not the other is
+   * the failure, so the pair is asserted together.
+   */
+  it("says the period one way across both modules", async () => {
+    const { perMonth: pricePerMonth } = await import("~/api/money");
+    expect(copy.perMonth("$45")).toBe("$45/mo");
+    expect(pricePerMonth({ cents: 1800, currency: "USD" })).toBe("$18/mo");
+    for (const written of [copy.perMonth("$45"), pricePerMonth({ cents: 1800, currency: "USD" })]) {
+      expect(written, "one screen says /mo and another says a month").not.toContain("a month");
+    }
+    /* And the money fact deleted from the machine step reads correctly in
+       the place it survives. */
+    expect(machines.onceItIsReady(pricePerMonth({ cents: 3200, currency: "USD" }))).toBe(
+      "$32/mo, once it is ready",
+    );
   });
 
   /**
@@ -501,26 +772,25 @@ describe("the ids the approved artifact declares", () => {
    * screens or in states this suite cannot render — there is no DOM here to
    * press in — so this asks the source, which is the question that can be
    * answered: *is this name still in the file at all.*
-   *
-   * `plan-business` is **deliberately absent** and is asserted as absent:
-   * the artifact draws two plans and the product owner's instruction is one.
-   * Drawing it would be selling something this change cannot price.
    */
-  it("are all still declared, and the one that is not is absent on purpose", () => {
+  it("are all still declared", () => {
     const declared = [
       "org-step",
       "org-name",
       "org-billing-email",
       "org-create",
       "org-error",
-      "plan-team",
-      "plan-enterprise",
+      "plan-seats",
+      "plan-machines-own",
+      "plan-unmetered",
+      "plan-retention",
+      "plan-machines-cloud",
       "seats-count",
       "seats-less",
       "seats-more",
       "seats-total",
+      "seats-continue",
       "machines-list",
-      "machines-none",
       "machines-continue",
       "machines-skip",
       "pay-state",
@@ -536,11 +806,51 @@ describe("the ids the approved artifact declares", () => {
     ];
     const missing = declared.filter((id) => !SOURCE.includes(`"${id}"`));
     expect(missing, "the artifact declares these and QA checks them by name").toEqual([]);
+  });
 
-    expect(
-      SOURCE.includes('"plan-business"'),
-      "Business is drawn, and this change prices one plan",
-    ).toBe(false);
+  /**
+   * **And the four that went, went with the thing they named.**
+   *
+   * Each is a removal rather than a rename, and each takes a state with it:
+   * the one-row chooser, the Enterprise line, the empty machine step and
+   * the out-of-stock mark. An id left behind would be a name QA still
+   * checks for a thing that is not drawn.
+   */
+  it("and the four that were removed are absent, with what they named", () => {
+    const code = source();
+    for (const gone of ["plan-team", "plan-enterprise", "machines-none", "data-stock"]) {
+      expect(code, `${gone} outlived the thing it named`).not.toContain(gone);
+    }
+    expect(code).not.toContain("NOTHING_TO_RENT");
+    expect(code).not.toContain("NONE_RIGHT_NOW");
+  });
+
+  /**
+   * **`org-back` keeps its id and loses its visible name.**
+   *
+   * It was the third control in a stack of three at the bottom of the
+   * machine step, under a primary and an `.alt` that looks exactly like it.
+   * In the card header it is a glyph of a different shape in a different
+   * place, so it stops reading as a third answer to the question the step
+   * is asking — and the bottom of that step is two controls of different
+   * weight instead of three of the same.
+   *
+   * Its accessible name is still `BACK`, which is the half a screen reader
+   * reads and the half that must not go with the pixels.
+   */
+  it("moves the way back into the card header", () => {
+    const code = source();
+    const header = code.slice(code.indexOf("function CardHeader("), code.indexOf("function Bad("));
+    expect(header).toContain('data-testid="org-back"');
+    expect(header).toContain("aria-label={copy.BACK}");
+    expect(header).toContain("ChevronLeft");
+    /* One of them, in one place, rather than one per step. */
+    expect([...code.matchAll(/data-testid="org-back"/g)]).toHaveLength(1);
+    /* And the bottom of the machine step is the primary and the skip, with
+       nothing under them. */
+    const step = code.slice(code.indexOf('{step === "machines" && ('), code.indexOf('{step === "card" && ('));
+    expect(step).not.toContain("org-back");
+    expect(step).not.toContain("copy.BACK");
   });
 
   /**
@@ -556,15 +866,15 @@ describe("the ids the approved artifact declares", () => {
   });
 });
 
-/* ── 6b · A deployment with no machine supplier at all ───────────────── */
+/* ── 6b · How many steps there are, and when that is decided ─────────── */
 
-describe("a deployment that rents no machines", () => {
+describe("the step count", () => {
   /** How many rules the indicator drew, and what it called itself. */
   const rules = (html: string) => [...html.matchAll(/<i data-on=/g)].length;
   const says = (html: string) => html.match(/aria-label="(Step 1 of \d)"/)?.[1];
 
   /**
-   * **The step is not drawn, and the flow is three steps.**
+   * **No supplier: three steps, and machines are never mentioned.**
    *
    * `api::router_for` mounts the rented-machine routes only where the
    * installation has a supplier, so on one without, `GET
@@ -574,10 +884,7 @@ describe("a deployment that rents no machines", () => {
    * 401, which is the pair that tells *not mounted* from *mounted and
    * refusing me*.
    *
-   * So the indicator says three, draws three, and nothing anywhere mentions
-   * a machine. A step that was never offered needs no explanation, and a
-   * screen saying *there is nothing to rent* on a deployment that rents
-   * nothing is an answer to a question nobody was asked.
+   * A step that was never offered needs no explanation.
    */
   it("draws three steps and never mentions machines", async () => {
     const html = await at("#/organisation/pay", { catalogue: "no-supplier" });
@@ -592,16 +899,36 @@ describe("a deployment that rents no machines", () => {
   });
 
   /**
-   * **The control, and it is the whole point of the pair.**
+   * **An empty catalogue is now the same answer, and that is the owner's
+   * change.**
    *
-   * A supplier that has published nothing is four steps and a third step
-   * that says so. Without this assertion the one above passes against a
-   * build that simply deleted the machine step.
+   * What shipped drew four steps and a third saying there was nothing to
+   * rent, on the argument that an empty catalogue is a state and not a
+   * skipped step. Reversed on instruction, and the two annotations agree
+   * with each other: once out-of-stock rows are hidden, an
+   * all-out-of-stock catalogue *is* an empty list, and drawing a step to
+   * report a list that is only empty because this screen emptied it is a
+   * step about nothing.
+   *
+   * What is lost is telling the two deployments apart from outside, which
+   * was never something a customer could do.
    */
-  it("still draws four where the catalogue is merely empty", async () => {
+  it("draws three where the catalogue is merely empty", async () => {
     const html = await at("#/organisation/pay", { catalogue: "empty" });
-    expect(says(html)).toBe("Step 1 of 4");
-    expect(rules(html)).toBe(4);
+    expect(says(html)).toBe("Step 1 of 3");
+    expect(rules(html)).toBe(3);
+    expect(html).not.toContain(machines.NOTHING_TO_RENT);
+  });
+
+  /**
+   * **And a catalogue where everything is out of stock is the third way in
+   * to the same answer**, which is the half that makes the two annotations
+   * one decision rather than two.
+   */
+  it("draws three where every shape is out of stock", async () => {
+    const html = await at("#/organisation/pay", { catalogue: "all-out-of-stock" });
+    expect(says(html)).toBe("Step 1 of 3");
+    expect(rules(html)).toBe(3);
   });
 
   /** And four where it has something to offer, which is the happy case. */
@@ -612,30 +939,99 @@ describe("a deployment that rents no machines", () => {
   });
 
   /**
-   * **Not proven absent is not absent.**
+   * **Not proven absent is not absent**, and **a refused probe is not an
+   * answer at all** — the two halves of what a failure means here, and they
+   * mean opposite things.
    *
-   * A 502, a timeout or a dropped connection is a deployment that does rent
-   * machines and could not say so this second. Dropping the step on one
-   * would make the shape of the flow depend on a flaky request — somebody
-   * retrying a purchase would be offered three steps and then four — so the
-   * step stays and the failure is drawn the way an empty catalogue is.
+   * A 500, a timeout or a dropped connection from the ask that *can*
+   * answer is a deployment that does rent machines and could not say so
+   * this second. Dropping the step on one would make the shape of the flow
+   * depend on a flaky request — somebody retrying a purchase would be
+   * offered three steps and then four.
+   *
+   * A 403 is different and is the ordinary case: `may_rent` wants an
+   * administrator and somebody walking this flow is in no organisation
+   * until step 1 finishes. Reading it as *not proven absent* would latch
+   * four steps at mount on every signup, and a catalogue that then came
+   * back empty would leave a step 3 with no rows on it.
+   *
+   * Asserted on the rule, because the second ask is only made after a press
+   * and there is no DOM in this suite.
    */
-  it("keeps the step when the question merely failed", async () => {
-    const html = await at("#/organisation/pay", { catalogue: "down" });
-    expect(says(html)).toBe("Step 1 of 4");
-    expect(rules(html)).toBe(4);
-  });
+  it("tells a failure that answers from one that has not been put yet", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    const asked = (settled: "success" | "error" | "pending", error?: unknown, offered = 0) =>
+      __test.anythingOfferable(true, { settled, error, offered });
 
-  /** And before the question has been answered at all, which is every
-   *  first paint: the step is there until something says otherwise. */
-  it("keeps the step before anything has answered", async () => {
-    const html = await at("#/organisation/pay", { catalogue: "unasked" });
-    expect(says(html)).toBe("Step 1 of 4");
-    expect(rules(html)).toBe(4);
+    /* Settled, and it could not say: the step stays. */
+    for (const refusal of [{ status: 500 }, { status: 502 }, { status: 504 }, new Error("network")]) {
+      expect(asked("error", refusal), `${JSON.stringify(refusal)} dropped the step`).toBe(true);
+    }
+    /* Settled, and the routes are not there. */
+    expect(asked("error", { status: 404 })).toBe(false);
+    /* Settled, and it answered. */
+    expect(asked("success", undefined, 2)).toBe(true);
+    expect(asked("success", undefined, 0)).toBe(false);
+    /* Not settled: no answer, and no guess. */
+    expect(asked("pending"), "a question in flight was answered anyway").toBeNull();
+    /* And no supplier is decided without waiting for anything. */
+    expect(__test.anythingOfferable(false, { settled: "pending", offered: 0 })).toBe(false);
   });
 
   /**
-   * **404 and nothing else**, asserted on the rule rather than on a render.
+   * **A probe that was refused leaves the count unknown**, which is the
+   * render half of the rule above and the ordinary path through this flow.
+   */
+  it("draws no rules while the question has only been refused", async () => {
+    const html = await at("#/organisation/pay", { catalogue: "down" });
+    expect(rules(html), "the indicator guessed on a refusal").toBe(0);
+    expect(says(html)).toBeUndefined();
+  });
+
+  /**
+   * **Before anything has answered, the indicator draws nothing and says
+   * nothing — and holds its height.**
+   *
+   * This is the change. It used to guess four and correct itself, which is
+   * a figure about how much is left changing on the screen before a charge.
+   * The honest number of rules while the catalogue is in flight is none, so
+   * none is what it draws; `.first .steps { min-height: 3px }` is what stops
+   * that moving the card. Measured in WebKit at 390px: step 1 is 307px with
+   * the rule whether the count is known or not, and 304px without it.
+   */
+  it("draws no rules at all until it knows, rather than guessing", async () => {
+    const html = await at("#/organisation/pay", { catalogue: "unasked" });
+    expect(rules(html), "the indicator guessed a number it did not have").toBe(0);
+    expect(says(html), "a count was announced before it was known").toBeUndefined();
+    /* The row is still there, so the space it will occupy is already held. */
+    expect(html).toContain('class="steps mb-0 flex-1"');
+    /* And the one place the flow waits on the answer waits rather than
+       guessing. It is bounded, and it has had the whole of step 1. */
+    expect(source()).toContain("disabled={offerable === null}");
+  });
+
+  /**
+   * **The height is reserved in the stylesheet, which is the whole of this
+   * work's stylesheet ask.**
+   *
+   * Read out of `styles.css` rather than asserted against a copy of it: a
+   * copy would agree with itself for ever, and this rule is load-bearing in
+   * a way nothing in the markup says.
+   */
+  it("reserves the indicator's height in the sheet", () => {
+    const sheet = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+    const rule = sheet.slice(sheet.indexOf(".first .steps {"));
+    expect(rule.slice(0, rule.indexOf("}"))).toContain("min-height: 3px");
+    /* Not a new token: it is `.first .steps i`'s own height, written on the
+       parent. A rule that drifted from the children's height would hold the
+       wrong amount of space. */
+    const child = sheet.slice(sheet.indexOf(".first .steps i {"));
+    expect(child.slice(0, child.indexOf("}"))).toContain("height: 3px");
+  });
+
+  /**
+   * **404 and nothing else is *no supplier***, asserted on the rule rather
+   * than on a render.
    *
    * This is the line the whole distinction rests on, and the mutation that
    * breaks it is a wider comparison: `catalogueError != null`, or
@@ -677,6 +1073,9 @@ describe("a deployment that rents no machines", () => {
    * and lights the wrong one.** Both halves come from one function so that
    * they cannot, and both are asserted — a mutation that left the total at
    * four would leave *Step 3 of 4* on the last step of a three-step flow.
+   *
+   * And `null` is a third answer rather than a falsy fourth: *not yet
+   * known* must not collapse into *three*.
    */
   it("numbers the steps it has, with no gap and no dead number", async () => {
     const { __test } = await import("~/ui/BuyOrganisation");
@@ -687,14 +1086,65 @@ describe("a deployment that rents no machines", () => {
 
     const three = __test.stepsOf(false);
     expect(three.total).toBe(3);
+    const howMany = three.total ?? 0;
     expect(three.number.card, "the last step is numbered past the end of the indicator").toBe(3);
     expect(three.number.organisation).toBe(1);
     expect(three.number.seats).toBe(2);
     /* Every number the flow can draw is a rule the indicator drew. */
     for (const [step, n] of Object.entries(three.number)) {
       if (step === "machines") continue;
-      expect(n, `${step} is numbered ${n} of ${three.total}`).toBeLessThanOrEqual(three.total);
+      expect(n, `${step} is numbered ${n} of ${howMany}`).toBeLessThanOrEqual(howMany);
     }
+
+    const unknown = __test.stepsOf(null);
+    expect(unknown.total, "not yet known was read as three").toBeNull();
+  });
+
+  /**
+   * **The answer is latched the first time it settles, and this is the
+   * actual guarantee.**
+   *
+   * The query moving to the component's mount and the indicator reserving
+   * its height only make the unknown moment short and invisible. What stops
+   * the number moving afterwards is that it is written once: a refetch, a
+   * reconnect, a window regaining focus or stock arriving while somebody is
+   * on step 2 all produce a fresh answer, and none of them may change how
+   * many rules are on the screen.
+   *
+   * Read off the source, because a test with no DOM cannot refocus a window
+   * — and because the mutation this is about is somebody deleting the
+   * `if (settled.current === null)` guard and leaving everything else
+   * right.
+   */
+  it("writes the answer once and never re-reads it", () => {
+    const code = source();
+    expect(code).toContain("const settled = useRef<boolean | null>(null);");
+    expect(code).toContain("if (settled.current === null) {");
+    expect(code).toContain("const offerable = settled.current;");
+    expect(code).toContain("const { total: howManySteps, number: NUMBER } = stepsOf(offerable);");
+    /* Written in exactly one place, which is what *once* means — and
+       written from the rule above rather than from a condition spelled out
+       again here, so the two cannot disagree. */
+    expect([...code.matchAll(/settled\.current = /g)]).toHaveLength(1);
+    expect(code).toContain("settled.current = anythingOfferable(rents, {");
+    /* And the indicator is drawn from the latch rather than from whichever
+       query answered last. */
+    expect(code).not.toContain("stepsOf(rents)");
+  });
+
+  /**
+   * **The query is in flight from the component's mount**, which is what
+   * makes the unknown moment fall inside step 1 — the longest screen in the
+   * flow, where somebody is typing an organisation name and an email
+   * address.
+   */
+  it("asks the catalogue before anything is drawn", () => {
+    const code = source();
+    const body = code.slice(code.indexOf("export function BuyOrganisation("));
+    const probe = body.indexOf("const probe = useListShapes(");
+    const firstStep = body.indexOf('{step === "organisation" && (');
+    expect(probe).toBeGreaterThan(-1);
+    expect(probe, "the catalogue is asked for after the first screen is drawn").toBeLessThan(firstStep);
   });
 
   /**
@@ -707,14 +1157,8 @@ describe("a deployment that rents no machines", () => {
    */
   it("walks past the step in both directions", () => {
     const code = source();
-    expect(code).toContain('setStep(rents ? "machines" : "card")');
-    expect(code).toContain('setStep(rents ? "machines" : "seats")');
-    /* And the empty-catalogue state cannot be reached without a supplier,
-       which is what stops *no sizes to rent right now* being the answer on
-       a deployment that rents nothing at all. */
-    expect(code).toContain(
-      "const nothingToRent = rents && !reading.isPending && offered.length === 0;",
-    );
+    expect(code).toContain('setStep(offerable ? "machines" : "card")');
+    expect(code).toContain('setStep(offerable ? "machines" : "seats")');
   });
 });
 
@@ -724,42 +1168,35 @@ describe("the machines step", () => {
   /**
    * **The indicator counts the steps there are.**
    *
-   * It said *of 3* while the machine step was unbuilt, on the argument that
-   * a *Step 2 of 4* over a flow with three steps is a lie about how much is
-   * left on a screen where somebody is about to be charged. The step is
-   * built, so where there is a supplier the total is four — and where there
-   * is not, the same argument puts it back to three. Both are pinned in
-   * *a deployment that rents no machines* above; this is the step existing
-   * at all.
+   * Pinned in *the step count* above; this is the step existing at all.
    */
   it("is a step of its own", () => {
     const code = source();
     expect(code).toContain('type Step = "organisation" | "seats" | "machines" | "card";');
     expect(code).toContain('{step === "machines" && (');
-    expect(code).toContain("const { total: howManySteps, number: NUMBER } = stepsOf(rents);");
-    /* The flow walks through it rather than past it, where there is one. */
-    expect(code).toContain('setStep(rents ? "machines" : "card")');
-    expect(code).not.toContain('<button onClick={() => setStep("card")} className="btn primary go">');
+    expect(code).toContain("const { total: howManySteps, number: NUMBER } = stepsOf(offerable);");
+    expect(code).toContain('setStep(offerable ? "machines" : "card")');
   });
 
   /**
-   * **Every row the catalogue answers with, and no row it does not.**
+   * **One kind, one term, and out of stock is not drawn.**
    *
-   * Three rules in one function, each of which has a way of being wrong that
-   * nothing else on the screen would show:
+   * Three rules in one function, each of which has a way of being wrong
+   * that nothing else on the screen would show:
    *
    * * Apple hardware in a list drawn without a kind card is a machine at
    *   about eight times the price, chosen by somebody who read three rows as
    *   one ladder.
-   * * A monthly shape is a price somebody cannot stop, and the step draws
-   *   one line under the rows — `CHARGED_ONCE_READY` — with no slot for
-   *   `A_FULL_MONTH`. Offering one without its term is the expensive
-   *   surprise in this feature.
-   * * Out of stock **orders** the list and never empties it: the flag is
-   *   documented as under-reporting, so a screen that hid a row on the
-   *   strength of it would be hiding a machine that works.
+   * * A monthly shape is a price somebody cannot stop, and the step has no
+   *   slot for `A_FULL_MONTH`. Offering one without its term is the
+   *   expensive surprise in this feature.
+   * * Out of stock is **removed**, which reverses the approved artifact on
+   *   the owner's instruction. The argument it overturns is a property of
+   *   the field rather than a preference — `inStock` under-reports, so every
+   *   hidden row is a possible sale nobody is shown — and it is recorded
+   *   where the filter is.
    */
-  it("offers one kind, one term, and hides nothing", async () => {
+  it("offers one kind, one term, and hides what is out of stock", async () => {
     const { __test } = await import("~/ui/BuyOrganisation");
     const shape = (over: Record<string, unknown> = {}) => ({
       code: "standard-4x16",
@@ -783,28 +1220,34 @@ describe("the machines step", () => {
     const catalogue = [gone, mac, monthly, small];
     const offered = __test.offeredShapes(catalogue as never);
 
-    expect(offered.map((s) => s.code)).toEqual(["standard-2x8", "standard-8x32"]);
-    /* In stock first, and the one that is not is still there. */
-    expect(offered.at(-1)?.inStock).toBe(false);
+    expect(offered.map((s) => s.code)).toEqual(["standard-2x8"]);
+    expect(offered.every((s) => s.inStock)).toBe(true);
     /* **And the catalogue's own array is not reordered under the cache that
-       holds it.** `sort` mutates, and the query cache hands out the array it
-       is holding; a sort applied to it would reorder the Machines pane's
-       list as a side effect of opening a signup step. */
+       holds it.** The `sort` that used to put in-stock first is gone with
+       the rows it ordered, and nothing replaced it: the catalogue's order is
+       the order it is offered in. */
     expect(catalogue.map((s) => s.code)).toEqual([
       "standard-8x32",
       "mac-m4-32",
       "dedicated-16x64",
       "standard-2x8",
     ]);
+    /* Scoped to the function rather than the file: a sort somewhere else in
+       this component later is not this assertion's business, and a guard
+       that fails for a reason it does not name is one people learn to
+       ignore. */
+    const code = source();
+    const fn = code.slice(code.indexOf("export function offeredShapes("));
+    expect(fn.slice(0, fn.indexOf("\n}")), "the in-stock sort came back").not.toContain(".sort(");
   });
 
   /**
    * **Nothing is chosen for somebody**, and nothing counts down.
    *
    * No ceiling is drawn anywhere in this flow: `maxMachines` is 5 on Team
-   * and 30 on Business and nothing enforces either, so `left(n)` stays in
-   * `machines-copy.ts` undrawn. A ceiling the server will not hold is one a
-   * customer discovers by renting a sixth.
+   * and nothing enforces it, so `left(n)` stays in `machines-copy.ts`
+   * undrawn. A ceiling the server will not hold is one a customer discovers
+   * by renting a sixth.
    */
   it("draws no ceiling and no count", () => {
     const code = source();
@@ -813,35 +1256,30 @@ describe("the machines step", () => {
     expect(code).not.toContain("A_FULL_MONTH");
     expect(code).not.toContain("LINUX_FOR");
     /* And the forward control is dead until a row is pressed, which with
-       **Not now** beside it is the whole of how the step says it is
-       optional. Nothing on the screen says so in a sentence. */
-    expect(code).toContain("disabled={!nothingToRent && !shape}");
+       the skip beside it is the whole of how the step says it is optional.
+       Nothing on the screen says so in a sentence. */
+    expect(code).toContain("disabled={!shape}");
   });
 
   /**
-   * **An empty catalogue is a state, not a failure, and not a skipped
-   * step.**
+   * **The empty step is gone, and so is the branch that drew it.**
    *
-   * Firetower Cloud publishes nothing while stock is being arranged. The
-   * indicator may not say four and deliver three on the screen before a
-   * charge, so the step draws — with *Continue* rather than *Not now*,
-   * because *not now* is a word for declining something offered and nothing
-   * is offered.
-   *
-   * And it is told apart from a **slow** catalogue: `machines-list` is
-   * absent only when the catalogue has settled empty, which is the whole of
-   * how a test tells the two apart.
+   * There is no `nothingToRent` left to be wrong about: a catalogue with
+   * nothing offerable is not a step, so the step has one shape rather than
+   * two. The condition that used to tell an empty catalogue from a slow one
+   * is now the latch, which answers the same question once instead of on
+   * every render.
    */
-  it("draws an empty catalogue rather than skipping it", () => {
+  it("has one shape rather than an empty one and a full one", () => {
     const code = source();
-    expect(code).toContain(
-      "const nothingToRent = rents && !reading.isPending && offered.length === 0;",
-    );
-    expect(code).toContain('<p data-testid="machines-none">{machines.NOTHING_TO_RENT}</p>');
-    /* No list and no skip where there is nothing to decline, and no
-       `AGENTS_RUN_ON`: *Rent one now* is false when there is nothing to
-       rent. */
-    expect(code).toContain("{!nothingToRent && (");
+    expect(code).not.toContain("nothingToRent");
+    expect(code).not.toContain("machines-none");
+    expect(code).not.toContain("catalogue-empty");
+    /* The list, the heading and the sentence are unconditional on the step,
+       because the step only exists when there is something in them. */
+    const step = code.slice(code.indexOf('{step === "machines" && ('), code.indexOf('{step === "card" && ('));
+    expect(step).toContain("<p>{copy.AGENTS_RUN_ON}</p>");
+    expect(step).toContain('data-testid="machines-list"');
   });
 
   /**
@@ -858,12 +1296,92 @@ describe("the machines step", () => {
   it("moves between the rows under the arrow keys", () => {
     const code = source();
     expect(code).toContain("onKeyDown={moveBetweenRows}");
-    expect(code).toContain('{ ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }');
+    expect(code).toContain("{ ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }");
     /* Moving selects and never clears, which is the radiogroup's own rule.
        Clearing is what a second press on the row itself is for, and that is
        the one place the toggle lives. */
     expect(code).toContain('if (to.getAttribute("aria-checked") !== "true") to.click();');
     expect([...code.matchAll(/at === s\.code \? null : s\.code/g)]).toHaveLength(1);
+  });
+
+  /**
+   * **The skip states the choice rather than declining the offer**, and it
+   * is the only control in the flow that points at the free row on the card
+   * before it.
+   *
+   * The card leads with *Machines you own · Free, unlimited* and this is the
+   * button for the person that is true of. `machines-skip` keeps its id, so
+   * an engineer's diff on that control is copy only.
+   */
+  it("names the machine somebody already has", () => {
+    expect(copy.OWN_MACHINE).toBe("I will use my own machine");
+    const code = source();
+    expect(code).toContain('data-testid="machines-skip"');
+    expect(code).toContain("{copy.OWN_MACHINE}");
+    expect(code).not.toContain("NOT_NOW");
+    /* And it is live from the moment the step is drawn, while Continue is
+       not. That pair is the whole of how the step says it is optional. */
+    const skip = code.slice(code.indexOf('data-testid="machines-skip"'));
+    expect(skip.slice(0, skip.indexOf("</button>"))).not.toContain("disabled");
+  });
+
+  /**
+   * **The step can never be a dead end, and that is the latch's safety
+   * net.**
+   *
+   * The count is written once and never re-read, which is the guarantee —
+   * but it means the step can outlive the rows that justified it. A
+   * catalogue that settles with two shapes latches four steps, and a
+   * refetch two minutes later can empty it: stock ran out while somebody
+   * was choosing a seat count. The step is then drawn with no rows, and
+   * `Continue` can never enable because there is nothing to choose.
+   *
+   * **So the skip is unconditional**, outside every branch. It was wrapped
+   * in `{!nothingToRent && (…)}` when an empty catalogue had a step of its
+   * own; with that branch gone, nothing may put it back behind a condition.
+   * The alternative to the latch is a step count that moves under somebody
+   * on the screen before a charge, which is the thing this whole section
+   * refuses — so the honest cost is an occasional empty list, and the thing
+   * that must hold is that it is still possible to leave.
+   */
+  it("always leaves a way off the step, whatever the catalogue did next", () => {
+    const code = source();
+    const step = code.slice(code.indexOf('{step === "machines" && ('), code.indexOf('{step === "card" && ('));
+    const skipAt = step.indexOf('data-testid="machines-skip"');
+    expect(skipAt).toBeGreaterThan(-1);
+    /* Nothing between the step opening and the skip opens a conditional
+       that could hide it. `&&` and a ternary are the two ways this file
+       makes an element optional. */
+    const button = step.slice(step.lastIndexOf("<button", skipAt), skipAt);
+    expect(button, "the skip was put back behind a condition").not.toContain("&&");
+    expect(step).not.toContain("{!nothingToRent && (");
+    /* The one control that *is* conditional is Continue, and it is
+       conditional on a choice rather than on the catalogue. */
+    expect(step).toContain("disabled={!shape}");
+  });
+
+  /**
+   * **`CHARGED_ONCE_READY` is deleted from this step, and the money fact
+   * survives one screen later.**
+   *
+   * Nothing is charged at this step at all: the lease opens after the
+   * subscription is recorded. Step 4 draws the machine row as
+   * `onceItIsReady(price)`, which puts the rule on the figure it is about,
+   * beside the charge, at the moment money is committed.
+   *
+   * **Which makes that row load-bearing.** If `pay-total-machine` stops
+   * drawing `onceItIsReady`, the fact is gone from the product and this
+   * deletion becomes a real loss. That is what this asserts, and it is the
+   * reason this test exists rather than a comment.
+   */
+  it("says the charge rule once, on the screen where money is committed", () => {
+    const code = source();
+    const step = code.slice(code.indexOf('{step === "machines" && ('), code.indexOf('{step === "card" && ('));
+    expect(step).not.toContain("CHARGED_ONCE_READY");
+    /* And the one place it survives. */
+    expect(code).toContain('data-testid="pay-total-machine"');
+    expect(code).toContain("machines.onceItIsReady(pricePerMonth(chosenShape.pricePerMonth))");
+    expect(machines.CHARGED_ONCE_READY).toBe("Charged once it is ready.");
   });
 
   /** Every word on the step is one the product already had. */
@@ -872,16 +1390,8 @@ describe("the machines step", () => {
     expect(copy.AGENTS_RUN_ON).toBe(
       "Agents run on a machine. Rent one now, or connect your own later.",
     );
-    expect(copy.NOT_NOW).toBe("Not now");
     expect(copy.diskOf(160)).toBe("160 GB disk");
-    /* The other four come from the machines module unchanged, and the one
-       that matters most is the charge rule: without it a machine sitting in
-       a queue with a price beside it looks like money being spent on
-       nothing. */
-    expect(machines.CHARGED_ONCE_READY).toBe("Charged once it is ready.");
-    expect(machines.NONE_RIGHT_NOW).toBe("none right now");
-    expect(machines.NOTHING_TO_RENT).toBe("No sizes to rent right now.");
-    expect(machines.onceItIsReady("$32 a month")).toBe("$32 a month, once it is ready");
+    expect(machines.onceItIsReady("$32/mo")).toBe("$32/mo, once it is ready");
   });
 });
 
@@ -913,9 +1423,13 @@ describe("the last step", () => {
    *
    * The artifact proposed a second — *The machine is charged once it is
    * ready.* — and it is deliberately never written: `onceItIsReady` puts
-   * that rule on the machine row's own figure, so `$75 is charged today.`
+   * that rule on the machine row's own figure, so `$45 is charged today.`
    * needs no clause saying which charge it means. A sentence deleted by
    * moving a figure.
+   *
+   * **And this row is now the only place the fact is said.** The machine
+   * step carried `CHARGED_ONCE_READY` and no longer does, so if this stops
+   * drawing `onceItIsReady` the fact is gone from the product.
    */
   it("puts the machine's charge rule on the machine's own figure", () => {
     const code = source();

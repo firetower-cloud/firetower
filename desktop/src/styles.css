@@ -3150,11 +3150,34 @@ html[data-shell="browser"] .panel-float {
      resolves `flex-basis: 0%` over `height: 3px`, so each one was zero
      pixels tall. The indicator was invisible and always had been. Nothing
      rendered it until `BuyOrganisation`, which is how it was found. */
+  /* **And it reserves its height before it knows how many rules it draws.**
+
+     The number of steps in the buy flow depends on the machine catalogue,
+     so there is a moment — every signup, because `may_rent` wants an
+     administrator and nobody walking this flow is one until step 1 ends —
+     where the honest answer is *not yet known* and the honest number of
+     rules is none. An empty flex row is 0px tall, so without this the card
+     moves the instant the catalogue answers.
+
+     **Measured in WebKit at 390px: step 1 is 307px with the rule, whether
+     the count is known or not, and 304px without it.** Three pixels rather
+     than the twenty-seven the artifact names, and the difference is this
+     change's own doing: with `org-back` in the card header, the 24px
+     `margin-bottom` moved onto the header row — which is always drawn — so
+     only the rules' own height can collapse. Twenty-seven is what it was
+     when the whole element came and went.
+
+     Not a new token: 3px is `.first .steps i`'s own height, written on the
+     parent so the row keeps the space when it has no children. Nothing else
+     is affected — the five other `.first` screens draw a `.steps` row with
+     children or none at all, and a `min-height` under the height the
+     children already give it changes neither. */
   .first .steps {
     display: flex;
     flex-direction: row;
     gap: 6px;
     margin-bottom: 24px;
+    min-height: 3px;
   }
   .first .steps i {
     flex: 1;
