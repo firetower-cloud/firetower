@@ -393,29 +393,47 @@ export function useProviders() {
 export function useGate(): {
   setup: boolean;
   locked: boolean;
-  unplaced: boolean;
+  memberless: boolean;
   email: string;
   ready: boolean;
 } {
   const me = useMe({ query: { staleTime: 60_000 } });
   /**
-   * **Signed in, and a member of nothing — decided by `orgChrome` and not
-   * here.**
+   * **Signed in, and in no organisation at all — read off `orgChrome`'s
+   * states rather than counted again here.**
    *
    * That function is where every organisation-shaped state is told apart,
    * and three of them look alike from `/auth/me` alone: a membership that
    * ended under this page, a Firetower that is not answering, and never
    * having been in one. A second reading of `organizations.length` in this
-   * file would be a fourth answer free to disagree with the three — and the
-   * one it would get wrong is the one that matters, because somebody whose
-   * last membership was just revoked is owed `OrgRevoked`, which names what
-   * went, rather than a door that says they were never anywhere.
+   * file would be a fourth answer free to disagree with the three.
+   *
+   * **Two of those states are zero memberships, and this is the question
+   * both answer yes to.** `unplaced` is never having been anywhere;
+   * `gone` with nothing in `others` is the last membership ending under
+   * this page — which is what deleting your own organisation leaves. They
+   * stay different states, because `gone` can name what went and the rail,
+   * the switcher and `OrgRevoked` all read that name. What they are not
+   * different about is the one thing this gate decides: whether `Setup` is
+   * a screen this person can do anything with. It is not, either way —
+   * `complete_setup` refuses without an organisation and `Setup.tsx` does
+   * not render the refusal.
+   *
+   * Deleting an organisation is what found this. `/auth/me` came back with
+   * no memberships, but the page had *seen* one, so `orgChrome` answered
+   * `gone` rather than `unplaced`, this read false, and `Gate` fell through
+   * to the wizard — *"This Firetower is set up"* over a button that could
+   * only refuse, on a control plane, for the person who had just typed
+   * DELETE. `OrgGate` would have drawn `OrgRevoked` instead, but it is
+   * mounted two layers *inside* `Gate`, so it never got the chance.
    *
    * `useOrgs` answers `nothing` outside a provider, so this is false
    * wherever there is no organisation context — which is every screen drawn
    * before a Firetower resolves.
    */
-  const unplaced = useOrgs().chrome.at === "unplaced";
+  const chrome = useOrgs().chrome;
+  const memberless =
+    chrome.at === "unplaced" || (chrome.at === "gone" && chrome.others.length === 0);
   /**
    * **Not asked while the no-organisation door is up**, and that is a
    * requirement rather than an optimisation.
@@ -430,11 +448,11 @@ export function useGate(): {
    * It is also what the answer would have been used for: `Gate` draws the
    * door in place of `Setup`, so there is nothing left to decide.
    */
-  const setup = useSetupState({ query: { staleTime: 60_000, enabled: !unplaced } });
+  const setup = useSetupState({ query: { staleTime: 60_000, enabled: !memberless } });
   return {
     setup: !!setup.data && !setup.data.completed,
     locked: !!me.data?.user?.mustChangePassword,
-    unplaced,
+    memberless,
     /* The address on this account, which both of the door's sentences name.
        Empty where there is none — `create_first_admin` is the one path in the
        product that makes an account without one. */
@@ -442,7 +460,7 @@ export function useGate(): {
     /* A disabled query stays `isPending` for ever, so waiting on it would
        mean the door never drew. What has to have answered is `/auth/me`,
        which is what decides between the two. */
-    ready: !me.isPending && (unplaced || !setup.isPending),
+    ready: !me.isPending && (memberless || !setup.isPending),
   };
 }
 
