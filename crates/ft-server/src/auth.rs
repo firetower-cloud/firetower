@@ -2349,6 +2349,7 @@ mod tests {
                 "dana",
                 "dana@example.com",
                 "member",
+                crate::billing::seats::Allowance::Unlimited,
             )
             .await
             .unwrap();
@@ -2602,7 +2603,13 @@ mod tests {
         // off is a fixture that proves nothing.
         let (dana, _) = gate
             .accounts
-            .create_user(&org, "dana", "dana@example.com", "member")
+            .create_user(
+                &org,
+                "dana",
+                "dana@example.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
 
@@ -2712,7 +2719,13 @@ mod tests {
         let org = gate.accounts.org().await.unwrap();
         let (dana, _) = gate
             .accounts
-            .create_user(&org, "dana", "dana@example.com", "member")
+            .create_user(
+                &org,
+                "dana",
+                "dana@example.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
         // `create_user` sets `must_change_password`, and the gate refuses that

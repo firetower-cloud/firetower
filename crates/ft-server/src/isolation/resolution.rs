@@ -118,7 +118,13 @@ impl Standing {
         // writes their membership of it rather than this fixture asserting
         // one.
         let (kevin, _password) = accounts
-            .create_user(&here, "kevin", "kevin@here.test", "member")
+            .create_user(
+                &here,
+                "kevin",
+                "kevin@here.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("somebody here");
 
@@ -214,6 +220,7 @@ impl Standing {
         ));
         let state = crate::AppState {
             paywall: Default::default(),
+            seats: Default::default(),
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
             billing: Default::default(),

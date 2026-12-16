@@ -1052,6 +1052,7 @@ mod tests {
                         &username,
                         &format!("{username}@example.test"),
                         "admin",
+                        crate::billing::seats::Allowance::Unlimited,
                     )
                     .await
                     .unwrap()
@@ -1252,7 +1253,13 @@ mod tests {
         // references `principals(id)`, which is how the organisation got
         // onto that row in the first place.
         let bo = crate::accounts::Accounts::new(plain.clone())
-            .create_user(&next_door, "bo", "bo@next.test", "admin")
+            .create_user(
+                &next_door,
+                "bo",
+                "bo@next.test",
+                "admin",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("somebody next door")
             .0
@@ -1366,6 +1373,7 @@ mod tests {
         let org = db.scoped().await.unwrap().org().clone();
         AppState {
             paywall: Default::default(),
+            seats: Default::default(),
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
             billing: Default::default(),

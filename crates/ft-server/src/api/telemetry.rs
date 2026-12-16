@@ -376,6 +376,7 @@ mod tests {
 
         let state = AppState {
             paywall: Default::default(),
+            seats: Default::default(),
             // Off, which is every deployment that has not set the variable —
             // and the state the no-regression test below is about.
             provisioning: Default::default(),

@@ -1133,7 +1133,13 @@ mod tests {
 
         // Ana, here, as `ana`.
         let (ana, _) = accounts
-            .create_user(&here, "ana", "ana@westlabs.com", "member")
+            .create_user(
+                &here,
+                "ana",
+                "ana@westlabs.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("a member here");
 

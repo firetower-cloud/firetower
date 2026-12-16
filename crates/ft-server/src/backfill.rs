@@ -655,6 +655,7 @@ mod tests {
                 "admin.next-door",
                 "admin@second.test",
                 "admin",
+                crate::billing::seats::Allowance::Unlimited,
             )
             .await
             .unwrap()

@@ -330,6 +330,7 @@ async fn two_populated_orgs(rows: usize) -> Bench {
             "admin.next-door",
             "admin@second.test",
             "admin",
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .unwrap();

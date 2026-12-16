@@ -282,6 +282,14 @@ pub struct AppState {
     /// turning every refused request into a call to Firetower Cloud, and two
     /// of them would be two budgets.
     pub paywall: billing::paywall::Paywall,
+    /// How many people this organisation is paying to have.
+    ///
+    /// Built from [`Self::selling`] like the paywall beside it, and **off on
+    /// every self-hosted installation** for the same reason and by the same
+    /// construction: `Default` is a deployment that sells nothing and
+    /// refuses nobody. [`billing::seats`]'s header is where the rule a seat
+    /// is held from the moment an invitation is sent is written down.
+    pub seats: billing::seats::Seats,
 }
 
 impl AppState {
@@ -437,6 +445,14 @@ impl AppState {
             // fields up is keyed by. So nothing here needs this handle to
             // move, and one thing needs it not to.
             paywall: self.paywall.clone(),
+
+            // **Cloned and deliberately not re-keyed**, for the field above
+            // it and for the same hazard: the `Db` it holds answers *which
+            // organisation is this Firetower*, which is one side of a
+            // comparison whose other side is the caller's. A handle keyed to
+            // the caller would make that comparison hold for everybody and
+            // every organisation would have no seat ceiling at all.
+            seats: self.seats.clone(),
 
             // The rest hold no database handle.
             key_source: self.key_source.clone(),
@@ -731,7 +747,11 @@ pub async fn run(config: Config) -> Result<()> {
         // **Built from `selling`, so it is off wherever that is.** A
         // Firetower with no Firetower Cloud to ask has a paywall that
         // refuses nobody and reads nothing — see `billing::paywall`.
-        paywall: billing::paywall::Paywall::selling(selling, accounts.clone(), db.clone()),
+        paywall: billing::paywall::Paywall::selling(selling.clone(), accounts.clone(), db.clone()),
+
+        // And the seat ceiling, from the same `Option`, so a deployment with
+        // nothing to ask counts nobody — `billing::seats`.
+        seats: billing::seats::Seats::selling(selling, db.clone()),
     };
     // In the background: it fetches a few hundred megabytes, and nothing else
     // start-up does should wait on somebody's connection to npm.

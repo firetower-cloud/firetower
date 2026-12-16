@@ -239,6 +239,7 @@ mod tests {
         let names = crate::preview::Names::from_vault(&vault, &org);
         let state = AppState {
             paywall: Default::default(),
+            seats: Default::default(),
             provisioning: Default::default(),
             billing: Default::default(),
             invitations: crate::invitations::Invitations::new(db.pool().clone()),

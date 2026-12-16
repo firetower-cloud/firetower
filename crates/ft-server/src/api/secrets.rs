@@ -481,7 +481,13 @@ mod tests {
     async fn the_installs_own_row_is_not_a_members_to_find() {
         let (vault, accounts, _admin, org) = set_up().await;
         let member = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0;

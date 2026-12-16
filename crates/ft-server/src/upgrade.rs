@@ -4032,7 +4032,13 @@ async fn the_product_writes_the_membership_the_trigger_used_to() {
 
     // And somebody they add. The role is the one they chose, not a default.
     let (ana, _password) = accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody invited");
     let hers: Vec<(String, String)> =
@@ -4292,9 +4298,12 @@ async fn an_upgraded_installation_is_unchanged_until_somebody_invites() {
             &org_one,
             "ana@westlabs.com",
             "member",
-            &user.id,
-            &user.username,
+            crate::invitations::Inviter {
+                id: &user.id,
+                username: &user.username,
+            },
             &account,
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("kevin invites her");
@@ -4884,6 +4893,7 @@ async fn app_over(
         .expect("the policy row the migration seeds");
     let state = crate::AppState {
         paywall: Default::default(),
+        seats: Default::default(),
         names: crate::preview::Names::from_vault(&vault, &org),
         invitations: crate::invitations::Invitations::new(db.pool().clone()),
         access: crate::access::Access::new(db.pool().clone()),
