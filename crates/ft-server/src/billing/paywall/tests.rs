@@ -83,7 +83,8 @@ const CANCELLED: &str = r#"{"orgId":"o_x","stripeSubscriptionId":"sub_live","pla
 /// what comes out the other end.
 fn unreachable() -> Arc<Selling> {
     Arc::new(
-        Selling::new("http://127.0.0.1:1/unreachable-on-purpose", "a-credential").expect("a client"),
+        Selling::new("http://127.0.0.1:1/unreachable-on-purpose", "a-credential")
+            .expect("a client"),
     )
 }
 
@@ -359,7 +360,9 @@ async fn a_confirmed_organisation_is_admitted_without_a_network_call() {
     let fixture = fixture().await;
     let stub = CloudStub::answering(NEVER_SUBSCRIBED).await;
     let theirs = fixture.an_organisation("org_paying").await;
-    fixture.confirmed_ago(&theirs, chrono::Duration::minutes(1)).await;
+    fixture
+        .confirmed_ago(&theirs, chrono::Duration::minutes(1))
+        .await;
 
     let paywall = fixture.paywall(Some(stub.selling.clone()));
     for _ in 0..3 {

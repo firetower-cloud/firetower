@@ -1267,11 +1267,7 @@ async fn the_buy_flow_is_reachable_while_the_organisation_is_unpaid() {
             None,
         ),
         // The way out that is not paying.
-        (
-            "DELETE",
-            format!("/api/v1/organizations/{mine}"),
-            None,
-        ),
+        ("DELETE", format!("/api/v1/organizations/{mine}"), None),
         // What `Gate` on the client reads to decide which screen to draw.
         ("GET", "/api/v1/auth/me".into(), None),
         ("GET", "/api/v1/setup".into(), None),
@@ -1303,7 +1299,9 @@ async fn the_buy_flow_is_reachable_while_the_organisation_is_unpaid() {
 #[tokio::test]
 async fn an_unpaid_organisation_does_not_trap_somebody_who_has_another() {
     let fixture = fixture(Some(configured())).await;
-    let paid = fixture.an_organisation("Northwind", "dana@example.com").await;
+    let paid = fixture
+        .an_organisation("Northwind", "dana@example.com")
+        .await;
     fixture.paid_for(&paid).await;
 
     // A second organisation for the same person, abandoned after step 1.

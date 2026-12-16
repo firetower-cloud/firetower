@@ -712,11 +712,7 @@ pub async fn run(config: Config) -> Result<()> {
         // **Built from `selling`, so it is off wherever that is.** A
         // Firetower with no Firetower Cloud to ask has a paywall that
         // refuses nobody and reads nothing — see `billing::paywall`.
-        paywall: billing::paywall::Paywall::selling(
-            selling,
-            accounts.clone(),
-            db_pool.clone(),
-        ),
+        paywall: billing::paywall::Paywall::selling(selling, accounts.clone(), db_pool.clone()),
     };
     // In the background: it fetches a few hundred megabytes, and nothing else
     // start-up does should wait on somebody's connection to npm.
