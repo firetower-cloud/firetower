@@ -83,6 +83,22 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
       { at: "directories", label: "Directories" },
     ],
   },
+  /* **What you pay, which is the pair of *What it cost* below it.** One is
+     money standing and the other is tokens already spent, and they are two
+     groups rather than one because neither label covers both.
+
+     Between Access and Usage because seats are the hinge between the money
+     and the people: assigning a seat is inviting somebody and releasing one
+     is removing somebody, so it belongs beside People rather than three
+     groups away.
+
+     **In this index for everybody, and listed for almost nobody.** Being
+     here is what makes `/configuration/billing` resolve rather than falling
+     back to Repositories; whether a row is drawn is `config/organisation.ts`'s
+     `panesFor`, and whether the pane renders at all is `Configuration.tsx` —
+     which answers People for anybody who may not manage billing, exactly as
+     it already does for the deployment pane. */
+  { group: "What you pay", items: [{ at: "billing", label: "Billing" }] },
   /* **Usage, and it is called Usage rather than Spend.** *Spend* is the
      specification's feature name; the interface has said Usage since the
      screen was written, the route it came from is `/organization/usage`, and

@@ -2260,6 +2260,262 @@ html[data-shell="browser"] .panel-float {
     display: flex;
     flex-direction: column;
   }
+  /* A 40px figure directly under a 17px heading. `.reading` carries the one
+     on the Billing pane's first block and it is 30px from a head rather than
+     from an `h2`; the metered block is the only place in the product where a
+     headline sits straight under a section heading. */
+  .lsec > .headline {
+    margin-top: 10px;
+  }
+
+  /* ── Seats, as occupancy ──────────────────────────────────────────
+     A tile per seat: the held ones carry who holds them, the empty ones are
+     the control that fills them. A seat count drawn as a number cannot be
+     acted on — a meter has nowhere to press — so the empty seats have to be
+     objects rather than the unfilled part of a bar.
+
+     **Every value here is read out of a row that ships.** The 12px radius,
+     the 56px height and the two-line text are `.r`'s and `.sh-row`'s. The
+     only thing neither of them has is the dashed border on an empty seat,
+     and a dash is a shape rather than a hue — which is `STYLE.md`'s own
+     rule: *"anything new is identified by shape, weight, or position —
+     never by a new hue."* */
+  .seats {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(184px, 1fr));
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .seat {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-height: 56px;
+    padding: 9px 12px;
+    border: 1px dashed transparent;
+    border-radius: 12px;
+    background: var(--color-raise);
+    text-align: left;
+    transition:
+      background var(--dur-native) var(--ease-swift),
+      border-color var(--dur-native) var(--ease-swift);
+  }
+  .seat .g {
+    display: grid;
+    place-items: center;
+    flex: none;
+    color: var(--color-dim);
+  }
+  .seat .tx {
+    min-width: 0;
+    flex: 1;
+  }
+  .seat .tx b {
+    display: block;
+    font-size: 0.96875rem;
+    font-weight: 500;
+    letter-spacing: -0.005em;
+    color: var(--color-bone);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .seat .tx s {
+    display: block;
+    margin-top: 1px;
+    text-decoration: none;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    color: var(--color-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* An empty seat. Unfilled and dashed, so a block of them reads as the room
+     left rather than as more rows. */
+  .seat[data-held="free"] {
+    background: transparent;
+    border-color: var(--color-line);
+  }
+  .seat[data-held="free"] .tx b {
+    color: var(--color-dim);
+  }
+  .seat[data-held="free"] .g {
+    color: var(--color-mute);
+  }
+  .seat[data-held="free"]:hover {
+    background: var(--color-raise);
+    border-color: var(--color-dim);
+  }
+  .seat[data-held="free"]:hover .tx b,
+  .seat[data-held="free"]:hover .g {
+    color: var(--color-bone);
+  }
+  .seat[data-held="free"]:focus-visible {
+    border-color: var(--color-dim);
+  }
+  /* A seat somebody has been invited to. Held, and the mark says by what. */
+  .seat[data-held="invited"] .tx b {
+    color: var(--color-text);
+  }
+
+  /* ── The same model, compact, for a sheet ─────────────────────────
+     Six 184px tiles in a 464px sheet is three rows standing over a two-field
+     form. The strip is the seat grid at the size a sheet can carry: one 28px
+     mark per seat, the same states told apart the same way, and a fifth for
+     the one about to be filled.
+
+     **Only the held marks fold.** Past twelve seats the ones already taken
+     collapse into a counted mark; the empty ones never do, because the
+     number of empty ones is the whole question the strip is answering.
+
+     **`.seatline`, and not `.strip`.** `.strip` is taken a few thousand
+     lines down and carries a `border-top`, which draws a hairline through
+     the middle of this sheet. The same collision `Usage` avoided by taking
+     `.lmeter` rather than `.meter`. */
+  .seatline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .seatline .s {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border: 1px dashed transparent;
+    border-radius: 99px;
+    font-size: var(--text-meta);
+    font-weight: 530;
+    letter-spacing: 0.02em;
+    transition:
+      border-color var(--dur-native) var(--ease-swift),
+      color var(--dur-native) var(--ease-swift);
+  }
+  .seatline .s[data-held="member"] {
+    background: var(--color-raise);
+    color: var(--color-dim);
+  }
+  .seatline .s[data-held="invited"] {
+    background: var(--color-raise);
+    color: var(--color-mute);
+  }
+  .seatline .s[data-held="free"] {
+    border-color: var(--color-line);
+  }
+  /* The seat this sheet is about to fill. **Solid where the empty ones are
+     dashed**, and bone where they are nothing: the weight says it is spoken
+     for, and it carries the initial of the address as it is typed. */
+  .seatline .s[data-held="taking"] {
+    border-style: solid;
+    border-color: var(--color-dim);
+    color: var(--color-bone);
+  }
+  .seatline .s[data-held="fold"] {
+    color: var(--color-mute);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── The accrual bar ──────────────────────────────────────────────
+     A metered subscription has a figure with nothing to measure it against.
+     `$12.40` on its own is a number that then needs a sentence to be worth
+     anything; `$12.40` with the `$20` it will be invoiced at is a position,
+     and a position needs no words.
+
+     **The same meter Usage already draws, at the width of a pane.**
+     `.r .lmeter` is `flex: none; width: 168px` inside a ledger row, so the
+     bare shape cannot be reused — but its 7px rule, its 2px radius and its
+     `.fill > i` construction are all here, so the two read as one family.
+
+     **No rule below varies by amount.** No breakpoint, no second fill
+     colour, no `[data-near]`, no ember. A threshold doing exactly what the
+     organisation configured it to do is not an alarm, and this is the form
+     of that decision a grep can check. */
+  .accrual {
+    margin-top: 18px;
+  }
+  .accrual .fill {
+    display: flex;
+    height: 7px;
+    border-radius: 2px;
+    background: var(--color-overlay);
+    overflow: hidden;
+  }
+  /* Width is set inline, because it is the one thing here that is data.
+     **No minimum.** A bar given a floor would overstate a small amount, and
+     on a figure that is about to be charged the only safe direction to be
+     wrong in is downwards — so twelve cents against twenty dollars draws the
+     two pixels it is worth. */
+  .accrual .fill i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--color-dim);
+  }
+  /* The threshold, under the end of the bar it marks. **Right-aligned, and
+     that is the whole of why it is legible**: the `$20` sits under the point
+     on the bar that is `$20`, the way an axis puts its last tick under the
+     last column rather than in a key somewhere else. */
+  .accrual .end {
+    margin-top: 8px;
+    text-align: right;
+    font-size: var(--text-meta);
+    color: var(--color-dim);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── A raised row inside a sheet, on the step above it ─────────────
+     `.lift` — every sheet's ground — is `--color-raise`, and so are
+     `.found`, `.whereto` and a held `.seat`. On a sheet all three would
+     therefore be invisible: a figure, a destination and a person with no
+     container around any of them. `--color-overlay` is the step a sheet
+     already uses for a raised row inside itself, which is what
+     `.sh-row:hover` takes.
+
+     An empty seat is excluded: it is a dashed outline on nothing, and it is
+     drawn by its border rather than by its ground. */
+  .lift .found,
+  .lift .whereto,
+  .lift .seat:not([data-held="free"]),
+  .lift .seatline .s:is([data-held="member"], [data-held="invited"]) {
+    background: var(--color-overlay);
+  }
+
+  /* ── The pane, and its figures, at phone width ────────────────────
+     Two faults this design found rather than asked for, both on screens that
+     already ship.
+
+     `.pg` is `padding: 52px 44px 64px` at every width and the shell eleven
+     configuration screens share has never had a narrow rule: at 390 that is
+     88px of furniture around 302px of content. 560 and 16 are `.first`'s own
+     numbers, decided in this sheet with the reason beside them.
+
+     `.figures` is `flex-wrap` with a 170px basis and a `border-left` between
+     cells, so below about 560 the third cell wraps onto its own line and
+     keeps its left border — a vertical rule down the side of one figure and
+     nothing else, which reads as a quote block. **Not this design's
+     defect**: Usage draws four of these cells and has the same orphan on the
+     same phone. */
+  @media (max-width: 560px) {
+    .pg {
+      padding: 28px 16px 44px;
+    }
+    .figures {
+      display: block;
+    }
+    .figures .f {
+      padding: 13px 0 2px;
+    }
+    .figures .f + .f {
+      border-left: 0;
+      border-top: 1px solid var(--color-line);
+    }
+    .figures .f .n {
+      max-width: none;
+    }
+  }
 
   /* ── One row shape for every pane ─────────────────────────────────
      On the page, not in a card: the rows are the content, and a border
@@ -3094,32 +3350,43 @@ html[data-shell="browser"] .panel-float {
     color: var(--color-dim);
     text-align: center;
   }
-  /* What was found, before you say who you are. */
-  .first .found {
+  /* What was found, before you say who you are — and, now, the money row
+     the Billing pane and both its sheets draw.
+
+     **It was scoped to `.first` only because `.first` was the one screen
+     that had money on it.** The pane draws the same shape for the same
+     reason: an icon, an amount in bone, and what it is for under it. So the
+     shape comes out of the card and the card keeps the margin, which is the
+     only part of it that was ever about the card — `.first .found` still
+     resolves to exactly what it resolved to before, and nothing on the
+     signup flow changes. */
+  .found {
     display: flex;
     align-items: center;
     gap: 12px;
-    margin-top: 22px;
     padding: 14px 16px;
     border-radius: 14px;
     background: var(--color-raise);
   }
-  .first .found .tx {
+  .found .tx {
     min-width: 0;
     flex: 1;
   }
-  .first .found .tx b {
+  .found .tx b {
     display: block;
     font-size: 0.96875rem;
     font-weight: 500;
     color: var(--color-bone);
   }
-  .first .found .tx s {
+  .found .tx s {
     display: block;
     margin-top: 2px;
     text-decoration: none;
     font-size: 0.875rem;
     color: var(--color-dim);
+  }
+  .first .found {
+    margin-top: 22px;
   }
   /* **A brick rule, not a brick box.** A refusal that fills a panel with
      colour reads as the app having broken rather than the address being
