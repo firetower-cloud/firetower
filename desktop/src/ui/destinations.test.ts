@@ -86,7 +86,11 @@ describe("Settings' own index", () => {
    */
   test("holds exactly the panes no destination owns", () => {
     expect(SETTINGS_PANES).toEqual(["vault"]);
-    for (const at of SETTINGS_PANES) expect(destinationAt(`/configuration/${at}`)).toBeNull();
+    /* The Vault has a destination now — Organisation's, beside the deployment
+       pane that left Settings before it — so it is no longer true that a pane
+       in this list belongs to no destination. The two tables have stopped
+       being exclusive, which is the step before this list goes away. */
+    for (const at of SETTINGS_PANES) expect(destinationAt(`/configuration/${at}`)).toBe("organisation");
   });
 
   /* Down to one, in two steps: "Who can reach what" went with People, Teams
@@ -188,11 +192,12 @@ describe("which destination a path is in", () => {
     expect(destinationAt("/configuration/server")).toBe("organisation");
   });
 
-  /* **And the Vault owns none of the eight.** Lighting a work surface for a
-     screen reached from the profile menu would say you are somewhere you are
-     not, so the rail marks nothing. */
-  test("Settings' own pane lights no destination", () => {
-    expect(destinationAt("/configuration/vault")).toBeNull();
+  /* **And the Vault lights Organisation now.** It marked nothing while the
+     profile menu was its only way in, because the rail cannot point at a row
+     in a menu. It has a panel row of its own, so it marks the destination
+     that draws it. */
+  test("the Vault lights the destination that owns it", () => {
+    expect(destinationAt("/configuration/vault")).toBe("organisation");
   });
 
   /* An address from an older build, or one somebody typed. It resolves the way

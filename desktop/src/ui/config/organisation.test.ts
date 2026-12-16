@@ -782,6 +782,7 @@ describe("which panes the Organisation destination lists", () => {
       "teams",
       "directories",
       "usage",
+      "vault",
       "server",
     ]);
   });
@@ -795,6 +796,7 @@ describe("which panes the Organisation destination lists", () => {
       "teams",
       "directories",
       "usage",
+      "vault",
     ]);
   });
 
@@ -809,6 +811,7 @@ describe("which panes the Organisation destination lists", () => {
       "teams",
       "directories",
       "usage",
+      "vault",
     ]);
   });
 
@@ -854,6 +857,34 @@ describe("which panes the Organisation destination lists", () => {
       expect(panesFor(mode, me).map((p) => p.at)).toContain("usage");
     },
   );
+
+  /**
+   * **The Vault is everybody's too, and here the gate would not merely hide
+   * it — it would delete the only way in.**
+   *
+   * People, Teams, Directories and Usage all survive this list forgetting
+   * them, because ⌘8 opens on People and the rail lights for all of them. The
+   * Vault has no second door: it was Settings' last pane, reached by a
+   * profile-menu row that has been removed, so this panel is its only index.
+   *
+   * Written as its own assertion rather than left to the `toEqual`s above for
+   * the reason the Usage one gives: what it protects is the *absence* of a
+   * condition, and a later change gating it on `mayAdminister` would still
+   * satisfy an administrator's list. Almost every Firetower is self-hosted
+   * and its credentials are in that pane.
+   */
+  it.each(MODES.flatMap((mode) => WHO.map(([who, me]) => [mode, who, me] as const)))(
+    "lists the Vault for everybody — %s, %s",
+    (mode, _who, me) => {
+      expect(panesFor(mode, me).map((p) => p.at)).toContain("vault");
+    },
+  );
+
+  /** Including before the role has arrived, which is a member's first paint. */
+  it("lists the Vault while the role is still unknown", () => {
+    expect(panesFor("self-hosted", undefined).map((p) => p.at)).toContain("vault");
+    expect(panesFor("self-hosted", null).map((p) => p.at)).toContain("vault");
+  });
 
   /** And the pane it opens on is the same one for everybody, always. */
   it("opens on People whoever is asking", () => {

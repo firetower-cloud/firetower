@@ -77,18 +77,27 @@
  * in the profile menu, which is how a screenshot showed Settings in two
  * places at once.
  *
- * The profile menu is the single home. It already holds the account, the
- * Firetower switcher and the appearance control, which are the same category
- * of thing: what is true of *you and this window* rather than where the work
- * is. So Settings carries its own index now — `config/panes.ts`'s `SETTINGS`,
- * drawn inside the page by `config/SettingsIndex.tsx` — and the update signal
- * is a mark on the avatar, which `ProfileMenu.tsx` explains.
+ * The profile menu holds the account, the Firetower switcher and the
+ * appearance control, which are the same category of thing: what is true of
+ * *you and this window* rather than where the work is. Updates is a row there
+ * and a mark on the avatar, which `ProfileMenu.tsx` explains.
  *
- * That division is what Organisation leaving Settings sharpens rather than
- * contradicts: the menu keeps what is true of *you and this window*, and what
- * is true of *the organisation* is a destination. What `⌘,` means afterwards
- * is decided in `config/panes.ts`, at `SETTINGS_OPENS_ON`, because it is that
- * file's list which used to decide it by accident.
+ * ## And Settings is not in the profile menu either, now
+ *
+ * It was the menu's single home for a while, and that division — the menu
+ * keeps what is true of *you and this window*, a destination keeps what is
+ * true of *the organisation* — is what emptied it. People, Teams and
+ * Directories went to Organisation, then the deployment pane did, and what
+ * was left under *Settings* was the Vault: one row in a menu, named for a
+ * category, opening one screen about secrets. **A door to one room is not a
+ * category, it is a mislabelled door**, and somebody looking for a control
+ * that had moved spent the trip finding that out.
+ *
+ * So the row has gone, with `⌘,` and the palette's command, and the Vault is
+ * a pane of the Organisation destination like the four before it — in
+ * `PANE_HOME` below, listed by `config/organisation.ts`'s `panesFor`. There
+ * is no `SETTINGS` list and no `SETTINGS_HOME` any more: one table decides
+ * which destination owns a pane, and nothing decides it by array order.
  */
 import { type LucideIcon, Building2, Clock, FolderGit2, House, ListTodo, Puzzle, Server, Shapes } from "lucide-react";
 import { paneAt } from "~/ui/config/panes";
@@ -146,18 +155,28 @@ export const DESTINATIONS: Destination[] = [
  * it, so the rail stays lit on the right icon and the panel beside it offers
  * that destination's other panes.
  *
- * **The Vault is deliberately absent.** It has no destination to light, and
- * inventing one would mark a work surface you are not in. They are listed in `config/panes.ts`'s `SETTINGS` instead, and that
- * is what the page's own index is built from — the two are checked against each
- * other in `destinations.test.ts`, because a pane that falls out of both tables
- * is a pane nothing can reach.
+ * **The Vault is in here now, and it was the last pane that was not.** It was
+ * deliberately absent while Settings existed: it had no destination to light,
+ * and the argument was that inventing one would mark a work surface you are
+ * not in. That argument rested on the profile menu's Settings row being a way
+ * in. The row has gone — it said *Settings* and opened one screen about
+ * secrets, which is the dead end that took it out — and Settings' own list
+ * went with it, so this table is the only thing left that can make a pane
+ * reachable.
  *
- * **People, Teams and Directories moved out of that list into Organisation.**
- * They kept their addresses and they are still drawn by `Configuration.tsx`;
- * what changed is which table names them, which is the whole of what decides
- * whether the rail lights and which index the pane carries. They were in
- * `SETTINGS` because they had no destination to belong to, and now they have
- * one.
+ * **Being in `config/panes.ts`'s `PANES` was never enough**, which is the
+ * trap worth writing down: nothing renders `PANES`. It tells `paneAt` that an
+ * address resolves, and each destination's panel names its own rows, so a
+ * pane listed there and owned by nobody is reachable only by typing it.
+ * `destinations.test.ts` now asserts this table names *every* pane in `PANES`
+ * — no second table to fall into, so the check is the stronger one.
+ *
+ * **People, Teams and Directories moved into Organisation first, and the
+ * Vault was the last to follow.** They kept their addresses and they are
+ * still drawn by `Configuration.tsx`; what changed is which table names them,
+ * which is the whole of what decides whether the rail lights and which index
+ * the pane carries. They were Settings' because they had no destination to
+ * belong to, and now every pane has one.
  */
 const PANE_HOME: Record<string, DestinationId> = {
   skills: "customize",
@@ -187,6 +206,14 @@ const PANE_HOME: Record<string, DestinationId> = {
      there. A member who typed the address still gets a destination that makes
      sense; what they get drawn is `Configuration.tsx`'s business. */
   server: "organisation",
+  /* **The Vault, which followed the deployment pane out of Settings for the
+     same reason and one release later.** A secret is held *by* this
+     installation for whoever can reach it — that was the argument for keeping
+     it out of every destination while it had a menu row of its own, and it is
+     just as good an argument for putting it beside the installation now that
+     the row has gone. Unlike `server` it is listed for everybody: `panesFor`
+     has it among the ungated panes, because this is its only index. */
+  vault: "organisation",
 };
 
 /**
@@ -195,10 +222,15 @@ const PANE_HOME: Record<string, DestinationId> = {
  * A workspace keeps the Dashboard's: you are still in Dashboard when you are
  * reading one, the way you are still in Customize when you are reading one
  * skill. `null` is for the screens that are nobody's — the account, the style
- * page, and the Vault and Updates — where the rail shows nothing
- * as current rather than guessing. Nothing as current is the honest answer
- * there: you are not in a work surface, and the place you *are* in is a row in
- * the profile menu, which the rail cannot point at.
+ * page, the connect and setup screens, and Updates — where the rail shows
+ * nothing as current rather than guessing. Nothing as current is the honest
+ * answer there: you are not in a work surface, and the place you *are* in is
+ * a row in the profile menu, which the rail cannot point at.
+ *
+ * **The Vault used to be in that list and is not any more.** It is the
+ * Organisation destination's pane now, so the rail lights ⌘8 for it — which
+ * is the point: a screen the rail marks nothing for is a screen with no index
+ * and no way out but the back button, and that was the Vault's whole problem.
  */
 export function destinationAt(path: string): DestinationId | null {
   if (path.startsWith("/configuration")) {

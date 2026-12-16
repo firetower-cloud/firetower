@@ -696,7 +696,7 @@ export function deploymentMode(): DeploymentMode {
 export type OrganisationPane = { at: string; label: string };
 
 /**
- * The four panes that are everybody's, in the order the panel draws them.
+ * The five panes that are everybody's, in the order the panel draws them.
  *
  * People first because it is where the destination opens and the only one of
  * the three about *who* somebody has a daily reason to be on; Directories last
@@ -710,12 +710,36 @@ export type OrganisationPane = { at: string; label: string };
  * one pane with one shape. Adding a gate the handler does not have would be a
  * defect rather than caution, and it would make the surface a member lands on
  * smaller for no reason anybody could point at.
+ *
+ * ## The Vault is here because the profile menu stopped being anywhere
+ *
+ * It was Settings' last pane, and Settings was a row in the profile menu that
+ * said *Settings* and landed on one screen about secrets. That row has gone,
+ * and with it `⌘,` and the palette's command — so this list is the Vault's
+ * only index. **A pane in `PANES` is not a pane anybody can reach**: nothing
+ * renders `PANES`, which only tells `paneAt` that the address resolves, and
+ * each destination's panel names its own rows. The Vault was in that gap, and
+ * taking the menu row out without putting it here is how a secret store
+ * becomes an address you have to already know.
+ *
+ * **Ungated, for the same reason Usage is.** `filed_within` is the secrets
+ * handler's predicate too — the sentence above names it — so the Vault is a
+ * member's own held secrets and an administrator's are whatever they were
+ * granted. It must be listed on every deployment for every role: almost every
+ * installation is self-hosted, the vault is where its credentials are, and a
+ * row that appears only where organisations are sold would take the Vault
+ * away from nearly everybody running this.
  */
 const EVERYBODYS: OrganisationPane[] = [
   { at: "people", label: "People" },
   { at: "teams", label: "Teams" },
   { at: "directories", label: "Directories" },
   { at: "usage", label: "Usage" },
+  /* Between Usage and the deployment pane, which is where `PANES` has had it
+     all along — Access, then what it cost, then Credentials, then the server.
+     The order was already decided in `config/panes.ts`; this is the first
+     panel that draws it. */
+  { at: "vault", label: "Vault" },
 ];
 
 /** The deployment pane, which only an operator of the deployment is shown. */
@@ -745,11 +769,19 @@ export function mayOperateDeployment(mode: DeploymentMode, me: Signed): boolean 
  * different interfaces rather than the same interface configured differently.
  *
  * **It is never empty**, in any of the four combinations, and that is the
- * property worth protecting rather than the contents: the three panes above
- * are everybody's, and hiding a fourth must not make the destination itself
+ * property worth protecting rather than the contents: the five panes above
+ * are everybody's, and hiding a sixth must not make the destination itself
  * conditional. A member pressing ⌘8 lands on a populated read-only surface,
  * which is ticket 02's rule and the regression this function exists to not
  * cause.
+ *
+ * **And the Vault is in the ungated half on purpose.** It is the only pane
+ * here with no other way in — People, Teams, Directories and Usage would
+ * still be reachable from ⌘8 if this list forgot them, because the
+ * destination opens on People and the rail lights for all of them. Putting
+ * the Vault behind `mayOperateDeployment` would make it unreachable for a
+ * member rather than merely unlisted, which is the distinction the comment
+ * above `deploymentMode` draws.
  */
 export function panesFor(mode: DeploymentMode, me: Signed): OrganisationPane[] {
   return mayOperateDeployment(mode, me) ? [...EVERYBODYS, DEPLOYMENT] : [...EVERYBODYS];
