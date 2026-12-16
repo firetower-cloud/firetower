@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.82.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.81.0...firetower-v0.82.0) (2026-12-16)
+
+
+### Features
+
+* **accounts:** delete an organisation, and the two parts the schema cannot ([fd6cc88](https://github.com/firetower-cloud/firetower/commit/fd6cc88efd1dbcbc45c4711883b03aa92883f57c))
+* an administrator can delete their organisation, and everything attached to it ([c2c6d44](https://github.com/firetower-cloud/firetower/commit/c2c6d440c08bf3b83db5e894eb8df1de34489f33))
+* **api:** DELETE /api/v1/organizations/{orgId} ([22a9395](https://github.com/firetower-cloud/firetower/commit/22a9395bec523980889d9d89c16ee0e35bf5b4e7))
+* **mobile:** the plan a conversation spends, and how full its context is ([a2a0593](https://github.com/firetower-cloud/firetower/commit/a2a05931bd6f55164595bd3c5588591cbee6a2ed))
+* **server:** a deployment that sells organisations keeps telemetry on ([f2f10ba](https://github.com/firetower-cloud/firetower/commit/f2f10ba9664d0b43a1cd31b311dfd42a218eea4e))
+* **server:** a deployment that sells organisations keeps telemetry on ([5f52088](https://github.com/firetower-cloud/firetower/commit/5f520888574e007a1a149c42068f9bc3785b34d4))
+
+
+### Bug Fixes
+
+* **api:** the one failure between cancelling and deleting says what happened ([f2ef8d0](https://github.com/firetower-cloud/firetower/commit/f2ef8d0182a1428ff41bbdc3dd467f1d6c10f9ff))
+* **server:** name the plan a workspace may not spend ([9355a2e](https://github.com/firetower-cloud/firetower/commit/9355a2edf87a16f430da79166c732b11bede1c79))
+* **server:** say the way out when a plan leaves the selection ([08e54b1](https://github.com/firetower-cloud/firetower/commit/08e54b1f09c88d6ac6915654e57e0470bceab597))
+* **worker:** report the machine's memory when connecting ([1e9d713](https://github.com/firetower-cloud/firetower/commit/1e9d713e04fe4ad40599553137e2f3e4ff13ef34))
+* **worker:** report the machine's memory when connecting ([b1c39ef](https://github.com/firetower-cloud/firetower/commit/b1c39ef66fc77102a0c128f2d883e2909f199a0c))
+
 ## [0.81.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.80.0...firetower-v0.81.0) (2026-12-13)
 
 

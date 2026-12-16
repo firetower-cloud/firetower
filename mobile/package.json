@@ -1,7 +1,7 @@
 {
   "name": "firetower-mobile",
   "private": true,
-  "version": "0.33.0",
+  "version": "0.34.0",
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",
