@@ -373,19 +373,19 @@ pub async fn build(db: &Db, accounts: &Accounts, day: NaiveDate) -> Result<Diges
     let month = end - Duration::days(28);
 
     /* **The retention window, carried into every read of
-       `consumption_events` below.**
+    `consumption_events` below.**
 
-       It cannot change a digest today and it is here anyway.
-       `days_to_compute` only ever asks for the last `KEEP_UNDELIVERED_DAYS`,
-       which is thirty, so a window of a hundred and eighty never bites —
-       and a window that applies everywhere except where somebody has
-       checked it does not bite is one that bites the day the other number
-       moves. The card promises the product does not show analytics data
-       older than the window; this is that promise holding on the reads
-       rather than on the arithmetic that happens to precede them.
+    It cannot change a digest today and it is here anyway.
+    `days_to_compute` only ever asks for the last `KEEP_UNDELIVERED_DAYS`,
+    which is thirty, so a window of a hundred and eighty never bites —
+    and a window that applies everywhere except where somebody has
+    checked it does not bite is one that bites the day the other number
+    moves. The card promises the product does not show analytics data
+    older than the window; this is that promise holding on the reads
+    rather than on the arithmetic that happens to precede them.
 
-       `None` on every deployment that keeps everything, which is every
-       self-hosted one. */
+    `None` on every deployment that keeps everything, which is every
+    self-hosted one. */
     let kept = db.retention_days().map(|days| days as i32);
 
     let (workspaces_active, sessions_active, tasks_worked) =

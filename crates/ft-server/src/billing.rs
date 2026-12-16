@@ -264,7 +264,11 @@ mod tests {
     #[test]
     fn a_deployment_that_sells_nothing_keeps_everything() {
         let off = Billing::from_env(None, EVERYTHING, true).expect("no variable is not an error");
-        assert_eq!(off.retention_days(), None, "a self-hoster was given a window");
+        assert_eq!(
+            off.retention_days(),
+            None,
+            "a self-hoster was given a window"
+        );
 
         let on = Billing::from_env(Some("https://firetower.com/new".into()), EVERYTHING, true)
             .expect("an address");

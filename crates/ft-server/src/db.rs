@@ -290,9 +290,9 @@ impl Db {
                 pool::Settings::of(connections, connections, std::time::Duration::from_secs(10)),
             ),
             /* A fixture keeps everything, which is a self-hosted
-               installation and is also what makes a test about a row from
-               last year a test about that row. `keeping` is how one asks
-               for a window. */
+            installation and is also what makes a test about a row from
+            last year a test about that row. `keeping` is how one asks
+            for a window. */
             retention: None,
             home: crate::org::Home::default(),
         }

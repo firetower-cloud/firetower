@@ -373,12 +373,18 @@ describe("a step 2 somebody was sent back to", () => {
    * **The organisation already exists, so the way back would make a second
    * one.**
    *
-   * Step 1 writes the organisation at its end, because Checkout needs a
-   * customer. Somebody who comes back from the provider and whose
-   * subscription cannot be recorded can walk back from the summary — and on
-   * step 2 the chevron would lead to a form whose only button creates
-   * another organisation. So there is no chevron there, and the card header
-   * is the indicator alone.
+   * Two doors onto the same place, and both have to be shut. Step 1 writes
+   * the organisation at its end, because Checkout needs a customer — so
+   * somebody who comes back from the provider and whose subscription cannot
+   * be recorded can walk back from the summary onto step 2, and somebody
+   * the paywall routes here with an `unpaid` organisation opens on step 2
+   * directly.
+   *
+   * In both, the chevron would lead to a form whose only button is
+   * `org-create`, which is not guarded: it would make a **second**
+   * organisation for somebody who already has one they have not paid for.
+   * The name being pre-filled makes that likelier rather than safer — the
+   * form looks finished and the button reads as *continue*.
    *
    * **And nothing announces it.** No banner, no *finish setting up*, no
    * amber anything: the person is looking at a form they half finished,
@@ -387,13 +393,34 @@ describe("a step 2 somebody was sent back to", () => {
    */
   it("has no way back to a step that is done, and says nothing about it", () => {
     const code = source();
-    expect(code).toContain("const stepOneIsDone = returning !== null;");
-    expect(code).toContain('if (at === "seats") return stepOneIsDone ? undefined : () => setStep("organisation");');
+    /* **Both doors, in one expression.** A build that covered only the
+       return would leave the paywall's route able to make a duplicate, and
+       that is the more reachable of the two. */
+    expect(code).toContain("const stepOneIsDone = returning !== null || unpaid !== null;");
+    expect(code).toContain(
+      'if (at === "seats") return stepOneIsDone ? undefined : () => setStep("organisation");',
+    );
     /* The state is named, so a QA pass and the artifact agree on it. */
     expect(code).toContain('? "resumed"');
     /* Nothing is added to the screen to explain it. */
     expect(code).not.toContain("finish setting up");
     expect(code).not.toContain("abandon");
+  });
+
+  /**
+   * **The paywall's own door opens on step 2, and draws it as resumed.**
+   *
+   * `Gate` hands an `unpaid` organisation straight to this component, which
+   * opens on the seat step with `org` already set. That is the artifact's
+   * *resumed* state arriving by the route the paywall built, so it has to
+   * draw the same way as the one that arrives from a failed return.
+   */
+  it("draws the paywall's route as the same state", () => {
+    const code = source();
+    expect(code).toContain('returning ? "card" : unpaid ? "seats" : "organisation"');
+    /* And the organisation it was handed is the one it works with, so
+       nothing on the flow tries to create another. */
+    expect(code).toContain("returning ? { orgId: returning.orgId, name: returning.name } : unpaid,");
   });
 
   /**
@@ -1205,7 +1232,13 @@ describe("the machines step", () => {
       "dedicated-16x64",
       "standard-2x8",
     ]);
-    expect(source()).not.toContain(".sort(");
+    /* Scoped to the function rather than the file: a sort somewhere else in
+       this component later is not this assertion's business, and a guard
+       that fails for a reason it does not name is one people learn to
+       ignore. */
+    const code = source();
+    const fn = code.slice(code.indexOf("export function offeredShapes("));
+    expect(fn.slice(0, fn.indexOf("\n}")), "the in-stock sort came back").not.toContain(".sort(");
   });
 
   /**

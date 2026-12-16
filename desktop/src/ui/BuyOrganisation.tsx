@@ -925,11 +925,11 @@ export function BuyOrganisation({
           ? "ready"
           : "empty"
       : step === "seats"
-        ? /* Six states, ordered rather than independent. The two that are
-             about the catalogue come first because they change what is on
-             the card — the priced row is absent in both — and the three
-             that are about the seat count come after, because they only
-             change which stepper button is live. */
+        ? /* Six states, ordered rather than independent, widest first.
+             `resumed` is about how the screen was reached and changes a
+             control; the two catalogue ones change what is on the card —
+             the priced row is absent in both — and the three seat ones
+             only change which stepper button is live. */
           stepOneIsDone
           ? "resumed"
           : offerable === null
