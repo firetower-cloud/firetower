@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { cheapest, money, perMonth } from "./money";
-import type { Money } from "~/api/generated/model";
+import { cheapest, money, perHour, perMonth, rate } from "./money";
+import type { Money, Rate } from "~/api/generated/model";
 
 const at = (cents: number, currency: string): Money => ({ cents, currency });
+const per = (micros: number, currency: string): Rate => ({ micros, currency });
 
 describe("a price is written in the currency it came in", () => {
   /**
@@ -88,5 +89,45 @@ describe("the cheapest of a set", () => {
     // screen under a verb.
     expect(cheapest([at(2900, "USD"), at(2500, "EUR")])).toBeUndefined();
     expect(cheapest([])).toBeUndefined();
+  });
+});
+
+describe("an hourly rate keeps the digits a monthly price does not need", () => {
+  /**
+   * **The reason `Rate` is not `Money`.** The cheapest machine is $0.0149 an
+   * hour. In cents that is 1.49, and both ways of forcing it into a cents
+   * field are badly wrong: $0.01 is a third under and $0.02 is a third over.
+   */
+  it("shows a sub-cent rate instead of rounding it to a cent", () => {
+    expect(rate(per(14_858, "USD"))).toBe("$0.0149");
+    expect(rate(per(22_858, "USD"))).toBe("$0.0229");
+  });
+
+  /**
+   * Two rungs of the ladder must not render identically. If they do, the
+   * figure has stopped telling anybody anything.
+   */
+  it("tells two rungs apart", () => {
+    expect(rate(per(14_858, "USD"))).not.toEqual(rate(per(22_858, "USD")));
+  });
+
+  /** `$0.2` reads as a typo on the one kind of string that has to look exact. */
+  it("never shows a single decimal place", () => {
+    expect(rate(per(200_000, "USD"))).toBe("$0.20");
+    expect(rate(per(1_500_000, "USD"))).toBe("$1.50");
+  });
+
+  it("uses the catalogue's currency, like every other figure here", () => {
+    expect(rate(per(14_858, "USD"))).not.toContain("€");
+    expect(rate(per(14_858, "EUR"))).not.toContain("$");
+    expect(rate(per(14_858, "USD"))).not.toContain("US$");
+  });
+
+  it("falls back to the code rather than to a naked number", () => {
+    expect(rate(per(14_858, "XYZ"))).toContain("XYZ");
+  });
+
+  it("says the unit of time once", () => {
+    expect(perHour(per(14_858, "USD"))).toBe("$0.0149 an hour");
   });
 });

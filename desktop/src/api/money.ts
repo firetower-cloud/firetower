@@ -15,7 +15,7 @@
  * worth a table in this repository, and all of which is wrong in at least
  * one locale if we write it ourselves.
  */
-import type { Money } from "~/api/generated/model";
+import type { Money, Rate } from "~/api/generated/model";
 
 /**
  * `$29`, `€29`, `29,50 €` — whatever that currency looks like here.
@@ -81,6 +81,54 @@ export function money(price: Money): string {
  */
 export function perMonth(price: Money): string {
   return `${money(price)}/mo`;
+}
+
+/**
+ * A rate, in the currency it is in. `$0.0149`.
+ *
+ * **Micros in, major units out.** A `Rate` counts millionths of a currency
+ * unit rather than cents, because the supplier quotes $0.0104 an hour for the
+ * smallest machine and that is not a whole number of cents. See the Rust
+ * `Rate` for why it is a separate type from `Money`.
+ *
+ * **Four decimal places, and two at minimum.** Four is what a rate is quoted
+ * to everywhere it is quoted, and it is enough to tell two rungs apart —
+ * $0.0149 and $0.0229 are distinct, $0.01 and $0.02 are a rounding that makes
+ * the cheapest machine look 34% dearer than it is. Two at minimum because
+ * `$0.2` reads as a typo in the one place a figure has to look exact.
+ *
+ * The displayed figure is rounded, so it can sit a fraction of a cent either
+ * side of the rate that is actually charged. That is why what is on the
+ * button somebody presses is the monthly price, which is whole.
+ */
+export function rate(price: Rate): string {
+  const amount = price.micros / 1_000_000;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency: price.currency,
+      /* `$0.01`, not `US$0.01` — see `money`. */
+      currencyDisplay: "narrowSymbol",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    }).format(amount);
+  } catch {
+    /* A currency code `Intl` does not know. The code is still the honest
+       answer and beats a bare number, exactly as in `money`. */
+    return `${price.currency} ${amount}`;
+  }
+}
+
+/**
+ * The same, with the unit of time on it. `$0.0149 an hour`.
+ *
+ * The half of `perMonth` its own note anticipated: *"one place to change if a
+ * shape is ever sold by anything but the month"*. A shape now publishes both,
+ * because the catalogue reads both from the supplier rather than dividing one
+ * into the other.
+ */
+export function perHour(price: Rate): string {
+  return `${rate(price)} an hour`;
 }
 
 /**

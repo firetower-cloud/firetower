@@ -302,6 +302,7 @@ export * from './pullState.ts';
 export * from './question.ts';
 export * from './questionOption.ts';
 export * from './rankedPlan.ts';
+export * from './rate.ts';
 export * from './rawSource.ts';
 export * from './reach.ts';
 export * from './reached.ts';

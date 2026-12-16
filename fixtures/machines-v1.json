@@ -64,12 +64,16 @@
     "code": "standard-4x16",
     "region": "eu",
     "kind": "general",
-    "displayName": "Standard · 4 vCPU · 16 GB",
-    "cpus": 4,
+    "displayName": "Standard · 8 vCPU · 16 GB",
+    "cpus": 8,
     "memoryMb": 16384,
     "diskGb": 160,
     "pricePerMonth": {
-      "cents": 3200,
+      "cents": 2700,
+      "currency": "USD"
+    },
+    "pricePerHour": {
+      "micros": 42286,
       "currency": "USD"
     },
     "term": "prorated",
@@ -78,15 +82,38 @@
   "machine_catalogue": {
     "shapes": [
       {
+        "code": "standard-2x4",
+        "region": "eu",
+        "kind": "general",
+        "displayName": "Standard · 2 vCPU · 4 GB",
+        "cpus": 2,
+        "memoryMb": 4096,
+        "diskGb": 40,
+        "pricePerMonth": {
+          "cents": 1000,
+          "currency": "USD"
+        },
+        "pricePerHour": {
+          "micros": 14858,
+          "currency": "USD"
+        },
+        "term": "prorated",
+        "inStock": true
+      },
+      {
         "code": "standard-4x16",
         "region": "eu",
         "kind": "general",
-        "displayName": "Standard · 4 vCPU · 16 GB",
-        "cpus": 4,
+        "displayName": "Standard · 8 vCPU · 16 GB",
+        "cpus": 8,
         "memoryMb": 16384,
         "diskGb": 160,
         "pricePerMonth": {
-          "cents": 3200,
+          "cents": 2700,
+          "currency": "USD"
+        },
+        "pricePerHour": {
+          "micros": 42286,
           "currency": "USD"
         },
         "term": "prorated",

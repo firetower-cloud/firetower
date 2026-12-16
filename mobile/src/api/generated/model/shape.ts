@@ -7,6 +7,7 @@
  */
 import type { ImageManifest } from './imageManifest';
 import type { Money } from './money';
+import type { Rate } from './rate';
 import type { RegionCode } from './regionCode';
 import type { ShapeCode } from './shapeCode';
 import type { ShapeKind } from './shapeKind';
@@ -42,11 +43,19 @@ export interface Shape {
   kind: ShapeKind;
   /** @minimum 0 */
   memoryMb: number;
+  pricePerHour?: null | Rate;
   /**
      * What one month of it costs, **and in which currency**.
      *
      * One value rather than a number and an assumption — see [`Money`]. A
      * re-priced or re-denominated catalogue is read, not mirrored here.
+     *
+     * **The catalogue computes this per request** from what the machine
+     * costs its supplier, so it moves when a supplier's price moves. What
+     * it does not move is a machine somebody is already renting: a lease
+     * copies its rate when it is created. So this is what a machine rented
+     * *now* will cost for as long as it runs, which is the thing worth
+     * putting on a button.
      */
   pricePerMonth: Money;
   region: RegionCode;

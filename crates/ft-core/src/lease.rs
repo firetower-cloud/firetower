@@ -288,6 +288,39 @@ impl fmt::Display for Money {
     }
 }
 
+/// A **rate** — an amount per unit of time — in the currency it is in.
+///
+/// Millionths of a currency unit rather than cents, which is why this is a
+/// second type beside [`Money`] rather than a field on it.
+///
+/// The supplier quotes an hourly figure of $0.0104 for the smallest machine.
+/// In cents that is 1.04, which a cents field cannot hold: rounded it is
+/// $0.01 and ceiled it is $0.02 — 4% under and 92% over before any margin.
+/// A rate is multiplied by hundreds of hours before anybody is billed for
+/// it, so the third decimal place is real money by the end of a month.
+///
+/// [`Money`] is an **amount somebody is billed** — whole, final, read off a
+/// screen. A `Rate` is a **figure that gets multiplied**, and what makes it
+/// safe is precision rather than roundness. `desktop/src/api/money.ts`
+/// renders both and is the only thing that decides how either looks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Rate {
+    /// Millionths of a currency unit, per hour. $1.00 an hour is
+    /// `1_000_000`. **Integer, never a float.**
+    #[schema(example = 14858)]
+    pub micros: i64,
+    pub currency: CurrencyCode,
+}
+
+impl fmt::Display for Rate {
+    /// For a log line and a panic message, **not for a screen** — see
+    /// [`Money`]'s, which says the same thing for the same reason.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} per hour", self.currency, self.micros)
+    }
+}
+
 /// Which currency, by ISO 4217 code — `USD`, `EUR`.
 ///
 /// **Opaque, like [`ShapeCode`] and [`RegionCode`] beside it.** It is minted
@@ -393,7 +426,26 @@ pub struct Shape {
     ///
     /// One value rather than a number and an assumption — see [`Money`]. A
     /// re-priced or re-denominated catalogue is read, not mirrored here.
+    ///
+    /// **The catalogue computes this per request** from what the machine
+    /// costs its supplier, so it moves when a supplier's price moves. What
+    /// it does not move is a machine somebody is already renting: a lease
+    /// copies its rate when it is created. So this is what a machine rented
+    /// *now* will cost for as long as it runs, which is the thing worth
+    /// putting on a button.
     pub price_per_month: Money,
+    /// What one hour of it costs, in micros — see [`Rate`].
+    ///
+    /// Beside the monthly figure and not derived from it: the supplier
+    /// answers both in one call, and a month is sold more cheaply than 730
+    /// hours of the same machine. Dividing one into the other would throw
+    /// that discount away and disagree with the invoice.
+    ///
+    /// `None` is a catalogue that does not publish one — every supplier
+    /// answered without it before this field existed, and a missing rate is
+    /// drawn as nothing rather than invented.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_per_hour: Option<Rate>,
     pub term: Term,
     /// What is already on the machine when it is handed over.
     ///
@@ -614,12 +666,12 @@ mod tests {
 
     /// **A catalogue that says nothing new looks exactly as it did.**
     ///
-    /// `regionLabel` and `image` are both additive, and both have to be
-    /// *absent* rather than `null` when unset. `fixtures/machines-v1.json`
-    /// is committed identically in `backend` and compared by key path on
-    /// both sides, so a `null` here is a key there — a contract break in a
-    /// repository this one cannot change, for two fields it is not yet
-    /// sending.
+    /// `regionLabel`, `image` and `pricePerHour` are all additive, and all
+    /// have to be *absent* rather than `null` when unset.
+    /// `fixtures/machines-v1.json` is committed identically in `backend` and
+    /// compared by key path on both sides, so a `null` here is a key there —
+    /// a contract break in a repository this one cannot change, for fields
+    /// it is not yet sending.
     #[test]
     fn the_fields_a_catalogue_has_not_filled_in_are_not_on_the_wire() {
         let plain = Shape {
@@ -635,6 +687,7 @@ mod tests {
                 cents: 3_200,
                 currency: CurrencyCode::from_stored("USD"),
             },
+            price_per_hour: None,
             term: Term::Prorated,
             in_stock: true,
             image: None,
@@ -644,7 +697,7 @@ mod tests {
         assert!(
             !on_the_wire
                 .iter()
-                .any(|k| *k == "regionLabel" || *k == "image"),
+                .any(|k| *k == "regionLabel" || *k == "image" || *k == "pricePerHour"),
             "an unfilled field is on the wire: {on_the_wire:?}"
         );
 
