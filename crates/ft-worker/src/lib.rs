@@ -401,7 +401,8 @@ impl Worker {
                 worker_version: env!("CARGO_PKG_VERSION").to_string(),
                 arch: std::env::consts::ARCH.to_string(),
                 cpus: num_cpus(),
-                memory_mb: 0,
+                // Zero when this machine cannot be measured, as the capacity report does.
+                memory_mb: crate::capacity::memory().map_or(0, |(total, _)| total),
                 docker,
             })
             .await?;
