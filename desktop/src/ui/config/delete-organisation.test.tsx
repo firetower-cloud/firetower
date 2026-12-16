@@ -15,7 +15,7 @@
  * is QA's.
  */
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getMeQueryKey } from "~/api/generated/auth/auth";
@@ -177,5 +177,126 @@ describe("the delete-organisation section", () => {
     expect(copy.WORD).toBe("DELETE");
     /* The swap that would pass every render assertion above. */
     expect(pane).not.toMatch(/\buseConfirm\b(?!ByName)/);
+  });
+});
+
+/* ── Where the delete leaves you ──────────────────────────────────────────
+
+   0.82.0 shipped this control and the owner deleted his own organisation
+   with it. The mutation succeeded, the cache was invalidated, and nothing
+   navigated — so the window stayed on `#/configuration/server`, a pane
+   belonging to an organisation that no longer existed, and `Gate` drew
+   *"This Firetower is set up"* over an **Open Firetower** button that went
+   nowhere.
+
+   `deleted` is the whole of what happens after the mutation, extracted for
+   `arrived`'s reason in `orgs.tsx`: there is no DOM in this suite, so the
+   button cannot be pressed, and what has to be true after an
+   organisation-shaped transition is asserted against a real `QueryClient`
+   instead. */
+
+/**
+ * A window to navigate in. The hash is the whole address — see the router
+ * shim — so `navigate("/")` is observable as a plain property write.
+ */
+function stubWindow(hash: string) {
+  vi.stubGlobal("window", {
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    location: { hash, search: "", origin: "https://cloud.usefiretower.com", protocol: "https:" },
+    history: { pushState: () => {}, replaceState: () => {}, back: () => {}, forward: () => {} },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  });
+}
+
+/** The real `deleted`, imported under a stubbed window so the shim binds to it. */
+async function afterDelete(hash = "#/configuration/server") {
+  vi.resetModules();
+  stubWindow(hash);
+  const { deleted } = await import("./delete-organisation");
+  return deleted;
+}
+
+describe("what happens once the organisation is gone", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+  afterEach(() => vi.unstubAllGlobals());
+
+  /**
+   * **The acceptance criterion.** The root is where `Gate` draws
+   * `NoOrganisation` — the one screen that offers this person anything —
+   * and the pane they pressed the button on is about to be about nothing.
+   */
+  it("lands on the root rather than the pane that has just ceased to exist", async () => {
+    const deleted = await afterDelete("#/configuration/server");
+    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await deleted(cache);
+    expect(window.location.hash).toBe("#/");
+  });
+
+  /**
+   * **And the cache goes.** Every cached answer in the window is about an
+   * organisation that no longer exists, so this is the one place a blanket
+   * invalidation is right.
+   */
+  it("re-asks everything, because everything held was about that organisation", async () => {
+    const deleted = await afterDelete();
+    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const all = vi.spyOn(cache, "invalidateQueries");
+    await deleted(cache);
+    expect(all).toHaveBeenCalled();
+    /* Everything: a filter here would be a list that goes stale. */
+    expect(all.mock.calls[0]?.[0]).toBeUndefined();
+  });
+
+  /**
+   * **`/auth/me` settles first, and on its own.**
+   *
+   * `Gate` decides between the door and the wizard from two reads. `/auth/me`
+   * is what makes this account memberless; `/setup` answers `completed:
+   * false` to a memberless request, which is the wizard. Invalidated
+   * together there is no order between them, so a `/setup` that answered
+   * while this client still believed in the membership flashes the exact
+   * screen this ticket is about on the way to the door.
+   *
+   * Asserted as a sequence rather than as two facts: what is wrong with the
+   * blanket invalidation is only ever its *position*.
+   */
+  it("settles the membership read before re-asking anything else", async () => {
+    const deleted = await afterDelete();
+    const seen: string[] = [];
+    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await cache.fetchQuery({
+      queryKey: getMeQueryKey(),
+      queryFn: async () => {
+        seen.push("/auth/me");
+        return me();
+      },
+    });
+    vi.spyOn(cache, "invalidateQueries").mockImplementation(async () => {
+      seen.push("everything else");
+    });
+    await deleted(cache);
+    expect(seen).toEqual(["/auth/me", "/auth/me", "everything else"]);
+  });
+
+  /**
+   * **The pane hands the whole transition over** rather than keeping half of
+   * it. A component that invalidated here and navigated somewhere else, or
+   * navigated and forgot to invalidate, would pass the cases above — they
+   * test `deleted`, and this is what makes them test the button.
+   *
+   * At the source, comments stripped, for the reason the typed-word case
+   * above gives: this file argues at length and a check that counted the
+   * explanation would be measuring the prose.
+   */
+  it("is what the pane does on a success, and all of it", () => {
+    const pane = readFileSync(new URL("./DeleteOrganisation.tsx", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(pane).toContain("await deleted(cache)");
+    /* The two halves it used to do inline, neither of which may be left
+       behind doing half the job. */
+    expect(pane).not.toContain("invalidateQueries");
+    expect(pane).not.toContain("navigate(");
   });
 });

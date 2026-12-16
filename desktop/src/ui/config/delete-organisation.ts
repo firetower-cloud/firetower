@@ -1,12 +1,18 @@
 /**
- * Who may delete an organisation, and every sentence the screen says about
- * it.
+ * Who may delete an organisation, every sentence the screen says about it,
+ * and where it leaves you.
  *
- * Two things in one file, for `organisation.ts`'s reason and `machines-copy`'s:
- * a rule written at the point a control is drawn is a rule nobody can test
- * and nobody can find again, and a set of sentences scattered through a
- * component is a set nobody can review as a set.
+ * Three things in one file, for `organisation.ts`'s reason and
+ * `machines-copy`'s: a rule written at the point a control is drawn is a rule
+ * nobody can test and nobody can find again, and a set of sentences scattered
+ * through a component is a set nobody can review as a set. The third is here
+ * for `arrived`'s reason in `orgs.tsx` — what has to be true after an
+ * organisation-shaped transition is asserted against a real `QueryClient`
+ * rather than by driving a button there is no DOM to press.
  */
+import type { QueryClient } from "@tanstack/react-query";
+import { getMeQueryKey } from "~/api/generated/auth/auth";
+import { navigate } from "~/shims/next-navigation";
 
 /** An organisation as the switcher lists it. */
 export type Named = { id: string; name: string } | null;
@@ -111,3 +117,45 @@ export const copy = {
 
   CONFIRM_ACTION: "Delete organisation",
 } as const;
+
+/**
+ * What this client does once the organisation is gone.
+ *
+ * **The address first.** Every pane under `#/configuration` belongs to an
+ * organisation that has ceased to exist, and the one the control is drawn on
+ * is the one somebody is standing on when they press it. Left there, the
+ * owner of a cloud organisation got *"This Firetower is set up"* over an
+ * **Open Firetower** button that went nowhere. The root is where `Gate` draws
+ * `NoOrganisation`, which is the only screen that offers this person
+ * anything: set one up, or wait for an invitation.
+ *
+ * It is not announced. Nothing says *your organisation was deleted* on the
+ * way out — somebody who has just typed DELETE into a confirmation does not
+ * need to be told what they did, and the screen they land on is already the
+ * one that is true for them.
+ *
+ * ## Why `/auth/me` is re-read on its own before the rest
+ *
+ * `Gate` decides between the door and the wizard from two reads, and
+ * invalidating the lot at once leaves no order between them. `/auth/me` is
+ * what makes this account memberless; `GET /api/v1/setup` answers
+ * `completed: false` to a memberless request — correctly, there is nothing
+ * onboarded. Whichever lands first is what gets drawn, so a `/setup` that
+ * answered while this client still believed in the membership is the setup
+ * wizard, flashed on the way to the door.
+ *
+ * Settling `/auth/me` first closes that window rather than narrowing it:
+ * `useGate` keeps `/setup` **disabled** while the account is memberless, so
+ * once this resolves the blanket invalidation below cannot refetch it at all.
+ * The cost is one extra `/auth/me`, on an action somebody performs once.
+ */
+export async function deleted(cache: QueryClient) {
+  navigate("/");
+  await cache.refetchQueries({ queryKey: getMeQueryKey() });
+  /* **Everything, and this is the one place that is right.** `Name`
+     invalidates two keys because one word moved; here every cached answer in
+     the window is about an organisation that no longer exists. The session
+     survives with nothing to look at, which is what `Gate` draws the
+     no-organisation door for. */
+  await cache.invalidateQueries();
+}
