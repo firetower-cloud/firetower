@@ -36,7 +36,7 @@ import { getListHostsQueryKey as hostsKey } from "~/api/generated/hosts/hosts";
 import type { Host, Session, Shape } from "~/api/generated/model";
 import { useSessions } from "~/data";
 import { useConfirm, useConfirmByName } from "~/ui/Confirm";
-import { money, perMonth } from "~/api/money";
+import { money, perMonth, perHourAndMonth } from "~/api/money";
 import * as copy from "~/ui/config/machines-copy";
 import { disk, gb, kindOf } from "~/ui/config/CreateCloudMachine";
 
@@ -300,7 +300,9 @@ function Resize({
                 <span className="text-ui text-dim">{disk(s.diskGb)} disk</span>
                 <span className="min-w-0 truncate text-meta text-mute">{s.displayName}</span>
                 {current && <span className="text-micro text-mute">{copy.CURRENT}</span>}
-                <span className="text-ui text-bone">{money(s.pricePerMonth)}</span>
+                <span className="whitespace-nowrap text-ui text-bone">
+                  {perHourAndMonth(s.pricePerHour, s.pricePerMonth)}
+                </span>
               </button>
             );
           })}

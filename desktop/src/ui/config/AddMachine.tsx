@@ -44,7 +44,7 @@ import { ChevronDown, Cloud, Plus, Server as ServerIcon } from "lucide-react";
 import { Icon, MenuItem } from "~/components/ui";
 import { Pop } from "~/ui/Pop";
 import * as copy from "~/ui/config/machines-copy";
-import { cheapest, perMonth } from "~/api/money";
+import { cheapest, cheapestRate, perHourAndMonth } from "~/api/money";
 import type { Shape } from "~/api/generated/model";
 
 /**
@@ -105,7 +105,10 @@ export function AddMachineVerb({
     );
   }
 
+  // The floor of each column, not one shape's pair — see
+  // `CreateCloudMachine`'s `kinds`, which makes the same choice.
   const from = cheapest(shapes.map((s) => s.pricePerMonth));
+  const fromHour = cheapestRate(shapes.map((s) => s.pricePerHour));
 
   return (
     <div>
@@ -150,7 +153,7 @@ export function AddMachineVerb({
                   {/* Silent when the catalogue is empty or spans currencies:
                       a *From* line with no figure, or with a figure in a
                       currency somebody is not paying in, is worse than none. */}
-                  {from && <span className="text-meta text-mute">{copy.from(perMonth(from))}</span>}
+                  {from && <span className="text-meta text-mute">{copy.from(perHourAndMonth(fromHour, from))}</span>}
                 </span>
               </span>
             </MenuItem>

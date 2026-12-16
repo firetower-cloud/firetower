@@ -44,7 +44,8 @@ const shape = (over: Partial<Shape> = {}): Shape => ({
   cpus: 4,
   memoryMb: 16384,
   diskGb: 160,
-  pricePerMonth: { cents: 3200, currency: "USD" },
+  pricePerMonth: { cents: 2700, currency: "USD" },
+  pricePerHour: { micros: 42286, currency: "USD" },
   term: "prorated",
   inStock: true,
   ...over,
@@ -197,6 +198,107 @@ describe("the price on a verb and on a row", () => {
       expect(line).not.toContain("$");
       expect(line).not.toContain("£");
     }
+  });
+});
+
+describe("the hourly rate is on the screen, not only on the wire", () => {
+  /**
+   * The chooser's first step: one card per line, each carrying the floor of
+   * that line. `AddMachineVerb` draws the same *From* line, but inside a
+   * menu that a static render leaves closed — so the assertion is made here,
+   * where the markup actually contains it.
+   */
+  const onKindCards = (all: Shape[]) => {
+    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    cache.setQueryData(getListShapesQueryKey(), all);
+    return renderToStaticMarkup(
+      <QueryClientProvider client={cache}>
+        <CreateCloudMachine onClose={() => {}} onMade={() => {}} />
+      </QueryClientProvider>,
+    );
+  };
+
+  /**
+   * **The defect this exists to stop.** `pricePerHour` was added to the
+   * catalogue, a renderer was written for it, and nothing called the
+   * renderer — so a field that costs a network round trip to publish reached
+   * no reader at all. Asserted on **rendered markup** for that reason: a
+   * test of the formatter passes whether or not anybody draws it.
+   *
+   * The owner's instruction is *"show the from $x/h - $x per month"*.
+   */
+  it("draws both figures on a shape row", () => {
+    const html = draw(<ShapeRow shape={shape()} on={false} onPick={() => {}} />);
+    expect(html).toContain("$0.0423/h");
+    expect(html).toContain("$27/mo");
+    expect(html).toContain("·");
+  });
+
+  /**
+   * **`From` belongs to a floor and not to a figure.** The kind card stands
+   * for every shape on that line, so its figure is the cheapest of each
+   * column; a row names one shape, so its figure is that shape's own, with
+   * no `From` in front of it.
+   */
+  it("says From on the card that stands for a line, and not on a row", () => {
+    const cheap = shape({
+      code: "standard-2x4",
+      pricePerMonth: { cents: 1000, currency: "USD" },
+      pricePerHour: { micros: 14858, currency: "USD" },
+    });
+    expect(onKindCards([shape(), cheap])).toContain("From $0.0149/h · $10/mo");
+
+    const row = draw(<ShapeRow shape={cheap} on={false} onPick={() => {}} />);
+    expect(row).toContain("$0.0149/h · $10/mo");
+    expect(row).not.toContain("From");
+  });
+
+  /**
+   * **The floor of each column, not one shape's pair.** The supplier prices
+   * by the hour and by the month independently. On a catalogue where the
+   * two disagree about which shape is cheapest, taking the monthly winner's
+   * hourly rate would publish a number nobody can buy — so this builds a
+   * catalogue where they do disagree and checks both halves are the lowest.
+   */
+  it("takes the lowest of each figure, even when they belong to different shapes", () => {
+    const cheapByMonth = shape({
+      code: "a",
+      pricePerMonth: { cents: 1000, currency: "USD" },
+      pricePerHour: { micros: 90_000, currency: "USD" },
+    });
+    const cheapByHour = shape({
+      code: "b",
+      pricePerMonth: { cents: 9900, currency: "USD" },
+      pricePerHour: { micros: 14_858, currency: "USD" },
+    });
+    // $10 is the cheaper month and belongs to `a`; $0.0149 is the cheaper
+    // hour and belongs to `b`. The line carries one from each.
+    expect(onKindCards([cheapByMonth, cheapByHour])).toContain("From $0.0149/h · $10/mo");
+  });
+
+  /**
+   * A catalogue that publishes no hourly rate draws the monthly figure
+   * alone. The field is optional on the wire so `backend` could add it
+   * without this side changing, and a row with a stray middot in it would
+   * be worse than a row with one figure.
+   */
+  it("draws the monthly figure alone when no rate was published", () => {
+    const html = draw(
+      <ShapeRow shape={shape({ pricePerHour: undefined })} on={false} onPick={() => {}} />,
+    );
+    expect(html).toContain("$27/mo");
+    expect(html).not.toContain("/h");
+    expect(html).not.toContain("·");
+  });
+
+  /**
+   * **`/mo`, nowhere `a month`.** The approved artifact's words: *a screen
+   * that says both is worse than one that says either*.
+   */
+  it("never says a month", () => {
+    const html = draw(<ShapeRow shape={shape()} on={false} onPick={() => {}} />);
+    expect(html).not.toContain("a month");
+    expect(html).not.toContain("an hour");
   });
 });
 

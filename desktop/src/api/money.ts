@@ -120,15 +120,45 @@ export function rate(price: Rate): string {
 }
 
 /**
- * The same, with the unit of time on it. `$0.0149 an hour`.
+ * The same, with the unit of time on it. `$0.0149/h`.
  *
  * The half of `perMonth` its own note anticipated: *"one place to change if a
  * shape is ever sold by anything but the month"*. A shape now publishes both,
  * because the catalogue reads both from the supplier rather than dividing one
  * into the other.
+ *
+ * `/h` beside `/mo`, for the reason `/mo` exists: one vocabulary.
  */
 export function perHour(price: Rate): string {
-  return `${rate(price)} an hour`;
+  return `${rate(price)}/h`;
+}
+
+/**
+ * What a machine costs, both ways. `$0.0149/h · $10/mo`.
+ *
+ * **The two figures are the explanation.** There is no sentence here saying
+ * which one a customer pays, and adding one would be covering for the
+ * design rather than writing copy: the hourly rate is what a prorated shape
+ * accrues at and the monthly figure is what it comes to, and a row that
+ * needs a paragraph to say that is a row that should be drawn differently.
+ * Whether a shape is sold by the month at all is a separate fact with its
+ * own string — `machines-copy.A_FULL_MONTH`.
+ *
+ * Wrap it in `machines-copy.from` where the figure is a **floor** rather
+ * than the price — the cheapest of a line, on a card that stands for
+ * several shapes — and leave it bare on a row that names one shape.
+ *
+ * **`null` and `undefined` both mean "this catalogue published no hourly
+ * rate"**, and the caller draws the monthly figure alone rather than a
+ * half-built string. Both, because the generated model says
+ * `pricePerHour?: null | Rate` — the field is optional on the wire so that
+ * `backend` could add it without this side changing, and narrowing the
+ * parameter to one of the two would make every call site assert something
+ * the type does not promise.
+ */
+export function perHourAndMonth(hourly: Rate | null | undefined, monthly: Money): string {
+  if (!hourly) return perMonth(monthly);
+  return `${perHour(hourly)} · ${perMonth(monthly)}`;
 }
 
 /**
@@ -146,4 +176,25 @@ export function cheapest(prices: Money[]): Money | undefined {
   const currency = prices[0].currency;
   if (prices.some((p) => p.currency !== currency)) return undefined;
   return prices.reduce((low, p) => (p.cents < low.cents ? p : low));
+}
+
+/**
+ * The same, for rates, so a *From …* line can carry both figures.
+ *
+ * **A separate function rather than a generic one**, because the two types
+ * count in different units — cents and micros — and the one bug worth
+ * preventing here is comparing one against the other. A shared
+ * implementation would take the field name as a string and lose exactly the
+ * check that makes this safe.
+ *
+ * `undefined` on an empty set or a mixed currency, for `cheapest`'s reason:
+ * numbers in two currencies are not comparable, and the wrong answer would
+ * be invisible until it was on a screen under a verb.
+ */
+export function cheapestRate(rates: (Rate | null | undefined)[]): Rate | undefined {
+  const known = rates.filter((r): r is Rate => r !== undefined && r !== null);
+  if (known.length === 0) return undefined;
+  const currency = known[0].currency;
+  if (known.some((r) => r.currency !== currency)) return undefined;
+  return known.reduce((low, r) => (r.micros < low.micros ? r : low));
 }

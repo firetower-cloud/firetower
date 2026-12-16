@@ -121,7 +121,7 @@ import {
   useRentMachine,
 } from "~/api/generated/machines/machines";
 import type { Shape, ShapeCode } from "~/api/generated/model";
-import { cheapest, money as formatMoney, perMonth as pricePerMonth } from "~/api/money";
+import { cheapest, money as formatMoney, perHourAndMonth, perMonth as pricePerMonth } from "~/api/money";
 import { Icon } from "~/components/ui";
 import * as copy from "~/ui/org-copy";
 import * as machines from "~/ui/config/machines-copy";
@@ -514,7 +514,9 @@ function MachineRow({
           a machine's price — so the row chosen here is the row seen there.
           The amount carries its own currency from the catalogue; there is no
           symbol written down in this file. */}
-      <span className="said text-right">{pricePerMonth(shape.pricePerMonth)}</span>
+      <span className="said whitespace-nowrap text-right">
+        {perHourAndMonth(shape.pricePerHour, shape.pricePerMonth)}
+      </span>
       {/* **The fill is the state, and the tick is the confirmation.** A tick
           at the end of a row is the last thing read on a phone and the row
           is being pressed by a thumb that is covering it, so
