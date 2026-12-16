@@ -67,14 +67,35 @@ if (!existsSync(join(DIST, "index.html"))) {
 }
 
 /* ── the catalogue, as `GET /v1/machines/shapes` answers ────────────────
-   One out of stock on purpose, and it is now the row that **is not drawn**.
-   Keeping it in the fixture is what makes that measurable: the step should
-   show two rows against this catalogue, not three, and the card's
-   *From …* row should price the cheapest of the two that are offered. */
+   The four rungs `20261216000003` seeds, at the prices it computes and with
+   the display names it writes. The longest of them is
+   `Standard · 16 vCPU · 32 GB`, and it is **in stock on purpose**: a row
+   that is not drawn cannot clip, so putting the longest name on the row
+   that is withheld would have made the measurement look clean by measuring
+   nothing.
+
+   **One out of stock, and it is the row that is not drawn.** Keeping it in
+   the fixture is what makes that measurable: the step should show three
+   rows against this catalogue, not four, and the card's *From …* row
+   should price the cheapest of the three that are offered.
+
+   **`HOURLY=0` drops `pricePerHour` from every row**, which is how the
+   *with* and *without* columns of the truncation table were taken: a row
+   falls back to the monthly figure alone through `perHourAndMonth`, so the
+   A and B runs differ by the fixture and not by the build. */
+const HOURLY = process.env.HOURLY !== "0";
+const rung = (code, displayName, cpus, memoryMb, diskGb, cents, micros, inStock = true) => ({
+  code, region: "eu", regionLabel: "Europe", kind: "general", displayName,
+  cpus, memoryMb, diskGb,
+  pricePerMonth: { cents, currency: "USD" },
+  ...(HOURLY ? { pricePerHour: { micros, currency: "USD" } } : {}),
+  term: "prorated", inStock,
+});
 const SHAPES = [
-  { code: "standard-2x8", region: "eu", regionLabel: "Europe", kind: "general", displayName: "2 vCPU · 8 GB", cpus: 2, memoryMb: 8192, diskGb: 80, pricePerMonth: { cents: 1600, currency: "USD" }, term: "prorated", inStock: true },
-  { code: "standard-4x16", region: "eu", regionLabel: "Europe", kind: "general", displayName: "4 vCPU · 16 GB", cpus: 4, memoryMb: 16_384, diskGb: 160, pricePerMonth: { cents: 3200, currency: "USD" }, term: "prorated", inStock: true },
-  { code: "standard-8x32", region: "eu", regionLabel: "Europe", kind: "general", displayName: "8 vCPU · 32 GB", cpus: 8, memoryMb: 32_768, diskGb: 320, pricePerMonth: { cents: 6400, currency: "USD" }, term: "prorated", inStock: false },
+  rung("standard-2x4", "Standard · 2 vCPU · 4 GB", 2, 4096, 40, 1000, 14_858),
+  rung("standard-2x8", "Standard · 4 vCPU · 8 GB", 4, 8192, 80, 1500, 22_858, false),
+  rung("standard-4x16", "Standard · 8 vCPU · 16 GB", 8, 16_384, 160, 2700, 42_286),
+  rung("standard-8x32", "Standard · 16 vCPU · 32 GB", 16, 32_768, 320, 5000, 80_143),
 ];
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json" };
@@ -254,7 +275,7 @@ try {
       await desk.waitForTimeout(150);
       rows.push(await measure(desk, { width: SW, height: SH }, what));
     } catch {
-      rows.push({ viewport: `${SW}×${SH}`, step: what, cut: 0, worst: "", reachable: true, small: ["not reached"], card: { w: 0, h: 0 }, pane: { w: 0 }, pad: "-", sideways: 0 });
+      rows.push({ viewport: `${SW}×${SH}`, step: what, cut: 0, worst: "", reachable: true, small: ["not reached"], clipped: [], card: { w: 0, h: 0 }, pane: { w: 0 }, pad: "-", sideways: 0 });
     }
     await desk.close();
   }
@@ -268,7 +289,7 @@ const pad = (s, n) => String(s).padEnd(n);
 console.log(
   "\n" +
     pad("viewport", 11) + pad("step", 24) + pad("off screen", 12) + pad("card", 13) +
-    pad("pane", 16) + pad("scrolls x", 11) + pad("reach", 7) + "under 44px",
+    pad("pane", 16) + pad("reach", 7) + pad("under 44px", 12) + "text clipped",
 );
 for (const r of rows) {
   console.log(
@@ -276,13 +297,19 @@ for (const r of rows) {
       pad(r.cut ? `${r.cut}px ${r.worst}` : "none", 12) +
       pad(`${r.card.w}×${r.card.h}`, 13) +
       pad(`${r.pane.w} pad ${r.pad}`, 16) +
-      pad(r.sideways ? `${r.sideways}px` : "no", 11) +
       pad(r.reachable ? "yes" : "NO", 7) +
-      (r.small.length ? r.small.join(", ") : "none"),
+      pad(r.small.length ? r.small.join(", ") : "none", 12) +
+      ((r.clipped ?? []).length ? r.clipped.join(", ") : "none"),
   );
 }
-const bad = rows.filter((r) => r.cut > 0 || !r.reachable || (r.small.length && SW <= 560));
-console.log(bad.length ? `\n${bad.length} row(s) still wrong` : "\nnothing off screen, every top reachable, every control 44px");
+const bad = rows.filter(
+  (r) => r.cut > 0 || !r.reachable || (r.small.length && SW <= 560) || (r.clipped ?? []).length,
+);
+console.log(
+  bad.length
+    ? `\n${bad.length} row(s) still wrong`
+    : "\nnothing off screen, nothing clipped, every top reachable, every control 44px",
+);
 process.exit(bad.length ? 1 : 0);
 
 /** One screen, measured where it is drawn. */
@@ -336,8 +363,23 @@ async function measure(page, size, step) {
       }
     }
 
+    /* **Text that does not fit the box it is in.** `cut` cannot see this:
+       a column with `min-width: 0` and `truncate` never overflows the
+       window, it ellipsises inside its own cell — so a machine name losing
+       its last words is invisible to every other number here. A name is
+       the thing somebody reads to tell two rows apart, so it gets its own
+       column. */
+    const clipped = [];
+    for (const el of card.querySelectorAll("*")) {
+      if (el.children.length > 0) continue;
+      const over = el.scrollWidth - el.clientWidth;
+      if (over > 1 && el.textContent.trim()) {
+        clipped.push(`${el.textContent.trim().slice(0, 28)} −${Math.round(over)}px`);
+      }
+    }
+
     return {
-      cut, worst, reachable, small,
+      cut, worst, reachable, small, clipped,
       card: { w: Math.round(c.width), h: Math.round(c.height) },
       pane: { w: Math.round(p.width) },
       pad: style.paddingLeft,
