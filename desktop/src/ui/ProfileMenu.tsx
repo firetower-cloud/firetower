@@ -496,6 +496,12 @@ function Item({
 }: {
   icon: typeof KeyRound;
   label: string;
+  /** A keycap at the end of the row. **Nothing passes one today** — the
+   *  Settings row carried the only `⌘,` in this menu and both have gone — and
+   *  it is kept rather than deleted because two tests are about its absence:
+   *  `get-the-mobile-app.test.tsx` asserts that row draws no `text-micro`, and
+   *  `installed-only.test.tsx` that a browser render advertises no key. Take
+   *  this away and both pass for the wrong reason. */
   hint?: string;
   tone?: "danger";
   /** For a row a design contract names by id. */
