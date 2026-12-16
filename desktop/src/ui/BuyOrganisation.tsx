@@ -172,6 +172,17 @@ const PLAN = "team";
  * screen quote the old price, which is why it is named here and why the
  * follow-on ticket is a plans proxy.
  *
+ * **Which makes `centsPerSeat` a release step and not only an edit.** This
+ * screen now says `$15/mo each`. What a customer is billed is the Stripe
+ * price, and `plans.price_cents_per_seat` in the backend is the figure the
+ * *console* draws beside it — all three are separate numbers today, and the
+ * backend's `the_catalogue_and_stripe_agree_on_every_price` exists because a
+ * price moved on one side only shows one number and charges another. **Do
+ * not ship this screen until the Stripe price for Team is $15 and
+ * `plans.price_cents_per_seat` is 1500.** Until then this card quotes a
+ * price nothing charges, which is the one failure on a purchase screen worth
+ * holding a release for.
+ *
  * **`retentionDays` is back, and now it is a promise three places have to
  * keep.** It was removed when the card said *90 days of history* and nothing
  * anywhere kept anything for ninety days — a limit advertised and not held.
