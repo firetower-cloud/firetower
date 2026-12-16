@@ -1293,6 +1293,41 @@ describe("the machines step", () => {
   });
 
   /**
+   * **The step can never be a dead end, and that is the latch's safety
+   * net.**
+   *
+   * The count is written once and never re-read, which is the guarantee —
+   * but it means the step can outlive the rows that justified it. A
+   * catalogue that settles with two shapes latches four steps, and a
+   * refetch two minutes later can empty it: stock ran out while somebody
+   * was choosing a seat count. The step is then drawn with no rows, and
+   * `Continue` can never enable because there is nothing to choose.
+   *
+   * **So the skip is unconditional**, outside every branch. It was wrapped
+   * in `{!nothingToRent && (…)}` when an empty catalogue had a step of its
+   * own; with that branch gone, nothing may put it back behind a condition.
+   * The alternative to the latch is a step count that moves under somebody
+   * on the screen before a charge, which is the thing this whole section
+   * refuses — so the honest cost is an occasional empty list, and the thing
+   * that must hold is that it is still possible to leave.
+   */
+  it("always leaves a way off the step, whatever the catalogue did next", () => {
+    const code = source();
+    const step = code.slice(code.indexOf('{step === "machines" && ('), code.indexOf('{step === "card" && ('));
+    const skipAt = step.indexOf('data-testid="machines-skip"');
+    expect(skipAt).toBeGreaterThan(-1);
+    /* Nothing between the step opening and the skip opens a conditional
+       that could hide it. `&&` and a ternary are the two ways this file
+       makes an element optional. */
+    const button = step.slice(step.lastIndexOf("<button", skipAt), skipAt);
+    expect(button, "the skip was put back behind a condition").not.toContain("&&");
+    expect(step).not.toContain("{!nothingToRent && (");
+    /* The one control that *is* conditional is Continue, and it is
+       conditional on a choice rather than on the catalogue. */
+    expect(step).toContain("disabled={!shape}");
+  });
+
+  /**
    * **`CHARGED_ONCE_READY` is deleted from this step, and the money fact
    * survives one screen later.**
    *
