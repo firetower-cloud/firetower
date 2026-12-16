@@ -57,6 +57,31 @@ export interface Me {
      */
   canRentMachines?: boolean;
   current?: null | Organization;
+  /**
+     * Whether [`Self::current`] has to be paid for before it can be used.
+     *
+     * **`false` on every self-hosted Firetower**, and on every organisation
+     * anybody has paid for, and on the installation's own organisation,
+     * which nobody bought. True only on a deployment that sells
+     * organisations, for an organisation that has never been subscribed —
+     * somebody who pressed through the first step of the buy flow and
+     * closed the tab. The interface answers it by drawing the step they did
+     * not finish.
+     *
+     * **A capability and not a security boundary**, which is
+     * `canRentMachines` above's distinction and `docs/which-surface.md`'s
+     * rule. What actually refuses is `crate::billing::paywall`, in the
+     * authentication gate, on every request this account makes — and it
+     * would refuse just as hard if this field said `false`. It is here so
+     * that the interface can route somebody to the screen that fixes it
+     * rather than letting them walk into a wall of refusals, which is the
+     * same job `mustChangePassword` does one door along.
+     *
+     * Read for the organisation this session is **looking at**. Somebody in
+     * two organisations, one paid and one not, gets `true` while they are
+     * in the unpaid one and `false` the moment they switch.
+     */
+  mustSubscribe?: boolean;
   organization?: null | Organization;
   /**
      * Every organisation this person belongs to, oldest membership first.

@@ -37,6 +37,7 @@ export const ErrorCode = {
   PaymentDeclined: 'PaymentDeclined',
   Unauthorized: 'Unauthorized',
   PasswordChangeRequired: 'PasswordChangeRequired',
+  SubscriptionRequired: 'SubscriptionRequired',
   Forbidden: 'Forbidden',
   TooManySignups: 'TooManySignups',
   TooManyFirstCodes: 'TooManyFirstCodes',

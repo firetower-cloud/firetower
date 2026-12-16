@@ -268,6 +268,20 @@ pub struct AppState {
     /// same: no configuration field, no default to override, nothing logged
     /// at start-up and no route mounted. See `billing::cloud`.
     pub selling: Option<Arc<billing::cloud::Selling>>,
+    /// Whether an organisation has been paid for, and what to do if not.
+    ///
+    /// Built from [`Self::selling`] and therefore **off on every self-hosted
+    /// installation**, which is the hardest standing constraint on this
+    /// seam. [`billing::paywall`]'s header is where that rule is written
+    /// down; the short version is that `Default` is a deployment that sells
+    /// nothing and refuses nobody, so no fixture and no construction site
+    /// can gate a path by forgetting this field.
+    ///
+    /// **One per process**, which is why it is here rather than built inside
+    /// `auth::Gate`: it carries the budget that stops an unpaid organisation
+    /// turning every refused request into a call to Firetower Cloud, and two
+    /// of them would be two budgets.
+    pub paywall: billing::paywall::Paywall,
 }
 
 impl AppState {
@@ -401,6 +415,17 @@ impl AppState {
             // being paid for is the `orgId` on the request, checked against
             // the caller's memberships in `api::selling::administered`.
             selling: self.selling.clone(),
+
+            // **A gate on the way in, asked before a handler has a state at
+            // all.** `auth::require` holds the only copy that decides
+            // anything, and by the time `acting_in` runs the organisation it
+            // was asked about has already been admitted. It holds one
+            // database handle — the one that reads `organizations` by
+            // primary key — and that statement is keyed by the `Org` it is
+            // handed rather than by this field, through
+            // `Accounts::acting_in`, which is the same discipline
+            // `vault` two fields up is keyed by.
+            paywall: self.paywall.clone(),
 
             // The rest hold no database handle.
             key_source: self.key_source.clone(),
@@ -672,7 +697,7 @@ pub async fn run(config: Config) -> Result<()> {
         mail: mail::Env::from_process(),
         public_url: public_url(&config).into(),
         api_url: api_url(&config).into(),
-        updates: updates::Updates::new(db_pool),
+        updates: updates::Updates::new(db_pool.clone()),
         // Read above, where the vault it needs is in scope. Unset is every
         // self-hosted installation and is silent.
         machines,
@@ -682,7 +707,16 @@ pub async fn run(config: Config) -> Result<()> {
         // self-hosted installation and is indistinguishable from the build
         // that had no selling in it — `billing::cloud` is where that is
         // written down and asserted.
-        selling,
+        selling: selling.clone(),
+
+        // **Built from `selling`, so it is off wherever that is.** A
+        // Firetower with no Firetower Cloud to ask has a paywall that
+        // refuses nobody and reads nothing — see `billing::paywall`.
+        paywall: billing::paywall::Paywall::selling(
+            selling,
+            accounts.clone(),
+            db_pool.clone(),
+        ),
     };
     // In the background: it fetches a few hundred megabytes, and nothing else
     // start-up does should wait on somebody's connection to npm.
@@ -1112,7 +1146,15 @@ fn build_router(
     // Only the API. Whether the machine is up is not a secret, and a health
     // check that needs a credential is a health check that stops working the
     // day the credential is rotated.
-    let gate = auth::Gate { policy, accounts };
+    // **The paywall is built from `state.selling`**, so a deployment with no
+    // Firetower Cloud to ask gets one that refuses nobody — which is every
+    // self-hosted installation. See `billing::paywall`, whose header carries
+    // the rule.
+    let gate = auth::Gate {
+        policy,
+        accounts,
+        paywall: state.paywall.clone(),
+    };
     let api = router.layer(axum::middleware::from_fn_with_state(gate, auth::require));
 
     let mut app = axum::Router::new()

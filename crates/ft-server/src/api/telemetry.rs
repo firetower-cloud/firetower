@@ -375,6 +375,7 @@ mod tests {
         let fleet = crate::fleet::Fleet::new(db.clone());
 
         let state = AppState {
+            paywall: Default::default(),
             // Off, which is every deployment that has not set the variable —
             // and the state the no-regression test below is about.
             provisioning: Default::default(),

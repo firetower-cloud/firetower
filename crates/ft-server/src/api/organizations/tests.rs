@@ -62,6 +62,7 @@ async fn fixture(provisioning: Provisioning) -> Fixture {
         .await
         .expect("the policy row the migration seeds");
     let state = crate::AppState {
+        paywall: Default::default(),
         names: crate::preview::Names::from_vault(&vault, &org),
         invitations: crate::invitations::Invitations::new(db.pool().clone()),
         access: crate::access::Access::new(db.pool().clone()),
@@ -327,6 +328,7 @@ impl Fixture {
     /// run.
     async fn as_a_request(&self, token: &str) -> Option<crate::auth::Principal> {
         let gate = crate::auth::Gate {
+            paywall: Default::default(),
             policy: self.state.policy.clone(),
             accounts: self.state.accounts.clone(),
         };

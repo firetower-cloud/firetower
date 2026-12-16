@@ -133,6 +133,30 @@ pub struct Me {
     /// and it would refuse just as hard if this field said `true`.
     #[serde(default)]
     pub can_rent_machines: bool,
+    /// Whether [`Self::current`] has to be paid for before it can be used.
+    ///
+    /// **`false` on every self-hosted Firetower**, and on every organisation
+    /// anybody has paid for, and on the installation's own organisation,
+    /// which nobody bought. True only on a deployment that sells
+    /// organisations, for an organisation that has never been subscribed —
+    /// somebody who pressed through the first step of the buy flow and
+    /// closed the tab. The interface answers it by drawing the step they did
+    /// not finish.
+    ///
+    /// **A capability and not a security boundary**, which is
+    /// `canRentMachines` above's distinction and `docs/which-surface.md`'s
+    /// rule. What actually refuses is `crate::billing::paywall`, in the
+    /// authentication gate, on every request this account makes — and it
+    /// would refuse just as hard if this field said `false`. It is here so
+    /// that the interface can route somebody to the screen that fixes it
+    /// rather than letting them walk into a wall of refusals, which is the
+    /// same job `mustChangePassword` does one door along.
+    ///
+    /// Read for the organisation this session is **looking at**. Somebody in
+    /// two organisations, one paid and one not, gets `true` while they are
+    /// in the unpaid one and `false` the moment they switch.
+    #[serde(default)]
+    pub must_subscribe: bool,
 }
 
 /// Which organisation to move this session to.
@@ -401,12 +425,37 @@ pub(super) async fn me(
     // field on the state, and the role is already on the principal.
     let can_rent_machines = state.machines.is_some() && user.role == "admin";
 
+    // **The same object the gate refuses with**, asked the same way, rather
+    // than a second reading of the same columns. A client routed by one
+    // answer and refused by another is the failure this endpoint exists to
+    // prevent, and two pieces of code deciding "is this paid for" would be
+    // free to disagree the moment either changed.
+    //
+    // This route is on `auth::permitted_while_unpaid` — it has to be, it is
+    // how the interface finds out — so asking here costs a primary-key read
+    // on a deployment that sells organisations and nothing at all on one
+    // that does not.
+    //
+    // An error is not a refusal and not `true`: `/auth/me` is the one call
+    // somebody in this state can still make, and failing it over a question
+    // about billing would take away the screen that signs them out. The
+    // gate answers the same request with a 500 and says why; this answers
+    // `false`, which is the interface it had before this field existed.
+    let must_subscribe = match &principal.org {
+        Some(org) => matches!(
+            state.paywall.admits(org).await,
+            Ok(crate::billing::paywall::Admission::Unpaid)
+        ),
+        None => false,
+    };
+
     Ok(Json(Me {
         organizations: state.accounts.memberships_of(&user.id).await?,
         user,
         organization: state.accounts.organization().await?,
         current,
         can_rent_machines,
+        must_subscribe,
     }))
 }
 
@@ -2332,6 +2381,7 @@ mod tests {
             .expect("the policy row the migration seeds");
 
         let state = AppState {
+            paywall: Default::default(),
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
             billing: Default::default(),
@@ -4318,6 +4368,7 @@ mod tests {
                 .expect("a header value"),
         );
         let gate = crate::auth::Gate {
+            paywall: Default::default(),
             policy: f.state.policy.clone(),
             accounts: f.state.accounts.clone(),
         };

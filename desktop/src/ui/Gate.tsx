@@ -81,7 +81,7 @@ export function Gate({
   onForgot: () => void;
   children: React.ReactNode;
 }) {
-  const { setup, locked, memberless, email, ready } = useGate();
+  const { setup, locked, memberless, unpaid, email, ready } = useGate();
   /* Unauthenticated, and about the deployment rather than about any
      organisation — so it is the one read the door below may make.
 
@@ -138,15 +138,59 @@ export function Gate({
   const payingForAnOrganisation = path.startsWith("/organisation/paid");
   const buyingAnOrganisation = path.startsWith("/organisation/pay") && !payingForAnOrganisation;
 
+  /* **And the third person this screen is for: somebody whose organisation
+   * exists and was never paid for.**
+   *
+   * Step 1 writes the organisation and adopts the caller into it, so leaving
+   * the flow there — or just reloading — used to land somebody inside a
+   * working product nobody had paid for. The server closes that now: every
+   * request in such an organisation is refused with
+   * `SubscriptionRequired`, and `crate::billing::paywall` is where that is
+   * argued. **This is the routing half and it is cosmetic**; a client that
+   * did not have it would be a client whose every screen was an error, not
+   * a client that got in.
+   *
+   * **At no address of its own.** The two above are places somebody is sent
+   * to; this is a state they are already in, on whatever page they opened.
+   * So it is not conditioned on the path — it is the screen, wherever they
+   * are — with `/account` left out, as it is for the two doors either side,
+   * because signing out and forgetting the server live there and both are
+   * legitimate answers to being stuck.
+   *
+   * **Administrators only, which is `useGate`'s decision rather than this
+   * one.** `unpaid` is already null for anybody who cannot pay: the payment
+   * page is behind `administered()` on the server, so sending an ordinary
+   * member into this flow would be a screen that refuses them at the first
+   * button. What they get instead is the product, refused — which is the
+   * honest state, and a state the product cannot actually produce, because
+   * every route that could add a second person to an unpaid organisation is
+   * behind the same gate. See the note on `Me::mustSubscribe`.
+   *
+   * It is **behind** `payingForAnOrganisation` in the same condition rather
+   * than in front of it: somebody returning from the provider has paid but
+   * is not recorded yet, so both are true of them, and the one that must
+   * win is the one that records the payment. `BuyOrganisation` resolves
+   * that itself — a held return beats everything — and passing `unpaid`
+   * alongside is harmless. */
   if (
     ready &&
     boot.data?.billingUrl &&
-    (payingForAnOrganisation || (memberless && buyingAnOrganisation))
+    (payingForAnOrganisation ||
+      (memberless && buyingAnOrganisation) ||
+      (unpaid && !path.startsWith("/account")))
   ) {
     return (
       <BuyOrganisation
         email={email}
-        onLeave={() => navigate("/")}
+        unpaid={unpaid}
+        /* **Where Back from the first step goes**, and it is two
+           destinations because there are two people here. Somebody buying
+           their first organisation came from the no-organisation door and
+           goes back to it. Somebody whose organisation already exists has
+           no door to go back to — `/` is this screen again — so they go to
+           the one page that is reachable from behind every gate in this
+           file, which is where signing out lives. */
+        onLeave={() => navigate(unpaid ? "/account" : "/")}
         onDone={() => {
           /* The membership and the subscription are written; what is stale
              is this client's idea of both. A reload is the smallest honest

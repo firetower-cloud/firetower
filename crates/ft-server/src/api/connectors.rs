@@ -1365,6 +1365,7 @@ mod tests {
         ));
         let org = db.scoped().await.unwrap().org().clone();
         AppState {
+            paywall: Default::default(),
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
             billing: Default::default(),

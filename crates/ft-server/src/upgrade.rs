@@ -1668,6 +1668,7 @@ async fn an_installation_that_configures_nothing_signs_in_exactly_as_it_did() {
 
     // Control 4. A token is only worth what the gate makes of it.
     let gate = crate::auth::Gate {
+        paywall: Default::default(),
         policy: crate::auth::Policy::signing_in(),
         accounts,
     };
@@ -1946,6 +1947,7 @@ async fn a_session_open_before_the_upgrade_still_works_after_it() {
     let db = crate::db::Db::adopt(pool.clone());
     let accounts = crate::accounts::Accounts::new(db.pool().clone());
     let gate = crate::auth::Gate {
+        paywall: Default::default(),
         policy: crate::auth::Policy::signing_in(),
         accounts: accounts.clone(),
     };
@@ -3433,6 +3435,7 @@ async fn an_upgrade_leaves_everybody_signed_in_with_the_role_they_had() {
     let db = crate::db::Db::adopt(pool.clone());
     let accounts = crate::accounts::Accounts::new(db.pool().clone());
     let gate = crate::auth::Gate {
+        paywall: Default::default(),
         policy: crate::auth::Policy::signing_in(),
         accounts: accounts.clone(),
     };
@@ -4858,6 +4861,7 @@ async fn app_over(
         .await
         .expect("the policy row the migration seeds");
     let state = crate::AppState {
+        paywall: Default::default(),
         names: crate::preview::Names::from_vault(&vault, &org),
         invitations: crate::invitations::Invitations::new(db.pool().clone()),
         access: crate::access::Access::new(db.pool().clone()),
