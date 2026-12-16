@@ -33,6 +33,7 @@ import {
   Plus,
   GitBranch,
   Inbox,
+  KeyRound,
   Monitor,
   Network,
   PanelLeft,
@@ -161,13 +162,13 @@ function Contents({ at, stale, pin }: { at: DestinationId; stale: boolean; pin: 
         {at === "organisation" && <Organisation path={path} />}
         {/* **Settings' panes and Updates' two rows used to be here.** They
             were the panels of the two doors below the rail's rule, and both
-            doors have gone — the profile menu is the only Settings and the only
-            Updates now. Settings' index moved into the page it indexes
-            (`config/panes.ts`'s `SETTINGS`, drawn by `SettingsIndex`), because
-            a panel beside a rail with no icon to open it is unreachable.
-            Updates' two rows were a *What is running* that was always current
-            and a *Past runs* that went to the same address, so there was never
-            an index there to relocate. */}
+            doors have gone. Settings' index went into the page it indexed for
+            a while and then stopped existing with it: its panes left one at a
+            time, and the last of them — the Vault — is `Organisation`'s above,
+            which is the only panel that lists it. Updates' two rows were a
+            *What is running* that was always current and a *Past runs* that
+            went to the same address, so there was never an index there to
+            relocate, and it is a row in the profile menu now. */}
       </Scroll>
     </>
   );
@@ -985,12 +986,19 @@ function Customize() {
  * index for the cheaper version of the same reason: a number beside every row
  * fetches every list to render it.
  *
- * **The fourth row is listed by a rule, not by a condition written here.**
+ * **The last row is listed by a rule, not by a condition written here.**
  * `panesFor` answers which panes this person has on this deployment, and the
  * property that matters is the one it protects rather than the row it adds:
  * the list is never empty, for any role on any deployment, so hiding the
  * deployment pane never makes the destination itself conditional. A member
- * hovering ⌘8 sees the same three panes they have always had.
+ * hovering ⌘8 sees the same panes they have always had.
+ *
+ * **And the Vault is among the ungated ones, which is new.** It was Settings'
+ * last pane, reached from a profile-menu row that said *Settings* and opened
+ * one screen about secrets; the row has gone and this panel is the Vault's
+ * only index, so it is listed here for every role on every deployment.
+ * Gating it the way the deployment pane is gated would not make it unlisted,
+ * it would make it unreachable.
  */
 function Organisation({ path }: { path: string }) {
   /* Already answered for every screen in this window — the gate reads it — so
@@ -1002,6 +1010,9 @@ function Organisation({ path }: { path: string }) {
     teams: UsersRound,
     directories: FolderOpen,
     usage: ChartNoAxesColumn,
+    /* The same key the Vault draws on every row of its own page, so the way
+       in and the thing it opens are marked alike. */
+    vault: KeyRound,
     server: Settings2,
   };
   const panes = panesFor(deploymentMode(), me.data?.user);
@@ -1015,6 +1026,13 @@ function Organisation({ path }: { path: string }) {
               than a divider because *what it cost* is a different question
               from *who can reach what* and not a quieter version of it. */}
           {p.at === "usage" && <Label>What it cost</Label>}
+          {/* **The Vault's own label, which is the one `PANES` gave it.** It
+              needs one rather than sitting bare under *What it cost*, where it
+              would read as a third thing the organisation spent. `Credentials`
+              rather than Settings' old `Secrets`: the pane is already titled
+              Vault and the word under it should say what kind of thing a vault
+              holds, not repeat the page. */}
+          {p.at === "vault" && <Label>Credentials</Label>}
           {/* A sentence over the one that is not about people, because that is
               what the group was called while it lived in Settings and it is
               the only thing on this panel that is about the installation

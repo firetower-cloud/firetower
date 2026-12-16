@@ -1,9 +1,23 @@
 /**
  * The configuration index, and the only place its order is decided.
  *
- * Here rather than in `Configuration.tsx` because two files need it: the pane
- * decides what to draw, and the rail draws the index itself — configuration
- * *replaces* the workspaces rather than standing a second column beside them.
+ * ## Being in here does not make a pane reachable
+ *
+ * **Nothing renders this list.** It is the set of pane names `paneAt` accepts
+ * — so an address in it resolves instead of falling back to Repositories —
+ * and it is the order of record that the panels below it follow. The rows a
+ * person can actually press are written by each destination's own panel in
+ * `RailPanel.tsx`, from `destinations.ts`'s `PANE_HOME` and, for Organisation,
+ * `config/organisation.ts`'s `panesFor`.
+ *
+ * That distinction is worth the paragraph because it has already cost one
+ * bug. The Vault sat in here under *Credentials*, looking indexed, while the
+ * only way to it was a profile-menu row called *Settings* — and when the rest
+ * of Settings emptied out, the row was a door to one room and the Vault had
+ * no index at all. **A pane is reachable when a panel draws a row for it**,
+ * not when it appears here; `configuration-panes.test.ts` checks this list
+ * against the switch, and `destinations.test.ts` checks it against the table
+ * that gives a pane a destination.
  *
  * Grouped by what a thing *is*, not by what it produces. An earlier draft put
  * Integrations and Repositories under "Sources", which reads as a promise that
@@ -79,88 +93,16 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
      happened rather than about who may do what: *What it cost* is the sketch's
      own label, and it is what the Organisation panel writes over the row. */
   { group: "What it cost", items: [{ at: "usage", label: "Usage" }] },
+  /* **The Vault, and the Organisation panel writes this group over its row**
+     the way it writes *What it cost* over Usage. It was Settings' last pane,
+     reached by a menu row named for a category it had outgrown; it has a
+     destination now, so the order decided here is finally the order somebody
+     sees. *Credentials* rather than Settings' old *Secrets* — the pane is
+     titled Vault, and the word above it should say what a vault holds rather
+     than repeat the page. */
   { group: "Credentials", items: [{ at: "vault", label: "Vault" }] },
   { group: "Server", items: [{ at: "server", label: "This Firetower" }] },
 ];
-
-/**
- * Settings' own index — the panes no destination owns.
- *
- * This was the list the rail panel drew while Settings was a door in the rail,
- * relocated into the page unchanged: taking the door out of the rail took the
- * only way to move between the panes with it, so `SettingsIndex` draws this at
- * the top of every one of them.
- *
- * **It is down to one pane, in two steps.** "Who can reach what" went first,
- * with People, Teams and Directories, when the Organisation destination was
- * made — they were only ever here because they had no destination to belong
- * to. Then "This deployment" went the same way: the deployment pane is the
- * organisation's installation, it is an administrator's, and it belongs beside
- * the organisation's people rather than in a list of leftovers.
- *
- * What is left is the Vault, and it is here for a reason rather than by
- * subtraction: a secret is held *by* this installation for whoever can reach
- * it, so it is neither a work surface nor an organisation-shaped thing. It is
- * the one pane that was never anybody else's.
- *
- * `destinations.test.ts` asserts these are exactly the panes missing from
- * `PANE_HOME`, so a pane cannot quietly belong to neither table and become
- * unreachable.
- */
-export const SETTINGS: { group: string; items: { at: string; label: string }[] }[] = [
-  { group: "Secrets", items: [{ at: "vault", label: "Vault" }] },
-];
-
-/** Every pane Settings owns, flat, in the order the index draws them. */
-export const SETTINGS_PANES = SETTINGS.flatMap((g) => g.items.map((i) => i.at));
-
-/**
- * Which pane `⌘,` means — **named, not the first row of a list**.
- *
- * `SETTINGS_HOME` was `SETTINGS_PANES[0]`, and that was fine for exactly as
- * long as the list did not change. Three things navigate by it — `⌘,` in
- * `Rail.tsx`, the profile menu's Settings row, and the palette's Settings
- * command — so the moment People, Teams and Directories left this list, all
- * three silently changed meaning at once, **by array order rather than by
- * anybody's decision**. That is the failure this constant exists to make
- * impossible: reordering `SETTINGS` now moves rows in an index and nothing
- * else.
- *
- * **It is Vault, and it was re-checked when Settings came down to one pane.**
- * It was chosen over *This Firetower* on the argument that a secret is a thing
- * somebody goes to while a facts pane is read once; *This Firetower* has since
- * left for the Organisation destination, so the argument is moot and the
- * answer is unchanged. That is the whole value of naming it: the list shrank
- * by half and `⌘,` did not move.
- *
- * **And it is not People**, which is the other half of the decision. People
- * has a rail icon, a number key and a panel; a `⌘,` that also landed there
- * would be Settings and Organisation drawn as two doors onto one room — the
- * exact defect that took the Settings door out of the rail in the first place
- * (`destinations.ts` carries that argument), arriving back from the other
- * side.
- *
- * **A one-pane index is not an index**, and `SettingsIndex` draws nothing
- * while that is true — see its own note. What `⌘,` means does not depend on
- * that: it is this constant, and it would still be this constant if a second
- * pane arrived tomorrow.
- */
-const SETTINGS_OPENS_ON = "vault";
-
-/**
- * Where Settings opens.
- *
- * Rather than a `/configuration` index — there is no index screen, and there
- * has not been one since the panes got destinations. `⌘,`, the profile menu's
- * Settings row and the palette's Settings command all land here, so there is
- * one answer to "what does Settings mean" rather than three.
- */
-export const SETTINGS_HOME = `/configuration/${SETTINGS_OPENS_ON}`;
-
-/** Whether a path is on one of Settings' own panes. */
-export function inSettings(path: string): boolean {
-  return path.startsWith("/configuration") && SETTINGS_PANES.includes(paneAt(path));
-}
 
 /**
  * What a path from before the split means now.
