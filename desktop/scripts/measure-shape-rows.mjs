@@ -2,7 +2,7 @@
  * The machine chooser's rows, measured in WebKit at a phone width.
  *
  *   pnpm build && node scripts/measure-shape-rows.mjs
- *   WIDTHS=390,375,320 node scripts/measure-shape-rows.mjs
+ *   SHEET=420 node scripts/measure-shape-rows.mjs    # a narrower sheet
  *
  * **Why this exists beside `measure-onboarding.mjs`.** That script walks the
  * signup flow and measures the step-3 row, which is reachable by clicking.
@@ -25,6 +25,12 @@
  *   inside its own cell, so this is the only number that can see a machine's
  *   figures losing their last characters.
  * * **overflow** — the row's own content wider than the row.
+ *
+ * **Measured headroom, at the time of writing.** The row carries both
+ * figures down to a **500px** sheet and breaks at 480px, against a real
+ * width of 600px. So the pair sits on it with about 100px to spare, and
+ * the thing that would take that away is a narrower sheet rather than a
+ * narrower window.
  */
 import { createServer } from "node:http";
 import { readFileSync, existsSync, readdirSync } from "node:fs";
@@ -32,7 +38,11 @@ import { join } from "node:path";
 import { webkit } from "playwright-core";
 
 const DIST = new URL(`../${process.env.DIST ?? "dist"}/`, import.meta.url).pathname;
-const WIDTHS = (process.env.WIDTHS ?? "390,375,320").split(",").map(Number);
+/* **One width by default, because the row has one width.** The sheet is
+   fixed, so sweeping viewports prints the same row three times and reads
+   like coverage it is not. `880` is the desktop shell's own floor;
+   `SHEET=` is the knob that actually moves this row. */
+const WIDTHS = (process.env.WIDTHS ?? "880").split(",").map(Number);
 
 /** **The sheet is a fixed `w-[40rem]`**, so the row's width does not depend
  *  on the viewport at all: 640px less the body's `px-5` either side is
