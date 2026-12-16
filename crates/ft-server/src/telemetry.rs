@@ -372,8 +372,24 @@ pub async fn build(db: &Db, accounts: &Accounts, day: NaiveDate) -> Result<Diges
     let week = end - Duration::days(7);
     let month = end - Duration::days(28);
 
+    /* **The retention window, carried into every read of
+       `consumption_events` below.**
+
+       It cannot change a digest today and it is here anyway.
+       `days_to_compute` only ever asks for the last `KEEP_UNDELIVERED_DAYS`,
+       which is thirty, so a window of a hundred and eighty never bites —
+       and a window that applies everywhere except where somebody has
+       checked it does not bite is one that bites the day the other number
+       moves. The card promises the product does not show analytics data
+       older than the window; this is that promise holding on the reads
+       rather than on the arithmetic that happens to precede them.
+
+       `None` on every deployment that keeps everything, which is every
+       self-hosted one. */
+    let kept = db.retention_days().map(|days| days as i32);
+
     let (workspaces_active, sessions_active, tasks_worked) =
-        activity(pool, &org_id, start, end).await?;
+        activity(pool, &org_id, start, end, kept).await?;
 
     Ok(Digest {
         schema_version: SCHEMA_VERSION,
@@ -392,18 +408,18 @@ pub async fn build(db: &Db, accounts: &Accounts, day: NaiveDate) -> Result<Diges
         },
         people: People {
             registered: Some(registered(pool, &org_id, end).await?),
-            active_today: Some(active_people(pool, &org_id, start, end).await?),
-            active_7d: Some(active_people(pool, &org_id, week, end).await?),
-            active_28d: Some(active_people(pool, &org_id, month, end).await?),
+            active_today: Some(active_people(pool, &org_id, start, end, kept).await?),
+            active_7d: Some(active_people(pool, &org_id, week, end, kept).await?),
+            active_28d: Some(active_people(pool, &org_id, month, end, kept).await?),
             teams: Some(teams(pool, &org_id).await?),
-            active_days_28d: active_days(pool, &org_id, month, end).await?,
+            active_days_28d: active_days(pool, &org_id, month, end, kept).await?,
         },
         activity: Activity {
             workspaces_active: Some(workspaces_active),
             sessions_active: Some(sessions_active),
-            sessions_by_agent: sessions_by_agent(pool, &org_id, start, end).await?,
+            sessions_by_agent: sessions_by_agent(pool, &org_id, start, end, kept).await?,
             tasks_worked: Some(tasks_worked),
-            task_providers: task_providers(pool, &org_id, start, end).await?,
+            task_providers: task_providers(pool, &org_id, start, end, kept).await?,
         },
         hosts: Hosts {
             count: Some(hosts_count(pool, &org_id, end).await?),
@@ -423,16 +439,19 @@ async fn active_people(
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    kept: Option<i32>,
 ) -> Result<i64> {
     sqlx::query_scalar::<_, i64>(
         "SELECT count(DISTINCT ran_as)
            FROM consumption_events
           WHERE org_id = $1 AND occurred_at >= $2 AND occurred_at < $3
-            AND ran_as IS NOT NULL",
+            AND ran_as IS NOT NULL
+            AND ($4::int IS NULL OR occurred_at > now() - make_interval(days => $4))",
     )
     .bind(org)
     .bind(from)
     .bind(to)
+    .bind(kept)
     .fetch_one(pool)
     .await
     .context("counting active people")
@@ -444,6 +463,7 @@ async fn active_days(
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    kept: Option<i32>,
 ) -> Result<BTreeMap<String, i64>> {
     // `at time zone 'UTC'` stated rather than left to `::date`, which would
     // use the session's zone and silently bucket by whatever the database
@@ -456,6 +476,7 @@ async fn active_days(
                   FROM consumption_events
                  WHERE org_id = $1 AND occurred_at >= $2 AND occurred_at < $3
                    AND ran_as IS NOT NULL
+                   AND ($4::int IS NULL OR occurred_at > now() - make_interval(days => $4))
                  GROUP BY ran_as
            ) per_person
           GROUP BY days",
@@ -463,6 +484,7 @@ async fn active_days(
     .bind(org)
     .bind(from)
     .bind(to)
+    .bind(kept)
     .fetch_all(pool)
     .await
     .context("counting how often people appeared")?;
@@ -531,17 +553,20 @@ async fn activity(
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    kept: Option<i32>,
 ) -> Result<(i64, i64, i64)> {
     let row = sqlx::query(
         "SELECT count(DISTINCT workspace_id) AS workspaces,
                 count(DISTINCT session_id)   AS sessions,
                 count(DISTINCT task_key)     AS tasks
            FROM consumption_events
-          WHERE org_id = $1 AND occurred_at >= $2 AND occurred_at < $3",
+          WHERE org_id = $1 AND occurred_at >= $2 AND occurred_at < $3
+            AND ($4::int IS NULL OR occurred_at > now() - make_interval(days => $4))",
     )
     .bind(org)
     .bind(from)
     .bind(to)
+    .bind(kept)
     .fetch_one(pool)
     .await
     .context("counting activity")?;
@@ -556,16 +581,19 @@ async fn sessions_by_agent(
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    kept: Option<i32>,
 ) -> Result<BTreeMap<String, i64>> {
     let rows = sqlx::query(
         "SELECT agent, count(DISTINCT session_id) AS n
            FROM consumption_events
           WHERE org_id = $1 AND occurred_at >= $2 AND occurred_at < $3
+            AND ($4::int IS NULL OR occurred_at > now() - make_interval(days => $4))
           GROUP BY agent",
     )
     .bind(org)
     .bind(from)
     .bind(to)
+    .bind(kept)
     .fetch_all(pool)
     .await
     .context("counting sessions by agent")?;
@@ -582,17 +610,20 @@ async fn task_providers(
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    kept: Option<i32>,
 ) -> Result<BTreeMap<String, i64>> {
     let rows = sqlx::query(
         "SELECT task_provider, count(DISTINCT task_key) AS n
            FROM consumption_events
           WHERE org_id = $1 AND occurred_at >= $2 AND occurred_at < $3
             AND task_provider IS NOT NULL
+            AND ($4::int IS NULL OR occurred_at > now() - make_interval(days => $4))
           GROUP BY task_provider",
     )
     .bind(org)
     .bind(from)
     .bind(to)
+    .bind(kept)
     .fetch_all(pool)
     .await
     .context("counting tasks by tracker")?;

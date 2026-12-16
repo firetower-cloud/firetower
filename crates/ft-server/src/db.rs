@@ -75,6 +75,23 @@ pub struct StoredPresence {
 #[derive(Clone)]
 pub struct Db {
     pool: Pool,
+    /// How far back a read of `consumption_events` may see, in days.
+    ///
+    /// **`None` is every installation that sells nothing**, which is almost
+    /// all of them, and it means exactly what it has always meant: the
+    /// ledger is as long as it has been kept. A self-hosted Firetower has no
+    /// plan, so it has no retention window, and this change must not quietly
+    /// shorten anybody's analytics on the way past.
+    ///
+    /// `Some(days)` is Firetower Cloud, where the plan says six months and
+    /// the signup card now promises it. See [`crate::billing::RETENTION_DAYS`]
+    /// for the three places that have to agree, and [`Self::keeping`] for
+    /// where this is set.
+    ///
+    /// **A read filter and never a delete.** Every row is kept; a window is
+    /// what is shown. It is true from the first day it ships and reversible
+    /// in both directions — lengthen the window and the data is still there.
+    retention: Option<i64>,
     /// Which organisation the queries run through this handle belong to.
     ///
     /// Resolved from the `installation` row and kept — see [`crate::org::Home`]
@@ -98,6 +115,27 @@ impl Db {
         pool.announce();
 
         Self::migrated(pool).await
+    }
+
+    /// Bound every read of `consumption_events` to a window.
+    ///
+    /// Called once at start-up, after [`crate::billing::Billing`] is loaded,
+    /// because what a plan keeps is only a question on a deployment that
+    /// sells one. A handle that is never told keeps everything, which is what
+    /// every self-hosted installation does today and must go on doing.
+    ///
+    /// A builder rather than a parameter to [`Self::open`]: the address of
+    /// the database and the length of a retention window arrive from
+    /// different places and at different times, and `open` is called by every
+    /// test fixture in this crate.
+    pub fn keeping(mut self, days: Option<i64>) -> Self {
+        self.retention = days;
+        self
+    }
+
+    /// The window, or `None` where nothing bounds it.
+    pub fn retention_days(&self) -> Option<i64> {
+        self.retention
     }
 
     /// Whether the database will answer, for `/readyz`.
@@ -169,6 +207,7 @@ impl Db {
             // organisation and reading through a pool keyed to another would
             // be filtered to the wrong one.
             pool: self.pool.as_org(org.as_str()),
+            retention: self.retention,
             home: crate::org::Home::fixed(org),
         }
     }
@@ -183,6 +222,7 @@ impl Db {
             .context("applying control-plane migrations")?;
         Ok(Self {
             pool,
+            retention: None,
             home: crate::org::Home::default(),
         })
     }
@@ -249,6 +289,11 @@ impl Db {
                 raw,
                 pool::Settings::of(connections, connections, std::time::Duration::from_secs(10)),
             ),
+            /* A fixture keeps everything, which is a self-hosted
+               installation and is also what makes a test about a row from
+               last year a test about that row. `keeping` is how one asks
+               for a window. */
+            retention: None,
             home: crate::org::Home::default(),
         }
     }
@@ -788,6 +833,15 @@ impl Db {
     /// Total tokens each of these sessions has spent — input, output and cache,
     /// the sum `record_consumption` itself counts. Scoped to the org, so a
     /// session id from another is simply absent. For the Overview tab's budget.
+    ///
+    /// **Bounded by the retention window like every other read of this
+    /// table.** It cannot bite today — a session is reclaimed within a minute
+    /// of ending, so the ids handed to this are live ones and their rows are
+    /// minutes old — and it is here anyway, because what the card promises is
+    /// that the product does not show analytics data older than the window.
+    /// A read that is exempt because of what it happens to be asked about is
+    /// one that stops being exempt the day somebody asks it something else.
+    /// `$3` is null on every deployment that keeps everything.
     pub async fn token_usage(&self, org: &str, ids: &[String]) -> Result<Vec<(String, i64)>> {
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -797,10 +851,12 @@ impl Db {
                     sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens)::bigint \
                FROM consumption_events \
               WHERE org_id = $1 AND session_id = ANY($2) \
+                AND ($3::int IS NULL OR occurred_at > now() - make_interval(days => $3)) \
               GROUP BY session_id",
         )
         .bind(org)
         .bind(ids)
+        .bind(self.retention.map(|days| days as i32))
         .fetch_all(&self.pool)
         .await
         .context("reading token usage")?;
@@ -6325,6 +6381,95 @@ mod tests {
         assert_eq!(wrote, 0);
     }
 
+    /// **The retention window hides rows and keeps them**, which is the
+    /// whole of what the signup card is promising.
+    ///
+    /// *Analytics data retention · 6 months* is on the card and
+    /// `consumption_events` is the table it names. Three facts have to hold
+    /// together and only a real database can show all three:
+    ///
+    /// * a row inside the window is read;
+    /// * a row outside it is not;
+    /// * **the row outside it is still there**, so lengthening the window
+    ///   gives it back and nothing has been destroyed.
+    ///
+    /// The third is the one that matters. `reclaim.rs` used to say retention
+    /// belonged in `workspaces_to_purge` — the *deleting* route — and taken
+    /// there this would have erased the spend ledger the Usage pane reads,
+    /// which is the opposite of what the card is selling. A test that only
+    /// checked the first two would pass against that build.
+    #[tokio::test]
+    async fn the_retention_window_hides_old_rows_without_removing_them() {
+        let (kept, who) = db_with_user().await;
+        let org = crate::org::Org::resolved(kept.org().await.unwrap());
+
+        // Two turns in one session: one from this morning, one from well
+        // outside six months.
+        for (turn, days_ago) in [("turn_recent", 1_i32), ("turn_ancient", 200)] {
+            sqlx::query(
+                "INSERT INTO consumption_events (
+                     org_id, occurred_at, path, ran_as, workspace_id, workspace_name,
+                     session_id, session_title, turn_id, agent, account_id,
+                     account_name, model, input_tokens, output_tokens, cost_usd)
+                 VALUES ($1, now() - ($2 || ' days')::interval, 'u.admin'::ltree, $3,
+                         'w_ret', 'agent/retention', 's_ret', 'Retention', $4,
+                         'claude', 'acc', 'An account', 'claude-opus-5', 1000, 100, 0.5)",
+            )
+            .bind(org.as_str())
+            .bind(days_ago.to_string())
+            .bind(&who)
+            .bind(turn)
+            .execute(kept.pool())
+            .await
+            .unwrap();
+        }
+
+        let tokens = |db: &Db| {
+            let db = db.clone();
+            let org = org.as_str().to_string();
+            async move {
+                db.token_usage(&org, &["s_ret".to_string()])
+                    .await
+                    .unwrap()
+                    .first()
+                    .map(|(_, n)| *n)
+                    .unwrap_or_default()
+            }
+        };
+
+        // **The control, and it is the self-hoster's deployment.** No window
+        // means no predicate at all, so both turns are read — 2 × 1100.
+        assert_eq!(
+            tokens(&kept).await,
+            2200,
+            "a deployment with no window stopped seeing its own rows"
+        );
+
+        // And with six months, only the one inside it.
+        let bounded = kept.clone().keeping(Some(180));
+        assert_eq!(
+            tokens(&bounded).await,
+            1100,
+            "the window did not bound the read"
+        );
+
+        // **The row is still there.** Asked without the window again, and
+        // straight at the table, because what a filtered read cannot tell
+        // you is whether something was deleted.
+        assert_eq!(tokens(&kept).await, 2200, "the window deleted a row");
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM consumption_events WHERE session_id = 's_ret'",
+        )
+        .fetch_one(kept.pool())
+        .await
+        .unwrap();
+        assert_eq!(rows, 2, "a read filter removed rows from the table");
+
+        // And lengthening it gives the data back, which is what makes this
+        // reversible in both directions.
+        assert_eq!(tokens(&kept.clone().keeping(Some(365))).await, 2200);
+    }
+
     /// Every way of ordering the ledger returns the rows it was asked for.    /// Every way of ordering the ledger returns the rows it was asked for.
     ///
     /// Cheap to write and worth more than it looks. An `ORDER BY` naming a
@@ -11541,6 +11686,78 @@ pub struct Group {
     pub children: Vec<Group>,
 }
 
+/// The retention window, as a predicate, or nothing at all.
+///
+/// **Nothing at all is the point.** A deployment with no window runs exactly
+/// the statement it ran before this existed — not one with a condition that
+/// happens to be true. That is what makes *no regression for self-hosters* a
+/// property of the SQL rather than of a value being right.
+///
+/// `make_interval(days => n)` rather than an interval literal because the
+/// number is a variable; `>` rather than `>=` because a boundary second is
+/// not worth a decision.
+fn kept_for(alias: &str, days: Option<i64>) -> String {
+    match days {
+        None => String::new(),
+        Some(days) => {
+            format!(" AND {alias}.occurred_at > now() - make_interval(days => {days})")
+        }
+    }
+}
+
+#[cfg(test)]
+mod the_retention_window {
+    use super::kept_for;
+
+    /// **No window is no predicate, not a predicate that is always true.**
+    ///
+    /// The difference is the whole of *no regression for self-hosters*: a
+    /// deployment that keeps everything runs the statement it ran before
+    /// this existed, byte for byte, rather than one carrying a condition
+    /// somebody has reasoned is harmless.
+    #[test]
+    fn a_deployment_with_no_window_gets_no_clause() {
+        assert_eq!(kept_for("c", None), "");
+    }
+
+    /// And one with a window gets exactly one, on the right column, with the
+    /// right alias.
+    ///
+    /// The alias matters: these fragments are pasted beside a *second* copy
+    /// of `consumption_events` in one statement, so a predicate that named
+    /// the wrong one would bound the wrong half of the query and do it
+    /// silently.
+    #[test]
+    fn a_window_is_one_clause_on_the_aliased_table() {
+        assert_eq!(
+            kept_for("c", Some(180)),
+            " AND c.occurred_at > now() - make_interval(days => 180)"
+        );
+        assert!(kept_for("d", Some(180)).contains("d.occurred_at"));
+        assert_eq!(kept_for("c", Some(180)).matches(" AND ").count(), 1);
+    }
+
+    /// **A read filter, and never a delete.**
+    ///
+    /// `reclaim.rs`'s header used to invite the other route — a predicate in
+    /// `workspaces_to_purge` — and that is the one a reader reaches for
+    /// first. Taken here it would destroy the ledger the Usage pane is built
+    /// on, which is the opposite of what the card promises. Every row is
+    /// kept; a window is what is shown, which is also why lengthening it
+    /// gives the data back.
+    #[test]
+    fn it_hides_rows_rather_than_removing_them() {
+        let clause = kept_for("c", Some(180));
+        for destructive in ["delete", "DELETE", "drop", "DROP", "truncate"] {
+            assert!(
+                !clause.contains(destructive),
+                "the retention window became a delete"
+            );
+        }
+        assert!(clause.trim_start().starts_with("AND "));
+    }
+}
+
 impl Db {
     /// The prelude every consumption read opens with: the person's reach,
     /// resolved once. See [`crate::access::reachable`] for why.
@@ -11553,8 +11770,8 @@ impl Db {
     /// `$1` is the person asking, `$2`/`$3` the period, `$4`/`$5` the scope,
     /// `$6` the search. Fixed positions so the fragment can be pasted into any
     /// of these queries without each one counting its own placeholders.
-    fn consumption_where(org: usize) -> String {
-        Self::consumption_where_on("c", org)
+    fn consumption_where(&self, org: usize) -> String {
+        self.consumption_where_on("c", org)
     }
 
     /// Narrowed to one value of one dimension, for a second-level grouping.
@@ -11575,14 +11792,28 @@ impl Db {
     }
 
     /// The same, for a second copy of the table inside the one statement.
-    fn consumption_where_on(a: &str, org: usize) -> String {
+    ///
+    /// **The retention window is written in here**, which is the one place
+    /// every Usage query shares — and the one place it can be added without
+    /// renumbering the fixed positions the fragment's whole contract rests
+    /// on. See [`Db::retention`].
+    ///
+    /// Formatted rather than bound, for that reason and no other: the
+    /// positions above are a documented contract across five statements, and
+    /// a seventh placeholder in the middle of them is five chances to get a
+    /// `.bind` order wrong. The value is an `i64` this process set at
+    /// start-up and never anybody's input. Where there is no window there is
+    /// no predicate at all, so a deployment that keeps everything runs the
+    /// query it ran before.
+    fn consumption_where_on(&self, a: &str, org: usize) -> String {
         format!(
             "{visible} \
              AND {a}.occurred_at >= $2 AND {a}.occurred_at < $3 \
              AND ($4::text IS NULL OR {a}.ran_as = $4) \
              AND ($5::text IS NULL OR {a}.ran_as IN \
-                  (SELECT m.user_id FROM team_members m WHERE m.team_id = $5))",
-            visible = filed_within(a, 1, org, Level::Viewer)
+                  (SELECT m.user_id FROM team_members m WHERE m.team_id = $5)){kept}",
+            visible = filed_within(a, 1, org, Level::Viewer),
+            kept = kept_for(a, self.retention),
         )
     }
 
@@ -11625,7 +11856,7 @@ impl Db {
                     (SELECT count(*) FROM (SELECT task_key FROM rows WHERE task_key IS NOT NULL GROUP BY 1) f) AS tasks \
                FROM rows",
             with_ = Self::consumption_with(7),
-            tail = Self::consumption_where(7)
+            tail = self.consumption_where(7)
         ))
         .bind(person)
         .bind(slice.from)
@@ -11688,7 +11919,7 @@ impl Db {
               ORDER BY 1, 3 DESC",
             with_ = Self::consumption_with(7),
             unit = bucket.unit(),
-            tail = Self::consumption_where(7)
+            tail = self.consumption_where(7)
         ))
         .bind(person)
         .bind(slice.from)
@@ -11747,6 +11978,7 @@ impl Db {
     /// counted to know what the top of it is, so the column joins the grouping
     /// and only then.
     fn ledger_sql(
+        &self,
         by: Dimension,
         sort: Sort,
         dir: Direction,
@@ -11794,7 +12026,7 @@ impl Db {
                         COUNT(*) OVER () AS total \
                    FROM grouped g)",
             with_ = Self::consumption_with(11),
-            tail = Self::consumption_where(11),
+            tail = self.consumption_where(11),
             narrow = Self::narrowed(within),
         );
 
@@ -11824,7 +12056,7 @@ impl Db {
     ///
     /// `$13` says whether the page included the group with no key at all — work
     /// filed against no task — because `= ANY` can never match a NULL.
-    fn ledger_detail_sql(by: Dimension, within: Option<Dimension>) -> String {
+    fn ledger_detail_sql(&self, by: Dimension, within: Option<Dimension>) -> String {
         let (key, _) = by.columns();
         format!(
             "{with_} \
@@ -11838,13 +12070,13 @@ impl Db {
               WHERE {tail}{narrow} AND ({key} = ANY($12) OR ($13 AND {key} IS NULL)) \
               GROUP BY 1",
             with_ = Self::consumption_with(11),
-            tail = Self::consumption_where(11),
+            tail = self.consumption_where(11),
             narrow = Self::narrowed(within),
         )
     }
 
     /// The per-model split for the drawn rows, same keying as the detail.
-    fn ledger_models_sql(by: Dimension, within: Option<Dimension>) -> String {
+    fn ledger_models_sql(&self, by: Dimension, within: Option<Dimension>) -> String {
         let (key, _) = by.columns();
         format!(
             "{with_} \
@@ -11855,7 +12087,7 @@ impl Db {
               WHERE {tail}{narrow} AND ({key} = ANY($12) OR ($13 AND {key} IS NULL)) \
               GROUP BY 1, 2 ORDER BY 3 DESC",
             with_ = Self::consumption_with(11),
-            tail = Self::consumption_where(11),
+            tail = self.consumption_where(11),
             narrow = Self::narrowed(within),
         )
     }
@@ -11920,7 +12152,7 @@ impl Db {
         }
 
         let within = slice.within.as_ref().map(|(d, _)| *d);
-        let page = Self::ledger_sql(by, sort, dir, false, within);
+        let page = self.ledger_sql(by, sort, dir, false, within);
         let rows = bound!(&page)
             .fetch_all(scoped.pool())
             .await
@@ -11955,7 +12187,7 @@ impl Db {
             let has_null = groups.iter().any(|g| g.key.is_none());
             let at = |g: &Group| g.key.clone();
 
-            let detail = Self::ledger_detail_sql(by, within);
+            let detail = self.ledger_detail_sql(by, within);
             for r in bound!(&detail)
                 .bind(&keys)
                 .bind(has_null)
@@ -11973,7 +12205,7 @@ impl Db {
                 }
             }
 
-            let models = Self::ledger_models_sql(by, within);
+            let models = self.ledger_models_sql(by, within);
             for r in bound!(&models)
                 .bind(&keys)
                 .bind(has_null)
@@ -12035,7 +12267,7 @@ impl Db {
 
         // Only worth asking when something was left out.
         let rest = if total > offset + limit {
-            let tail = Self::ledger_sql(by, sort, dir, true, within);
+            let tail = self.ledger_sql(by, sort, dir, true, within);
             let r = bound!(&tail)
                 .fetch_one(&self.pool)
                 .await

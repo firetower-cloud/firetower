@@ -44,7 +44,8 @@ const [SW, SH] = SWEEP.includes("x") ? SWEEP.split("x").map(Number) : [];
  *
  * * `shapes` — a supplier with stock. Four steps.
  * * `none` — a supplier with nothing published: a **200 and an empty list**.
- *   Four steps, and the third says there is nothing to rent.
+ *   Three steps, as of the owner's change: nothing offerable means no step,
+ *   and nobody is told one was removed.
  * * `404` — **no supplier at all**, which is what the route not being
  *   mounted looks like and what Firetower Cloud answers today. Three steps,
  *   and no machine step anywhere.
@@ -66,9 +67,10 @@ if (!existsSync(join(DIST, "index.html"))) {
 }
 
 /* ── the catalogue, as `GET /v1/machines/shapes` answers ────────────────
-   One out of stock on purpose: it is the row that sorts to the bottom and
-   takes `none right now` on its second line, and it is the longest line on
-   the step. */
+   One out of stock on purpose, and it is now the row that **is not drawn**.
+   Keeping it in the fixture is what makes that measurable: the step should
+   show two rows against this catalogue, not three, and the card's
+   *From …* row should price the cheapest of the two that are offered. */
 const SHAPES = [
   { code: "standard-2x8", region: "eu", regionLabel: "Europe", kind: "general", displayName: "2 vCPU · 8 GB", cpus: 2, memoryMb: 8192, diskGb: 80, pricePerMonth: { cents: 1600, currency: "USD" }, term: "prorated", inStock: true },
   { code: "standard-4x16", region: "eu", regionLabel: "Europe", kind: "general", displayName: "4 vCPU · 16 GB", cpus: 4, memoryMb: 16_384, diskGb: 160, pricePerMonth: { cents: 3200, currency: "USD" }, term: "prorated", inStock: true },
@@ -165,13 +167,24 @@ try {
     const page = await open(size, { hash: "#/organisation/pay" });
     await page.waitForSelector('[data-testid="org-step"]', { timeout: 20_000 });
 
-    /* The indicator is read rather than assumed: a deployment with no
-       supplier has three steps and the last of them is the summary. */
-    const total = await page.$eval('[data-testid="org-step"] .steps', (el) =>
-      Number(el.getAttribute("aria-label").match(/of (\d)/)[1]),
-    );
-    console.log(`  ${size.width}px · the indicator says ${total} steps`);
-    for (const step of STEPS.filter((n) => Number(n) <= total)) {
+    /* **The step count is not known at step 1, and that is the point.**
+       `may_rent` wants an administrator and nobody walking this flow is one
+       until step 1 finishes, so on the live path the catalogue is only
+       answered after the organisation exists. Until then the indicator
+       draws no rules, carries no label, and holds its 3px — which is what
+       this run is here to measure. Asking it for a number at step 1 is
+       asking a question rather than reading an answer, so the walk reads it
+       at step 2 and takes the card's height at step 1 both before and after
+       it is known. */
+    let total = null;
+    const says = async () =>
+      page.$eval('[data-testid="org-step"] .steps', (el) => {
+        const label = el.getAttribute("aria-label");
+        return label ? Number(label.match(/of (\d)/)[1]) : null;
+      });
+
+    for (const step of STEPS) {
+      if (total !== null && Number(step) > total) break;
       await page.waitForSelector(`[data-testid="org-step"][data-step="${step}"]`, { timeout: 20_000 });
       if (step === "1") await page.fill('[data-testid="org-name"] input', "Acme Robotics");
       /* Long enough for the client's one retry and its backoff to finish,
@@ -179,15 +192,32 @@ try {
          rather than in the state it settles into. */
       await page.waitForTimeout(step === "3" ? 2500 : 120);
       rows.push(await measure(page, size, step));
-      if (step === "1") await page.click('[data-testid="org-create"]');
-      if (step === "2") await page.click("button.btn.primary.go");
+      if (step === "1") {
+        /* **The card must be the same height before and after the count
+           arrives.** The reserve is one declaration and it is the whole of
+           what stops a 27px jump on every signup, so it is measured rather
+           than argued: step 1 drawn with no rules, then the same screen
+           once the indicator has them. */
+        const before = await page.$eval(".first .card", (el) => Math.round(el.getBoundingClientRect().height));
+        console.log(`  ${size.width}px · step 1 says ${await says() ?? "nothing yet"}, card ${before}px`);
+        await page.click('[data-testid="org-create"]');
+      }
+      /* **Step 2's Continue waits rather than guesses.** It is disabled
+         while the catalogue is in flight, because that is the one point in
+         the flow where the answer is load-bearing and not yet known. */
+      if (step === "2") {
+        await page.waitForSelector('[data-testid="seats-continue"]:not([disabled])', { timeout: 20_000 });
+        total = await says();
+        console.log(`  ${size.width}px · the indicator says ${total} steps`);
+        await page.click('[data-testid="seats-continue"]');
+      }
       if (step === "3" && total === 3) break;
-      /* The machine step, where there is one. On a build that has none, step
-         3 is the summary and there is nothing left to press that does not
-         leave for the provider. */
+      /* The machine step, where there is one. On a deployment with nothing
+         offerable, step 3 is the summary and there is nothing left to press
+         that does not leave for the provider. */
       if (step === "3" && (await page.locator('[data-testid="machines-continue"]').count())) {
-        /* An empty catalogue has no row to choose and a live Continue; a
-           full one has a dead Continue until a row is pressed. */
+        /* Continue is dead until a row is pressed, which with the skip
+           beside it is the whole of how the step says it is optional. */
         const row = page.locator('[data-testid="machine-shape-standard-4x16"]');
         if (await row.count()) {
           await row.click();

@@ -196,13 +196,18 @@ export const askForAnInvitation = (email: string) => `Ask an administrator to in
 
 /* ── Buying an organisation ──────────────────────────────────────────────
    Every string the four steps say, from the approved onboarding artifact
-   and **character for character**. Each one is in its copy table with the
-   reasoning that put it there; what is repeated below is only the part a
-   reader of this file needs.
+   and the `pricing-and-machines` artifact that redrew steps 2 and 3, and
+   **character for character** from their copy tables. Each one is in a table
+   with the reasoning that put it there; what is repeated below is only the
+   part a reader of this file needs.
 
-   The three that were kept long are all money or consent, and the standard
-   says those survive the edit: `WHAT_A_SEAT_IS`, `chargedToday` and
-   `AGENTS_RUN_ON`. */
+   **Step 2 has no sentences left on it.** The card is four labels, four
+   values, a number and a total, and the two sentences it used to carry are
+   gone: `WHAT_A_SEAT_IS` went because a card listing machines on their own
+   rows cannot be read as one where a seat is a machine, and `historyOf`
+   went because nothing was keeping history for the length it claimed. The
+   two that are kept long are money or consent, which the standard says
+   survive the edit: `chargedToday` and `AGENTS_RUN_ON`. */
 
 /** Step 1. Names what is being made, rather than repeating the button. */
 export const YOUR_ORGANISATION = "Your organisation";
@@ -225,48 +230,151 @@ export const CONTINUE = "Continue";
 /** The only other direction. */
 export const BACK = "Back";
 
-/** Step 2. Names the decision — the seat count is the number people get wrong. */
+/**
+ * The stepper's name, for a screen reader.
+ *
+ * It was the heading of step 2 and is not any more — a heading names what is
+ * under it, and what is under it is now a price, three facts and a seat
+ * control. See [`YOUR_PLAN`]. The export survives because the job it still
+ * does is the one it does best: the seat count is a bare number on screen
+ * and this is what announces it.
+ */
 export const SEATS = "Seats";
 
 /**
- * What a seat is, and where it is changed.
+ * Step 2. Names the card, and is parallel to step 1's *Your organisation*.
  *
- * **Eleven words before a purchase, and both halves earn their place.** The
- * first is the referent nothing on screen can show, and somebody who thinks a
- * seat is a machine buys the wrong number. The second is a fact rather than
- * reassurance, and it is the only thing standing between a team of three and
- * ten seats.
+ * Not *Choose a plan*, which would promise a choice that is not there, and
+ * not *Pricing*, which is a page on a marketing site.
  */
-export const WHAT_A_SEAT_IS = "One for each person who signs in. Change it any time in Billing.";
+export const YOUR_PLAN = "Your plan";
 
-/** Under the price on the plan row. */
-export const PER_SEAT = "per seat a month";
+/* ── The five rows of the card ──────────────────────────────────────────
+   Facts, not choices: four labels on the left and four values on the right,
+   and no sentence under any of them. The hierarchy is in the colour rather
+   than in prose — what you buy and what you are given answer in bone, what
+   nothing meters and what costs extra answer in dim. */
 
 /**
- * Rendered from `retentionDays` rather than written down, so a re-priced
- * catalogue re-words itself.
+ * The free row, and the headline of the card.
+ *
+ * *Own* is the product's own word for this — `machines-copy`'s verb is
+ * *Connect one you own*. *Bring your own* is an acronym with a sentence
+ * attached.
  */
-export const historyOf = (days: number) => (days === 365 ? "A year of history" : `${days} days of history`);
-
-/** The line above the ceiling, which is what explains the disabled **+**. */
-export const ENTERPRISE = "Enterprise";
+export const MACHINES_YOU_OWN = "Machines you own";
 
 /**
- * Two facts, and the first is why no second message appears when the stepper
- * stops.
+ * Two words in the slot a price lives in: the price, and the ceiling, which
+ * is none.
  *
- * The floor saves a sales call nobody wants.
+ * **A boundary rather than an adjective.** Nothing counts these machines and
+ * nothing refuses the next one — `plans.max_machines` is advertised and
+ * enforced by nothing, and a test pins that down — so the word is the
+ * behaviour rather than a claim about it.
  */
-export const enterpriseBody = (seats: number, floor: string) =>
-  `More than ${seats} seats. From ${floor} a month.`;
+export const FREE_UNLIMITED = "Free, unlimited";
 
-/** An `.out` link, so the arrow says it opens out. */
+/**
+ * Two facts in one row, because the answer is the same word twice.
+ *
+ * Two rows both reading *Unlimited* is a list padded to look generous; one
+ * row carrying both is a statement that these things are not metered. Both
+ * are checked against the server rather than assumed:
+ * `max_concurrent_sessions` is null on every plan on purpose, and no
+ * workspace ceiling exists at all. *Parallel agents* is the console's
+ * existing phrase, not a new coinage.
+ */
+export const WORKSPACES_AND_AGENTS = "Workspaces and parallel agents";
+export const UNLIMITED = "Unlimited";
+
+/**
+ * The one bounded fact on the card, and the owner's own wording.
+ *
+ * **It deliberately does not say *history*.** `reclaim.rs` takes a workspace
+ * within a minute of its last session ending and the conversation goes with
+ * it, so no window of any length applies to one. `consumption_events` is the
+ * opposite — built to be *kept after everything that produced it is gone* —
+ * and it is the one long-lived thing a retention window could honestly
+ * bound. Somebody who reads *analytics data* and loses analytics has been
+ * told the truth; somebody who reads *history* and goes looking for last
+ * Tuesday's conversation has not.
+ */
+export const RETENTION = "Analytics data retention";
+
+/**
+ * Rendered from the plan's own figure rather than written down, so a
+ * catalogue that moves re-words the card.
+ *
+ * Months where the number divides into them, because *180 days* is a figure
+ * somebody has to do arithmetic on and *6 months* is the same fact already
+ * done.
+ */
+export const keptFor = (days: number) =>
+  days % 30 === 0 && days >= 60 ? `${days / 30} months` : `${days} days`;
+
+/** The priced row. The product's own term — *Create a cloud machine*. */
+export const CLOUD_MACHINES = "Cloud machines";
+
+/**
+ * The row does two jobs: it prices the thing and it says you need not buy
+ * it.
+ *
+ * Without the second half, a priced row inside a list of what a plan
+ * includes reads as part of what is being bought — and the reader has not
+ * met the machines step yet.
+ *
+ * The word is `config/machines-copy.ts`'s `OPTIONAL`, where it already
+ * labels an optional field, and it is written out here rather than composed
+ * from it: this module is held character for character against
+ * `mobile/src/ui/org-copy.ts`, which is in a package with no
+ * `machines-copy` to import.
+ */
+export const optional = (price: string) => `${price} (optional)`;
+
+/**
+ * The rate, in the feature list, where the total can stay a total.
+ *
+ * It replaced a sub-line under the sum saying *$25 per seat a month*, which
+ * was the sum explaining its own arithmetic. Up here the card reads downward
+ * as a receipt — `$15/mo each`, then `3 seats`, then `$45/mo` — and the
+ * arithmetic is legible without an equals sign on it.
+ */
+export const eachSeat = (amount: string) => `${amount} each`;
+
+/**
+ * Beside the stepper, giving the number its unit.
+ *
+ * Without it the card has a bare `3` on it, which is the
+ * figure-that-needs-a-sentence failure in miniature.
+ *
+ * **Checked for `/mo` and deliberately left without one.** A seat count
+ * carries no period, and *3 seats/mo* would be a different and false claim.
+ */
+export const seatsOf = (seats: number) => `${seats} ${seats === 1 ? "seat" : "seats"}`;
+
+/** An `.out` link, so the arrow says it opens out. Drawn by nothing today. */
 export const TALK_TO_US = "Talk to us";
 
-/** Per month, under the running total and beside each price. */
-export const perMonth = (amount: string) => `${amount} a month`;
+/**
+ * Per month, under the running total and beside each price.
+ *
+ * **`/mo`, not *a month*, and the change reaches past these two screens.**
+ * There are two of these — this one for the seat totals, and
+ * `api/money.perMonth` for every machine price in the product — and both
+ * say it this way. A customer who buys at `$18/mo` and then reads
+ * *$18 a month* in the Machines pane has met two products.
+ */
+export const perMonth = (amount: string) => `${amount}/mo`;
 
-/** The plan and the count, as the total's second line. */
+/**
+ * The plan and the count, as the total's second line.
+ *
+ * **Not drawn on step 2 any more.** A tier name tells one tier from another
+ * and there is one tier, so the stepper's label is [`seatsOf`] and the total
+ * is one line. Step 4's two summary rows still draw it, and if the tier name
+ * goes from there it should go in the same change.
+ */
 export const planSeats = (plan: string, seats: number) =>
   `${plan} · ${seats} ${seats === 1 ? "seat" : "seats"}`;
 
@@ -291,9 +399,9 @@ export const WHAT_YOU_ARE_BUYING = "What you're buying";
 /**
  * Money, so it survives the edit.
  *
- * The amount and the fact that it is today. The row above it says *$75 a
- * month*, and a monthly figure does not say whether the first one is taken
- * now or at the end of a trial nobody mentioned.
+ * The amount and the fact that it is today. The row above it says *$45/mo*,
+ * and a monthly figure does not say whether the first one is taken now or at
+ * the end of a trial nobody mentioned.
  *
  * **It needs no clause saying which charge it means**, even on the step that
  * shows two. The artifact proposed a second sentence for the machine —
@@ -305,11 +413,17 @@ export const WHAT_YOU_ARE_BUYING = "What you're buying";
 export const chargedToday = (amount: string) => `${amount} is charged today.`;
 
 /* ── Step 3, the machines ───────────────────────────────────────────────
-   Four strings, every one of them the approved onboarding artifact's §8 and
-   character for character. The rest of the step's words are already in the
-   product: `CHARGED_ONCE_READY`, `NONE_RIGHT_NOW`, `NOTHING_TO_RENT` and
-   `onceItIsReady` come from `config/machines-copy.ts` unchanged, and
-   `perMonth`, `CONTINUE` and `BACK` are above. */
+   Four strings, character for character from the two artifacts' copy
+   tables. The rest of the step's words are already in the product:
+   `onceItIsReady` comes from `config/machines-copy.ts` unchanged, and
+   `perMonth`, `CONTINUE` and `BACK` are above.
+
+   **Three of that module's strings this step used to draw, it no longer
+   does.** `CHARGED_ONCE_READY` is deleted from here and read one screen
+   later on the machine's own figure; `NONE_RIGHT_NOW` marked out-of-stock
+   rows, which are not drawn; `NOTHING_TO_RENT` labelled an empty step,
+   which no longer exists. All three stay in `machines-copy.ts`, where the
+   create sheet and the Machines pane still draw them. */
 
 /** The step, and the pane it hands over to after the purchase. */
 export const MACHINES = "Machines";
@@ -332,8 +446,17 @@ export const AGENTS_RUN_ON = "Agents run on a machine. Rent one now, or connect 
  * **It is the whole of how the step says it is optional.** No sentence
  * underneath says so: a line explaining that this button does what it says
  * is reassurance about something the interface already demonstrates.
+ *
+ * **It replaced *Not now*, and the six words do work the two could not.**
+ * *Not now* was about postponing. This is about a machine somebody already
+ * has, and it is the second half of a sentence the card before it started:
+ * *Machines you own · Free, unlimited*. The only route on this screen to the
+ * free thing is the control that leaves it, and now that control says so.
+ *
+ * The owner's wording, and it came through `human-ui-copy` unchanged.
+ * `machines-skip` keeps its id, so the diff on that control is copy only.
  */
-export const NOT_NOW = "Not now";
+export const OWN_MACHINE = "I will use my own machine";
 
 /**
  * The second line of a shape row.
@@ -378,12 +501,14 @@ export const TRY_AGAIN = "Try again";
    The steps indicator is a shape, so the shape needs a name, and the
    stepper's two controls are glyphs.
 
-   **Four, which is what the flow has.** It said three, on the grounds that
-   the artifact's machine step was not built — a *Step 2 of 4* over a flow
-   with three steps is a lie about how much is left, on a screen where
-   somebody is about to be charged. The machine step is built now, so the
-   total is the artifact's again and the same argument holds in the other
-   direction: the indicator counts the steps there are. */
+   **Four, or three, and whichever it is it is decided once.** A *Step 2 of
+   4* over a flow with three steps is a lie about how much is left, on a
+   screen where somebody is about to be charged — and a four that turns into
+   a three while somebody is reading it is worse than either number on its
+   own. The total is latched the first time the machine catalogue settles
+   and never read again, so the indicator counts the steps there are and
+   goes on counting the same ones. `BuyOrganisation`'s `stepsOf` is where
+   that happens. */
 export const stepOf = (n: number, total: number) => `Step ${n} of ${total}`;
 export const FEWER_SEATS = "Fewer seats";
 export const MORE_SEATS = "More seats";

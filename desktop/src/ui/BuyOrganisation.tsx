@@ -20,7 +20,7 @@
  * |---|---|---|
  * | 1 Organisation | the organisation, the membership, one customer at the provider. **Nothing charged** | here |
  * | 2 Seats | nothing. Held in this component until the hand-off | here |
- * | 3 Machines | nothing. Optional, skippable, held with the seats — **and absent where the deployment rents no machines** | here |
+ * | 3 Machines | nothing. Optional, skippable, held with the seats — **and absent where there is nothing offerable** | here |
  * | 4 Summary | nothing on this side | → the provider's page |
  * | return | the subscription, recorded. **Charged.** Then the machine, if one was chosen | here |
  *
@@ -43,14 +43,30 @@
  * ceiling the server will not hold gets discovered by a customer who rented
  * a sixth.
  *
- * **And where there is no supplier the step does not exist.** The
- * rented-machine routes are mounted only on an installation that has one,
- * so the catalogue answers 404 rather than an empty list — which is what
- * Firetower Cloud answers today. Those are two different facts and the flow
- * draws them differently: no supplier is three steps and no mention of
- * machines, an empty catalogue is four steps and a step that says there is
- * nothing to rent. Anything else that goes wrong is *not proven absent* and
- * keeps the step. See [`rentsMachines`].
+ * **And where there is nothing to rent the step does not exist.** The
+ * rented-machine routes are mounted only on an installation that has a
+ * supplier, so the catalogue answers 404 rather than an empty list — which
+ * is what Firetower Cloud answers today. Three cases, two outcomes:
+ *
+ * | the catalogue answers | the flow |
+ * |---|---|
+ * | 404, no supplier | three steps, and machines are never mentioned |
+ * | 200 with nothing offerable | three steps, and nobody is told a step was removed |
+ * | anything else | *not proven absent*: four steps, and the step stays |
+ *
+ * The middle row is the owner's change. What ships distinguished *no
+ * supplier* from *a supplier with nothing in stock*, and drew a step saying
+ * there was nothing to rent. They are now one condition, because once
+ * out-of-stock rows are hidden an all-out-of-stock catalogue is an empty
+ * list, and drawing a step to report a list that is only empty because this
+ * screen emptied it is a step about nothing. What is lost is telling those
+ * two deployments apart from outside, which was never something a customer
+ * could do. See [`rentsMachines`] and [`offeredShapes`].
+ *
+ * **And the number of steps is decided once.** A four that becomes a three
+ * while somebody is reading it is a figure about how much is left changing
+ * on the screen before a charge, which is worse than either answer. See
+ * [`stepsOf`] and the `settled` ref inside the component.
  *
  * **The lease is opened after the subscription is recorded**, which is the
  * artifact's order and the right one — a machine asked for before the
@@ -59,11 +75,17 @@
  * and why a held value written by an older build, which has no shape in it,
  * has to read as *none chosen* rather than fail.
  *
- * **One plan.** The artifact draws Team and Business; the product owner's
- * instruction is one plan for now, so only Team is purchasable. The
- * Enterprise line above the stepper stays, because it is what explains the
- * ceiling the **+** stops at without a second message appearing to explain
- * it.
+ * **One plan, and step 2 stops pretending otherwise.** It was a
+ * `radiogroup` holding one row that was checked before anybody arrived, an
+ * Enterprise line, a stepper and a total — a tier ladder with one rung, and
+ * the rung marked *90 days of history*. It is a card now: five facts about
+ * what the plan includes, then the seat control, then the sum. Read
+ * downwards it is a receipt — `$15/mo each`, `3 seats`, `$45/mo` — and the
+ * only thing on it that is a limit is the retention row.
+ *
+ * **The Enterprise line is removed**, on the owner's instruction, and it
+ * took the only explanation the seat ceiling had with it. See
+ * [`MAX_SEATS`].
  *
  * ## Where the money is, and is not
  *
@@ -72,7 +94,22 @@
  * it is navigate. That is what keeps this repository out of PCI scope.
  */
 import { useEffect, useRef, useState } from "react";
-import { Building2, Check, Loader2, Mail, Minus, Plus, Receipt, Server } from "lucide-react";
+import {
+  Building2,
+  Check,
+  ChevronLeft,
+  Clock,
+  HardDrive,
+  Layers,
+  Loader2,
+  Mail,
+  Minus,
+  Plus,
+  Receipt,
+  Server,
+  Users,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import {
   useCreateMyOrganisation,
   useOpenPaymentPage,
@@ -84,7 +121,7 @@ import {
   useRentMachine,
 } from "~/api/generated/machines/machines";
 import type { Shape, ShapeCode } from "~/api/generated/model";
-import { perMonth as pricePerMonth } from "~/api/money";
+import { cheapest, money as formatMoney, perMonth as pricePerMonth } from "~/api/money";
 import { Icon } from "~/components/ui";
 import * as copy from "~/ui/org-copy";
 import * as machines from "~/ui/config/machines-copy";
@@ -92,18 +129,39 @@ import * as machines from "~/ui/config/machines-copy";
 /**
  * The seat ceiling, which is `Subscribe.seats`' maximum on the far side.
  *
- * At the ceiling the **+** is disabled and nothing new appears to explain it,
- * because the Enterprise line above already says *More than 50 seats* and
- * that is the answer. A team of sixty cannot buy self-serve, and the screen
- * that tells them so is the one they are already looking at.
+ * **It was 50, and the 50 lost its reason.** It was never a technical limit:
+ * it was the edge of self-serve, drawn there to push a larger team into a
+ * sales conversation, and the Enterprise line above the stepper was what
+ * told them where to go. The owner removed that line. What was left was a
+ * dead **+** at fifty seats with nothing on the screen explaining it and
+ * nowhere to say you wanted to pay — a cap refusing money for no surviving
+ * reason.
+ *
+ * So it is raised rather than explained. A sentence under a disabled control
+ * would have to end by pointing somewhere, and the destination is the thing
+ * that was deleted.
+ *
+ * **500 rather than no ceiling at all.** A bound still earns its place as
+ * the shape of the request: a seat count with a digit too many is a
+ * subscription nobody meant to buy, and the server refuses it rather than
+ * billing it. 500 is far past any team that buys without talking to anybody,
+ * so nobody meets it who should not. `tenants::MAX_SEATS` and the
+ * `organisation_subscriptions` check constraint are the same number on the
+ * far side; a client ceiling above either would be a **+** that works and a
+ * purchase that is then refused.
+ *
+ * **It also takes `money` past three digits**, which is why the local
+ * formatter below stopped being one — 500 seats is $7,500 and wants its
+ * separator.
  */
-const MAX_SEATS = 50;
+const MAX_SEATS = 500;
 
 /** The only plan sold here today. */
 const PLAN = "team";
 
 /**
- * What a seat costs, and how long history is kept, as the catalogue has it.
+ * What a seat costs, and how long analytics data is kept, as the catalogue
+ * has it.
  *
  * **Held here rather than read**, and that is a known limitation rather than
  * a decision: `GET /v1/plans` is Firetower Cloud's and there is no Firetower
@@ -113,11 +171,21 @@ const PLAN = "team";
  * is created against what *was*. A catalogue that moved would make this
  * screen quote the old price, which is why it is named here and why the
  * follow-on ticket is a plans proxy.
+ *
+ * **`retentionDays` is back, and now it is a promise three places have to
+ * keep.** It was removed when the card said *90 days of history* and nothing
+ * anywhere kept anything for ninety days — a limit advertised and not held.
+ * The card says *Analytics data retention · 6 months* instead, which names
+ * `consumption_events`, the one long-lived thing a window can honestly
+ * bound. The three that have to agree are this constant,
+ * `plans.retention_days` on Team in the backend, and the read filter on
+ * `consumption_events` in `ft-server`. Change one and the other two are
+ * wrong with nothing failing to say so.
+ *
+ * Rendered through `copy.keptFor` rather than written as *6 months*, so a
+ * catalogue that moves re-words its own card.
  */
-const TEAM = { name: "Team", centsPerSeat: 2500, retentionDays: 90 };
-
-/** Enterprise, for the line that explains the ceiling. Not purchasable. */
-const ENTERPRISE_FLOOR_CENTS = 150_000;
+const TEAM = { name: "Team", centsPerSeat: 1500, retentionDays: 180 };
 
 /**
  * The sizes step 3 offers, in the order it offers them.
@@ -135,26 +203,52 @@ const ENTERPRISE_FLOOR_CENTS = 150_000;
  * shape is rented from the full sheet with its term beside it rather than
  * offered here without one.
  *
- * **In stock first, and nothing is hidden.** `inStock` is documented as a
- * hint that under-reports — a size reported unavailable has been created
- * successfully and the machine booted — so it orders the list and labels the
- * row. The row stays choosable, and a lease that waits is `awaiting_stock`,
- * which is not a failure and charges nothing.
+ * **And out of stock is not drawn at all.** The owner's instruction, and it
+ * reverses the approved artifact, which refused exactly this and gave a
+ * reason that is a property of the field rather than a preference: `inStock`
+ * under-reports — a size reported unavailable has been created successfully
+ * and the machine booted — so a screen that hides a row on the strength of
+ * it is hiding a machine that works. Every hidden row is a possible sale the
+ * customer is never shown, nothing logs that it was removed, and a lease
+ * that waits is `awaiting_stock`, which is not a failure and charges nothing
+ * while it waits. The reversal is drawn the owner's way and written down
+ * here so the next reader meets a decision rather than an oversight.
  *
- * `filter` before `sort`, so the catalogue's own array is never reordered
- * under the query cache that holds it.
+ * The middle option, offered and not taken, is one word either way: `.sort`
+ * on `inStock` instead of `.filter`, which keeps every sale while putting
+ * the doubtful rows where nobody lands first.
+ *
+ * **It is what decides whether the step exists.** Nothing offerable means no
+ * step 3, which is why this returns the list the step would draw rather than
+ * a list something else then filters.
+ *
+ * `filter` only, so the catalogue's own array is never reordered under the
+ * query cache that holds it.
  */
 export function offeredShapes(shapes: Shape[]): Shape[] {
-  return shapes
-    .filter((s) => s.kind === "general" && s.term === "prorated")
-    .sort((a, b) => Number(b.inStock) - Number(a.inStock));
+  return shapes.filter((s) => s.kind === "general" && s.term === "prorated" && s.inStock);
 }
 
-/** Integer money, formatted. Nothing here multiplies a float by a seat count. */
+/**
+ * Integer money, formatted. Nothing here multiplies a float by a seat count.
+ *
+ * **Through `api/money` rather than written out here.** This was a second
+ * formatter with a hard-coded `$` and no digit grouping, and its one symptom
+ * was `$1500` in the Enterprise line. That line is gone, and raising
+ * [`MAX_SEATS`] put a four-figure total back on the screen: 500 seats is
+ * `$7,500`, which the old one printed as `$7500`. `money()` does the
+ * grouping, the placement and the symbol through `Intl`, and that is also
+ * where *the symbol is never ours* is written down.
+ *
+ * **`USD` is stated here and is the same known limitation as the price
+ * above.** The catalogue is what should say which currency a plan is
+ * denominated in, and `GET /v1/plans` is not proxied — the backend's
+ * `organisation_subscriptions::CURRENCY` is the constant this mirrors. The
+ * machine prices on the next step carry their own currency from the
+ * catalogue and do not go through this.
+ */
 export function money(cents: number): string {
-  const whole = Math.trunc(cents / 100);
-  const part = Math.abs(cents % 100);
-  return part === 0 ? `$${whole}` : `$${whole}.${String(part).padStart(2, "0")}`;
+  return formatMoney({ cents, currency: "USD" });
 }
 
 /** Which screen the flow is on. `card` is the last, third or fourth. */
@@ -187,6 +281,42 @@ export function rentsMachines(catalogueError: unknown): boolean {
 }
 
 /**
+ * How a settled catalogue answers *is there anything to rent*.
+ *
+ * **Three cases, two outcomes, and a third answer that is not an outcome.**
+ *
+ * * No supplier — the routes are not mounted, the question 404s, and there
+ *   is nothing to rent anywhere on this deployment.
+ * * A catalogue that answered — the step exists if [`offeredShapes`] left
+ *   anything in it. An empty list and a list emptied by hiding out-of-stock
+ *   rows are the same answer, which is the owner's change.
+ * * A catalogue that could not answer — **not proven absent**. A 500, a
+ *   timeout and a dropped connection are deployments that do rent machines
+ *   and could not say so this second; dropping the step on one would make
+ *   the shape of the flow depend on a flaky request.
+ * * Anything still in flight is `null`, which is *not yet known* and is a
+ *   third answer rather than a falsy fourth.
+ *
+ * **A refused probe is in flight, not an error.** `may_rent` wants an
+ * administrator of an organisation and somebody walking this flow is in
+ * none until step 1 finishes, so a 403 before then is the question not
+ * having been put yet by somebody entitled to ask it. Reading it as *not
+ * proven absent* would latch four steps at mount on every signup, and a
+ * catalogue that then came back empty would leave a step 3 with no rows on
+ * it. That is why the probe's refusal leaves this `null` and the ask after
+ * step 1 is what settles it — the one case that cannot be a source-read.
+ */
+export function anythingOfferable(
+  rents: boolean,
+  answer: { settled: "success" | "error" | "pending"; error?: unknown; offered: number },
+): boolean | null {
+  if (!rents) return false;
+  if (answer.settled === "success") return answer.offered > 0;
+  if (answer.settled === "error") return rentsMachines(answer.error);
+  return null;
+}
+
+/**
  * How many rules the indicator draws, and which one each step lights.
  *
  * **Both halves move together or neither does.** A total of four over a
@@ -194,11 +324,27 @@ export function rentsMachines(catalogueError: unknown): boolean {
  * argues against; a total of three with the last step still numbered four
  * is a dead number and an unlit rule. They are returned from one place so
  * that they cannot disagree.
+ *
+ * **It takes *is there anything offerable*, not *does this deployment
+ * rent*.** Those were two questions and are now one: a catalogue where
+ * every shape is out of stock is an empty list once [`offeredShapes`] has
+ * run, and a step drawn to report a list that is only empty because this
+ * screen emptied it is a step about nothing.
+ *
+ * **`null` is *not yet known*.** The indicator draws no rules and holds its
+ * height — `.first .steps { min-height: 3px }` — so that learning the
+ * number does not move the card under somebody. The alternative is
+ * guessing, and a guess that is corrected is the one outcome worse than
+ * either answer: a figure about how much is left, changing, on the screen
+ * before a charge.
  */
-export function stepsOf(rents: boolean): { total: number; number: Record<Step, number> } {
+export function stepsOf(offerable: boolean | null): {
+  total: number | null;
+  number: Record<Step, number>;
+} {
   return {
-    total: rents ? 4 : 3,
-    number: { organisation: 1, seats: 2, machines: 3, card: rents ? 4 : 3 },
+    total: offerable === null ? null : offerable ? 4 : 3,
+    number: { organisation: 1, seats: 2, machines: 3, card: offerable ? 4 : 3 },
   };
 }
 
@@ -212,13 +358,57 @@ export function stepsOf(rents: boolean): { total: number; number: Record<Step, n
 const notAfterA404 = (count: number, error: unknown) =>
   statusOf(error) !== 404 && count < 1;
 
-/** The rules. Three of them where this deployment rents no machines. */
-function Steps({ on, of }: { on: number; of: number }) {
+/**
+ * Where you are, and the way back, as one row at the top of the card.
+ *
+ * **`org-back` used to be the third control in a stack of three**, under a
+ * primary and an `.alt` that looks exactly like it. On the machines step
+ * that read as a third answer to the question the step was asking. Up here
+ * it is a glyph, a different shape in a different place, and the bottom of
+ * that step is two controls of different weight instead of three of the
+ * same one.
+ *
+ * No new component and no new size: `.btn.plain` at 30px, 44px under 560px,
+ * which is the seat stepper's own button. `mb-6` on the row replaces
+ * `.steps`' own `margin-bottom`, which `mb-0` takes off — a 24px margin
+ * inside a centred flex row is a gap in the wrong place.
+ *
+ * **`of` may be null**, which is the step count not yet known. The row
+ * draws no rules and no label, and `min-height: 3px` on `.first .steps`
+ * holds the space so that learning the number does not move the card —
+ * measured at 390px in WebKit, step 1 is 307px either way.
+ *
+ * **Moving `org-back` up here shrank that problem before the rule fixed
+ * it.** `.steps` carried its own 24px `margin-bottom`, so the whole element
+ * coming and going moved the card 27px; with the margin on this row, which
+ * is always drawn, only the rules' 3px can collapse. Both are a heading
+ * moving under somebody who is typing, and the rule removes what is left.
+ */
+function CardHeader({ on, of, back }: { on: number; of: number | null; back?: () => void }) {
   return (
-    <div className="steps" role="img" aria-label={copy.stepOf(on, of)}>
-      {Array.from({ length: of }, (_, i) => (
-        <i key={i} data-on={i + 1 <= on ? "true" : "false"} />
-      ))}
+    <div className="mb-6 flex items-center gap-3">
+      {back && (
+        <button
+          className="btn plain h-[30px] w-[30px] max-[560px]:h-11 max-[560px]:w-11 justify-center p-0"
+          data-testid="org-back"
+          aria-label={copy.BACK}
+          onClick={back}
+        >
+          <Icon of={ChevronLeft} size={16} />
+        </button>
+      )}
+      {of === null ? (
+        /* No rules and no name. A count a screen reader is given and then
+           told again is worse than one it is given once, and there is
+           nothing true to say yet. */
+        <div className="steps mb-0 flex-1" aria-hidden="true" />
+      ) : (
+        <div className="steps mb-0 flex-1" role="img" aria-label={copy.stepOf(on, of)}>
+          {Array.from({ length: of }, (_, i) => (
+            <i key={i} data-on={i + 1 <= on ? "true" : "false"} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -274,10 +464,9 @@ function moveBetweenRows(e: React.KeyboardEvent<HTMLDivElement>) {
  * display name, the disk under it — the one specification the name leaves
  * out — and the price.
  *
- * **Out of stock is marked, never hidden and never disabled.** The flag
- * under-reports, a row that vanishes says the size does not exist, and
- * asking for one is how a lease comes to be waiting for stock. Nothing is
- * charged while it waits.
+ * **Out of stock is not here**, because [`offeredShapes`] has already
+ * removed it. That is the owner's reversal of the approved artifact and the
+ * argument it overturns is written down there.
  */
 function MachineRow({
   shape,
@@ -291,11 +480,7 @@ function MachineRow({
   where: boolean;
   onPick: () => void;
 }) {
-  const said = [
-    copy.diskOf(shape.diskGb),
-    where ? shape.regionLabel || shape.region : null,
-    shape.inStock ? null : machines.NONE_RIGHT_NOW,
-  ]
+  const said = [copy.diskOf(shape.diskGb), where ? shape.regionLabel || shape.region : null]
     .filter(Boolean)
     .join(" · ");
 
@@ -305,7 +490,6 @@ function MachineRow({
       role="radio"
       aria-checked={on}
       data-testid={`machine-shape-${shape.code}`}
-      data-stock={shape.inStock ? undefined : "none"}
       onClick={onPick}
     >
       <span className="g">
@@ -330,6 +514,50 @@ function MachineRow({
         </span>
       )}
     </button>
+  );
+}
+
+/**
+ * One line of the pricing card: a fact, not a choice.
+ *
+ * **The same `.r` the machine rows use, with the role taken off.** No
+ * `role`, no `aria-checked`, and `pointer-events-none` so that `.r:hover`
+ * cannot make a statement look like a control. Same glyph, same `.tx b`,
+ * same `.said` on the right — the slot that carried *$25 / per seat a
+ * month* now carries the fact's value.
+ *
+ * **`said` rather than a second label**, and the colour is the hierarchy:
+ * what you buy and what you are given answer in `--color-bone`, what
+ * nothing meters and what costs extra answer in `--color-dim`. That is the
+ * whole of it, done with surfaces rather than with type sizes, which is why
+ * there is no sentence anywhere on this card.
+ */
+function FactRow({
+  id,
+  icon,
+  label,
+  said,
+  loud,
+}: {
+  id: string;
+  icon: LucideIcon;
+  label: string;
+  said: string;
+  /** Bone rather than dim: what is bought, and what is given away. */
+  loud?: boolean;
+}) {
+  return (
+    <div className="r pointer-events-none" data-testid={id}>
+      <span className="g">
+        <Icon of={icon} size={16} />
+      </span>
+      <span className="tx">
+        <b>{label}</b>
+      </span>
+      <span className="said text-right">
+        {loud ? <b className="font-medium text-bone">{said}</b> : said}
+      </span>
+    </div>
   );
 }
 
@@ -373,6 +601,41 @@ export function BuyOrganisation({
   const returning = useState(heldReturn)[0];
 
   /**
+   * **Step 1 happened, and it did not happen here.**
+   *
+   * Two ways in, and they are the same fact about the screen. Somebody who
+   * came back from the provider has an organisation — it was written at the
+   * end of step 1, because Checkout needs a customer — and if recording the
+   * subscription fails, the summary's way back walks them to step 2.
+   * Somebody routed here by [`Gate`] with an `unpaid` organisation is in the
+   * same place by a different door: it exists, it is named, it has a billing
+   * address, and it was never paid for.
+   *
+   * **So there is no chevron on step 2 in either case**, and the card header
+   * is the indicator alone. The step before this one is done, and the only
+   * button on it is `org-create` — which is not guarded, so a way back leads
+   * to a form whose one control makes a *second* organisation for somebody
+   * who already has one they have not paid for. The name being pre-filled
+   * below makes that likelier rather than safer: the form looks finished and
+   * the button reads as *continue*.
+   *
+   * **And nothing announces it.** No banner, no *finish setting up*, no
+   * amber anything. Rule 1 is still filled, and that is the whole of what
+   * the screen says about what already happened — a screen that announces
+   * the abandonment is a screen that tells somebody off for closing a tab.
+   *
+   * **What this takes away, named so the decision is made with it in view.**
+   * The paywall gives an unpaid administrator one route off this flow:
+   * step 1's *Back*, which `Gate` points at `/account`. Removing the chevron
+   * removes the only way to reach step 1, so a resumed step 2 now goes
+   * forward or nowhere. That is the open question the approved artifact
+   * flagged rather than decided — whether *Sign out* belongs here, the way
+   * it does on the no-organisation door — and it is a routing decision
+   * rather than a drawing one. It is one line either way.
+   */
+  const stepOneIsDone = returning !== null || unpaid !== null;
+
+  /**
    * **Three places this can open, and the order is the precedence.**
    *
    * `returning` wins: somebody arriving on the return address has been
@@ -384,11 +647,9 @@ export function BuyOrganisation({
   const [step, setStep] = useState<Step>(
     returning ? "card" : unpaid ? "seats" : "organisation",
   );
-  /* Step 1's answer, filled in. It is the name on the organisation that was
-     created, so somebody who steps *back* to the first screen finds what
-     they typed rather than an empty field. The billing address is not kept
-     anywhere on this side — it went to Firetower Cloud — so the account's
-     own is the honest default, which is what the first-time flow uses. */
+  /* Step 1's answer, filled in, for the first-time flow that can still reach
+     it. The billing address is not kept anywhere on this side — it went to
+     Firetower Cloud — so the account's own is the honest default. */
   const [name, setName] = useState(unpaid?.name ?? "");
   const [billingEmail, setBillingEmail] = useState(email);
   const [seats, setSeats] = useState(returning?.seats ?? 1);
@@ -428,7 +689,7 @@ export function BuyOrganisation({
   const probe = useListShapes({ query: { retry: notAfterA404 } });
 
   /**
-   * **Three steps or four**, decided by the probe alone.
+   * **Does this deployment rent anything at all**, read off the probe alone.
    *
    * Read off the probe and never off whichever ask answered last, which is
    * what keeps it steady: a second query is a fresh cache entry with no
@@ -438,7 +699,6 @@ export function BuyOrganisation({
    * never moves.
    */
   const rents = rentsMachines(probe.error);
-  const { total: howManySteps, number: NUMBER } = stepsOf(rents);
 
   /**
    * **And what does it offer?**
@@ -468,6 +728,42 @@ export function BuyOrganisation({
 
   /** Whichever ask has an answer, or is going to have one. */
   const reading = probe.isSuccess ? probe : catalogue;
+
+  /** The sizes this step would draw, which is also what decides it exists. */
+  const offered = offeredShapes(reading.data ?? []);
+
+  /**
+   * **Is there anything to rent — asked once, answered once, never again.**
+   *
+   * Three conditions collapse into one. A 404 with no supplier, a 200 with
+   * an empty array and a catalogue where every shape is out of stock are
+   * the same thing to somebody signing up: nothing offerable, so no step.
+   *
+   * `null` until it is known. Four where there is something, three where
+   * there is not.
+   *
+   * **And then latched, which is the actual guarantee.** The two things
+   * above only make the unlatched moment short: the query is in flight from
+   * the component's mount, and the indicator holds its height while it is.
+   * This is what stops the number moving afterwards. A refetch, a
+   * reconnect, a window regaining focus, or stock arriving while somebody
+   * is on step 2 all produce a fresh answer, and none of them may change
+   * how many rules are on the screen — that is a figure about how much is
+   * left before a charge, and it may not move under the person reading it.
+   *
+   * A ref rather than state because writing it must not schedule a render:
+   * the value it holds is the one already being rendered.
+   */
+  const settled = useRef<boolean | null>(null);
+  if (settled.current === null) {
+    settled.current = anythingOfferable(rents, {
+      settled: reading.isSuccess ? "success" : reading.isError ? "error" : "pending",
+      error: reading.error,
+      offered: offered.length,
+    });
+  }
+  const offerable = settled.current;
+  const { total: howManySteps, number: NUMBER } = stepsOf(offerable);
 
   /**
    * **Coming back from the provider's page.**
@@ -525,16 +821,17 @@ export function BuyOrganisation({
 
   const total = seats * TEAM.centsPerSeat;
 
-  const offered = offeredShapes(reading.data ?? []);
-
   /**
-   * An empty catalogue, **told apart from a slow one**.
+   * The cheapest thing on offer, for the card's one priced row.
    *
-   * Firetower Cloud publishes nothing while stock is being arranged, which
-   * is a state and not an error. A catalogue still in flight is not that
-   * state, so the question is only asked once the query has settled.
+   * **No price, no row.** `cheapest` has no answer for an empty set, and a
+   * row saying *Cloud machines* with nothing beside it is a row that raises
+   * the question it exists to answer. Absent while the catalogue is in
+   * flight for the same reason, and absent for ever where there is nothing
+   * offerable — which is also how a test tells `no-machines-to-rent` from
+   * `ready`.
    */
-  const nothingToRent = rents && !reading.isPending && offered.length === 0;
+  const cheapestShape = cheapest(offered.map((s) => s.pricePerMonth));
 
   /** The chosen size, for the row the summary draws. */
   const chosenShape = offered.find((s) => s.code === shape) ?? null;
@@ -589,6 +886,25 @@ export function BuyOrganisation({
     }
   }
 
+  /**
+   * Where the chevron goes from here, or nothing where there is nowhere.
+   *
+   * **Three places it is absent, and each is a different reason.** Step 1
+   * has no step before it. A resumed step 2 has one, and it is done —
+   * going there would make a second organisation. And the summary while the
+   * payment is being recorded has one, but the money has moved and the flow
+   * is no longer somebody's to walk.
+   *
+   * The machine step is skipped in both directions, so somebody on a
+   * three-step flow is never offered a step the indicator does not have.
+   */
+  function backFrom(at: Step): (() => void) | undefined {
+    if (at === "organisation") return undefined;
+    if (at === "seats") return stepOneIsDone ? undefined : () => setStep("organisation");
+    if (at === "machines") return () => setStep("seats");
+    return pay === "finishing" ? undefined : () => setStep(offerable ? "machines" : "seats");
+  }
+
   const number = NUMBER[step];
   const state =
     step === "organisation"
@@ -598,22 +914,31 @@ export function BuyOrganisation({
           ? "ready"
           : "empty"
       : step === "seats"
-        ? seats >= MAX_SEATS
-          ? "at-ceiling"
-          : "team"
+        ? /* Six states, ordered rather than independent. The two that are
+             about the catalogue come first because they change what is on
+             the card — the priced row is absent in both — and the three
+             that are about the seat count come after, because they only
+             change which stepper button is live. */
+          stepOneIsDone
+          ? "resumed"
+          : offerable === null
+            ? "catalogue-pending"
+            : !offerable
+              ? "no-machines-to-rent"
+              : seats >= MAX_SEATS
+                ? "at-ceiling"
+                : seats <= 1
+                  ? "one-seat"
+                  : "ready"
         : step === "machines"
-          ? /* Four states, and they are ordered rather than independent: an
-               empty catalogue has no rows to choose from, a chosen row is
-               what the step is for, and an out-of-stock row is a fact about
-               the list that only shows while nothing is chosen. A catalogue
-               still in flight is `none-chosen`, because nothing is. */
-            nothingToRent
-            ? "catalogue-empty"
-            : shape
-              ? "chosen"
-              : offered.some((s) => !s.inStock)
-                ? "out-of-stock-row"
-                : "none-chosen"
+          ? /* Three where there were five. `catalogue-empty` is gone because
+               that catalogue is no longer a step, and `out-of-stock-row` is
+               gone because those rows are not drawn. */
+            shape
+            ? "chosen"
+            : manyRegions
+              ? "many-regions"
+              : "none-chosen"
           : /* The summary says whether it has a second row, because that is
                the difference a test is asserting about it. */
             pay === "summary" && chosenShape
@@ -623,7 +948,10 @@ export function BuyOrganisation({
   return (
     <div className="first" data-testid="org-step" data-step={number} data-state={state}>
       <div className="card">
-        <Steps on={number} of={howManySteps} />
+        {/* **The way back is a chevron up here, on every step that has
+            one.** Step 1's own *Back* leaves the flow rather than going
+            back a step, so it stays where it is, at the bottom, named. */}
+        <CardHeader on={number} of={howManySteps} back={backFrom(step)} />
 
         {step === "organisation" && (
           <>
@@ -672,44 +1000,64 @@ export function BuyOrganisation({
 
         {step === "seats" && (
           <>
-            <h1>{copy.SEATS}</h1>
+            <h1>{copy.YOUR_PLAN}</h1>
 
-            <div role="radiogroup" aria-label="Plan" className="mt-5">
-              {/* **No `w-full`.** `.r` is `width: calc(100% + 28px); margin:
-                  0 -14px` — a deliberate symmetric bleed, so the row's fill
-                  reaches past the text. A utility class beats a
-                  component-layer rule, so `w-full` took the width back to
-                  100% and left the negative margin: the row sat 14px left of
-                  everything around it and stopped 14px short on the right.
-                  Invisible inside 40px of desk padding, and not at 16px. */}
-              <button className="r" role="radio" aria-checked="true" data-testid="plan-team">
-                <span className="g">
-                  <Icon of={Building2} size={16} />
-                </span>
-                <span className="tx">
-                  <b>{TEAM.name}</b>
-                  <s>{copy.historyOf(TEAM.retentionDays)}</s>
-                </span>
-                <span className="said text-right">
-                  <b className="font-medium text-bone">{money(TEAM.centsPerSeat)}</b>
-                  <br />
-                  <span className="text-meta">{copy.PER_SEAT}</span>
-                </span>
-                <span className="g text-bone">
-                  <Icon of={Check} size={16} />
-                </span>
-              </button>
-            </div>
+            {/* **Five facts, and every one of them is enforced or true.**
+                Checked against the server rather than assumed, because a
+                restriction the server does not hold is one that can never be
+                introduced later — the same argument that took retention off
+                this card the first time. `max_concurrent_sessions` is null on
+                every plan on purpose, no workspace ceiling exists at all, and
+                `plans.max_machines` bounds nothing: a test rents three
+                machines against a ceiling of zero.
 
-            {/* The line that explains the ceiling the stepper stops at. */}
-            <div className="whereto mt-3.5" data-testid="plan-enterprise">
-              <span className="g">
-                <Icon of={Building2} size={16} />
-              </span>
-              <p>
-                <b>{copy.ENTERPRISE}</b>{" "}
-                {copy.enterpriseBody(MAX_SEATS, money(ENTERPRISE_FLOOR_CENTS))}
-              </p>
+                No `w-full` on the rows. `.r` is `width: calc(100% + 28px);
+                margin: 0 -14px` — a deliberate symmetric bleed — and a
+                utility class beats a component-layer rule, so `w-full` takes
+                the width back to 100% and leaves the negative margin behind.
+                Invisible inside 40px of desk padding, and not at 16px. */}
+            <div className="mt-5">
+              <FactRow
+                id="plan-seats"
+                icon={Users}
+                label={copy.SEATS}
+                said={copy.eachSeat(copy.perMonth(money(TEAM.centsPerSeat)))}
+                loud
+              />
+              <FactRow
+                id="plan-machines-own"
+                icon={HardDrive}
+                label={copy.MACHINES_YOU_OWN}
+                said={copy.FREE_UNLIMITED}
+                loud
+              />
+              <FactRow
+                id="plan-unmetered"
+                icon={Layers}
+                label={copy.WORKSPACES_AND_AGENTS}
+                said={copy.UNLIMITED}
+              />
+              {/* Fourth, so the generous facts land first and the one bound
+                  on the card is read after them. Dim rather than bone, which
+                  would make the single limit the loudest thing on a card
+                  whose subject is that there are almost none. */}
+              <FactRow
+                id="plan-retention"
+                icon={Clock}
+                label={copy.RETENTION}
+                said={copy.keptFor(TEAM.retentionDays)}
+              />
+              {/* Last, because it is the only row that costs anything, so it
+                  sits where money starts — immediately above the seat
+                  control. Absent where there is no price to draw. */}
+              {cheapestShape && (
+                <FactRow
+                  id="plan-machines-cloud"
+                  icon={Server}
+                  label={copy.CLOUD_MACHINES}
+                  said={copy.optional(machines.from(pricePerMonth(cheapestShape)))}
+                />
+              )}
             </div>
 
             <div className="mt-5 flex items-center gap-3">
@@ -745,111 +1093,114 @@ export function BuyOrganisation({
                   <Plus className="h-[15px] w-[15px]" strokeWidth={2} />
                 </button>
               </div>
-              <span className="text-ui text-dim">{copy.planSeats(TEAM.name, seats)}</span>
+              <span className="text-ui text-dim">{copy.seatsOf(seats)}</span>
             </div>
 
-            <p className="alt mt-3 text-left">{copy.WHAT_A_SEAT_IS}</p>
-
+            {/* **One line, and it is the total.** The rate is a row in the
+                list above; repeating it under the sum was the sum explaining
+                its own arithmetic. Read downwards the card is a receipt. */}
             <div className="found" data-testid="seats-total">
               <span className="text-dim">
                 <Icon of={Receipt} size={16} />
               </span>
               <span className="tx">
                 <b>{copy.perMonth(money(total))}</b>
-                <s>{copy.planSeats(TEAM.name, seats)}</s>
               </span>
             </div>
 
-            {/* **Where there is no supplier there is no step 3**, so the
-                seats step hands straight over to the summary and the
-                indicator above has already said three all along. Nobody is
-                told anything: a step that was never offered needs no
-                explanation. */}
+            {/* **The one place in the flow that waits on the catalogue.**
+                It is the single point where the answer is load-bearing and
+                not yet known, it is bounded, and it has had the whole of
+                step 1 to resolve. Guessing here is the one thing that would
+                put a wrong number of rules on the screen and then correct
+                it. Where there is nothing offerable this hands straight to
+                the summary and the indicator has said three all along —
+                nobody is told a step was removed, because a step that was
+                never offered needs no explanation. */}
             <button
-              onClick={() => setStep(rents ? "machines" : "card")}
-              className="btn primary go"
+              data-testid="seats-continue"
+              disabled={offerable === null}
+              onClick={() => setStep(offerable ? "machines" : "card")}
+              className="btn primary go gap-2"
             >
-              {copy.CONTINUE}
-            </button>
-            <button
-              data-testid="org-back"
-              onClick={() => setStep("organisation")}
-              className="alt block w-full bg-transparent hover:text-bone"
-            >
-              {copy.BACK}
+              {offerable === null ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                copy.CONTINUE
+              )}
             </button>
           </>
         )}
-
         {step === "machines" && (
           <>
             <h1>{copy.MACHINES}</h1>
 
-            {nothingToRent ? (
-              /* **Not an error, and not a skipped step.** The indicator may
-                 not say four and deliver three, on the screen before a
-                 charge. The forward control is Continue rather than Not now
-                 — *not now* is a word for declining something offered, and
-                 nothing is offered. `AGENTS_RUN_ON` goes with the list:
-                 *Rent one now* is false when there is nothing to rent. */
-              <p data-testid="machines-none">{machines.NOTHING_TO_RENT}</p>
-            ) : (
-              <>
-                <p>{copy.AGENTS_RUN_ON}</p>
-                <div
-                  role="radiogroup"
-                  aria-label={copy.MACHINES}
-                  data-testid="machines-list"
-                  className="mt-5"
-                  onKeyDown={moveBetweenRows}
-                >
-                  {offered.map((s) => (
-                    <MachineRow
-                      key={`${s.code}:${s.region}`}
-                      shape={s}
-                      on={shape === s.code}
-                      where={manyRegions}
-                      /* A second press on the chosen row clears it, which is
-                         what makes this a choice somebody can take back
-                         without leaving the step. */
-                      onPick={() => setShape((at) => (at === s.code ? null : s.code))}
-                    />
-                  ))}
-                </div>
-                <p className="alt mt-3 text-left">{machines.CHARGED_ONCE_READY}</p>
-              </>
-            )}
+            {/* Two sentences on a step that now has one control pair at the
+                bottom. The first is the referent somebody ninety seconds
+                into a signup does not have; the second is the only thing on
+                the screen telling a person who already owns a machine that
+                they need not rent one. */}
+            <p>{copy.AGENTS_RUN_ON}</p>
+            <div
+              role="radiogroup"
+              aria-label={copy.MACHINES}
+              data-testid="machines-list"
+              className="mt-5"
+              onKeyDown={moveBetweenRows}
+            >
+              {offered.map((s) => (
+                <MachineRow
+                  key={`${s.code}:${s.region}`}
+                  shape={s}
+                  on={shape === s.code}
+                  where={manyRegions}
+                  /* A second press on the chosen row clears it, which is
+                     what makes this a choice somebody can take back
+                     without leaving the step. */
+                  onPick={() => setShape((at) => (at === s.code ? null : s.code))}
+                />
+              ))}
+            </div>
+
+            {/* **`CHARGED_ONCE_READY` was here and is deleted.** Nothing is
+                charged at this step at all: the lease opens after the
+                subscription is recorded and billing starts at
+                `POST /v1/machines/{ref}/installed`. The fact survives one
+                screen later, where `pay-total-machine` draws the row as
+                `onceItIsReady(price)` — the rule on the figure it is about,
+                beside the charge, at the moment money is committed. Said
+                here as well it was said twice, and this was the weaker one.
+
+                **Which makes that row load-bearing.** If `pay-total-machine`
+                ever stops drawing `onceItIsReady`, the fact is gone from the
+                product and this deletion becomes a real loss. Nothing in the
+                code will say so, so it is said here. */}
 
             <button
               data-testid="machines-continue"
-              disabled={!nothingToRent && !shape}
+              disabled={!shape}
               onClick={() => setStep("card")}
               className="btn primary go"
             >
               {copy.CONTINUE}
             </button>
-            {/* **A dead Continue beside a live Not now is the whole of how
-                the step says it is optional.** No sentence underneath says
-                so: a line explaining that a button does what it says is
-                reassurance about something the interface demonstrates. */}
-            {!nothingToRent && (
-              <button
-                data-testid="machines-skip"
-                onClick={() => {
-                  setShape(null);
-                  setStep("card");
-                }}
-                className="alt block w-full bg-transparent hover:text-bone"
-              >
-                {copy.NOT_NOW}
-              </button>
-            )}
+            {/* **A dead Continue beside a live alternative is the whole of
+                how the step says it is optional.** No sentence underneath
+                says so: a line explaining that a button does what it says is
+                reassurance about something the interface demonstrates.
+
+                And the alternative states the choice rather than declining
+                the offer. It is the only control in the flow that points at
+                the free row on the card before it. */}
             <button
-              data-testid="org-back"
-              onClick={() => setStep("seats")}
+              data-testid="machines-skip"
+              onClick={() => {
+                setShape(null);
+                setStep("card");
+              }}
               className="alt block w-full bg-transparent hover:text-bone"
             >
-              {copy.BACK}
+              {copy.OWN_MACHINE}
             </button>
           </>
         )}
@@ -933,16 +1284,6 @@ export function BuyOrganisation({
                 stands for is the provider's, and this element exists so the
                 hand-off is a state a test can assert. */}
             {pay === "redirecting" && <span data-testid="pay-hosted" hidden />}
-
-            {pay !== "finishing" && (
-              <button
-                data-testid="org-back"
-                onClick={() => setStep(rents ? "machines" : "seats")}
-                className="alt block w-full bg-transparent hover:text-bone"
-              >
-                {copy.BACK}
-              </button>
-            )}
           </>
         )}
       </div>
@@ -1089,6 +1430,7 @@ export const __test = {
   offeredShapes,
   rentsMachines,
   stepsOf,
+  anythingOfferable,
   heldFrom,
   MAX_SEATS,
   TEAM,

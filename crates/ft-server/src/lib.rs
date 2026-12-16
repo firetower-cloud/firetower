@@ -563,7 +563,15 @@ pub async fn run(config: Config) -> Result<()> {
         );
     }
 
-    let db = Db::open(&config.database_url).await?;
+    // **The retention window is told to the handle, not read by it.** What a
+    // plan keeps is only a question on a deployment that sells one, so it
+    // arrives from `billing` rather than from the database URL — and a
+    // deployment that sells nothing is never told, keeps everything, and runs
+    // the same statements it ran before this existed. See
+    // `billing::RETENTION_DAYS` for the three places that have to agree.
+    let db = Db::open(&config.database_url)
+        .await?
+        .keeping(billing.retention_days());
     let fleet = Fleet::new(db.clone());
 
     // Before anything that might need a credential. A control plane that came

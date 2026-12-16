@@ -17,8 +17,21 @@
 //!
 //! **There is no grace period.** A workspace that ends is reclaimed within the
 //! minute, and its conversation goes with it. That is a deliberate decision
-//! taken while the growth was the urgent problem; retention is a later feature
-//! and belongs here, as one predicate in `workspaces_to_purge`.
+//! taken while the growth was the urgent problem.
+//!
+//! **And the retention this sentence used to invite is not this.** It said a
+//! retention window belonged here, as one predicate in `workspaces_to_purge`.
+//! That is the *deleting* route, and the retention the product now sells —
+//! *Analytics data retention · 6 months* on the signup card — is a read
+//! filter on `consumption_events`: every row kept, a window shown. See
+//! [`crate::billing::RETENTION_DAYS`] and `Db::retention`.
+//!
+//! The two are opposites and this is the comment somebody reaches for first.
+//! `consumption_events` exists to outlive the work that produced it and is
+//! what the Usage pane is built on; a predicate here would destroy the ledger
+//! the window is supposed to be preserving. A longer grace period for a
+//! *workspace* is a separate question and is still open — it just is not the
+//! one the card is answering.
 
 use crate::AppState;
 use std::time::Duration;

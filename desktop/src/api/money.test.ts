@@ -35,8 +35,35 @@ describe("a price is written in the currency it came in", () => {
     expect(money(at(2950, "USD"))).toContain("29.50");
   });
 
+  /**
+   * **`/mo`, and the product says it in one vocabulary.**
+   *
+   * `ui/org-copy.perMonth` writes the seat totals in the signup flow and
+   * this one writes every machine price in the product. Somebody who buys a
+   * machine at `$18/mo` and lands in the pane that manages it must not read
+   * *$18 a month* there. Both moved together, and the pair is asserted in
+   * `buy-organisation.test.tsx`.
+   */
   it("says the unit of time once", () => {
-    expect(perMonth(at(2900, "USD")).endsWith(" a month")).toBe(true);
+    expect(perMonth(at(2900, "USD"))).toBe("$29/mo");
+    expect(perMonth(at(2900, "USD")).endsWith("/mo")).toBe(true);
+    expect(perMonth(at(2900, "USD"))).not.toContain("a month");
+  });
+
+  /**
+   * **The four strings composed from it still read as sentences.**
+   *
+   * `/mo` is shorter than *a month* and sits in the middle of three of
+   * these; a unit that only reads correctly on its own is a unit that
+   * breaks the lines built from it.
+   */
+  it("reads correctly inside the strings built on it", async () => {
+    const rent = await import("~/ui/config/machines-copy");
+    const price = perMonth(at(3200, "USD"));
+    expect(rent.onceItIsReady(price)).toBe("$32/mo, once it is ready");
+    expect(rent.priceStops(price)).toBe("$32/mo stops.");
+    expect(rent.priceRunsTo(price, "3 March")).toBe("$32/mo runs to 3 March.");
+    expect(rent.priceMoves(price, money(at(1800, "USD")), true)).toBe("$32/mo, up from $18.");
   });
 
   /**
