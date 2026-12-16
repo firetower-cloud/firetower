@@ -192,9 +192,14 @@ describe("the row in the profile menu", () => {
       const row = html.slice(html.indexOf('data-testid="profile-get-the-mobile-app"'));
       const end = row.indexOf("</button>");
       expect(row.slice(0, end)).not.toContain("text-micro");
-      /* And the fixture can see a keycap when there is one: Settings carries
-         ⌘, in the installed client. */
-      if (installed) expect(html).toContain("⌘,");
+      /* **And the slice is looking for something this render emits.** It
+         used to prove that with the Settings row's ⌘,, which has gone with
+         the row — there is no keycap anywhere in this menu now. `text-micro`
+         is the better control anyway, being the token the assertion above
+         actually tests for: the switcher's server mark carries it in the
+         installed client, so a `not.toContain` that never matches anything
+         cannot pass by looking at the wrong string. */
+      if (installed) expect(html).toContain("text-micro");
     }
   });
 

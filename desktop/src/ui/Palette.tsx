@@ -16,7 +16,6 @@ import { Fragment } from "react";
 import { group, shortRepo } from "~/api/workspaces";
 import { navigate } from "~/shims/next-navigation";
 import { advertisedKey, installedApp } from "~/installed-app";
-import { SETTINGS_HOME } from "~/ui/config/panes";
 import { DESTINATIONS } from "~/ui/destinations";
 import { orgCommands } from "~/ui/OrgSwitcher";
 import { useOrgs } from "~/ui/orgs";
@@ -63,7 +62,11 @@ export function commands(): Item[] {
       run: () => navigate(d.href),
     })),
     { id: "c:new", label: "New workspace", hint: advertisedKey("N"), kind: "command", run: () => navigate("/new") },
-    { id: "c:settings", label: "Settings", hint: advertisedKey(","), kind: "command", run: () => navigate(SETTINGS_HOME) },
+    /* **No Settings command, and no ⌘, to advertise.** It navigated to the
+       Vault, which was all Settings had left; the Vault is a pane of the
+       Organisation destination now and the palette already lists that
+       destination above. A command named for a category that opens one pane
+       is the profile menu's removed row by another route. */
     { id: "c:updates", label: "Updates", kind: "command", run: () => navigate("/updates") },
     { id: "c:account", label: "Account", kind: "command", run: () => navigate("/account") },
     /* **The one command that needs more than one Firetower to mean

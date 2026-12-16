@@ -2,13 +2,14 @@
  * Everything you set up once, as an index and one pane at a time.
  *
  * **One page became too many things.** It was five sections on one scroll —
- * fine at five, and this is nine now. What makes it survivable is that each
- * pane has an index: eleven of them belong to a rail destination and are
- * indexed by that destination's panel, and the Vault — the one Settings has
- * left — is reached from the profile menu, which is the whole of what Settings
- * is now. Neither index is a second *column*: two rails side by side was a
- * busy screen where one of them was always irrelevant, and that is still the
- * thing being avoided.
+ * fine at five, and this is nine now. What makes it survivable is that every
+ * pane has an index: each one belongs to a rail destination and is indexed by
+ * that destination's panel. The Vault was the last exception — it was
+ * Settings', reached from a profile-menu row, and when the rest of Settings
+ * emptied out that row was a door onto one room; it is Organisation's pane
+ * now. The index is not a second *column*: two rails side by side was a busy
+ * screen where one of them was always irrelevant, and that is still the thing
+ * being avoided.
  *
  * **A pane at a time is also a pane's worth of requests.** The old page asked
  * for machines, repositories, providers, trackers, agents, accounts and secrets
@@ -169,8 +170,8 @@ function Pane({ at, open }: { at: string; open: string | null }) {
 
        It used to be unreachable by nobody having noticed. It is unreachable
        by a check now: `configuration-panes.test.ts` asserts every pane in
-       `PANES` and `SETTINGS` is named above, so a pane added to the index
-       without a component fails there rather than quietly drawing this. */
+       `PANES` is named above, so a pane added to the index without a
+       component fails there rather than quietly drawing this. */
     default:
       return <Repos live open={open} />;
   }

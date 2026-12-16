@@ -40,7 +40,6 @@ import { useFleet, waitingIn, type Backend } from "~/fleet";
 import { advertisedKey, installedApp } from "~/installed-app";
 import { isGlobalMod } from "~/platform";
 import { useStart } from "~/start";
-import { SETTINGS_HOME } from "~/ui/config/panes";
 import { DESTINATIONS, destinationAt, type DestinationId } from "~/ui/destinations";
 import { usePanel } from "~/ui/panel";
 import { OrgControl } from "~/ui/OrgSwitcher";
@@ -99,11 +98,14 @@ export function railKey(
 
   const numbered = DESTINATIONS.find((d) => d.key === e.key);
   if (numbered) return { at: "go", href: numbered.href };
-  /* **⌘, survives the door going.** It is the one thing the rail still owns
-     about Settings: a window-level gesture belongs to the window rather than
-     to the menu that happens to list it. The menu's row carries the same
-     hint, so the key is still advertised where Settings now lives. */
-  if (e.key === ",") return { at: "go", href: SETTINGS_HOME };
+  /* **⌘, is not bound, and that is deliberate.** It survived the rail's
+     Settings door on the argument that a window-level gesture belongs to the
+     window rather than to the menu listing it — but that argument was about
+     where the key lives, not about whether Settings is a place. It is not one
+     any more: the last pane under the name was the Vault, which is the
+     Organisation destination's at ⌘8. Leaving ⌘, aimed at one pane would be
+     the removed menu row one keystroke along, and aiming it at Organisation
+     would be a second key for ⌘8. */
   /* **Inside the terminal ⌘K clears the buffer**, which is shipped behaviour
      and stays — the guard above has already returned by then, and `Shell.tsx`
      stops the key reaching here at all. Everywhere else it opens the palette. */

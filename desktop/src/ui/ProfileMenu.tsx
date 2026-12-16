@@ -34,7 +34,9 @@
  * and the rail's Updates icon is where the *a newer build is out* mark lived.
  * The icons have gone — `destinations.ts` says why — so the mark comes here,
  * because the menu it belongs to hangs off this button and a signal has to be
- * readable without opening the thing it is about.
+ * readable without opening the thing it is about. Settings is not a row here
+ * either now: its last pane was the Vault, which is the Organisation
+ * destination's, so the word named a door onto one room.
  *
  * | mark | where | means | token |
  * |---|---|---|---|
@@ -66,7 +68,6 @@ import {
   Monitor,
   Moon,
   Plus,
-  Settings2,
   Smartphone,
   Sun,
   BookOpen,
@@ -78,10 +79,9 @@ import { dropCache } from "~/backend";
 import { useUpdatesRow } from "~/data";
 import { useFleet, waitingIn, type Backend } from "~/fleet";
 import { forget } from "~/servers";
-import { advertisedKey, installedApp } from "~/installed-app";
+import { installedApp } from "~/installed-app";
 import { navigate } from "~/shims/next-navigation";
 import { useTheme, type Theme } from "~/theme";
-import { SETTINGS_HOME } from "~/ui/config/panes";
 import { useConfirm } from "~/ui/Confirm";
 import { SIGN_OUT } from "~/ui/org-copy";
 import { GetTheMobileApp } from "~/ui/GetTheMobileApp";
@@ -283,10 +283,15 @@ export function Profile({
         </>
       )}
       <Item icon={KeyRound} label="Account" onPick={() => go("/account")} />
-      {/* The only Settings there is, and the only place ⌘, is advertised.
-          `SETTINGS_HOME` rather than the path, so this row, the key and the
-          palette's command cannot drift to three different panes. */}
-      <Item icon={Settings2} label="Settings" hint={advertisedKey(",")} onPick={() => go(SETTINGS_HOME)} />
+      {/* **There is no Settings row, and there is no ⌘, to advertise.** This
+          one said *Settings* and opened the Vault — the last pane Settings
+          had, after People, Teams, Directories and the deployment pane each
+          left for somewhere they belonged. A row named for a category that
+          opens one screen about secrets is a mislabelled door, and it cost
+          somebody looking for a moved control the trip to find that out. The
+          Vault is a pane of the Organisation destination now, listed by
+          `config/organisation.ts`'s `panesFor` and reached at ⌘8 like the
+          four that went before it. */}
       {/* The row says which version; the mark on the avatar only says there is
           one. Neither is enough alone — a number nobody can see until they
           open a menu is not a signal, and a dot you cannot act on is noise. */}
@@ -295,12 +300,11 @@ export function Profile({
           *Updates* is not *where you go*; it is *which version of this
           software is running, and how to get a newer one* — which is why it
           carries a version in its own label and why the avatar above it draws
-          `.news`. Account is *your standing here*, Settings is *how this
-          deployment is set up*. So the three under the first rule are already
-          one thing — the software, and your standing in it — and this is that
-          same question asked about a different device. No new rule: a fifth
-          hairline in a 252px popover would be furniture arguing with the thing
-          it separates.
+          `.news`. Account is *your standing here*. So the two under the first
+          rule are already one thing — the software, and your standing in it —
+          and this is that same question asked about a different device. No new
+          rule: a fifth hairline in a 252px popover would be furniture arguing
+          with the thing it separates.
 
           Under rather than above, because Updates has to stay adjacent to the
           mark that explains it, and because the two rows about obtaining

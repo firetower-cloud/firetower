@@ -427,7 +427,7 @@ describe("switching between Firetowers", () => {
      a mistake here would empty. */
   it("leaves everything else in the menu alone", async () => {
     const { tab } = await profile();
-    for (const row of ["Account", "Settings", "Updates", "Appearance", "Sign out"]) {
+    for (const row of ["Account", "Updates", "Appearance", "Sign out"]) {
       expect(tab).toContain(row);
     }
   });
@@ -492,7 +492,7 @@ describe("switching between Firetowers", () => {
     expect(offered.app).toContain("c:connect");
     expect(offered.tab).not.toContain("c:connect");
     for (const list of [offered.app, offered.tab]) {
-      for (const id of ["c:home", "c:tasks", "c:organisation", "c:new", "c:settings", "c:account", "c:updates"]) {
+      for (const id of ["c:home", "c:tasks", "c:organisation", "c:new", "c:account", "c:updates"]) {
         expect(list).toContain(id);
       }
     }
@@ -648,11 +648,17 @@ describe("the shortcuts, where they are drawn", () => {
     expect(tab).toBe("");
   });
 
-  it("takes ⌘, off the Settings row and leaves the row", async () => {
+  /* **There is no ⌘, in either render, which is not this file's rule doing
+     the work.** The Settings row carried the only keycap in the menu, and
+     both have gone: the row opened the Vault, which is the Organisation
+     destination's pane now. Asserted on the app render too, because a keycap
+     for a key `railKey` no longer claims is exactly `STYLE.md`'s fifth rule
+     inverted — the window saying it can do something it cannot. */
+  it("advertises no ⌘, anywhere, there being no Settings to open", async () => {
     const { app, tab } = await profile();
-    expect(app).toContain("⌘,");
+    expect(app).not.toContain("⌘,");
     expect(tab).not.toContain("⌘,");
-    expect(tab).toContain("Settings");
+    expect(app).not.toContain("Settings");
   });
 
   /* The rail's eight numbers, and the panel beside it — which is pinned by
@@ -743,14 +749,30 @@ describe("the shortcuts, where they are listened for", () => {
     expect(railKey(chord("1"), where(false))).toBeNull();
   });
 
-  it("and ⌘, ⌘K ⌘N ⌘\\ with them", async () => {
+  it("and ⌘K ⌘N ⌘\\ with them", async () => {
     const { railKey } = await import("~/ui/Rail");
-    const { SETTINGS_HOME } = await import("~/ui/config/panes");
-    expect(railKey(chord(","), where(true))).toEqual({ at: "go", href: SETTINGS_HOME });
     expect(railKey(chord("k"), where(true))).toEqual({ at: "palette" });
     expect(railKey(chord("n"), where(true))).toEqual({ at: "new" });
     expect(railKey(chord("\\"), where(true))).toEqual({ at: "panel" });
-    for (const k of [",", "k", "n", "\\"]) expect(railKey(chord(k), where(false))).toBeNull();
+    for (const k of ["k", "n", "\\"]) expect(railKey(chord(k), where(false))).toBeNull();
+  });
+
+  /**
+   * **⌘, is claimed by nothing, in the app and in a browser alike.**
+   *
+   * It meant Settings, and Settings' last pane was the Vault — so the key
+   * opened one pane under a name for a category, which is the profile-menu
+   * row this change removed, one keystroke along. The Vault is the
+   * Organisation destination's now and ⌘8 reaches it.
+   *
+   * Asserted rather than deleted: a key the rail answers `null` for is a key
+   * the handler does not `preventDefault`, so ⌘, reaches the page and the
+   * browser instead of being swallowed by a window that does nothing with it.
+   */
+  it("claims ⌘, for nothing, now that Settings is not a place", async () => {
+    const { railKey } = await import("~/ui/Rail");
+    expect(railKey(chord(","), where(true))).toBeNull();
+    expect(railKey(chord(","), where(false))).toBeNull();
   });
 
   /* Transcribed, not reshaped: the three conditions that already refused a

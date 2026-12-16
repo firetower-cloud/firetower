@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { SETTINGS, SETTINGS_HOME, SETTINGS_PANES } from "~/ui/config/panes";
+import { PANES } from "~/ui/config/panes";
 import { DESTINATIONS, destinationAt } from "./destinations";
 
 describe("the rail's own shape", () => {
@@ -68,63 +68,54 @@ describe("the rail's own shape", () => {
 });
 
 /**
- * The two tables that between them have to name every pane.
+ * **Every pane has a destination, and that is the whole invariant now.**
  *
- * A pane belongs either to a destination (`PANE_HOME`, read through
- * `destinationAt`) or to Settings (`SETTINGS` in `config/panes.ts`). Falling
- * out of both is a pane with no rail icon *and* no row in Settings' index:
- * reachable only by typing its address, which nobody will.
+ * There used to be two tables: a pane belonged either to a destination
+ * (`PANE_HOME`, read through `destinationAt`) or to Settings' own list in
+ * `config/panes.ts`, and this file checked it was in exactly one. Settings
+ * has gone — the profile-menu row, the `⌘,` binding and the palette command
+ * with it — so there is one table, and the check gets *stronger* rather than
+ * weaker: a pane in no table is a pane nothing can reach.
+ *
+ * **Being in `PANES` was never what made a pane reachable**, which is the
+ * defect behind this change. Nothing renders `PANES`; it tells `paneAt` that
+ * an address resolves and nothing more. The Vault sat in it looking indexed
+ * while its only way in was a menu row called *Settings*, so removing that
+ * row without giving the pane a destination would have left the secret store
+ * reachable only by typing its address.
  */
-describe("Settings' own index", () => {
-  /**
-   * **Three fewer than it held.** People, Teams and Directories are
-   * Organisation's panes now, so they are expected to be *absent* here and
-   * present in `PANE_HOME` — which the loop below is the other half of. The
-   * cross-check is unchanged and is the thing that matters: every pane belongs
-   * to exactly one of the two tables, and a pane in neither is reachable only
-   * by typing its address.
-   */
-  test("holds exactly the panes no destination owns", () => {
-    expect(SETTINGS_PANES).toEqual(["vault"]);
-    /* The Vault has a destination now — Organisation's, beside the deployment
-       pane that left Settings before it — so it is no longer true that a pane
-       in this list belongs to no destination. The two tables have stopped
-       being exclusive, which is the step before this list goes away. */
-    for (const at of SETTINGS_PANES) expect(destinationAt(`/configuration/${at}`)).toBe("organisation");
+describe("every configuration pane is reachable", () => {
+  /** Every pane name that has an address, from the index itself. */
+  const every = PANES.flatMap((g) => g.items.map((i) => i.at));
+
+  /* The whole point. A pane added to `PANES` with no entry in `PANE_HOME`
+     lights no rail icon and appears in no panel — indistinguishable from a
+     pane nobody finished building. */
+  test("every pane in the index is owned by a destination", () => {
+    expect(every.filter((at) => destinationAt(`/configuration/${at}`) === null)).toEqual([]);
   });
 
-  /* Down to one, in two steps: "Who can reach what" went with People, Teams
-     and Directories, then "This deployment" followed the deployment pane into
-     Organisation. The Vault is what is left, and it is left for a reason
-     rather than by subtraction — a secret is held *by* the installation for
-     whoever can reach it, so it was never anybody else's. */
-  test("keeps the one group whose pane stayed", () => {
-    expect(SETTINGS.map((g) => g.group)).toEqual(["Secrets"]);
+  /* **The paired assertion.** The filter above is also empty if `PANES` is
+     empty or its shape changed under this file, so the check would pass while
+     reading no panes at all — the same trap `configuration-panes.test.ts`
+     guards with its own. */
+  test("found the panes it is checking", () => {
+    expect(every.length).toBeGreaterThan(10);
+    expect(every).toContain("vault");
   });
 
   /**
-   * **`⌘,` is Vault, and it is named rather than counted.**
+   * **The Vault, named, because it is the one that nearly fell out.**
    *
-   * `SETTINGS_HOME` was the *first pane in this list*, which meant that moving
-   * People out changed what `⌘,`, the profile menu's Settings row and the
-   * palette's Settings command all mean — three entry points, at once, by
-   * array order rather than by anybody's decision. `panes.ts` names the pane
-   * now, so reordering the index moves rows in an index and nothing else.
-   *
-   * Vault because it is the one of the two somebody goes to: a secret is
-   * added, replaced and taken away, where *This Firetower* is read once. And
-   * **not People** — People has a rail icon and `⌘8` now, and a `⌘,` that also
-   * landed there would draw Settings and Organisation as two doors onto one
-   * room, which is the defect that took the Settings door out of the rail.
+   * `SETTINGS_HOME` — the profile menu's row, `⌘,` and the palette's command,
+   * all three pointed at it — was the only navigation to `/configuration/vault`
+   * anywhere in the client. It answered `null` here while that was true, which
+   * was right then: the rail cannot point at a row in a menu. Now the menu row
+   * has gone, so it has to light something, and `panesFor` has to offer a row
+   * to get there. `config/organisation.test.ts` holds that second half.
    */
-  test("opens on Vault, which is where ⌘, lands", () => {
-    expect(SETTINGS_HOME).toBe("/configuration/vault");
-  });
-
-  /* And it has to be a pane this index actually draws, or ⌘, lands somewhere
-     with no way back out of it. */
-  test("and ⌘, lands on a pane the index lists", () => {
-    expect(SETTINGS_PANES).toContain(SETTINGS_HOME.split("/").pop());
+  test("the Vault is the Organisation destination's", () => {
+    expect(destinationAt("/configuration/vault")).toBe("organisation");
   });
 });
 
@@ -153,7 +144,9 @@ describe("which destination a path is in", () => {
   });
 
   /* The twelve configuration panes used to be one screen behind one rail
-     entry. Ten of them now belong to the destination they are about. */
+     entry. Every one of them belongs to the destination it is about now —
+     the Vault was the last holdout, and the describe above checks that there
+     is no holdout left. */
   test("every configuration pane a destination owns", () => {
     expect(destinationAt("/configuration/plugins")).toBe("customize");
     expect(destinationAt("/configuration/roles")).toBe("customize");
@@ -192,10 +185,11 @@ describe("which destination a path is in", () => {
     expect(destinationAt("/configuration/server")).toBe("organisation");
   });
 
-  /* **And the Vault lights Organisation now.** It marked nothing while the
-     profile menu was its only way in, because the rail cannot point at a row
-     in a menu. It has a panel row of its own, so it marks the destination
-     that draws it. */
+  /* **And the Vault lights Organisation, which it did not used to.** The
+     argument for marking nothing was that it was reached from the profile
+     menu and the rail cannot point at a row in a menu. That row has gone, so
+     marking nothing would now leave the pane with no index at all — which is
+     the complaint this change answers, not a property to preserve. */
   test("the Vault lights the destination that owns it", () => {
     expect(destinationAt("/configuration/vault")).toBe("organisation");
   });
