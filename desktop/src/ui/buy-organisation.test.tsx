@@ -103,6 +103,7 @@ function cache(
   billingUrl: string | null = BILLING,
   orgs: (typeof ACME)[] = [],
   catalogue: Catalogue = "unasked",
+  mustSubscribe = false,
 ) {
   const c = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false, retryOnMount: false } },
@@ -119,6 +120,7 @@ function cache(
     organization: { id: "o_west", name: WESTLABS },
     organizations: orgs,
     current: orgs[0] ? { id: orgs[0].id, name: orgs[0].name } : null,
+    mustSubscribe,
   });
   c.setQueryData(getSetupStateQueryKey(), {
     needsPassword: false,
@@ -146,6 +148,7 @@ async function at(
     held = null as string | null,
     orgs = [] as (typeof ACME)[],
     catalogue = "unasked" as Catalogue,
+    mustSubscribe = false,
   } = {},
 ) {
   vi.resetModules();
@@ -155,7 +158,7 @@ async function at(
     import("~/ui/orgs"),
   ]);
   return renderToStaticMarkup(
-    <QueryClientProvider client={cache(billingUrl, orgs, catalogue)}>
+    <QueryClientProvider client={cache(billingUrl, orgs, catalogue, mustSubscribe)}>
       <OrgProvider backendId={BACKEND.id} reach="live">
         <Gate backend={BACKEND} onForgot={() => {}}>
           <main data-testid="the-work">the work</main>
@@ -1019,3 +1022,146 @@ function source(): string {
   return SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
+
+/* ── 6 · Coming back to an organisation that was never paid for ───────── */
+
+/**
+ * **The state this whole change exists for**, on the client side.
+ *
+ * Step 1 writes the organisation and the membership, so somebody who leaves
+ * the flow there — or just reloads — is a full member of an organisation
+ * nobody has paid for. The server now refuses every request in it
+ * (`crate::billing::paywall`), and this is what the person sees instead of a
+ * wall of refusals.
+ *
+ * **The server is the paywall and this is cosmetic**, which is worth
+ * remembering while reading these: a build with every one of these tests
+ * deleted still cannot use Firetower Cloud for nothing. What it would have
+ * is a broken screen.
+ */
+describe("an organisation that was never paid for", () => {
+  const MEMBER = { id: "o_acme", name: "Acme Probe", role: "member" };
+  /** What `Gate` draws when this gate does not fire, in this cache. */
+  const ORDINARY = `${WESTLABS} is set up`;
+
+  /**
+   * **Step 2, not step 1 and not step 4.**
+   *
+   * Step 1 is done: the organisation exists, it has a billing identity, and
+   * the only thing missing is what it is buying. Seats and machines were
+   * never written anywhere — they are held in the component until the
+   * hand-off — so there is nothing earlier to return to and nothing later to
+   * restore.
+   */
+  it("opens the buy flow at the step that was not finished", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: true });
+    expect(html).toContain('data-testid="org-step"');
+    expect(html).toContain('data-step="2"');
+    expect(html).toContain('data-testid="seats-count"');
+    /* Not the work, and not the wizard. Both are what this used to draw. */
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
+  /**
+   * **At whatever address they were on.** This is a state somebody is in
+   * rather than a place they were sent to, so it is not conditioned on the
+   * path — otherwise a reload onto a deep link lands in the product, which
+   * is the state the server is already refusing.
+   */
+  it("is drawn wherever they opened the app", async () => {
+    for (const where of ["#/", "#/sessions/abc", "#/configuration/machines"]) {
+      const html = await at(where, { orgs: [ACME], mustSubscribe: true });
+      expect(html, `${where} did not draw the buy flow`).toContain('data-step="2"');
+    }
+  });
+
+  /**
+   * **`/account` is left out**, as it is for the two doors either side of
+   * this one in `Gate`. Signing out and forgetting the server live there,
+   * and both are legitimate answers to being stuck — a gate with no way
+   * past it and no way out of it is a trap.
+   */
+  it("leaves the account page reachable", async () => {
+    const html = await at("#/account", { orgs: [ACME], mustSubscribe: true });
+    expect(html).not.toContain('data-step="2"');
+    expect(html).toContain('data-testid="the-work"');
+  });
+
+  /**
+   * **Step 1's answer is filled in.**
+   *
+   * Somebody who steps back from seats to the first screen finds the name of
+   * the organisation that exists rather than an empty field — which is what
+   * the approved artifact asks for: *step 2, with step 1's rule already
+   * filled*. Asserted as the value of the input, because a component handed
+   * the name and drawing it nowhere is the failure this is about.
+   */
+  it("carries the organisation's name back to the first step", () => {
+    /* Off the source, which is this suite's arrangement for anything a
+       press reaches: there is no DOM here, so the first step of an unpaid
+       flow cannot be navigated to. What has to be true is that `name` and
+       `org` are seeded from the organisation rather than left empty, and
+       that the step itself is chosen from it. */
+    const buy = SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    expect(buy, "the first step opens empty for somebody whose organisation exists")
+      .toContain('useState(unpaid?.name ?? "")');
+    expect(buy, "the flow does not know which organisation it is finishing")
+      .toContain("returning ? { orgId: returning.orgId, name: returning.name } : unpaid");
+    expect(buy, "the step is not chosen from it").toContain(
+      'returning ? "card" : unpaid ? "seats" : "organisation"',
+    );
+  });
+
+  /**
+   * **A member who cannot pay is not sent to a screen that refuses them.**
+   *
+   * The payment page is behind `administered()` on the server, so an
+   * ordinary member routed into this flow would reach the first button and
+   * be told no. They get the product instead, refused request by request,
+   * which is the honest state.
+   *
+   * **And it is a state the product cannot actually produce**: every route
+   * that could add a second person to an organisation is behind the same
+   * paywall, so an unpaid organisation has exactly one member and they
+   * administer it. This is what happens if it is reached some other way, not
+   * a journey anybody takes.
+   */
+  it("does not route a member who cannot pay into the payment flow", async () => {
+    const html = await at("#/", { orgs: [MEMBER], mustSubscribe: true });
+    expect(html).not.toContain('data-testid="org-step"');
+    /* What they get instead is the ordinary chain, which this cache seeds
+       as `completed: false` — so the screen below this gate is the setup
+       wizard. What matters is that the flow they cannot finish is not
+       drawn; which screen is next is the rest of `Gate`'s business. */
+    expect(html).toContain(ORDINARY);
+  });
+
+  /**
+   * **A self-hoster never sees any of this**, which is the hardest rule in
+   * the brief and is held on both sides.
+   *
+   * The server cannot send `mustSubscribe: true` without a Firetower Cloud
+   * to ask — `billing::paywall::Paywall::nothing_is_sold` — so this is the
+   * belt to that braces: even handed the field, a deployment with no
+   * `billingUrl` draws the product. The two mechanisms are the same pair
+   * `Gate`'s header already describes.
+   */
+  it("is never drawn on a deployment that sells nothing", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: true, billingUrl: null });
+    expect(html).not.toContain('data-testid="org-step"');
+    expect(html).toContain(ORDINARY);
+  });
+
+  /**
+   * **The control for the five above.** Nothing about this organisation is
+   * different except that it has been paid for, and the product is drawn.
+   *
+   * Without it, every assertion in this block would hold against a build
+   * that drew the buy flow for everybody, or one that drew it for nobody.
+   */
+  it("the control: a paid organisation gets the product", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: false });
+    expect(html).not.toContain('data-testid="org-step"');
+    expect(html).toContain(ORDINARY);
+  });
+});

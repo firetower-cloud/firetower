@@ -1093,6 +1093,7 @@ mod tests {
         let fleet = crate::fleet::Fleet::new(db.clone());
         (
             AppState {
+                paywall: Default::default(),
                 // Off, which is every deployment that has not set the variable.
                 provisioning: Default::default(),
                 billing: Default::default(),

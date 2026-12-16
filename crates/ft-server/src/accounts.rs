@@ -2607,6 +2607,72 @@ impl Accounts {
         })
     }
 
+    // ── what Firetower Cloud last said about the money ─────────────────
+    //
+    // Two statements against one nullable column, and both of them are a
+    // *cache* rather than a fact. `crate::billing::paywall` is the only
+    // caller of either and carries the whole of the argument: what sets the
+    // column, what clears it, which deployments read it at all, and why a
+    // timestamp rather than a boolean.
+    //
+    // Here, on `Accounts`, because `organizations` is this component's
+    // table — the convention `org.rs` states and the reason there is no
+    // god-object query surface in this crate.
+
+    /// When Firetower Cloud last confirmed this organisation holds a
+    /// subscription, or `None` if it never has.
+    ///
+    /// **On the guarded, scoped path**, and no opt-out is needed for a
+    /// reason worth saying rather than assuming: `organizations` is keyed by
+    /// `id` and carries no `org_id` column, so the sweep in
+    /// `20261206120000_row_level_security.sql` — which asks the catalogue for
+    /// tables with one — puts no `org_isolation` policy on it. There is
+    /// nothing here for a policy to hide and nothing to opt out of.
+    ///
+    /// Read on the request path of every signed-in request on a deployment
+    /// that sells organisations, which is why it is a primary-key read of one
+    /// column and nothing else. A self-hosted installation never calls it.
+    pub async fn subscription_seen(
+        &self,
+        org: &crate::org::Org,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+        let row: Option<(Option<chrono::DateTime<chrono::Utc>>,)> =
+            sqlx::query_as("SELECT subscription_seen_at FROM organizations WHERE id = $1")
+                .bind(org.as_str())
+                .fetch_optional(self.acting_in(org).pool())
+                .await
+                .context("reading when an organisation's subscription was last confirmed")?;
+        // An organisation that is not there and one that has never been
+        // confirmed are the same answer on purpose. Neither is paid for, and
+        // the gate above has nothing different to do about them.
+        Ok(row.and_then(|(seen,)| seen))
+    }
+
+    /// Write down that Firetower Cloud has just confirmed a subscription, or
+    /// that it has just said there is none.
+    ///
+    /// **One statement for both directions**, because they are one fact
+    /// being replaced rather than two events. `Some(_)` is the answer being
+    /// refreshed; `None` is a subscription that has definitively ended, and
+    /// writing null is what re-closes the gate on it.
+    ///
+    /// `now()` is the database's clock rather than this process's: the
+    /// column is compared against `now()` by nothing else, but two control
+    /// planes against one database would otherwise disagree about how stale
+    /// an answer is by however far their clocks have drifted.
+    pub async fn set_subscription_seen(&self, org: &crate::org::Org, seen: bool) -> Result<()> {
+        sqlx::query(
+            "UPDATE organizations SET subscription_seen_at = \
+             CASE WHEN $2 THEN now() ELSE NULL END WHERE id = $1",
+        )
+        .bind(org.as_str())
+        .bind(seen)
+        .execute(self.acting_in(org).pool())
+        .await
+        .context("recording what Firetower Cloud said about a subscription")?;
+        Ok(())
+    }
+
     // ── signing in ─────────────────────────────────────────────────────
 
     /// Which organisation this installation was seeded with.

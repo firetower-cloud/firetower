@@ -336,12 +336,27 @@ function MachineRow({
 export function BuyOrganisation({
   /** The account's own address, which pre-fills the billing one. */
   email,
+  /**
+   * An organisation that exists and has never been paid for: **start at
+   * step 2**.
+   *
+   * Step 1 writes the organisation, the membership and the customer at the
+   * provider, and the server refuses everything else until there is a
+   * subscription. So somebody coming back to finish is coming back to the
+   * step after the one that is already done — and there is nothing earlier
+   * to return to and nothing later to restore, because seats and machines
+   * are held in this component and were never written anywhere.
+   *
+   * `null` is the ordinary first-time flow, which starts at step 1.
+   */
+  unpaid = null,
   /** Back to the door, for somebody who changed their mind at the first step. */
   onLeave,
   /** Finished: there is an organisation and it is paid for. */
   onDone,
 }: {
   email: string;
+  unpaid?: { orgId: string; name: string } | null;
   onLeave: () => void;
   onDone: () => void;
 }) {
@@ -357,8 +372,24 @@ export function BuyOrganisation({
    */
   const returning = useState(heldReturn)[0];
 
-  const [step, setStep] = useState<Step>(returning ? "card" : "organisation");
-  const [name, setName] = useState("");
+  /**
+   * **Three places this can open, and the order is the precedence.**
+   *
+   * `returning` wins: somebody arriving on the return address has been
+   * charged, and nothing may come between them and the call that records
+   * it. `unpaid` is next: an organisation that exists and was never paid
+   * for, so step 1 is behind them. Otherwise it is the first step of a
+   * first-time purchase.
+   */
+  const [step, setStep] = useState<Step>(
+    returning ? "card" : unpaid ? "seats" : "organisation",
+  );
+  /* Step 1's answer, filled in. It is the name on the organisation that was
+     created, so somebody who steps *back* to the first screen finds what
+     they typed rather than an empty field. The billing address is not kept
+     anywhere on this side — it went to Firetower Cloud — so the account's
+     own is the honest default, which is what the first-time flow uses. */
+  const [name, setName] = useState(unpaid?.name ?? "");
   const [billingEmail, setBillingEmail] = useState(email);
   const [seats, setSeats] = useState(returning?.seats ?? 1);
   /**
@@ -372,7 +403,7 @@ export function BuyOrganisation({
    */
   const [shape, setShape] = useState<ShapeCode | null>(returning?.shape ?? null);
   const [org, setOrg] = useState<{ orgId: string; name: string } | null>(
-    returning ? { orgId: returning.orgId, name: returning.name } : null,
+    returning ? { orgId: returning.orgId, name: returning.name } : unpaid,
   );
   const [pay, setPay] = useState<Pay>(returning ? "finishing" : "summary");
   const [whyRefused, setWhyRefused] = useState<string | null>(null);

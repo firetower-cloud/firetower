@@ -398,11 +398,38 @@ pub(super) async fn record_subscription(
     Json(buying): Json<Buying>,
 ) -> ApiResult<Json<Subscribed>> {
     let selling = selling(&state)?;
-    administered(&state, &principal, &org_id).await?;
+    let org = administered(&state, &principal, &org_id).await?;
     let subscribed = selling
         .subscribe(&org_id, &buying)
         .await
         .map_err(|e| translate(e, "recording a subscription"))?;
+
+    // **This is what lifts the paywall**, and it is here rather than left to
+    // `billing::paywall` to discover because the answer has just arrived in
+    // the response being written: the organisation is subscribed, this
+    // process knows it, and making the next request go and ask Firetower
+    // Cloud the same question would be a round trip to learn what is already
+    // in hand. `crate::billing::paywall` is where the column is argued.
+    //
+    // **`org` and not the path**, which are equal by `administered` — taking
+    // it from the organisation that was resolved is what makes the id a
+    // thing that was found rather than a thing that was sent.
+    // `org::of_membership` states the discipline.
+    //
+    // **Not fatal, and that is deliberate.** The money has moved and the
+    // subscription exists; a cache that could not be written is not a reason
+    // to answer this call with a failure, which would invite a retry of a
+    // purchase. The next request finds no confirmation, asks Firetower
+    // Cloud, gets the same answer and writes it then — which is the heal
+    // path, working exactly as it does for somebody who closed the tab.
+    if let Err(e) = state.accounts.set_subscription_seen(&org, true).await {
+        tracing::warn!(
+            organization = %org_id,
+            "an organisation was subscribed and the confirmation could not be \
+             written down; the next request will ask Firetower Cloud: {e:#}"
+        );
+    }
+
     tracing::info!(
         organization = %org_id,
         charged = subscribed.invoice.as_ref().map(|i| i.amount_due_cents),

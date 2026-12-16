@@ -55,6 +55,16 @@ async fn fixture(selling: Option<Arc<Selling>>) -> Fixture {
         .await
         .expect("the policy row the migration seeds");
     let state = crate::AppState {
+        // **The real one, built from the same `selling`**, so these tests
+        // drive the gate the shipped application runs rather than a
+        // default that refuses nobody. `fixture(None)` is a self-hoster and
+        // gets a paywall that is off, which is the arrangement in
+        // production and the thing several of these tests are about.
+        paywall: crate::billing::paywall::Paywall::selling(
+            selling.clone(),
+            accounts.clone(),
+            db.clone(),
+        ),
         names: crate::preview::Names::from_vault(&vault, &org),
         invitations: crate::invitations::Invitations::new(db.pool().clone()),
         access: crate::access::Access::new(db.pool().clone()),
@@ -1025,5 +1035,373 @@ async fn an_organisation_still_renting_machines_is_not_deleted() {
         "an organisation whose machines are its own was still refused, so \
          the refusal above is about having machines rather than about \
          renting them: {body}"
+    );
+}
+
+// ── the paywall ────────────────────────────────────────────────────────────
+//
+// `crate::billing::paywall` is the gate; its own tests drive the type. These
+// drive **the shipped application** — the real router, the real
+// `auth::require`, the real middleware order — because what is being asserted
+// here is which requests reach a handler at all, and a test that called a
+// handler would pass identically on a build where the gate was never layered
+// on.
+
+impl Fixture {
+    /// A session **looking at this organisation**, which is what the gate
+    /// reads.
+    ///
+    /// `session_for` opens one pointed at the installation's own
+    /// organisation, which is never gated — so a paywall test built on it
+    /// would be green against a build with no paywall in it.
+    async fn session_in(&self, email: &str, org: &str) -> String {
+        let id: String = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+            .bind(email)
+            .fetch_one(self.db.pool())
+            .await
+            .expect("an account at that address");
+        sqlx::query("UPDATE users SET must_change_password = false WHERE id = $1")
+            .bind(&id)
+            .execute(self.db.pool())
+            .await
+            .expect("clearing the flag");
+        self.accounts
+            .open_session(
+                &ft_core::UserId::from_stored(id),
+                Some(&crate::org::Org::resolved(org)),
+            )
+            .await
+            .expect("a session")
+    }
+
+    /// Write down that Firetower Cloud confirmed a subscription, the way
+    /// `record_subscription` does when somebody comes back from paying.
+    async fn paid_for(&self, org: &str) {
+        self.accounts
+            .set_subscription_seen(&crate::org::Org::resolved(org), true)
+            .await
+            .expect("a confirmation");
+    }
+}
+
+/// One route that is plainly *using Firetower Cloud*.
+///
+/// The machines an organisation has. Nothing to do with billing, reached on
+/// the first screen of the product, and org-scoped — which is the whole
+/// category this gate exists to close.
+const THE_PRODUCT: &str = "/api/v1/hosts";
+
+/// **Press through step 1, close the tab, and the product is closed to
+/// you.** This is the ticket.
+///
+/// Everything here is the real path: an account made the way `POST
+/// /auth/signup` makes one, an organisation made the way step 1 makes one —
+/// `adopt_organization`, which writes the membership that every later
+/// request authorises on — and a session looking at it. Nothing is subscribed
+/// anywhere, because nothing ever got as far as a payment page.
+///
+/// **402 and its own code.** The client reads `SubscriptionRequired` and
+/// draws the step that was not finished; a 403 would read as *you are not
+/// allowed*, which is wrong and has no remedy on it.
+#[tokio::test]
+async fn an_organisation_that_was_never_paid_for_cannot_use_the_product() {
+    let stub = CloudStub::answering(
+        "HTTP/1.1 200 OK",
+        r#"{"orgId":"o_x","stripeSubscriptionId":null,"plan":"team","seats":1,
+            "priceCentsPerSeat":2500,"monthlyCents":2500,"currency":"USD","status":"incomplete"}"#,
+    )
+    .await;
+    let fixture = fixture(Some(stub.selling.clone())).await;
+    let mine = fixture.an_organisation("Acme", "dana@example.com").await;
+    let token = fixture.session_in("dana@example.com", &mine).await;
+
+    let (status, body) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_eq!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "somebody who pressed through step 1 and closed the tab is using \
+         Firetower Cloud for nothing: {body}"
+    );
+    assert_eq!(
+        body["code"], "SubscriptionRequired",
+        "the refusal does not carry the code the interface routes on, so the \
+         client cannot tell this from a card being declined: {body}"
+    );
+
+    // **The control.** The same request, the same session, the same
+    // organisation — with the one thing that changes: Firetower Cloud has
+    // confirmed a subscription. Without this the assertion above holds on a
+    // build that refuses everybody.
+    fixture.paid_for(&mine).await;
+    let (status, body) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_ne!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "the control: an organisation somebody has paid for is still being \
+         refused: {body}"
+    );
+}
+
+/// **A self-hosted installation is never gated.** The hardest standing
+/// constraint on this seam, asserted through the shipped application.
+///
+/// The same organisation, the same account, the same request as the test
+/// above — and this deployment has no Firetower Cloud, so none of it is any
+/// of the paywall's business. A refusal here would be a paywall appearing on
+/// the deployments that cannot buy anything and did not ask for one, which
+/// is a worse day than a few free accounts.
+///
+/// **This is the second of the two tests a mutation has to redden.**
+#[tokio::test]
+async fn a_self_hosted_installation_is_never_gated_through_the_router() {
+    let fixture = fixture(None).await;
+    let mine = fixture.an_organisation("Acme", "dana@example.com").await;
+    let token = fixture.session_in("dana@example.com", &mine).await;
+
+    let (status, body) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_ne!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "a self-hosted Firetower is asking somebody to pay. There is nothing \
+         on that deployment that could take the money and no screen that \
+         could ask for it: {body}"
+    );
+
+    // Not a 402 is not enough on its own — a route that 404'd would pass it.
+    // This is the request actually working.
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a self-hoster's own organisation could not read its machines: {body}"
+    );
+}
+
+/// **The installation's own organisation is never gated**, on a deployment
+/// that does sell.
+///
+/// `installation.org_id` belongs to the box. The `admin` account
+/// administers it, nobody bought it, and on a cloud control plane the first
+/// administrator administers exactly this and nothing else — so gating it is
+/// the operator locked out of their own deployment. The delete feature had to
+/// refuse the same row for the same reason.
+#[tokio::test]
+async fn the_installations_own_organisation_is_never_gated_through_the_router() {
+    let fixture = fixture(Some(configured())).await;
+    let here = fixture.db.org().await.expect("the installation's own");
+    // An account **in the installation's own organisation**, which is what
+    // an operator has. `create_first_admin` leaves one with no address, and
+    // these helpers find people by address.
+    fixture
+        .accounts
+        .create_user(
+            &crate::org::Org::resolved(here.as_str()),
+            "operator",
+            "operator@example.com",
+            "admin",
+        )
+        .await
+        .expect("an operator");
+    let token = fixture.session_in("operator@example.com", &here).await;
+
+    let (status, body) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_ne!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "the operator was asked to pay for the organisation their own \
+         control plane runs as. Nobody ever bought it and nobody can: {body}"
+    );
+    assert_eq!(status, StatusCode::OK, "and the request works: {body}");
+}
+
+/// **The buy flow stays reachable from behind the paywall**, or the gate has
+/// locked somebody out of the only screen that takes their money.
+///
+/// Every route the client touches between *step 1 is done* and *the
+/// subscription is recorded*, plus the two ways out: signing out, and
+/// switching to another organisation.
+///
+/// **Asserted as "not 402" rather than as a success**, deliberately. What
+/// these routes answer depends on Firetower Cloud, which is unreachable in
+/// this fixture, so a 502 is the right answer for several of them and a
+/// paywall refusal is the wrong answer for all of them. The question here is
+/// only whether the gate let the request through to a handler.
+#[tokio::test]
+async fn the_buy_flow_is_reachable_while_the_organisation_is_unpaid() {
+    let fixture = fixture(Some(configured())).await;
+    let mine = fixture.an_organisation("Acme", "dana@example.com").await;
+    let token = fixture.session_in("dana@example.com", &mine).await;
+
+    // The control first: this account really is behind the paywall. Without
+    // it every assertion below would hold on a build with no gate at all.
+    let (status, _) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_eq!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "the control: this organisation is supposed to be unpaid and gated"
+    );
+
+    let must_reach: Vec<(&str, String, Option<Value>)> = vec![
+        // Step 1 again, which is what heals a registration interrupted
+        // halfway.
+        (
+            "POST",
+            "/api/v1/organizations/for-me".into(),
+            Some(json!({ "name": "Acme", "billingEmail": "dana@example.com" })),
+        ),
+        // Step 4: the payment page.
+        (
+            "POST",
+            format!("/api/v1/organizations/{mine}/checkout-session"),
+            Some(json!({ "plan": "team", "seats": 3 })),
+        ),
+        // The return: the one call that lifts this gate.
+        (
+            "POST",
+            format!("/api/v1/organizations/{mine}/subscription"),
+            Some(json!({ "plan": "team", "seats": 3 })),
+        ),
+        // What the billing screen reads.
+        (
+            "GET",
+            format!("/api/v1/organizations/{mine}/subscription"),
+            None,
+        ),
+        // The way out that is not paying.
+        ("DELETE", format!("/api/v1/organizations/{mine}"), None),
+        // What `Gate` on the client reads to decide which screen to draw.
+        ("GET", "/api/v1/auth/me".into(), None),
+        ("GET", "/api/v1/setup".into(), None),
+        // Step 3 reads the catalogue to decide whether the flow has three
+        // steps or four, and it runs before anything is subscribed.
+        ("GET", "/api/v1/machines/shapes".into(), None),
+        // Both ways out.
+        ("POST", "/api/v1/auth/logout".into(), None),
+    ];
+
+    for (method, path, body) in must_reach {
+        let (status, answer) = fixture.call(method, &path, Some(&token), body).await;
+        assert_ne!(
+            status,
+            StatusCode::PAYMENT_REQUIRED,
+            "the paywall refused {method} {path}, which is part of the only \
+             flow that can lift it. Somebody is locked out of the screen \
+             that takes their money: {answer}"
+        );
+    }
+}
+
+/// **An unpaid organisation does not lock somebody out of a paid one.**
+///
+/// Somebody in two organisations — one bought, one abandoned halfway — whose
+/// session happens to be looking at the abandoned one. Without the switch
+/// route open, the gate on one organisation would be a gate on every
+/// organisation that person belongs to: a paywall that leaks sideways.
+#[tokio::test]
+async fn an_unpaid_organisation_does_not_trap_somebody_who_has_another() {
+    let fixture = fixture(Some(configured())).await;
+    let paid = fixture
+        .an_organisation("Northwind", "dana@example.com")
+        .await;
+    fixture.paid_for(&paid).await;
+
+    // A second organisation for the same person, abandoned after step 1.
+    //
+    // `adopt_organization` directly, which is exactly what step 1 calls and
+    // writes the whole of what a membership needs — the `principals` row a
+    // session is resolved through as well as the `memberships` row the gate
+    // reads. A hand-written `memberships` insert leaves the first out and
+    // the session resolves to nobody, which is a 401 rather than the state
+    // under test.
+    let unpaid = fixture
+        .accounts
+        .adopt_organization("Acme", "dana@example.com")
+        .await
+        .expect("a second organisation")
+        .organization
+        .id
+        .as_str()
+        .to_string();
+
+    let token = fixture.session_in("dana@example.com", &unpaid).await;
+    let (status, body) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_eq!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "the control: the session is looking at the unpaid organisation: {body}"
+    );
+
+    let (status, body) = fixture
+        .call(
+            "POST",
+            "/api/v1/auth/org/switch",
+            Some(&token),
+            Some(json!({ "orgId": paid })),
+        )
+        .await;
+    assert_ne!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "somebody could not switch out of an organisation nobody paid for, \
+         so one abandoned signup has locked them out of the organisation \
+         they do pay for: {body}"
+    );
+
+    let (status, body) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "and once switched, the organisation they pay for works: {body}"
+    );
+}
+
+/// **Recording the payment is what lifts the gate**, in the same request.
+///
+/// The one call in the flow that has to leave somebody better off than it
+/// found them. Driven end to end: the gate refuses, the subscription is
+/// recorded against a Firetower Cloud that says it worked, and the next
+/// request goes through — with **no second call to Firetower Cloud**, which
+/// is what the confirmation being written locally is for.
+#[tokio::test]
+async fn recording_a_subscription_opens_the_gate_without_asking_again() {
+    let stub = CloudStub::answering(
+        "HTTP/1.1 200 OK",
+        r#"{"subscription":{"orgId":"o_x","stripeSubscriptionId":"sub_live","plan":"team",
+            "seats":3,"priceCentsPerSeat":2500,"monthlyCents":7500,"currency":"USD",
+            "status":"active"},"invoice":null}"#,
+    )
+    .await;
+    let fixture = fixture(Some(stub.selling.clone())).await;
+    let mine = fixture.an_organisation("Acme", "dana@example.com").await;
+    let token = fixture.session_in("dana@example.com", &mine).await;
+
+    let (status, _) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_eq!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "the control: nothing is paid for yet"
+    );
+    let asked_before = stub.requests().len();
+
+    let (status, body) = fixture
+        .call(
+            "POST",
+            &format!("/api/v1/organizations/{mine}/subscription"),
+            Some(&token),
+            Some(json!({ "plan": "team", "seats": 3 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "recording the subscription: {body}");
+
+    let (status, body) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "somebody who has just paid is still looking at a paywall: {body}"
+    );
+    assert_eq!(
+        stub.requests().len(),
+        asked_before + 1,
+        "the request after the purchase asked Firetower Cloud about a \
+         subscription this process had just recorded itself"
     );
 }

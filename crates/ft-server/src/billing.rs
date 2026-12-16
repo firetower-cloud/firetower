@@ -44,6 +44,7 @@ use std::sync::Arc;
 
 pub mod cloud;
 pub mod copy;
+pub mod paywall;
 
 /// Where a person goes to pay for an organisation.
 ///

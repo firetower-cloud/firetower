@@ -394,6 +394,22 @@ export function useGate(): {
   setup: boolean;
   locked: boolean;
   memberless: boolean;
+  /**
+   * An organisation that exists and has never been paid for, when the person
+   * reading this is the one who can pay for it.
+   *
+   * `null` on every self-hosted Firetower, on every organisation somebody
+   * has paid for, and for a member who does not administer this one — the
+   * payment page is behind `administered()` on the server, so routing
+   * anybody else into the buy flow would be a screen that refuses them at
+   * the first button.
+   *
+   * `Gate` draws the buy flow from it, at the step after the one that is
+   * already done. It is a **routing** signal and not a permission: the
+   * server refuses this organisation on every other request whatever this
+   * says, and `crate::billing::paywall` is what actually holds the line.
+   */
+  unpaid: { orgId: string; name: string } | null;
   email: string;
   ready: boolean;
 } {
@@ -435,6 +451,27 @@ export function useGate(): {
   const memberless =
     chrome.at === "unplaced" || (chrome.at === "gone" && chrome.others.length === 0);
   /**
+   * **An organisation that was never paid for**, matched to the one the rail
+   * is already drawing rather than worked out a second way.
+   *
+   * `mustSubscribe` is about `current` — the organisation this session is
+   * *looking at* — and `orgChrome` above is the one function that decides
+   * which organisation that is. A second reading here would be free to
+   * disagree with the name on screen, which is the defect the block above
+   * exists to describe.
+   *
+   * The role comes off that same membership row, so somebody who
+   * administers one organisation and is an ordinary member of another gets
+   * the right answer in each. A member who cannot pay is deliberately left
+   * at `null` — see the field's own note, and `Gate`, which is where what
+   * they see instead is decided.
+   */
+  const here = chrome.at === "only" || chrome.at === "here" ? chrome.here : null;
+  const unpaid =
+    me.data?.mustSubscribe && here?.role === "admin"
+      ? { orgId: here.id, name: here.name }
+      : null;
+  /**
    * **Not asked while the no-organisation door is up**, and that is a
    * requirement rather than an optimisation.
    *
@@ -448,19 +485,26 @@ export function useGate(): {
    * It is also what the answer would have been used for: `Gate` draws the
    * door in place of `Setup`, so there is nothing left to decide.
    */
-  const setup = useSetupState({ query: { staleTime: 60_000, enabled: !memberless } });
+  /* **And not while the buy flow is up either**, for the same reason:
+     `Gate` draws that in place of `Setup` too, so there is nothing left for
+     this to decide — and it would be a read fired on behalf of somebody
+     whose organisation the server is refusing every other request in. */
+  const setup = useSetupState({
+    query: { staleTime: 60_000, enabled: !memberless && !unpaid },
+  });
   return {
     setup: !!setup.data && !setup.data.completed,
     locked: !!me.data?.user?.mustChangePassword,
     memberless,
+    unpaid,
     /* The address on this account, which both of the door's sentences name.
        Empty where there is none — `create_first_admin` is the one path in the
        product that makes an account without one. */
     email: me.data?.user?.email ?? "",
     /* A disabled query stays `isPending` for ever, so waiting on it would
        mean the door never drew. What has to have answered is `/auth/me`,
-       which is what decides between the two. */
-    ready: !me.isPending && (memberless || !setup.isPending),
+       which is what decides between all three. */
+    ready: !me.isPending && (memberless || !!unpaid || !setup.isPending),
   };
 }
 

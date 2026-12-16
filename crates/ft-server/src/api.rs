@@ -160,6 +160,24 @@ pub enum ErrorCode {
     /// interface turns this into its one remaining step, and the desktop and
     /// phone apps turn it into a panel pointing at that address.
     PasswordChangeRequired,
+    /// Signed in, in an organisation nobody has paid for. Every request is
+    /// refused except the ones that buy it, leave it, or ask where you are.
+    ///
+    /// **Its own code rather than `PaymentDeclined`**, which it shares a
+    /// status with and is not. That one is read by somebody standing in
+    /// front of a payment page whose card has just been refused, and its
+    /// remedy is a different card. This one is read by somebody who is not
+    /// on that page at all — it is `PasswordChangeRequired`'s shape applied
+    /// to money, and the client's answer to it is to draw the step of the
+    /// buy flow that was never finished. A client reading the two as one
+    /// thing would offer *change your card* to somebody who has never
+    /// entered one.
+    ///
+    /// **Only reachable where this deployment sells organisations**, which
+    /// almost none do. `crate::billing::paywall` is mounted on
+    /// `AppState::selling`, so no self-hosted installation can answer this
+    /// — see the rule in that module's header.
+    SubscriptionRequired,
     /// Signed in, and not allowed to do this. Not `Unauthorized`, which the
     /// interface reads as a session that has ended — being refused one thing
     /// must not sign somebody out of everything.
@@ -255,7 +273,12 @@ impl ErrorCode {
             // A gateway this control plane depends on did not answer, which
             // is what 502 is for and what `api::machines` documents on all
             // four routes.
-            Self::PaymentDeclined => StatusCode::PAYMENT_REQUIRED,
+            // **Both 402, and they are two codes on purpose** — see
+            // `SubscriptionRequired`. The status is the same because the
+            // condition is: this cannot be answered until somebody pays.
+            // What differs is which screen says so, and the status cannot
+            // carry that.
+            Self::PaymentDeclined | Self::SubscriptionRequired => StatusCode::PAYMENT_REQUIRED,
             Self::SupplierUnavailable => StatusCode::BAD_GATEWAY,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }

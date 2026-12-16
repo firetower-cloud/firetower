@@ -1,0 +1,83 @@
+-- When Firetower Cloud last confirmed this organisation holds a subscription.
+--
+-- **The whole point is that this is a cache and not a fact.** The fact is one
+-- row in `organisation_subscriptions` in `ft-cloud-api`, one repository along,
+-- and nothing here may own it: a plan, a price and a card are deliberately
+-- not knowable in this repository. What this column holds is the answer to
+-- the one question a gate may ask — *is this organisation paid for* — with
+-- the time it was last given, so that the gate can answer almost every
+-- request without a network hop.
+--
+-- **Nullable, no default beyond NULL, and no backfill.** Every row that
+-- exists stays null, which is what every organisation on every self-hosted
+-- installation means and what `crate::billing::paywall` is built around: the
+-- gate is mounted only where `AppState::selling` is `Some`, so a null here
+-- cannot refuse anybody on a Firetower that sells nothing. An installation
+-- that upgrades into this release cannot acquire a paywall by standing still.
+--
+-- ## What sets it, what clears it, and what happens if nothing ever does
+--
+-- **Set** in two places, both in the control plane:
+--
+--   * `api::selling::record_subscription`, when the return from the payment
+--     page records a subscription. That is the ordinary path and it needs no
+--     network of its own — the answer has just arrived in the response it is
+--     writing.
+--   * `billing::paywall::Paywall`, when it asks
+--     `GET /v1/organisations/{orgId}/subscription` and the answer is a live
+--     subscription. That is the heal: somebody who paid and closed the tab
+--     before the client recorded it has been charged, and must not meet a
+--     paywall.
+--
+-- **Cleared** by the same paywall, when a re-ask finds the subscription
+-- `canceled`. The value is re-asked once it is older than
+-- `paywall::CONFIRMED_FOR`; a `canceled` answer writes null back and the
+-- organisation is refused from the next request.
+--
+-- **And today nothing makes that answer `canceled` except deleting the
+-- organisation**, which is the gap worth meeting here rather than from a
+-- customer. `organisation_subscriptions.status` in `ft-cloud-api` is written
+-- by exactly three paths — `record_stripe_subscription` at purchase,
+-- `set_seats`, and `record_cancellation`, which only
+-- `DELETE /v1/organisations/{orgId}/subscription` calls, which only this
+-- control plane's delete-an-organisation flow calls. The Stripe webhook in
+-- `webhooks.rs` routes `customer.subscription.*` into
+-- `tenants::upsert_subscription`, which writes the **`subscriptions`** table
+-- of the hosted console estate and never touches `organisation_subscriptions`.
+--
+-- So a customer who cancels in Stripe's own Customer Portal — which
+-- `checkout::create_billing_portal` already mints a link to — leaves that row
+-- reading `active` for ever, and **no question this control plane can ask
+-- will ever learn about it.** The clearing half is built, wired and tested
+-- here; what is missing is one webhook handler on the far side routing
+-- `customer.subscription.deleted` into `organisation_subscriptions::
+-- record_cancellation`. The day it lands, nothing in this repository has to
+-- change: the next stale re-ask sees `canceled` and this column goes null on
+-- its own.
+--
+-- Until then, a cancellation that does not go through the delete flow leaves
+-- the organisation usable. That is the state this release ships in, it is
+-- narrower than the hole it closes — never having paid at all — and it is a
+-- named blocker on the billing-page ticket rather than something to be
+-- discovered.
+--
+-- **A lapsed subscription is deliberately not this column's business.** A
+-- failed payment, a dispute and a retry window are `past_due` and `unpaid` at
+-- the provider, they have their own `suspended` state, and they are ticket
+-- #31. The only status named by the code reading this is `canceled`: a
+-- subscription that has definitively ended. Every other status an
+-- organisation can be in leaves this column set, and what to do about them is
+-- a decision nobody has made yet.
+--
+-- A timestamp rather than a boolean, and that is the ticket rather than a
+-- preference: a boolean cannot be stale, so a boolean can only be a latch
+-- that never opens — and a latch that never opens turns a cancellation into
+-- free Firetower for ever.
+alter table organizations add column subscription_seen_at timestamptz;
+
+comment on column organizations.subscription_seen_at is
+    'When Firetower Cloud last confirmed this organisation holds a '
+    'subscription. Null on every organisation of every self-hosted '
+    'installation, where nothing reads it. A cache of ft-cloud-api''s '
+    'organisation_subscriptions row, never the truth. See '
+    'crate::billing::paywall.';

@@ -660,6 +660,13 @@ fn from_env(
 pub struct Gate {
     pub policy: Policy,
     pub accounts: Accounts,
+    /// Whether the organisation a request is acting in has been paid for.
+    ///
+    /// **Default is a deployment that sells nothing**, which is what every
+    /// `Gate` assembled without one carries and what every self-hosted
+    /// installation is. See [`crate::billing::paywall`], whose header is
+    /// where the no-regression-for-self-hosters rule is written down.
+    pub paywall: crate::billing::paywall::Paywall,
 }
 
 /// The address a request arrived from, for a handler that needs it.
@@ -915,11 +922,149 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
         );
     }
 
+    // Signed in, in an organisation nobody has paid for, and allowed to do
+    // about as much.
+    //
+    // **The second door of exactly the shape above**, and it is here rather
+    // than at `api::access::acting_in` for two reasons that are both about
+    // coverage. `acting_in` is synchronous, returns a borrowed `&Org`, and
+    // cannot make the database read this needs; and it is not on every path
+    // — `isolation::resolution::WITHOUT_AN_ORGANISATION` lists seven
+    // handlers that are deliberately handed an unmoved state, and a gate
+    // with seven documented holes in it is not a gate. This function is the
+    // one thing every API request crosses, including the websocket upgrade
+    // and the event stream, which carry their credential in a query string
+    // and never reach a handler's extractors the same way.
+    //
+    // **After the password door and not before.** Somebody with a password
+    // they must replace is the more urgent of the two states and its
+    // allowlist is narrower; running this first would answer a payment
+    // refusal to somebody who cannot make any request yet anyway.
+    //
+    // `principal.org` is `None` for somebody in no organisation at all,
+    // which is a different door — `acting_in` refuses it, and the client
+    // draws `NoOrganisation`. There is nothing for a paywall to decide about
+    // an organisation that was never named.
+    if let Some(org) = principal.org.clone() {
+        if !permitted_while_unpaid(&request) {
+            match gate.paywall.admits(&org).await {
+                Ok(crate::billing::paywall::Admission::Allowed) => {}
+                Ok(crate::billing::paywall::Admission::Unpaid) => {
+                    tracing::debug!(
+                        organization = %org,
+                        path = %request.uri().path(),
+                        "refused: this organisation has no subscription"
+                    );
+                    return refusal(
+                        crate::api::ErrorCode::SubscriptionRequired,
+                        crate::billing::paywall::copy::NOT_SUBSCRIBED,
+                    );
+                }
+                // **Not a payment refusal.** This is this installation's own
+                // database failing, and telling somebody their organisation
+                // is not paid for because a disk filled up would send them
+                // to a payment page to fix a server fault. A Firetower Cloud
+                // outage does not reach here — that is an answer rather than
+                // an error, and `Paywall` decides it.
+                Err(e) => {
+                    tracing::error!(
+                        organization = %org,
+                        "could not check whether this organisation is subscribed: {e:#}"
+                    );
+                    return refusal(
+                        crate::api::ErrorCode::Internal,
+                        "could not check the subscription",
+                    );
+                }
+            }
+        }
+    }
+
     // Handlers read this to know who they are acting for. It is inserted even
     // where nothing reads it yet, because deciding who someone is and throwing
     // it away is what makes an audit trail impossible to add later.
     request.extensions_mut().insert(principal);
     next.run(request).await
+}
+
+/// What somebody in an organisation that has not been paid for may still
+/// reach.
+///
+/// **The buy flow has to stay reachable from behind the paywall**, or the
+/// paywall has locked somebody out of the only screen that takes their
+/// money. That is the whole of this list, and it is deliberately short.
+///
+/// Four groups, each with a reason:
+///
+/// * **everything [`permitted_while_locked`] permits.** Both doors are
+///   *signed in and allowed to do exactly one thing*, and the set of things
+///   that must survive any such door is the same set: replace the password
+///   somebody else chose, sign out, and find out where you are. `auth/me`
+///   and `setup` are also what `Gate` on the client reads to decide which
+///   screen to draw, so refusing them would leave it deciding with nothing.
+///   Deriving this rather than restating it means the two cannot drift.
+/// * **the selling routes.** Step 1 again (which heals an interrupted
+///   registration), the payment page, recording what it bought — which is
+///   the one call that lifts this gate — reading the subscription, and
+///   deleting the organisation. The last is in because it is the only way
+///   out of an organisation somebody decided not to buy: it takes no money,
+///   leaks none, and is already behind `administered()`, and without it an
+///   account is permanently holding an organisation it can neither use nor
+///   remove.
+/// * **switching organisation.** Somebody in two organisations, one paid
+///   and one not, must be able to leave the one that is refusing them.
+///   Without this, one unpaid organisation locks a person out of every
+///   other organisation they belong to — a paywall that leaks sideways.
+/// * **the machine catalogue.** Step 3 of the buy flow reads it to decide
+///   whether the flow has three steps or four, and it runs *before* the
+///   subscription exists. It is a price list rather than anybody's data.
+///   Renting one is `POST /api/v1/machines` and is not here: that happens
+///   after the subscription is recorded, when this gate is already open.
+///
+/// **Whole paths and one shape**, which is [`require`]'s own discipline one
+/// screen up: a prefix match over `/api/v1/organizations/` would open every
+/// sub-path anybody adds there in future without a decision being made. The
+/// organisation id is the only part taken as opaque, and what may follow it
+/// is enumerated.
+fn permitted_while_unpaid(request: &Request) -> bool {
+    let path = request.uri().path();
+    permitted_while_locked(request)
+        || matches!(
+            path,
+            "/api/v1/auth/org/switch" | "/api/v1/machines/shapes" | "/api/v1/organizations/for-me"
+        )
+        || a_selling_route_for_one_organisation(path)
+}
+
+/// `/api/v1/organizations/{orgId}`, and the three things that may follow it.
+///
+/// The id is opaque — it is whatever the caller sent — and that is safe
+/// because nothing here authorises anything. Every one of these routes
+/// checks that the caller administers the organisation named, in
+/// `api::selling::administered`, before anything leaves the process. This
+/// only decides that the paywall is not the thing to refuse them with.
+fn a_selling_route_for_one_organisation(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/v1/organizations/") else {
+        return false;
+    };
+    let mut segments = rest.split('/');
+    // The organisation id, whatever it is.
+    if segments.next().is_none_or(str::is_empty) {
+        return false;
+    }
+    match segments.next() {
+        // `DELETE /api/v1/organizations/{orgId}`.
+        //
+        // This also matches `/for-existing-account`, which is not a selling
+        // route — and does not matter, because that path returns out of
+        // `require` above before anything here is asked. It is credentialed
+        // by `provisioning::Provisioning::permits` rather than by a session
+        // in any case, so there is no organisation for a paywall to have an
+        // opinion about.
+        None => true,
+        Some("checkout-session") | Some("subscription") => segments.next().is_none(),
+        _ => false,
+    }
 }
 
 /// What an account whose password has to be replaced may still reach.
@@ -1380,6 +1525,7 @@ mod tests {
     async fn gate(policy: Policy) -> Gate {
         let db = Db::open_for_test().await.unwrap();
         Gate {
+            paywall: Default::default(),
             policy,
             accounts: Accounts::new(db.pool().clone()),
         }
@@ -2790,6 +2936,7 @@ mod tests {
         );
 
         let gate = Gate {
+            paywall: Default::default(),
             policy,
             accounts: Accounts::new(db.pool().clone()),
         };
