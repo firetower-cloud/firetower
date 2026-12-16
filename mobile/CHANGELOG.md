@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.34.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.33.0...mobile-v0.34.0) (2026-12-16)
+
+
+### Features
+
+* an administrator can delete their organisation, and everything attached to it ([c2c6d44](https://github.com/firetower-cloud/firetower/commit/c2c6d440c08bf3b83db5e894eb8df1de34489f33))
+* **mobile:** the plan a conversation spends, and how full its context is ([a2a0593](https://github.com/firetower-cloud/firetower/commit/a2a05931bd6f55164595bd3c5588591cbee6a2ed))
+* **mobile:** the plan a conversation spends, and how full its context is ([23aa4ca](https://github.com/firetower-cloud/firetower/commit/23aa4caf8ddcad2dbaffddc6aa4af5ff17b122e9))
+* **mobile:** the way back to the end of a transcript ([0e12f3d](https://github.com/firetower-cloud/firetower/commit/0e12f3db429f211139c0fc8157387061464bf2db))
+* **mobile:** the way back to the end of a transcript ([ad02a40](https://github.com/firetower-cloud/firetower/commit/ad02a405513d277da86bb9c3e1ed0b9eeefc161e))
+
+
+### Bug Fixes
+
+* **mobile:** a long draft scrolls before the box goes away ([bd32e89](https://github.com/firetower-cloud/firetower/commit/bd32e89f857101104993d01e65d18aa63af268b3))
+* **mobile:** a readout that truncated into its own opposite ([36a4903](https://github.com/firetower-cloud/firetower/commit/36a49037c4275540f3003ce3c12f325cb5510d9e))
+* **mobile:** offer only the plans this workspace may spend ([0216f00](https://github.com/firetower-cloud/firetower/commit/0216f0080d544b0067a2e3606ffa028c4edc6019))
+* **mobile:** the home's start box can be put away again ([43611a0](https://github.com/firetower-cloud/firetower/commit/43611a0db4184f8b544251d63d9c788c7565d94c))
+* **mobile:** the home's start box can be put away again ([74d835a](https://github.com/firetower-cloud/firetower/commit/74d835a735afdd99e7410cae9eb8887b943260e2))
+* **mobile:** the plan and context sheets are clipped inside the control strip ([af05f9c](https://github.com/firetower-cloud/firetower/commit/af05f9c270885825dcfe9ab4aa2353617410ad75))
+* **mobile:** the stick's own catch-up is not a hand ([c336eae](https://github.com/firetower-cloud/firetower/commit/c336eae2ad2c1000d27e4d7e7cf236e5b53aba55))
+
 ## [0.33.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.32.0...mobile-v0.33.0) (2026-12-13)
 
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.53.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.52.0...desktop-v0.53.0) (2026-12-16)
+
+
+### Features
+
+* an administrator can delete their organisation, and everything attached to it ([c2c6d44](https://github.com/firetower-cloud/firetower/commit/c2c6d440c08bf3b83db5e894eb8df1de34489f33))
+* **clients:** delete an organisation, armed by typing DELETE ([39aaa73](https://github.com/firetower-cloud/firetower/commit/39aaa73de2a527607ea157c3d888a458f2a5a60f))
+* **desktop:** no telemetry switch where the deployment does not offer the choice ([bddcd99](https://github.com/firetower-cloud/firetower/commit/bddcd99d4398e0e44374d4be32030436f4a0c04d))
+* **mobile:** the plan a conversation spends, and how full its context is ([a2a0593](https://github.com/firetower-cloud/firetower/commit/a2a05931bd6f55164595bd3c5588591cbee6a2ed))
+* **mobile:** the plan a conversation spends, and how full its context is ([23aa4ca](https://github.com/firetower-cloud/firetower/commit/23aa4caf8ddcad2dbaffddc6aa4af5ff17b122e9))
+* **server:** a deployment that sells organisations keeps telemetry on ([f2f10ba](https://github.com/firetower-cloud/firetower/commit/f2f10ba9664d0b43a1cd31b311dfd42a218eea4e))
+
+
+### Bug Fixes
+
+* **mobile:** the plan and context sheets are clipped inside the control strip ([af05f9c](https://github.com/firetower-cloud/firetower/commit/af05f9c270885825dcfe9ab4aa2353617410ad75))
+
 ## [0.52.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.51.0...desktop-v0.52.0) (2026-12-13)
 
 
