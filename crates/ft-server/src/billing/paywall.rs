@@ -181,6 +181,16 @@ pub const CONFIRMED_FOR: chrono::Duration = chrono::Duration::hours(6);
 /// which is what they would have been refused on anyway.
 const ASK_AGAIN_AFTER: Duration = Duration::from_secs(30);
 
+/// How many entries [`Checks::asked`] may hold before the expired ones are
+/// dropped.
+///
+/// Not a ceiling: the sweep keeps every entry still inside
+/// [`ASK_AGAIN_AFTER`], and if more than this many organisations are being
+/// asked about within one window they all stay. It is the point at which
+/// walking the map is cheaper than carrying it, so that the common case —
+/// one organisation, or none — never pays for the rare one.
+const WORTH_SWEEPING: usize = 1024;
+
 /// Whether an organisation may be acted in, and the one thing that decides
 /// it.
 ///
@@ -221,6 +231,13 @@ struct Checks {
     /// here is a hash lookup with no `await` in it, which is the case the
     /// standard mutex is for and the case tokio's own documentation points
     /// at it for.
+    ///
+    /// **Swept rather than grown.** An entry older than [`ASK_AGAIN_AFTER`]
+    /// decides nothing — it is read only to compare against that window — so
+    /// keeping one is keeping rubbish. Without the sweep this map holds one
+    /// entry for every organisation ever asked about for the life of the
+    /// process, which is small and is still an unbounded thing on a request
+    /// path. See [`Paywall::may_ask`] for when it runs.
     asked: Mutex<HashMap<String, Instant>>,
 }
 
@@ -401,6 +418,15 @@ impl Paywall {
                 return false;
             }
         }
+
+        // **Only when it has grown, so the ordinary call is still a hash
+        // insert.** A deployment with a handful of organisations never
+        // reaches this; one with thousands sweeps once per `WORTH_SWEEPING`
+        // new entries and keeps only the window that decides anything.
+        if asked.len() >= WORTH_SWEEPING {
+            asked.retain(|_, last| now.duration_since(*last) < ASK_AGAIN_AFTER);
+        }
+
         asked.insert(org.as_str().to_string(), now);
         true
     }
