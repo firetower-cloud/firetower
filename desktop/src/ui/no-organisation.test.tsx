@@ -594,6 +594,24 @@ describe("a session whose last organisation has just been deleted", () => {
   });
 
   /**
+   * **And the way out of the door still works from here**, which is the
+   * owner's realistic next act: delete one, make another.
+   *
+   * `NoOrganisation`'s *Set one up* navigates to `/organisation/pay`, and
+   * that screen is behind the **same** predicate this change widened. Pinned
+   * because the two are only connected by that one expression: narrow the
+   * buy branch back to `unplaced` and the door would still draw while its
+   * own button led nowhere, which is the dead end this ticket is about
+   * wearing a different screen.
+   */
+  it("can still reach the screen its own button leads to", async () => {
+    const { html } = await gateGiven(afterTheDelete(), { hash: "#/organisation/pay" });
+    expect(html).toContain('data-testid="org-step"');
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
+  /**
    * **The control on all of it.** A membership that ended while there are
    * *others* left is not this state: that person is still in an
    * organisation, so the door would be a lie. `OrgGate` owes them
