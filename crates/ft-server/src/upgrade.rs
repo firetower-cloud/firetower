@@ -73,7 +73,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 46] = [
+const THE_PROGRAMME: [i64; 47] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -793,6 +793,27 @@ const THE_PROGRAMME: [i64; 46] = [
     // **May it share a transaction?** With itself, and it is one statement.
     // Nothing else is in the file.
     20261218120000, // host_lease                    a machine somebody rents
+    //
+    // `an_organisation_was_paid_for` is `host_lease`'s shape and is on this
+    // list for `host_lease`'s reason: every migration at or after
+    // `PROGRAMME_STARTS_AT` joins the audit, whether or not it is about
+    // organisations.
+    //
+    // **Can it refuse?** No. One `ADD COLUMN subscription_seen_at
+    // timestamptz` — nullable, no default, no constraint, no backfill, and
+    // no existing column read. There is nothing for it to find and object
+    // to. The `comment on column` beside it writes a catalogue row and
+    // cannot fail on data.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `organizations`,
+    // catalogue-only: a nullable column with no default is a row in
+    // `pg_attribute` and no table rewrite. `organizations` holds one row per
+    // organisation — one, on every self-hosted installation — so the lock is
+    // held for the length of a catalogue write. Nothing else is touched.
+    //
+    // **May it share a transaction?** With itself, and it is two statements
+    // against one table. Nothing else is in the file.
+    20261219120000, // an_organisation_was_paid_for  the paywall's cache
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2617,10 +2638,11 @@ fn a_published_migration_is_never_edited() {
     /// put it. It is written up in M3b's pull request as the follow-up rather
     /// than done here, because a check that runs in one job on one platform
     /// is its own trap and deserves its own ticket.
-    // Empty, and that is a legitimate state: every migration in the
-    // programme has shipped. The next one written joins this list with the
-    // version current when it was written.
-    const UNPUBLISHED: &[(i64, &str)] = &[];
+    // The paywall's cache column, written against 0.82.0 and not yet
+    // carried by a release. It moves to `PUBLISHED` with its checksum and
+    // the tag that ships it — by whoever merges that release, which is the
+    // arrangement the note above argues for.
+    const UNPUBLISHED: &[(i64, &str)] = &[(20261219120000, "0.82.0")];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
     // is the released version — `0.76.0` beside the tag `firetower-v0.76.0`.

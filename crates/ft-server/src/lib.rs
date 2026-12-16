@@ -416,15 +416,26 @@ impl AppState {
             // the caller's memberships in `api::selling::administered`.
             selling: self.selling.clone(),
 
-            // **A gate on the way in, asked before a handler has a state at
-            // all.** `auth::require` holds the only copy that decides
-            // anything, and by the time `acting_in` runs the organisation it
-            // was asked about has already been admitted. It holds one
-            // database handle — the one that reads `organizations` by
-            // primary key — and that statement is keyed by the `Org` it is
-            // handed rather than by this field, through
-            // `Accounts::acting_in`, which is the same discipline
-            // `vault` two fields up is keyed by.
+            // **Cloned and deliberately not re-keyed, which is the one
+            // field here where moving it would break the thing it does.**
+            //
+            // `auth::require` holds the only copy that decides anything, and
+            // by the time `acting_in` runs, the organisation it was asked
+            // about has already been admitted. What it holds is the
+            // installation's `Db`, used for one question — *which
+            // organisation is this Firetower* — because that organisation is
+            // exempt from the paywall: nobody bought it, and gating it locks
+            // the operator out of their own deployment. A copy keyed to the
+            // caller would answer that question with the caller's own
+            // organisation, every comparison would hold, and every
+            // organisation would be exempt. The paywall would still be
+            // there and would refuse nobody.
+            //
+            // Its other statement — reading `organizations` by primary key —
+            // is keyed by the `Org` it is handed, through
+            // `Accounts::acting_in`, which is the discipline `vault` several
+            // fields up is keyed by. So nothing here needs this handle to
+            // move, and one thing needs it not to.
             paywall: self.paywall.clone(),
 
             // The rest hold no database handle.
@@ -671,7 +682,7 @@ pub async fn run(config: Config) -> Result<()> {
     let machines = machines::from_env(Some(&org_vault)).await;
 
     let state = AppState {
-        db,
+        db: db.clone(),
         fleet,
         vault,
         policy: policy.clone(),
@@ -712,7 +723,7 @@ pub async fn run(config: Config) -> Result<()> {
         // **Built from `selling`, so it is off wherever that is.** A
         // Firetower with no Firetower Cloud to ask has a paywall that
         // refuses nobody and reads nothing — see `billing::paywall`.
-        paywall: billing::paywall::Paywall::selling(selling, accounts.clone(), db_pool.clone()),
+        paywall: billing::paywall::Paywall::selling(selling, accounts.clone(), db.clone()),
     };
     // In the background: it fetches a few hundred megabytes, and nothing else
     // start-up does should wait on somebody's connection to npm.

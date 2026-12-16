@@ -193,19 +193,28 @@ pub struct Paywall(Option<Arc<Selling>>, Option<Arc<Checks>>);
 /// The parts that only exist on a deployment that sells organisations.
 struct Checks {
     accounts: Accounts,
-    /// What [`Self::installation`] resolves through, and nothing else.
+    /// Which organisation this Firetower **is**, asked through the component
+    /// whose job that already is.
     ///
-    /// `org::Home::org` takes one, which is why it is here beside an
-    /// `Accounts` that holds the same pool: the two are used for two
-    /// different questions and neither can answer the other's.
-    pool: crate::db::Pool,
-    /// Which organisation this Firetower *is*, resolved once.
+    /// **Deliberately a [`crate::db::Db`] and not an `org::Home` of this
+    /// module's own**, and the reason is a pin rather than a preference.
+    /// `isolation::resolution::INSTALLATION_KEYED` names every component
+    /// that can resolve the installation's organisation, and its other half
+    /// — `every_installation_keyed_component_is_moved_by_acting_in` —
+    /// requires each of them to be re-keyed to the request's organisation at
+    /// the door. **This one must not be.** The installation's organisation
+    /// is the *answer* here, not a default that needs moving off: it is one
+    /// side of a comparison whose other side is the request's organisation,
+    /// and a handle that answered the caller's would exempt every
+    /// organisation from the paywall.
     ///
-    /// [`crate::org::Home`] rather than a bare `Org` because on first boot
-    /// there is no `installation` row to read and the answer appears a
-    /// moment later — and because it caches, which is the whole reason the
-    /// installation check below costs nothing per request.
-    installation: crate::org::Home,
+    /// So rather than add a third category to that pin, this asks `Db`,
+    /// which is already on the list with its reasons and already caches the
+    /// lookup. The `Db` handed over at start-up is the installation's, and
+    /// `AppState::acting_in` clones this whole `Paywall` rather than
+    /// re-keying anything inside it — see the note on the field there, which
+    /// is the other end of this sentence.
+    db: crate::db::Db,
     /// When each organisation was last asked about and not confirmed.
     ///
     /// A `std::sync::Mutex` and not a `tokio` one: every critical section
@@ -262,16 +271,11 @@ impl Paywall {
     /// Takes the same `Option` `AppState::selling` holds, so a caller cannot
     /// turn the gate on for a deployment that has nothing to ask: `None`
     /// here is [`Self::nothing_is_sold`] and nothing else.
-    pub fn selling(
-        selling: Option<Arc<Selling>>,
-        accounts: Accounts,
-        pool: crate::db::Pool,
-    ) -> Self {
+    pub fn selling(selling: Option<Arc<Selling>>, accounts: Accounts, db: crate::db::Db) -> Self {
         let checks = selling.as_ref().map(|_| {
             Arc::new(Checks {
                 accounts,
-                pool,
-                installation: crate::org::Home::of_installation(),
+                db,
                 asked: Mutex::new(HashMap::new()),
             })
         });
@@ -329,12 +333,11 @@ impl Paywall {
         // than assumed for that feature's reason: it is reachable by the
         // most privileged account there is, and nothing else would stop it.
         //
-        // Cached by `org::Home`, so this is a column read once per process
-        // and a clone thereafter. An installation with no `installation` row
-        // is first boot, where there is nobody signed in to refuse — the
-        // error propagates and the request fails as it already would.
-        let installation = checks.installation.org(&checks.pool).await?;
-        if org == &installation {
+        // Cached inside `Db`, so this is a column read once per process and
+        // a clone thereafter. An installation with no `installation` row is
+        // first boot, where there is nobody signed in to refuse — the error
+        // propagates and the request fails as it already would.
+        if org.as_str() == checks.db.org().await? {
             return Ok(Admission::Allowed);
         }
 

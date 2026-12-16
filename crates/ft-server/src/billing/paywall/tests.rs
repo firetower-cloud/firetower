@@ -108,7 +108,7 @@ async fn fixture() -> Fixture {
 
 impl Fixture {
     fn paywall(&self, selling: Option<Arc<Selling>>) -> Paywall {
-        Paywall::selling(selling, self.accounts.clone(), self.db.pool().clone())
+        Paywall::selling(selling, self.accounts.clone(), self.db.clone())
     }
 
     /// A customer's organisation: a row that is not the installation's.
@@ -116,11 +116,17 @@ impl Fixture {
     /// Written directly, because what is under test is the gate rather than
     /// how an organisation comes to exist. `api::selling::tests` drives the
     /// real `adopt_organization` through the real router.
+    ///
+    /// **On the guarded handle**, which needs no opt-out and is worth saying
+    /// out loud: `organizations` is keyed by `id` and carries no `org_id`
+    /// column, so the sweep in `20261206120000_row_level_security.sql` — which
+    /// asks the catalogue for tables with one — puts no policy on it. There
+    /// is nothing here for a guard to hide.
     async fn an_organisation(&self, id: &str) -> Org {
         sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
             .bind(id)
             .bind("Acme")
-            .execute(&self.db.pool().unguarded())
+            .execute(self.db.pool())
             .await
             .expect("an organisation");
         Org::resolved(id)
@@ -131,7 +137,7 @@ impl Fixture {
         sqlx::query("UPDATE organizations SET subscription_seen_at = $2 WHERE id = $1")
             .bind(org.as_str())
             .bind(chrono::Utc::now() - ago)
-            .execute(&self.db.pool().unguarded())
+            .execute(self.db.pool())
             .await
             .expect("a confirmation");
     }
@@ -210,20 +216,19 @@ async fn a_deployment_that_sells_nothing_asks_nothing() {
     // that building it connects to nothing. Any statement through it fails,
     // which is the point: this is how "asks nothing" is asserted rather than
     // asserted about.
-    let nowhere = || {
-        crate::db::Pool::over(
-            sqlx::postgres::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/nothing")
-                .expect("a pool that connects to nothing until it is used"),
-            crate::db::pool::Settings::chosen(),
-        )
+    let raw = || {
+        sqlx::postgres::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/nothing")
+            .expect("a pool that connects to nothing until it is used")
     };
+    let nowhere = || crate::db::Pool::over(raw(), crate::db::pool::Settings::chosen());
+    let no_database = || crate::db::Db::adopt(raw());
 
     for (what, paywall) in [
         ("nothing_is_sold", Paywall::nothing_is_sold()),
         ("default", Paywall::default()),
         (
             "selling(None)",
-            Paywall::selling(None, Accounts::new(nowhere()), nowhere()),
+            Paywall::selling(None, Accounts::new(nowhere()), no_database()),
         ),
     ] {
         assert_eq!(

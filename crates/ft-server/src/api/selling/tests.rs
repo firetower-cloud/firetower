@@ -63,7 +63,7 @@ async fn fixture(selling: Option<Arc<Selling>>) -> Fixture {
         paywall: crate::billing::paywall::Paywall::selling(
             selling.clone(),
             accounts.clone(),
-            db.pool().clone(),
+            db.clone(),
         ),
         names: crate::preview::Names::from_vault(&vault, &org),
         invitations: crate::invitations::Invitations::new(db.pool().clone()),
