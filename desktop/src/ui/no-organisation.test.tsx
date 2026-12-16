@@ -34,6 +34,7 @@ import { getMeQueryKey } from "~/api/generated/auth/auth";
 import { getSetupStateQueryKey } from "~/api/generated/setup/setup";
 import { getBootstrapQueryKey } from "~/api/generated/meta/meta";
 import * as copy from "~/ui/org-copy";
+import { orgChrome, type OrgChrome } from "~/ui/orgs";
 import type { Backend } from "~/fleet";
 
 const ACME = { id: "o_acme", name: "Acme", role: "admin" };
@@ -50,10 +51,10 @@ const BACKEND: Backend = {
   reach: "live",
 };
 
-function stubWindow() {
+function stubWindow(hash = "#/") {
   vi.stubGlobal("window", {
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-    location: { hash: "#/", search: "", origin: "https://acme.example", protocol: "https:" },
+    location: { hash, search: "", origin: "https://acme.example", protocol: "https:" },
     history: { pushState: () => {}, replaceState: () => {}, back: () => {}, forward: () => {} },
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -172,6 +173,48 @@ async function gate(
   );
   return { html, client };
 }
+
+/**
+ * The same gate, handed an `orgChrome` **outright** rather than letting
+ * `OrgProvider` build one.
+ *
+ * `OrgProvider` decides `gone` from a transition — it has to have *seen* an
+ * organisation in `current` before watching it leave — and this suite renders
+ * once, to a static string, with no DOM and no second pass. So the state a
+ * delete leaves behind is unreachable through the provider here.
+ *
+ * What keeps this honest is that the value handed over is **built by the real
+ * `orgChrome`** from the `/auth/me` a deleted organisation actually produces.
+ * The fixture is that function's output, not a state written out by hand, so
+ * it cannot drift from what the app computes — and `useGate`'s reading of it
+ * is still the code under test.
+ */
+async function gateGiven(
+  chrome: OrgChrome,
+  { hash = "#/", billingUrl = BILLING as string | null }: { hash?: string; billingUrl?: string | null } = {},
+): Promise<{ html: string; client: QueryClient }> {
+  vi.resetModules();
+  stubWindow(hash);
+  const [{ Gate }, { OrgsGiven }] = await Promise.all([import("~/ui/Gate"), import("~/ui/orgs")]);
+  const client = await cache([], billingUrl);
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <OrgsGiven value={{ chrome, pending: null, trouble: null, stale: false, switchTo: () => {} }}>
+        <Gate backend={BACKEND} onForgot={() => {}}>
+          <main data-testid="the-work">the work</main>
+        </Gate>
+      </OrgsGiven>
+    </QueryClientProvider>,
+  );
+  return { html, client };
+}
+
+/**
+ * `/auth/me` as it answers once the organisation this page was in has been
+ * deleted: no memberships left, and no current organisation.
+ */
+const afterTheDelete = () =>
+  orgChrome({ me: { organizations: [], current: null }, answered: true, lastSeen: ACME, reach: "live" });
 
 beforeEach(() => vi.unstubAllGlobals());
 
@@ -457,3 +500,147 @@ describe("the door", () => {
    false. What replaces them is the assertion above that neither the string
    nor its `data-testid` is drawn, and the money fact now lives on the card
    step where the amount is known. */
+
+/* ── 5 · The organisation you deleted yourself ────────────────────────────
+
+   0.82.0 shipped the delete and the owner of a cloud organisation used it on
+   his own. What he got was the screen section 1 exists to make unreachable —
+   *"This Firetower is set up"* over an **Open Firetower** button — because
+   the door was keyed on `unplaced` and a delete does not leave you
+   `unplaced`. It leaves you `gone` with nothing in `others`: this page had
+   *seen* the organisation, so `orgChrome` can name what went, and the guard
+   that only asked about `unplaced` read false and fell through to the
+   wizard.
+
+   Both states are zero memberships. The gate's question is whether `Setup`
+   is a screen this person can do anything with, and it is not either way —
+   `complete_setup` refuses without an organisation. */
+
+describe("a session whose last organisation has just been deleted", () => {
+  /**
+   * **The fixture is the real `orgChrome`'s output**, not a state written
+   * out by hand, so it cannot quietly stop being what a delete produces.
+   * Asserted first, because everything below is worth nothing if this is
+   * some other state.
+   */
+  it("is `gone` with nothing left, which is not `unplaced`", () => {
+    expect(afterTheDelete()).toEqual({ at: "gone", lost: ACME, others: [] });
+  });
+
+  /**
+   * **The acceptance criterion.** The door, and not the wizard, for somebody
+   * who has just deleted their own organisation.
+   *
+   * `/setup` is seeded `completed: false` with a named installation, as
+   * every case in this file is — see the header. That is the bait, and it is
+   * the exact answer the server gives a memberless request, so a gate that
+   * falls through to `Setup` renders *"is set up"* here and goes red.
+   */
+  it("reaches the door and not the setup wizard", async () => {
+    const { html } = await gateGiven(afterTheDelete());
+    expect(html).toContain('data-testid="org-unplaced"');
+    expect(html).toContain(">Set up an organisation<");
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain("Name this Firetower");
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
+  /**
+   * **From the pane the delete was pressed on**, which is where the owner
+   * actually was. `#/configuration/server` belongs to the organisation that
+   * has just ceased to exist, and the door is owed from any address — the
+   * navigation in `deleted` moves him off it, but a door that only worked at
+   * the root would be a fix that depended on the redirect landing.
+   */
+  it("reaches it from the configuration pane it was pressed on", async () => {
+    const { html } = await gateGiven(afterTheDelete(), { hash: "#/configuration/server" });
+    expect(html).toContain('data-testid="org-unplaced"');
+    expect(html).not.toContain("is set up");
+  });
+
+  /**
+   * **`GET /api/v1/setup` is not asked either**, which section 2 requires of
+   * the other memberless state for the same reason: it resolves the
+   * *installation's* organisation, and this account has no claim on it.
+   */
+  it("asks the server nothing about an organisation", async () => {
+    const { client } = await gateGiven(afterTheDelete());
+    const q = client
+      .getQueryCache()
+      .getAll()
+      .find((x) => JSON.stringify(x.queryKey) === JSON.stringify(getSetupStateQueryKey()));
+    expect((q?.options as { enabled?: unknown } | undefined)?.enabled).toBe(false);
+  });
+
+  /**
+   * **The self-hosted regression, pinned.** Almost every installation is
+   * self-hosted, and `NoOrganisation` behaves differently without a
+   * `billingUrl`: the remedy there is an invitation, not a purchase. A
+   * memberless account on a self-hosted box must keep getting exactly what
+   * it gets today.
+   *
+   * It is reachable there at all because a membership can end without any
+   * delete — an administrator revoking the last one leaves this same state
+   * on a deployment that sells nothing.
+   */
+  it("offers no purchase where the deployment sells nothing", async () => {
+    const { html } = await gateGiven(afterTheDelete(), { billingUrl: null });
+    expect(html).toContain(">You are not in an organisation<");
+    expect(html).toContain("Ask an administrator to invite ana@acme.com.");
+    expect(html).toContain('data-testid="org-unplaced-signout"');
+    expect(html).not.toContain('data-testid="org-unplaced-create"');
+    expect(html).not.toContain("Set up an organisation");
+    expect(html).not.toContain("is set up");
+  });
+
+  /**
+   * **And the way out of the door still works from here**, which is the
+   * owner's realistic next act: delete one, make another.
+   *
+   * `NoOrganisation`'s *Set one up* navigates to `/organisation/pay`, and
+   * that screen is behind the **same** predicate this change widened. Pinned
+   * because the two are only connected by that one expression: narrow the
+   * buy branch back to `unplaced` and the door would still draw while its
+   * own button led nowhere, which is the dead end this ticket is about
+   * wearing a different screen.
+   */
+  it("can still reach the screen its own button leads to", async () => {
+    const { html } = await gateGiven(afterTheDelete(), { hash: "#/organisation/pay" });
+    expect(html).toContain('data-testid="org-step"');
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
+  /**
+   * **The control on all of it.** A membership that ended while there are
+   * *others* left is not this state: that person is still in an
+   * organisation, so the door would be a lie. `OrgGate` owes them
+   * `OrgRevoked` with the rows to switch to.
+   *
+   * Without this, every assertion above would hold for a `useGate` that had
+   * simply started answering true to `gone` outright — which would put the
+   * buy-or-wait door in front of somebody who has somewhere to go.
+   *
+   * **Only the door is asserted on, deliberately.** What this state draws
+   * *today* is the setup wizard, not `OrgRevoked`: `current` is null, so
+   * `/setup` answers `completed: false` for the same reason it does to a
+   * memberless request, and `Gate` reaches `Setup` before `OrgGate` is
+   * mounted. That is the same family of defect as the one this section
+   * fixes, reached from a third direction, and it is **not** this ticket —
+   * it is reported on the pull request. Asserting the wizard here would pin
+   * a bug in place; asserting `OrgRevoked` would be red for a reason this
+   * change is not responsible for.
+   */
+  it("is not the door for somebody who still has another organisation", async () => {
+    const stillSomewhere = orgChrome({
+      me: { organizations: [{ id: "o_north", name: "Northwind", role: "member" }], current: null },
+      answered: true,
+      lastSeen: ACME,
+      reach: "live",
+    });
+    expect(stillSomewhere.at).toBe("gone");
+    const { html } = await gateGiven(stillSomewhere);
+    expect(html).not.toContain('data-testid="org-unplaced"');
+    expect(html).not.toContain("Set up an organisation");
+  });
+});

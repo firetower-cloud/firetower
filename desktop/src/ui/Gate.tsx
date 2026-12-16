@@ -24,6 +24,26 @@
  * would now say *"This Firetower is set up"* instead. That is a better
  * sentence about the wrong screen. This is the right screen.
  *
+ * ## The same screen again, reached from the other side
+ *
+ * *"This Firetower is set up"* is what the owner of a cloud organisation got
+ * after deleting it — the sentence above, drawn by the build that was
+ * supposed to have made it unreachable. The door below is keyed on being in
+ * no organisation, and he was in none; what was wrong was how that question
+ * was asked. `orgChrome` has **two** zero-membership states, and this read
+ * only one of them: `unplaced` is never having been anywhere, and `gone`
+ * with nothing in `others` is the last membership ending under this page,
+ * which is exactly what a delete leaves behind. So the guard read false, the
+ * fall-through found `setup`, and `GET /api/v1/setup` answers
+ * `completed: false` to a memberless request — correctly — which is the
+ * wizard again.
+ *
+ * `useGate` now asks *in no organisation at all* rather than *unplaced*, and
+ * the two states stay distinct everywhere else: `gone` can name what went,
+ * and the rail, the switcher and `OrgRevoked` all read that name.
+ * `OrgRevoked` is what would otherwise have drawn here, and it could not —
+ * `OrgGate` is mounted two layers inside this component.
+ *
  * ## And it is here rather than beside `OrgGate`
  *
  * `OrgGate` keeps the rail, because the destinations are where the
@@ -61,7 +81,7 @@ export function Gate({
   onForgot: () => void;
   children: React.ReactNode;
 }) {
-  const { setup, locked, unplaced, email, ready } = useGate();
+  const { setup, locked, memberless, email, ready } = useGate();
   /* Unauthenticated, and about the deployment rather than about any
      organisation — so it is the one read the door below may make.
 
@@ -96,7 +116,7 @@ export function Gate({
    * `/organisation/paid` is where the provider sends somebody who **paid**,
    * and it is deliberately not behind that condition. Step 1 of the flow
    * writes the organisation and the membership, so by the time somebody
-   * comes back from paying they are no longer unplaced — nesting this under
+   * comes back from paying they are no longer memberless — nesting this under
    * the door would make it unreachable for exactly the person it exists
    * for. Drawn behind it, the screen they got was the setup wizard, and the
    * subscription they had just paid for was never recorded. That is what
@@ -121,7 +141,7 @@ export function Gate({
   if (
     ready &&
     boot.data?.billingUrl &&
-    (payingForAnOrganisation || (unplaced && buyingAnOrganisation))
+    (payingForAnOrganisation || (memberless && buyingAnOrganisation))
   ) {
     return (
       <BuyOrganisation
@@ -141,11 +161,18 @@ export function Gate({
   /* **Before `Setup`.** See the header: a memberless session answers
      `completed: false`, so leaving this second would draw the wizard for
      somebody with nothing to set up and a button that can only refuse.
+     The order is the guard — `setup` is still computed and still true
+     here — which is why swapping these two is a red suite rather than a
+     subtle one.
+
+     `memberless` is **both** of `orgChrome`'s zero-membership states, not
+     just `unplaced`. Reading only `unplaced` is what sent somebody who had
+     deleted their own organisation to the wizard.
 
      `/account` stays reachable, as it does for the two doors either side:
      signing out and forgetting the server live there, and both are
      legitimate answers to being stuck here. */
-  if (ready && unplaced && !path.startsWith("/account")) {
+  if (ready && memberless && !path.startsWith("/account")) {
     /* **Nothing until `/bootstrap` has answered**, which is `orgs.tsx`'s
        rule for the mark one surface along: *drawing it would be a wrong name
        corrected a moment later*. The two halves of this door are two

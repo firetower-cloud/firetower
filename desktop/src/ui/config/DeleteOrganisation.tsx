@@ -39,7 +39,7 @@ import { useBootstrap } from "~/api/generated/meta/meta";
 import { useDeleteMyOrganisation } from "~/api/generated/organization/organization";
 import { why } from "~/data";
 import { useConfirmByName } from "~/ui/Confirm";
-import { copy, deletableOrganisation } from "~/ui/config/delete-organisation";
+import { copy, deletableOrganisation, deleted } from "~/ui/config/delete-organisation";
 
 export function DeleteOrganisation() {
   const me = useMe();
@@ -71,12 +71,10 @@ export function DeleteOrganisation() {
     setSaid(null);
     try {
       await remove.mutateAsync({ orgId: deletable.id });
-      /* **Everything, and this is the one place that is right.** `Name`
-         invalidates two keys because one word moved; here every cached
-         answer in the window is about an organisation that no longer
-         exists. The session survives with nothing to look at, which is what
-         `Gate` draws the no-organisation door for. */
-      await cache.invalidateQueries();
+      /* The address and the cache both, and in that order — see `deleted`.
+         This pane belongs to the organisation that has just gone, so staying
+         on it is the dead end this fixes. */
+      await deleted(cache);
     } catch (e) {
       setSaid(why(e));
     }
