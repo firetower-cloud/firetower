@@ -144,9 +144,19 @@ export function perHour(price: Rate): string {
  * Whether a shape is sold by the month at all is a separate fact with its
  * own string — `machines-copy.A_FULL_MONTH`.
  *
- * Wrap it in `machines-copy.from` where the figure is a **floor** rather
- * than the price — the cheapest of a line, on a card that stands for
- * several shapes — and leave it bare on a row that names one shape.
+ * ## Where this goes, and where it does not
+ *
+ * **On a surface somebody is choosing from**, because that is where two
+ * figures beat one: a row in the chooser or the resize sheet, bare; a card
+ * or verb standing for a whole line, wrapped in `machines-copy.from`,
+ * because its figure is a floor and not a price.
+ *
+ * **Not on a surface about a machine somebody already has or has just
+ * committed to** — the Create and Resize buttons, `onceItIsReady`,
+ * `priceMoves`, and the Machines pane's own line. Those answer *what does
+ * this cost me*, which is a monthly figure; the hourly rate is there to be
+ * compared against another shape, and there is no other shape on any of
+ * them.
  *
  * **`null` and `undefined` both mean "this catalogue published no hourly
  * rate"**, and the caller draws the monthly figure alone rather than a
