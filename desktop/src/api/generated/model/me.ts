@@ -33,6 +33,29 @@ import type { User } from './user.ts';
  */
 export interface Me {
   /**
+     * Whether this person has a Billing pane to go to.
+     *
+     * **`false` on every self-hosted Firetower**, because there is no
+     * subscription to draw and never will be — and the interface answers
+     * that by leaving the pane out entirely rather than greying it.
+     * `config/organisation.ts` states the rule it is read by: *"a disabled
+     * pane invites a support question; an absent one does not."*
+     *
+     * **One field for two conditions, because the interface has one
+     * question**, which is `can_rent_machines`'s arrangement one field up
+     * and for the same reason. It is `true` when this installation sells
+     * organisations *and* this person administers the one they are looking
+     * at. A member of a Cloud tenant gets what a self-hoster gets: no row,
+     * because a subscription has no per-person narrowing and there is no
+     * reduced version of it to show.
+     *
+     * **A capability and not a security boundary.**
+     * `api::selling::administered` is what actually refuses, on every one
+     * of the routes behind this pane, and it would refuse just as hard if
+     * this field said `true`.
+     */
+  canManageBilling?: boolean;
+  /**
      * Whether this person can rent a machine on this installation.
      *
      * **`false` on every self-hosted Firetower**, because there is no
