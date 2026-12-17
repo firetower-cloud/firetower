@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.36.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.35.0...mobile-v0.36.0) (2026-12-17)
+
+
+### Features
+
+* **machines:** a shape publishes an hourly rate beside its monthly price ([54bfef2](https://github.com/firetower-cloud/firetower/commit/54bfef259986221cfebd58136f007a2526bf30ab))
+* **machines:** the classes, with their architecture and region, on every screen that draws one ([629807f](https://github.com/firetower-cloud/firetower/commit/629807faf7469d3ba5d7c01a880bd7b572b4c2e0))
+* **machines:** the classes, with their architecture and region, on every screen that draws one ([d3a564c](https://github.com/firetower-cloud/firetower/commit/d3a564cd9dca41d9a1b394e427510f3c3d75a2d4))
+* the Billing pane, the seat gate, and seats that bill immediately ([dee8e27](https://github.com/firetower-cloud/firetower/commit/dee8e278e6585981fcf1e3f7a125ad4d3927d420))
+
 ## [0.35.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.34.0...mobile-v0.35.0) (2026-12-16)
 
 
