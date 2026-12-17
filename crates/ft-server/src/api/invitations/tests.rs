@@ -47,7 +47,13 @@ async fn fixture_with(relay: Option<&String>) -> Fixture {
         .await
         .expect("an address for the administrator");
     let (member_user, _) = accounts
-        .create_user(&org, "ana", "ana@westlabs.com", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("a member");
 
@@ -84,6 +90,7 @@ async fn fixture_with(relay: Option<&String>) -> Fixture {
     let fleet = crate::fleet::Fleet::new(db.clone());
     let state = AppState {
         paywall: Default::default(),
+        seats: Default::default(),
         // Off, which is every deployment that has not set the variable.
         provisioning: Default::default(),
         billing: Default::default(),
@@ -184,7 +191,13 @@ async fn a_deployment_that_cannot_prove_an_address_is_told_to_add_the_account() 
     let (sam, _) = f
         .state
         .accounts
-        .create_user(&f.org, "sam", "sam-with-an-account@westlabs.com", "member")
+        .create_user(
+            &f.org,
+            "sam",
+            "sam-with-an-account@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody with a password and an unproven address");
     sqlx::query("DELETE FROM memberships WHERE user_id = $1")

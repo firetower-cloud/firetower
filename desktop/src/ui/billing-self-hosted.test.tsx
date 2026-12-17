@@ -1,0 +1,154 @@
+/**
+ * **A self-hosted Firetower sees no new route, no new control and no new
+ * behaviour.**
+ *
+ * The hardest standing constraint on this seam, and the reason this file is
+ * on its own rather than folded into `billing.test.tsx`: it is the
+ * regression somebody will cause, and a test about it should be findable by
+ * its name.
+ *
+ * Almost every Firetower is self-hosted. There is no `AppState::selling`, so
+ * there is no subscription to draw, no route mounted behind the pane, and no
+ * feature here to be told you do not have. The pane is **absent rather than
+ * greyed**, which is `config/organisation.ts`'s own rule: *"a disabled pane
+ * invites a support question; an absent one does not."*
+ *
+ * Three things are pinned, because the pane could leak through any of them:
+ *
+ * * the **rail** must draw no row — `panesFor`;
+ * * the **address** must not resolve to it — `Configuration`, which answers
+ *   People exactly as it already does for the deployment pane;
+ * * a **member** of a deployment that does sell gets the same, because a
+ *   subscription has no per-person narrowing and there is no reduced version
+ *   of it to show.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getMeQueryKey } from "~/api/generated/auth/auth";
+import type { Me, User } from "~/api/generated/model";
+import { mayManageBilling, panesFor } from "~/ui/config/organisation";
+import { paneAt } from "~/ui/config/panes";
+/* **Imported at the top rather than awaited inside the test**, which is
+   `configuration-route.test.tsx`'s arrangement: the navigation shim takes
+   over `window.history` when its module first runs, and it only skips that
+   where there is no `window` at all. A dynamic import inside the test runs
+   it against the stub below, which has a location and no history. */
+import { Configuration } from "~/ui/Configuration";
+
+const had = Object.getOwnPropertyDescriptor(globalThis, "window");
+
+beforeAll(() => {
+  /* The navigation shim reads `window.location.hash` and nothing else during
+     a render; with no location a hash router answers `/` and every state
+     would be the same state. `configuration-route.test.tsx` stubs it the
+     same way, for the same reason. */
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { location: { hash: "#/configuration/billing" } },
+  });
+});
+afterAll(() => {
+  if (had) Object.defineProperty(globalThis, "window", had);
+  else delete (globalThis as { window?: unknown }).window;
+});
+
+const ADMIN: User = {
+  id: "u_kevin",
+  username: "kevin",
+  slug: "kevin",
+  email: "kevin@acme.com",
+  role: "admin",
+  orgId: "org_1",
+  mustChangePassword: false,
+  disabled: false,
+};
+const MEMBER: User = { ...ADMIN, id: "u_ana", username: "ana", role: "member" };
+
+const me = (user: User, canManageBilling: boolean): Me => ({
+  user,
+  organization: { id: "org_1", name: "Acme" },
+  current: { id: "org_1", name: "Acme" },
+  organizations: [],
+  canManageBilling,
+});
+
+const listed = (user: User, canManageBilling: boolean) =>
+  panesFor("self-hosted", user, me(user, canManageBilling)).map((p) => p.at);
+
+describe("the rail draws no Billing row where there is no billing", () => {
+  it("leaves it out for a self-hoster", () => {
+    expect(listed(ADMIN, false)).not.toContain("billing");
+    expect(listed(ADMIN, false), "the five that are everybody's are untouched").toEqual([
+      "people",
+      "teams",
+      "directories",
+      "usage",
+      "vault",
+      "server",
+    ]);
+  });
+
+  /** A capability nobody asked about is a capability that is false. */
+  it("leaves it out when nothing says otherwise at all", () => {
+    expect(panesFor("self-hosted", ADMIN).map((p) => p.at)).not.toContain("billing");
+    expect(mayManageBilling(undefined)).toBe(false);
+    expect(mayManageBilling(null)).toBe(false);
+    expect(mayManageBilling({})).toBe(false);
+  });
+
+  /**
+   * **And not for a member of a deployment that does sell.** Usage and the
+   * Vault are ungated because the server narrows them per person; a
+   * subscription has no per-person narrowing, so there is no reduced version
+   * of this to draw.
+   */
+  it("leaves it out for a member", () => {
+    expect(listed(MEMBER, false)).not.toContain("billing");
+  });
+
+  /**
+   * **The control.** Without this the three above pass on a `panesFor` that
+   * never lists Billing for anybody.
+   */
+  it("lists it for an administrator where organisations are sold", () => {
+    const panes = listed(ADMIN, true);
+    expect(panes).toContain("billing");
+    /* Between Access and *What it cost*, which is where `panes.ts` puts it
+       and the order the panel follows: the group label is written over the
+       row by position. */
+    expect(panes.indexOf("billing")).toBe(panes.indexOf("directories") + 1);
+    expect(panes.indexOf("billing")).toBeLessThan(panes.indexOf("usage"));
+  });
+});
+
+describe("the address does not resolve to a pane a self-hoster cannot have", () => {
+  /** Being in the index is what makes the address resolve rather than fall
+   *  back to Repositories; it is not what makes the pane reachable. */
+  it("is in the index, so the address is not a fallback to somewhere else", () => {
+    expect(paneAt("/configuration/billing")).toBe("billing");
+  });
+
+  /**
+   * **And the screen is People.** The same answer `Configuration` already
+   * gives for the deployment pane, which is what makes *no new route*
+   * true of the address and not only of the rail.
+   */
+  it("draws People at /configuration/billing for a self-hoster", () => {
+    const cache = new QueryClient({
+      defaultOptions: { queries: { retry: false, refetchOnMount: false } },
+    });
+    cache.setQueryData(getMeQueryKey(), me(ADMIN, false));
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={cache}>
+        <Configuration />
+      </QueryClientProvider>,
+    );
+    expect(html).not.toContain('data-testid="billing-pane"');
+    expect(html).not.toContain("Cards, invoices and cancelling are on Stripe.");
+    /* People draws no pane-level id of its own, so it is named by its
+       heading and by the one control only it has. */
+    expect(html, "it fell through to something other than People").toContain("<h1>People</h1>");
+    expect(html).toContain('data-testid="people-add"');
+  });
+});

@@ -118,7 +118,13 @@ impl Standing {
         // writes their membership of it rather than this fixture asserting
         // one.
         let (kevin, _password) = accounts
-            .create_user(&here, "kevin", "kevin@here.test", "member")
+            .create_user(
+                &here,
+                "kevin",
+                "kevin@here.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("somebody here");
 
@@ -214,6 +220,7 @@ impl Standing {
         ));
         let state = crate::AppState {
             paywall: Default::default(),
+            seats: Default::default(),
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
             billing: Default::default(),
@@ -1374,6 +1381,29 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
         "read_subscription",
         "A read of what Firetower Cloud holds, keyed the same way and gated \
          by the same `administered`. Nothing in this process is touched",
+    ),
+    (
+        "api/selling.rs",
+        "open_billing_portal",
+        "The same again, and the organisation is the one in the path rather \
+         than the one a session is looking at — `administered` resolves it \
+         from the caller's memberships before anything leaves the process, \
+         which is the whole of what stands between a session and somebody \
+         else's card. It reads one `memberships` row by the user id the \
+         session proved and touches nothing else here: what comes back is a \
+         URL on the provider's own domain",
+    ),
+    (
+        "api/selling.rs",
+        "change_seats",
+        "**It spends money and it writes nothing in this process.** The seat \
+         count lives at Firetower Cloud; what runs here is `administered`'s \
+         one `memberships` read, keyed to the user id the session proved. \
+         The organisation is the path's, checked against the caller's \
+         memberships — `Acting<AppState>` would resolve whichever one the \
+         session happens to be looking at and then charge a different \
+         customer's card, which is this list's worst failure wearing a \
+         second name",
     ),
     (
         "api/selling.rs",

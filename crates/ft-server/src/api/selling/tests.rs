@@ -65,6 +65,9 @@ async fn fixture(selling: Option<Arc<Selling>>) -> Fixture {
             accounts.clone(),
             db.clone(),
         ),
+        // And the seat ceiling from the same `selling`, for the same reason:
+        // `fixture(None)` is a self-hoster and has to be the ungated one.
+        seats: crate::billing::seats::Seats::selling(selling.clone(), db.clone()),
         names: crate::preview::Names::from_vault(&vault, &org),
         invitations: crate::invitations::Invitations::new(db.pool().clone()),
         access: crate::access::Access::new(db.pool().clone()),
@@ -667,6 +670,7 @@ async fn an_administrator_of_one_organisation_cannot_delete_another() {
             "colleague",
             "colleague@beech.example",
             "member",
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("a colleague");
@@ -1198,6 +1202,7 @@ async fn the_installations_own_organisation_is_never_gated_through_the_router() 
             "operator",
             "operator@example.com",
             "admin",
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("an operator");

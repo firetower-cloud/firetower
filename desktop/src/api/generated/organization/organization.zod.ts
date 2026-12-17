@@ -185,6 +185,26 @@ export const DeleteMyOrganisationParams = zod.object({
 export const DeleteMyOrganisationResponse = zod.void()
 
 /**
+ * **One door for both of an organisation's subscriptions**, because the
+ * provider's portal is per *customer* and an organisation has one. The
+ * Billing pane draws one control for that reason and the metered section
+ * draws none of its own.
+ *
+ * **Nothing is charged and nothing is written.** A URL comes back and the
+ * browser goes there; the card, the invoices and the cancellation are all on
+ * the page at the other end, which is why there is no Cancel control in this
+ * product.
+ * @summary Open the payment provider's own billing settings for this organisation.
+ */
+export const OpenBillingPortalParams = zod.object({
+  "orgId": zod.string().describe('The organisation whose billing settings to open.')
+})
+
+export const OpenBillingPortalResponse = zod.object({
+  "url": zod.string().describe('An absolute URL on the payment provider\'s domain.')
+}).describe('Where to send the browser, and nothing else.\n\n**No card field is ever rendered by Firetower**, which is what keeps this\nrepository out of PCI scope and is why this type carries a URL and not a\ntoken.')
+
+/**
  * **Firetower draws no card field in any state.** What comes back is a URL
  * on the payment provider's own domain; the money moves there.
  * @summary Open the page that takes a card and subscribes the organisation.
@@ -214,7 +234,9 @@ export const ReadSubscriptionParams = zod.object({
 })
 
 export const ReadSubscriptionResponse = zod.object({
+  "cancelAtPeriodEnd": zod.boolean().nullish().describe('Whether the subscription **ends** at [`Self::current_period_end`]\nrather than renewing there.\n\n**Three values, and null is not false.** The far side\'s own field,\npassed through: `false` is the positive claim that money moves again\non that date, `true` is a cancellation already asked for, and `null`\nis *nobody has said* — which is what every row written before the\ncolumn existed reads, for up to a month. The pane labels the one date\n`Renews`, `Ends` and `Paid to` off exactly this, and a client that\nread null as false would assert renewal about the customer the column\nwas added for.'),
   "currency": zod.string(),
+  "currentPeriodEnd": zod.iso.datetime({"offset":true}).nullish().describe('When the period already paid for ends — the **renewal date**, for a\nsubscription that renews.\n\nNull for an organisation with no subscription at the provider, and for\nthe window before the provider has supplied a period: a completed\ncheckout carries none. The Billing pane draws no date at all rather\nthan inventing one.'),
   "monthlyCents": zod.int(),
   "orgId": zod.string(),
   "plan": zod.string(),
@@ -250,7 +272,9 @@ export const RecordSubscriptionResponse = zod.object({
   "seats": zod.int()
 }).describe('**Null on a replay**, which is the honest answer: nothing was charged\nby that call, and repeating the first invoice would read as a second\none.')]).optional(),
   "subscription": zod.object({
+  "cancelAtPeriodEnd": zod.boolean().nullish().describe('Whether the subscription **ends** at [`Self::current_period_end`]\nrather than renewing there.\n\n**Three values, and null is not false.** The far side\'s own field,\npassed through: `false` is the positive claim that money moves again\non that date, `true` is a cancellation already asked for, and `null`\nis *nobody has said* — which is what every row written before the\ncolumn existed reads, for up to a month. The pane labels the one date\n`Renews`, `Ends` and `Paid to` off exactly this, and a client that\nread null as false would assert renewal about the customer the column\nwas added for.'),
   "currency": zod.string(),
+  "currentPeriodEnd": zod.iso.datetime({"offset":true}).nullish().describe('When the period already paid for ends — the **renewal date**, for a\nsubscription that renews.\n\nNull for an organisation with no subscription at the provider, and for\nthe window before the provider has supplied a period: a completed\ncheckout carries none. The Billing pane draws no date at all rather\nthan inventing one.'),
   "monthlyCents": zod.int(),
   "orgId": zod.string(),
   "plan": zod.string(),
@@ -260,6 +284,52 @@ export const RecordSubscriptionResponse = zod.object({
   "stripeSubscriptionId": zod.string().nullish().describe('Null for an organisation that intended to buy and has not been\nsubscribed: a declined card, or an attempt that did not finish.')
 }).describe('What an organisation is paying for, as Firetower Cloud reports it.\n\nPassed through rather than modelled: every field here is the far side\'s\nand this repository stores none of them. `monthlyCents` is integer money —\n`seats × priceCentsPerSeat` — and nothing on this side multiplies it.')
 }).describe('A subscription, and the invoice it raised.')
+
+/**
+ * **`confirm: false` quotes and changes nothing; `confirm: true` applies
+ * it.** One route for both, which is the far side's own rule — a preview
+ * reached by a different path from the change it previews is a preview of
+ * something else.
+ *
+ * **Nothing on this side computes a proration.** A seat count goes out and
+ * an amount in integer cents comes back. A reduction answers with a
+ * **negative** `amountDueCents`, which is a credit against the next invoice
+ * and never a refund to the card; an increase bills immediately.
+ * @summary Quote a new seat count, or apply one.
+ */
+export const ChangeSeatsParams = zod.object({
+  "orgId": zod.string().describe('The organisation whose seat count is changing.')
+})
+
+
+
+
+export const ChangeSeatsBody = zod.object({
+  "confirm": zod.boolean().optional().describe('**False quotes and changes nothing. True applies it.**'),
+  "seats": zod.int().min(1).describe('How many seats to bill for after the change.')
+}).describe('A new seat count, previewed or applied.\n\n**One request shape for both**, which is the far side\'s own rule: *"a\npreview reached by a different path from the change it previews is a\npreview of something else."* The same validation runs either way, so a\nseat count that would be refused is refused while somebody is still\nreading a figure rather than after they have pressed the button.')
+
+export const ChangeSeatsResponse = zod.object({
+  "applied": zod.boolean().describe('True when the change was made. False means this was a quote and\nnothing was asked of anybody.'),
+  "preview": zod.object({
+  "amountDueCents": zod.int().describe('Cents due now, prorated across the part of the period still to run.\nNegative on a reduction.'),
+  "currency": zod.string(),
+  "monthlyCents": zod.int().describe('Cents per month after the change.'),
+  "nextInvoiceAt": zod.iso.datetime({"offset":true}).nullish().describe('When the next ordinary invoice falls due, where the provider says.')
+}).describe('What a seat change costs, as the **provider** computed it.\n\nEvery field is the far side\'s and nothing here is derived. **Negative\n`amountDueCents` is a credit**, which is what a reduction produces and\nwhat a screen must say out loud rather than render as a charge.'),
+  "subscription": zod.union([zod.null(),zod.object({
+  "cancelAtPeriodEnd": zod.boolean().nullish().describe('Whether the subscription **ends** at [`Self::current_period_end`]\nrather than renewing there.\n\n**Three values, and null is not false.** The far side\'s own field,\npassed through: `false` is the positive claim that money moves again\non that date, `true` is a cancellation already asked for, and `null`\nis *nobody has said* — which is what every row written before the\ncolumn existed reads, for up to a month. The pane labels the one date\n`Renews`, `Ends` and `Paid to` off exactly this, and a client that\nread null as false would assert renewal about the customer the column\nwas added for.'),
+  "currency": zod.string(),
+  "currentPeriodEnd": zod.iso.datetime({"offset":true}).nullish().describe('When the period already paid for ends — the **renewal date**, for a\nsubscription that renews.\n\nNull for an organisation with no subscription at the provider, and for\nthe window before the provider has supplied a period: a completed\ncheckout carries none. The Billing pane draws no date at all rather\nthan inventing one.'),
+  "monthlyCents": zod.int(),
+  "orgId": zod.string(),
+  "plan": zod.string(),
+  "priceCentsPerSeat": zod.int(),
+  "seats": zod.int(),
+  "status": zod.string(),
+  "stripeSubscriptionId": zod.string().nullish().describe('Null for an organisation that intended to buy and has not been\nsubscribed: a declined card, or an attempt that did not finish.')
+}).describe('The subscription after the change, and **null on a preview** —\nthere is no "after" to report.')]).optional()
+}).describe('What a seat change did, and what it would have cost.')
 
 /**
  * @summary Everyone in the organisation.

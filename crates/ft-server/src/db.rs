@@ -5644,7 +5644,13 @@ mod tests {
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         accounts
-            .create_user(&org, username, &format!("{username}@example.com"), "member")
+            .create_user(
+                &org,
+                username,
+                &format!("{username}@example.com"),
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -5978,7 +5984,13 @@ mod tests {
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let bob = accounts
-            .create_user(&org, "bob", "bob@example.com", "member")
+            .create_user(
+                &org,
+                "bob",
+                "bob@example.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -6042,7 +6054,13 @@ mod tests {
         // nothing — a session can outlive the row it was cut from, and every
         // other slug really does share a remote.
         let carol = accounts
-            .create_user(&org, "carol", "carol@example.com", "member")
+            .create_user(
+                &org,
+                "carol",
+                "carol@example.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -6877,7 +6895,13 @@ mod tests {
         let access = crate::access::Access::new(db.pool().clone());
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         let bob = accounts
-            .create_user(&org, "bob", "bob@example.test", "member")
+            .create_user(
+                &org,
+                "bob",
+                "bob@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -7841,7 +7865,13 @@ mod tests {
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -9692,7 +9722,13 @@ mod tests {
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         accounts
-            .create_user(&org, "somebody-else", "somebody-else@example.test", "admin")
+            .create_user(
+                &org,
+                "somebody-else",
+                "somebody-else@example.test",
+                "admin",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -10057,7 +10093,13 @@ mod tests {
         let admin_id = ft_core::UserId::from_stored(admin.clone());
 
         let ana = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -10750,6 +10792,7 @@ mod two_organisations {
                 &format!("{under}.next-door"),
                 "admin@second.test",
                 "admin",
+                crate::billing::seats::Allowance::Unlimited,
             )
             .await
             .unwrap();

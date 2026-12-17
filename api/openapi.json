@@ -4480,6 +4480,79 @@
         }
       }
     },
+    "/api/v1/organizations/{orgId}/billing-portal": {
+      "post": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Open the payment provider's own billing settings for this organisation.",
+        "description": "**One door for both of an organisation's subscriptions**, because the\nprovider's portal is per *customer* and an organisation has one. The\nBilling pane draws one control for that reason and the metered section\ndraws none of its own.\n\n**Nothing is charged and nothing is written.** A URL comes back and the\nbrowser goes there; the card, the invoices and the cancellation are all on\nthe page at the other end, which is why there is no Cancel control in this\nproduct.",
+        "operationId": "open_billing_portal",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "description": "The organisation whose billing settings to open.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Send the browser here. **The link is single-use and short-lived**, so it is fetched each time somebody asks rather than stored; asking twice mints two links and charges nothing either time.\n\n**A cancellation made on that page does not come back through this call.** It arrives as `cancelAtPeriodEnd` on the next `GET …/subscription`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "This organisation has no billing identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation, or you do not administer it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Firetower Cloud did not answer. No page was made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/organizations/{orgId}/checkout-session": {
       "post": {
         "tags": [
@@ -4695,6 +4768,89 @@
           },
           "502": {
             "description": "Firetower Cloud did not answer. Sending the same request again is what finishes it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/organizations/{orgId}/subscription/seats": {
+      "post": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Quote a new seat count, or apply one.",
+        "description": "**`confirm: false` quotes and changes nothing; `confirm: true` applies\nit.** One route for both, which is the far side's own rule — a preview\nreached by a different path from the change it previews is a preview of\nsomething else.\n\n**Nothing on this side computes a proration.** A seat count goes out and\nan amount in integer cents comes back. A reduction answers with a\n**negative** `amountDueCents`, which is a credit against the next invoice\nand never a refund to the card; an increase bills immediately.",
+        "operationId": "change_seats",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "description": "The organisation whose seat count is changing.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSeats"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "With `confirm: false`, what the change would cost and nothing else — `applied` is false and `subscription` is null. With `confirm: true`, the change, made.\n\n**`preview.amountDueCents` is negative on a reduction.** That is a credit against the next invoice, not a refund to the card, and a screen that drew it as a charge would tell somebody lowering their bill that money is about to be taken.\n\n**Adding a seat bills immediately**, prorated across the part of the period still to run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeatsChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a seat count, or more seats than are sold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation, or you do not administer it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Firetower Cloud did not answer. The seat count has not changed",
             "content": {
               "application/json": {
                 "schema": {
@@ -13637,6 +13793,26 @@
           "neverAsks"
         ]
       },
+      "ChangeSeats": {
+        "type": "object",
+        "description": "A new seat count, previewed or applied.\n\n**One request shape for both**, which is the far side's own rule: *\"a\npreview reached by a different path from the change it previews is a\npreview of something else.\"* The same validation runs either way, so a\nseat count that would be refused is refused while somebody is still\nreading a figure rather than after they have pressed the button.",
+        "required": [
+          "seats"
+        ],
+        "properties": {
+          "confirm": {
+            "type": "boolean",
+            "description": "**False quotes and changes nothing. True applies it.**"
+          },
+          "seats": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many seats to bill for after the change.",
+            "example": 5,
+            "minimum": 1
+          }
+        }
+      },
       "ChangeSignInPolicy": {
         "type": "object",
         "description": "What an administrator is changing. **A change, not a replacement.**\n\nA whole-set `PUT` is what this replaces, and it is dangerous by\nconstruction rather than by accident: the pane is shown the *effective*\npolicy, so writing a whole set back folds the operator's allowlist into\nstorage — toggling Google on a narrowed deployment would delete `password`\nfrom the stored row, invisibly, until the variable left the container.\n\n**There is no field here for a whole set**, so a client that cannot see a\nway has no way to touch it.",
@@ -17506,6 +17682,10 @@
           "organizations"
         ],
         "properties": {
+          "canManageBilling": {
+            "type": "boolean",
+            "description": "Whether this person has a Billing pane to go to.\n\n**`false` on every self-hosted Firetower**, because there is no\nsubscription to draw and never will be — and the interface answers\nthat by leaving the pane out entirely rather than greying it.\n`config/organisation.ts` states the rule it is read by: *\"a disabled\npane invites a support question; an absent one does not.\"*\n\n**One field for two conditions, because the interface has one\nquestion**, which is `can_rent_machines`'s arrangement one field up\nand for the same reason. It is `true` when this installation sells\norganisations *and* this person administers the one they are looking\nat. A member of a Cloud tenant gets what a self-hoster gets: no row,\nbecause a subscription has no per-person narrowing and there is no\nreduced version of it to show.\n\n**A capability and not a security boundary.**\n`api::selling::administered` is what actually refuses, on every one\nof the routes behind this pane, and it would refuse just as hard if\nthis field said `true`."
+          },
           "canRentMachines": {
             "type": "boolean",
             "description": "Whether this person can rent a machine on this installation.\n\n**`false` on every self-hosted Firetower**, because there is no\nmachine supplier and never will be — and the interface answers that\nby leaving the verb out entirely. Not greyed out with *available on\nFiretower Cloud* beneath it, and no second line on the empty Compute\nscreen hinting machines can be bought: the AGPL build does not\nadvertise, and an interface that drew a control it could not honour\nwould be advertising at the one audience that cannot buy.\n\n**One field for two conditions, because the interface has one\nquestion.** It is `true` when this installation has a supplier *and*\nthis person may spend the organisation's money on one. A member of a\nCloud tenant gets exactly what a self-hoster gets — no verb — which\nis right: a control that is drawn and then refused teaches people\nnot to trust the controls.\n\nIt is a capability and **not a security boundary**, which\n`docs/which-surface.md` is explicit about. `machines::permission` is\nthe thing that actually refuses, on every one of the four routes,\nand it would refuse just as hard if this field said `true`."
@@ -20110,6 +20290,38 @@
           "sameKey"
         ]
       },
+      "ProrationPreview": {
+        "type": "object",
+        "description": "What a seat change costs, as the **provider** computed it.\n\nEvery field is the far side's and nothing here is derived. **Negative\n`amountDueCents` is a credit**, which is what a reduction produces and\nwhat a screen must say out loud rather than render as a charge.",
+        "required": [
+          "amountDueCents",
+          "monthlyCents",
+          "currency"
+        ],
+        "properties": {
+          "amountDueCents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cents due now, prorated across the part of the period still to run.\nNegative on a reduction."
+          },
+          "currency": {
+            "type": "string"
+          },
+          "monthlyCents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cents per month after the change."
+          },
+          "nextInvoiceAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the next ordinary invoice falls due, where the provider says."
+          }
+        }
+      },
       "Provenance": {
         "type": "object",
         "description": "Who wrote a schedule.",
@@ -21658,6 +21870,34 @@
           "repos",
           "teams"
         ]
+      },
+      "SeatsChanged": {
+        "type": "object",
+        "description": "What a seat change did, and what it would have cost.",
+        "required": [
+          "preview",
+          "applied"
+        ],
+        "properties": {
+          "applied": {
+            "type": "boolean",
+            "description": "True when the change was made. False means this was a quote and\nnothing was asked of anybody."
+          },
+          "preview": {
+            "$ref": "#/components/schemas/ProrationPreview"
+          },
+          "subscription": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Subscription",
+                "description": "The subscription after the change, and **null on a preview** —\nthere is no \"after\" to report."
+              }
+            ]
+          }
+        }
       },
       "Security": {
         "type": "string",
@@ -23292,8 +23532,23 @@
           "status"
         ],
         "properties": {
+          "cancelAtPeriodEnd": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the subscription **ends** at [`Self::current_period_end`]\nrather than renewing there.\n\n**Three values, and null is not false.** The far side's own field,\npassed through: `false` is the positive claim that money moves again\non that date, `true` is a cancellation already asked for, and `null`\nis *nobody has said* — which is what every row written before the\ncolumn existed reads, for up to a month. The pane labels the one date\n`Renews`, `Ends` and `Paid to` off exactly this, and a client that\nread null as false would assert renewal about the customer the column\nwas added for."
+          },
           "currency": {
             "type": "string"
+          },
+          "currentPeriodEnd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the period already paid for ends — the **renewal date**, for a\nsubscription that renews.\n\nNull for an organisation with no subscription at the provider, and for\nthe window before the provider has supplied a period: a completed\ncheckout carries none. The Billing pane draws no date at all rather\nthan inventing one."
           },
           "monthlyCents": {
             "type": "integer",

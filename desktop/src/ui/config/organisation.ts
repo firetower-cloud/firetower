@@ -746,6 +746,23 @@ const EVERYBODYS: OrganisationPane[] = [
 const DEPLOYMENT: OrganisationPane = { at: "server", label: "This Firetower" };
 
 /**
+ * The Billing pane, which only an administrator of a deployment that sells
+ * organisations is shown.
+ *
+ * **Absent rather than greyed**, which is this module's own rule one
+ * function down: *a disabled pane invites a support question; an absent one
+ * does not*. On a self-hosted Firetower `AppState::selling` is `None`, there
+ * is no subscription to draw, and there is no feature here to be told you do
+ * not have.
+ *
+ * **Not shown to a member either**, and that is not a courtesy withheld:
+ * Usage and the Vault are ungated because the server narrows them per
+ * person, and a subscription has no per-person narrowing — so there is no
+ * reduced version of this to show.
+ */
+const BILLING: OrganisationPane = { at: "billing", label: "Billing" };
+
+/**
  * Whether the deployment pane is this person's, on this deployment.
  *
  * Two conditions, and they fail for different reasons. **A member** is not
@@ -758,6 +775,24 @@ const DEPLOYMENT: OrganisationPane = { at: "server", label: "This Firetower" };
  */
 export function mayOperateDeployment(mode: DeploymentMode, me: Signed): boolean {
   return mode === "self-hosted" && mayAdminister(me);
+}
+
+/**
+ * Whether this person has a Billing pane, on this deployment.
+ *
+ * **One field, read and not recomputed.** `/auth/me`'s `canManageBilling` is
+ * true when this installation sells organisations *and* this person
+ * administers the one they are looking at — the same `Option` every route
+ * behind the pane is mounted on. Asking the two halves separately here would
+ * be a second place for the row and the routes to disagree about whether
+ * this deployment sells anything, and the client has no other way to know
+ * the first half at all.
+ *
+ * **A capability and not a security boundary.** `api::selling::administered`
+ * is what actually refuses, on every route behind the pane.
+ */
+export function mayManageBilling(me: { canManageBilling?: boolean } | null | undefined): boolean {
+  return me?.canManageBilling === true;
 }
 
 /**
@@ -783,8 +818,25 @@ export function mayOperateDeployment(mode: DeploymentMode, me: Signed): boolean 
  * member rather than merely unlisted, which is the distinction the comment
  * above `deploymentMode` draws.
  */
-export function panesFor(mode: DeploymentMode, me: Signed): OrganisationPane[] {
-  return mayOperateDeployment(mode, me) ? [...EVERYBODYS, DEPLOYMENT] : [...EVERYBODYS];
+export function panesFor(
+  mode: DeploymentMode,
+  me: Signed,
+  /**
+   * `/auth/me`, for the one pane whose condition is not a role.
+   *
+   * Optional, and absent reads as *no billing* — which draws the list that
+   * ships today. Every caller that has `me` passes it; the ones that do not
+   * are tests about the other five.
+   */
+  billing?: { canManageBilling?: boolean } | null,
+): OrganisationPane[] {
+  /* Between Access and Usage, which is where `config/panes.ts` puts it and
+     the order this panel follows. Spliced in rather than appended, because
+     the group label is written over the row by position. */
+  const panes = mayManageBilling(billing)
+    ? [...EVERYBODYS.slice(0, 3), BILLING, ...EVERYBODYS.slice(3)]
+    : [...EVERYBODYS];
+  return mayOperateDeployment(mode, me) ? [...panes, DEPLOYMENT] : panes;
 }
 
 /**

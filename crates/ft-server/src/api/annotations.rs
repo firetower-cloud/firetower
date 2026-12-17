@@ -427,6 +427,7 @@ mod database_tests {
         (
             AppState {
                 paywall: Default::default(),
+                seats: Default::default(),
                 // Off, which is every deployment that has not set the variable.
                 provisioning: Default::default(),
                 billing: Default::default(),

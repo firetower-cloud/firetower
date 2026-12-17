@@ -436,6 +436,7 @@ async fn frames_fixture() -> (
         .unwrap();
     let state = AppState {
         paywall: Default::default(),
+        seats: Default::default(),
         // Off, which is every deployment that has not set the variable.
         provisioning: Default::default(),
         billing: Default::default(),
@@ -578,6 +579,7 @@ async fn watched_fixture() -> (
         .unwrap();
     let state = AppState {
         paywall: Default::default(),
+        seats: Default::default(),
         // Off, which is every deployment that has not set the variable.
         provisioning: Default::default(),
         billing: Default::default(),
@@ -1114,7 +1116,13 @@ async fn a_viewer_may_look_and_may_not_steer() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let bob = state
         .accounts
-        .create_user(&org, "bob", "bob@example.test", "member")
+        .create_user(
+            &org,
+            "bob",
+            "bob@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -1341,7 +1349,13 @@ async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let kevin = state
         .accounts
-        .create_user(&org, "kevin", "kevin@example.test", "member")
+        .create_user(
+            &org,
+            "kevin",
+            "kevin@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -1879,7 +1893,13 @@ async fn ending_a_place_a_writer_may_work_in_is_not_theirs_to_dispose_of() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let kevin = state
         .accounts
-        .create_user(&org, "kevin", "kevin@example.test", "member")
+        .create_user(
+            &org,
+            "kevin",
+            "kevin@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -2171,7 +2191,13 @@ async fn a_machine_is_not_every_members_to_change() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -2259,7 +2285,13 @@ async fn an_agent_is_only_updated_on_machines_somebody_administers() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -2646,7 +2678,13 @@ async fn somebody_elses_repository(state: &AppState, name: &str) -> (String, ft_
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let them = state
         .accounts
-        .create_user(&org, name, &format!("{name}@example.test"), "member")
+        .create_user(
+            &org,
+            name,
+            &format!("{name}@example.test"),
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0
@@ -4811,7 +4849,13 @@ async fn a_machine_the_owner_may_not_use_is_named_in_the_refusal() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -5111,7 +5155,13 @@ async fn list_compute_leaves_out_a_subscription_this_person_may_only_see() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -7416,7 +7466,13 @@ async fn a_name_two_things_answer_to_is_refused_rather_than_guessed() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -7558,7 +7614,13 @@ async fn two_profiles_of_one_name_are_read_and_written_by_neither() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -7704,7 +7766,13 @@ async fn spawning_a_name_two_profiles_answer_to_starts_neither() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -13491,7 +13559,13 @@ async fn a_skill_shared_to_read_is_read_here_and_refused_by_the_write() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -13613,7 +13687,13 @@ async fn a_held_skill_says_it_is_held_rather_than_missing() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
@@ -14421,13 +14501,25 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
-        .create_user(&org, "ana", "ana@example.test", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap()
         .0;
     state
         .accounts
-        .create_user(&org, "bob", "bob@example.test", "member")
+        .create_user(
+            &org,
+            "bob",
+            "bob@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap();
     let as_ana = crate::auth::Principal {
@@ -15863,7 +15955,13 @@ async fn colleague(state: &AppState, name: &str) -> crate::auth::Principal {
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let (user, _) = state
         .accounts
-        .create_user(&org, name, &format!("{name}@example.test"), "member")
+        .create_user(
+            &org,
+            name,
+            &format!("{name}@example.test"),
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap();
     crate::auth::Principal {

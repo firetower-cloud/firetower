@@ -1,11 +1,11 @@
-//! An organisation's whole life: the five calls between this surface and the
+//! An organisation's whole life: the seven calls between this surface and the
 //! money.
 //!
 //! The layer the onboarding design found missing. Every `/v1/organisations*`
 //! route on Firetower Cloud is `provisioning`-authed server-to-server, so a
 //! browser cannot reach any of it — which is why *Set up an organisation*
 //! opened a browser at a billing site and why there was nothing useful on the
-//! other end. These four are the Firetower half: session-authed here,
+//! other end. These are the Firetower half: session-authed here,
 //! credentialed on the way out.
 //!
 //! ## Nothing here exists without configuration
@@ -23,7 +23,7 @@
 //!
 //! ## What each call may do, which is less than it looks
 //!
-//! Four of the five name an organisation in the path, and every one of them
+//! All but one name an organisation in the path, and every one of them
 //! checks that **the caller administers it** before anything leaves this
 //! process. That check is the whole authorization story here: Firetower Cloud
 //! believes this deployment about which organisations exist, so a route that
@@ -31,12 +31,23 @@
 //! payment page for — or read the billing of, or **delete** — any
 //! organisation on the installation.
 //!
-//! ## The fifth, which ends the relationship rather than beginning it
+//! ## The one that ends the relationship rather than beginning it
 //!
 //! `DELETE /api/v1/organizations/{orgId}` destroys an organisation and
 //! everything filed under it. It sits here, beside the four that sell one,
 //! for two reasons that are the same reason: it is mounted on the same
 //! condition, and it has to be.
+//!
+//! ## The two the Billing pane added
+//!
+//! `POST …/billing-portal` opens the provider's own settings — **one door
+//! for every subscription the organisation holds**, because the portal is per
+//! customer and an organisation has one. `POST …/subscription/seats` quotes a
+//! seat count and applies one, through the same route, so a figure somebody
+//! read is a figure of the change that is then made.
+//!
+//! Both are `administered`, like their neighbours, and for the sharper
+//! reason: one is a door onto a card and the other spends money.
 //!
 //! **Cloud-only, deliberately.** It is in [`router`], so it exists only where
 //! `FIRETOWER_CLOUD_URL` and `FIRETOWER_TO_CLOUD_TOKEN` are both set. A
@@ -73,7 +84,9 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
-use crate::billing::cloud::{Buying, CloudError, HostedPage, Selling, Subscribed, Subscription};
+use crate::billing::cloud::{
+    Buying, ChangeSeats, CloudError, HostedPage, SeatsChanged, Selling, Subscribed, Subscription,
+};
 use crate::AppState;
 
 pub mod copy;
@@ -104,14 +117,21 @@ pub struct MyOrganisationCreated {
     pub name: String,
 }
 
-/// Whether a call reached Firetower Cloud, in this surface's error vocabulary.
+/// Whether a call reached Firetower Cloud, in this surface's error
+/// vocabulary.
+///
+/// **`pub(super)` because the seat ceiling reaches it from
+/// `api::invitations`.** Inviting somebody has to read a seat count off
+/// Firetower Cloud, and a second mapping of the same three outcomes would be
+/// a second set of sentences for one condition — which is what this function
+/// exists to prevent.
 ///
 /// **Three outcomes and not two**, because the screen answers them
 /// differently and giving somebody the wrong one costs: a declined card is
 /// permanent and wants a different card, an outage is temporary and wants the
 /// same button pressed again. A client that could not tell them apart would
 /// have to pick one sentence and be wrong about half the time.
-fn translate(error: CloudError, what: &str) -> ApiError {
+pub(super) fn translate(error: CloudError, what: &str) -> ApiError {
     match error {
         // **402.** The one status the client reads as *your card was
         // declined*, and the far side guarantees nothing was subscribed.
@@ -464,6 +484,115 @@ pub(super) async fn read_subscription(
     Ok(Json(subscription))
 }
 
+/// Open the payment provider's own billing settings for this organisation.
+///
+/// **One door for both of an organisation's subscriptions**, because the
+/// provider's portal is per *customer* and an organisation has one. The
+/// Billing pane draws one control for that reason and the metered section
+/// draws none of its own.
+///
+/// **Nothing is charged and nothing is written.** A URL comes back and the
+/// browser goes there; the card, the invoices and the cancellation are all on
+/// the page at the other end, which is why there is no Cancel control in this
+/// product.
+#[utoipa::path(
+    post, path = "/api/v1/organizations/{orgId}/billing-portal", tag = "organization",
+    params(("orgId" = String, Path, description = "The organisation whose billing settings to open.")),
+    responses(
+        (status = 200, body = HostedPage,
+         description = "Send the browser here. **The link is single-use and \
+                        short-lived**, so it is fetched each time somebody \
+                        asks rather than stored; asking twice mints two \
+                        links and charges nothing either time.\n\n\
+                        **A cancellation made on that page does not come \
+                        back through this call.** It arrives as \
+                        `cancelAtPeriodEnd` on the next \
+                        `GET …/subscription`."),
+        (status = 400, body = ApiError, description = "This organisation has no billing identity"),
+        (status = 401, body = ApiError, description = "Nobody is signed in"),
+        (status = 404, body = ApiError, description = "No such organisation, or you do not administer it"),
+        (status = 502, body = ApiError, description = "Firetower Cloud did not answer. No page was made"),
+    ),
+)]
+pub(super) async fn open_billing_portal(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(org_id): Path<String>,
+) -> ApiResult<Json<HostedPage>> {
+    let selling = selling(&state)?;
+    // **The same gate `read_subscription` uses**, and it has to be: a portal
+    // session is a door onto somebody's card and their invoices, so an id
+    // forwarded without this check would open that door for any organisation
+    // on the installation. `administered` answers `NotFound` rather than
+    // `Forbidden` so the refusal is not an oracle for which exist here.
+    let org = administered(&state, &principal, &org_id).await?;
+    let page = selling
+        .billing_portal(org.as_str())
+        .await
+        .map_err(|e| translate(e, "opening the billing portal"))?;
+    tracing::info!(organization = %org_id, "a billing portal was opened");
+    Ok(Json(page))
+}
+
+/// Quote a new seat count, or apply one.
+///
+/// **`confirm: false` quotes and changes nothing; `confirm: true` applies
+/// it.** One route for both, which is the far side's own rule — a preview
+/// reached by a different path from the change it previews is a preview of
+/// something else.
+///
+/// **Nothing on this side computes a proration.** A seat count goes out and
+/// an amount in integer cents comes back. A reduction answers with a
+/// **negative** `amountDueCents`, which is a credit against the next invoice
+/// and never a refund to the card; an increase bills immediately.
+#[utoipa::path(
+    post, path = "/api/v1/organizations/{orgId}/subscription/seats", tag = "organization",
+    params(("orgId" = String, Path, description = "The organisation whose seat count is changing.")),
+    request_body = ChangeSeats,
+    responses(
+        (status = 200, body = SeatsChanged,
+         description = "With `confirm: false`, what the change would cost and \
+                        nothing else — `applied` is false and `subscription` \
+                        is null. With `confirm: true`, the change, made.\n\n\
+                        **`preview.amountDueCents` is negative on a \
+                        reduction.** That is a credit against the next \
+                        invoice, not a refund to the card, and a screen that \
+                        drew it as a charge would tell somebody lowering \
+                        their bill that money is about to be taken.\n\n\
+                        **Adding a seat bills immediately**, prorated across \
+                        the part of the period still to run."),
+        (status = 400, body = ApiError, description = "Not a seat count, or more seats than are sold"),
+        (status = 401, body = ApiError, description = "Nobody is signed in"),
+        (status = 404, body = ApiError, description = "No such organisation, or you do not administer it"),
+        (status = 502, body = ApiError, description = "Firetower Cloud did not answer. The seat count has not changed"),
+    ),
+)]
+pub(super) async fn change_seats(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(org_id): Path<String>,
+    Json(change): Json<ChangeSeats>,
+) -> ApiResult<Json<SeatsChanged>> {
+    let selling = selling(&state)?;
+    let org = administered(&state, &principal, &org_id).await?;
+    let changed = selling
+        .change_seats(org.as_str(), &change)
+        .await
+        .map_err(|e| translate(e, "changing the seat count"))?;
+    // **Only the confirmed one is an event.** A quote is a number somebody
+    // read, and the stepper fires one per press; a line per keystroke would
+    // bury the one that moved money.
+    if changed.applied {
+        tracing::info!(
+            organization = %org_id,
+            seats = change.seats,
+            amount_due_cents = changed.preview.amount_due_cents,
+            "an organisation's seat count was changed"
+        );
+    }
+    Ok(Json(changed))
+}
+
 /// Delete the organisation, and everything filed under it.
 ///
 /// **The money is stopped first and the delete does not happen if it
@@ -617,12 +746,14 @@ pub(super) async fn delete_my_organisation(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-/// The five routes, for a deployment that sells organisations.
+/// The seven routes, for a deployment that sells organisations.
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(create_my_organisation))
         .routes(routes!(open_payment_page))
         .routes(routes!(record_subscription, read_subscription))
+        .routes(routes!(open_billing_portal))
+        .routes(routes!(change_seats))
         .routes(routes!(delete_my_organisation))
 }
 

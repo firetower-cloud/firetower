@@ -1449,7 +1449,13 @@ mod tests {
         // Ana is who starts the run. The profile's three sources are read
         // against her, not against whoever wrote it.
         let ana = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -1807,7 +1813,13 @@ mod tests {
         // A second person in the same org, with a space of their own.
         let accounts = crate::accounts::Accounts::new(roles.pool.clone());
         let them = accounts
-            .create_user(&org, "them", "them@example.test", "member")
+            .create_user(
+                &org,
+                "them",
+                "them@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0

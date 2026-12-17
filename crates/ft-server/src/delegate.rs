@@ -5334,6 +5334,7 @@ mod tests {
         let fleet = crate::fleet::Fleet::new(db.clone());
         let state = AppState {
             paywall: Default::default(),
+            seats: Default::default(),
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
             billing: Default::default(),
@@ -5439,13 +5440,25 @@ mod tests {
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let ana = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
             .id;
         let bob = accounts
-            .create_user(&org, "bob", "bob@example.test", "member")
+            .create_user(
+                &org,
+                "bob",
+                "bob@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -6182,13 +6195,25 @@ mod tests {
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let ana = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
             .id;
         let bob = accounts
-            .create_user(&org, "bob", "bob@example.test", "member")
+            .create_user(
+                &org,
+                "bob",
+                "bob@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -6482,13 +6507,25 @@ mod tests {
         let org = db.scoped().await.unwrap().org().clone();
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let ana = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
             .id;
         let bob = accounts
-            .create_user(&org, "bob", "bob@example.test", "member")
+            .create_user(
+                &org,
+                "bob",
+                "bob@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0

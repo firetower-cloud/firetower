@@ -22,6 +22,7 @@ import {
   ArrowUpRight,
   Blocks,
   ChartNoAxesColumn,
+  CreditCard,
   ChevronDown,
   ChevronRight,
   CircleSlash2,
@@ -1010,12 +1011,15 @@ function Organisation({ path }: { path: string }) {
     teams: UsersRound,
     directories: FolderOpen,
     usage: ChartNoAxesColumn,
+    /* A card, which is what the pane is about and what `Change card` already
+       draws beside a declined payment. */
+    billing: CreditCard,
     /* The same key the Vault draws on every row of its own page, so the way
        in and the thing it opens are marked alike. */
     vault: KeyRound,
     server: Settings2,
   };
-  const panes = panesFor(deploymentMode(), me.data?.user);
+  const panes = panesFor(deploymentMode(), me.data?.user, me.data);
 
   return (
     <>
@@ -1025,6 +1029,11 @@ function Organisation({ path }: { path: string }) {
               may do what. The sketch's own label, and it is a label rather
               than a divider because *what it cost* is a different question
               from *who can reach what* and not a quieter version of it. */}
+          {/* **The pair of *What it cost* below it.** One is money
+              standing, the other is tokens already spent, and neither label
+              covers both — which is why they are two groups rather than one
+              with a wider name. */}
+          {p.at === "billing" && <Label>What you pay</Label>}
           {p.at === "usage" && <Label>What it cost</Label>}
           {/* **The Vault's own label, which is the one `PANES` gave it.** It
               needs one rather than sitting bare under *What it cost*, where it

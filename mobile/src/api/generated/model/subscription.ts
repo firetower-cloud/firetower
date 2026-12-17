@@ -14,7 +14,33 @@
  * `seats × priceCentsPerSeat` — and nothing on this side multiplies it.
  */
 export interface Subscription {
+  /**
+     * Whether the subscription **ends** at [`Self::current_period_end`]
+     * rather than renewing there.
+     *
+     * **Three values, and null is not false.** The far side's own field,
+     * passed through: `false` is the positive claim that money moves again
+     * on that date, `true` is a cancellation already asked for, and `null`
+     * is *nobody has said* — which is what every row written before the
+     * column existed reads, for up to a month. The pane labels the one date
+     * `Renews`, `Ends` and `Paid to` off exactly this, and a client that
+     * read null as false would assert renewal about the customer the column
+     * was added for.
+     * @nullable
+     */
+  cancelAtPeriodEnd?: boolean | null;
   currency: string;
+  /**
+     * When the period already paid for ends — the **renewal date**, for a
+     * subscription that renews.
+     *
+     * Null for an organisation with no subscription at the provider, and for
+     * the window before the provider has supplied a period: a completed
+     * checkout carries none. The Billing pane draws no date at all rather
+     * than inventing one.
+     * @nullable
+     */
+  currentPeriodEnd?: string | null;
   monthlyCents: number;
   orgId: string;
   plan: string;

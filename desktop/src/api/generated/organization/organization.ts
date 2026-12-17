@@ -30,6 +30,7 @@ import type {
   AdoptedOrganizationRequest,
   ApiError,
   Buying,
+  ChangeSeats,
   CreatedUser,
   HostedPage,
   Invitation,
@@ -44,6 +45,7 @@ import type {
   Organization,
   OrganizationName,
   Reach,
+  SeatsChanged,
   Subscribed,
   Subscription,
   TemporaryPassword,
@@ -806,6 +808,88 @@ export const useDeleteMyOrganisation = <TError = ApiError,
       > => {
       return useMutation(getDeleteMyOrganisationMutationOptions(options), queryClient);
     }
+    export const getOpenBillingPortalUrl = (orgId: string,) => {
+
+
+
+
+  return `/api/v1/organizations/${orgId}/billing-portal`
+}
+
+/**
+ * **One door for both of an organisation's subscriptions**, because the
+ * provider's portal is per *customer* and an organisation has one. The
+ * Billing pane draws one control for that reason and the metered section
+ * draws none of its own.
+ *
+ * **Nothing is charged and nothing is written.** A URL comes back and the
+ * browser goes there; the card, the invoices and the cancellation are all on
+ * the page at the other end, which is why there is no Cancel control in this
+ * product.
+ * @summary Open the payment provider's own billing settings for this organisation.
+ */
+export const openBillingPortal = async (orgId: string, options?: Parameters<typeof http>[1]): Promise<HostedPage> => {
+
+  return http<HostedPage>(getOpenBillingPortalUrl(orgId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getOpenBillingPortalMutationKey = () => ['openBillingPortal'] as const;
+
+export const getOpenBillingPortalMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof openBillingPortal>>, TError,OpenBillingPortalMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof openBillingPortal>>, TError,OpenBillingPortalMutationVariables, TContext> => {
+
+const mutationKey = getOpenBillingPortalMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof openBillingPortal>>, OpenBillingPortalMutationVariables> = (props) => {
+          const {orgId} = props ?? {};
+
+          return  openBillingPortal(orgId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type OpenBillingPortalMutationResult = NonNullable<Awaited<ReturnType<typeof openBillingPortal>>>
+
+    export type OpenBillingPortalMutationError = ApiError
+    export type OpenBillingPortalMutationVariables = {orgId: string}
+
+    /**
+ * @summary Open the payment provider's own billing settings for this organisation.
+ */
+export const useOpenBillingPortal = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof openBillingPortal>>, TError,OpenBillingPortalMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof openBillingPortal>>,
+        TError,
+        OpenBillingPortalMutationVariables,
+        TContext
+      > => {
+      return useMutation(getOpenBillingPortalMutationOptions(options), queryClient);
+    }
     export const getOpenPaymentPageUrl = (orgId: string,) => {
 
 
@@ -1102,6 +1186,103 @@ export const useRecordSubscription = <TError = ApiError,
         TContext
       > => {
       return useMutation(getRecordSubscriptionMutationOptions(options), queryClient);
+    }
+    export const getChangeSeatsUrl = (orgId: string,) => {
+
+
+
+
+  return `/api/v1/organizations/${orgId}/subscription/seats`
+}
+
+/**
+ * **`confirm: false` quotes and changes nothing; `confirm: true` applies
+ * it.** One route for both, which is the far side's own rule — a preview
+ * reached by a different path from the change it previews is a preview of
+ * something else.
+ *
+ * **Nothing on this side computes a proration.** A seat count goes out and
+ * an amount in integer cents comes back. A reduction answers with a
+ * **negative** `amountDueCents`, which is a credit against the next invoice
+ * and never a refund to the card; an increase bills immediately.
+ * @summary Quote a new seat count, or apply one.
+ */
+export const changeSeats = async (orgId: string,
+    changeSeatsBody: ChangeSeats, options?: Parameters<typeof http>[1]): Promise<SeatsChanged> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<SeatsChanged>(getChangeSeatsUrl(orgId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(changeSeatsBody)
+  }
+);}
+
+
+
+
+
+export const getChangeSeatsMutationKey = () => ['changeSeats'] as const;
+
+export const getChangeSeatsMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof changeSeats>>, TError,ChangeSeatsMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof changeSeats>>, TError,ChangeSeatsMutationVariables, TContext> => {
+
+const mutationKey = getChangeSeatsMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof changeSeats>>, ChangeSeatsMutationVariables> = (props) => {
+          const {orgId,data} = props ?? {};
+
+          return  changeSeats(orgId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ChangeSeatsMutationResult = NonNullable<Awaited<ReturnType<typeof changeSeats>>>
+    export type ChangeSeatsMutationBody = ChangeSeats
+    export type ChangeSeatsMutationError = ApiError
+    export type ChangeSeatsMutationVariables = {orgId: string;data: ChangeSeats}
+
+    /**
+ * @summary Quote a new seat count, or apply one.
+ */
+export const useChangeSeats = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof changeSeats>>, TError,ChangeSeatsMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof changeSeats>>,
+        TError,
+        ChangeSeatsMutationVariables,
+        TContext
+      > => {
+      return useMutation(getChangeSeatsMutationOptions(options), queryClient);
     }
     export const getListUsersUrl = () => {
 

@@ -156,7 +156,7 @@ users {
     plants(w) {
         // This organisation's second account, filed at `u.deputy`.
         let (deputy, _) = w.accounts
-            .create_user(&w.a.org, DEPUTY, "deputy@here.test", "member")
+            .create_user(&w.a.org, DEPUTY, "deputy@here.test", "member", crate::billing::seats::Allowance::Unlimited)
             .await
             .expect("a second account here");
         w.a.plant("deputy", deputy.id.as_str());
@@ -185,7 +185,7 @@ users {
         refile(w, w.b.id("admin"), ADMIN).await;
 
         let (deputy, password) = w.accounts
-            .create_user(&w.b.org, DEPUTY_NEXT_DOOR, "deputy@next-door.test", "member")
+            .create_user(&w.b.org, DEPUTY_NEXT_DOOR, "deputy@next-door.test", "member", crate::billing::seats::Allowance::Unlimited)
             .await
             .expect("a member next door");
         w.b.plant("deputy", deputy.id.as_str());
@@ -193,7 +193,7 @@ users {
         refile(w, deputy.id.as_str(), DEPUTY).await;
 
         let (solo, password) = w.accounts
-            .create_user(&w.b.org, SOLO, "solo@next-door.test", "member")
+            .create_user(&w.b.org, SOLO, "solo@next-door.test", "member", crate::billing::seats::Allowance::Unlimited)
             .await
             .expect("somebody only next door has");
         w.b.plant("solo", solo.id.as_str());
@@ -332,21 +332,21 @@ invitations {
     plants(w) {
         // Somebody this organisation is waiting for.
         w.invitations
-            .invite(&w.a.org, SHARED_INVITEE, "member", &w.a.admin(), ADMIN, &waiting("u_waiting_here"))
+            .invite(&w.a.org, SHARED_INVITEE, "member", crate::invitations::Inviter { id: &w.a.admin(), username: ADMIN }, &waiting("u_waiting_here"), crate::billing::seats::Allowance::Unlimited)
             .await
             .expect("an invitation here");
 
         // The same address, next door, at the other role — so a leak shows
         // up as the wrong *answer* and not only as the wrong row.
         let theirs = w.invitations
-            .invite(&w.b.org, SHARED_INVITEE, "admin", &w.b.admin(), ADMIN_NEXT_DOOR, &waiting("u_waiting_there"))
+            .invite(&w.b.org, SHARED_INVITEE, "admin", crate::invitations::Inviter { id: &w.b.admin(), username: ADMIN_NEXT_DOOR }, &waiting("u_waiting_there"), crate::billing::seats::Allowance::Unlimited)
             .await
             .expect("an invitation next door");
         w.b.plant("invitation", theirs.invitation.id.as_str());
 
         // And one nobody here is waiting for.
         let only = w.invitations
-            .invite(&w.b.org, NEXT_DOOR_INVITEE, "member", &w.b.admin(), ADMIN_NEXT_DOOR, &waiting("u_waiting_solo"))
+            .invite(&w.b.org, NEXT_DOOR_INVITEE, "member", crate::invitations::Inviter { id: &w.b.admin(), username: ADMIN_NEXT_DOOR }, &waiting("u_waiting_solo"), crate::billing::seats::Allowance::Unlimited)
             .await
             .expect("an invitation only next door has");
         w.b.plant("invitation-solo", only.invitation.id.as_str());
@@ -991,13 +991,13 @@ offboarding {
         // names of their own, because `users_by_username` no longer permits
         // one name twice; `refile` puts the second under the colliding slug.
         let (ours, _) = w.accounts
-            .create_user(&w.a.org, KEVIN, "kevin@here.test", "member")
+            .create_user(&w.a.org, KEVIN, "kevin@here.test", "member", crate::billing::seats::Allowance::Unlimited)
             .await
             .expect("a kevin here");
         w.a.plant("kevin", ours.id.as_str());
 
         let (theirs, _) = w.accounts
-            .create_user(&w.b.org, KEVIN_NEXT_DOOR, "kevin@next-door.test", "member")
+            .create_user(&w.b.org, KEVIN_NEXT_DOOR, "kevin@next-door.test", "member", crate::billing::seats::Allowance::Unlimited)
             .await
             .expect("a kevin next door");
         w.b.plant("kevin", theirs.id.as_str());
@@ -2441,7 +2441,13 @@ async fn somebody_in_two_organisations_reaches_each_through_its_own_names() {
     for (name, home) in [("duala", &w.a), ("dualb", &w.b)] {
         let (who, _) = w
             .accounts
-            .create_user(&home.org, name, &format!("{name}@westlabs.com"), "member")
+            .create_user(
+                &home.org,
+                name,
+                &format!("{name}@westlabs.com"),
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap_or_else(|e| panic!("{name}: {e:#}"));
         // The other organisation: the identity first, then the membership.

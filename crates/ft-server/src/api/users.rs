@@ -123,13 +123,31 @@ pub(super) async fn create_user(
     Json(request): Json<NewUser>,
 ) -> ApiResult<Json<CreatedUser>> {
     let me = admin(&principal)?;
+    let org = acting_in(&principal)?;
+
+    // **The seat count, read before anything is written**, and the same read
+    // the invitation door makes — adding somebody directly ends in a
+    // membership just as an invitation does, and the design treats the two as
+    // one act with one cost. `Allowance::Unlimited` on every self-hosted
+    // installation, reached without a network call.
+    //
+    // The comparison is not made here: it happens inside `create_user`'s
+    // transaction, beside the insert, because a count read at this line and
+    // acted on later is the race the lock exists to close.
+    let allowance = state
+        .seats
+        .allowance(org)
+        .await
+        .map_err(|e| super::selling::translate(e, "reading the seat count"))?;
+
     let (user, password) = state
         .accounts
         .create_user(
-            acting_in(&principal)?,
+            org,
             &request.username,
             &request.email,
             &request.role,
+            allowance,
         )
         .await
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;

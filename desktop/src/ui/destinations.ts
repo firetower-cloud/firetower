@@ -195,6 +195,13 @@ const PANE_HOME: Record<string, DestinationId> = {
      rather than anybody's work surface, and it is everybody's — consumption
      has no role gate on the server, so `panesFor` lists it for every member
      and this table has no condition on it either. */
+  /* **The organisation's standing bill, and the pair of Usage below it.**
+     Seats are the hinge between the money and the people — assigning one is
+     inviting somebody, releasing one is removing somebody — so it belongs in
+     the destination that holds People rather than anywhere else. Whether a
+     row is *drawn* is a separate question with a separate answer, in
+     `config/organisation.ts`'s `panesFor`. */
+  billing: "organisation",
   usage: "organisation",
   /* **The deployment pane, which was Settings' until it had somewhere better
      to be.** It is the organisation's installation — what it is called,

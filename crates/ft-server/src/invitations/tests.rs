@@ -48,9 +48,91 @@ impl Here {
             .await
             .unwrap_or_else(|e| panic!("an account for {address}: {e:#}"));
         self.invitations
-            .invite(&self.org, address, role, &self.admin, "admin", &account)
+            .invite(
+                &self.org,
+                address,
+                role,
+                Inviter {
+                    id: &self.admin,
+                    username: "admin",
+                },
+                &account,
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap_or_else(|e| panic!("inviting {address}: {e:#}"))
+    }
+
+    /// The same, against a seat count, and **answering rather than
+    /// panicking** — the refusal is what half the tests below are about.
+    ///
+    /// The account is made first, exactly as `api::invitations::invite` makes
+    /// it, so a refusal here leaves what a refusal there leaves.
+    async fn invite_within(
+        &self,
+        address: &str,
+        role: &str,
+        allowance: crate::billing::seats::Allowance,
+    ) -> Result<Written> {
+        // **Whoever is already at this address, or a new account** — which
+        // is the order `api::invitations::invite` takes, and it is what
+        // makes a second invitation to one address a refresh rather than a
+        // collision.
+        let account = match self
+            .accounts
+            .account_at(address)
+            .await
+            .expect("looking for an account")
+        {
+            Some(account) => account,
+            None => self
+                .accounts
+                .create_invited_user(&self.org, address, role)
+                .await
+                .unwrap_or_else(|e| panic!("an account for {address}: {e:#}")),
+        };
+        self.invitations
+            .invite(
+                &self.org,
+                address,
+                role,
+                Inviter {
+                    id: &self.admin,
+                    username: "admin",
+                },
+                &account,
+                allowance,
+            )
+            .await
+    }
+
+    /// The invitation outstanding for an address, read outside everything
+    /// under test.
+    async fn invitation_for(&self, address: &str) -> InvitationId {
+        InvitationId::from_stored(
+            sqlx::query_scalar::<_, String>(
+                "SELECT id FROM invitations WHERE org_id = $1 AND lower(email) = lower($2)",
+            )
+            .bind(self.org.as_str())
+            .bind(address)
+            .fetch_one(&self.pool.unguarded())
+            .await
+            .unwrap_or_else(|e| panic!("no invitation for {address}: {e}")),
+        )
+    }
+
+    /// How many invitations this organisation is still waiting on, read
+    /// outside everything under test.
+    async fn outstanding_count(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM invitations
+              WHERE org_id = $1 AND accepted_at IS NULL AND revoked_at IS NULL
+                AND expires_at > now()",
+        )
+        .bind(self.org.as_str())
+        .fetch_one(&self.pool.unguarded())
+        .await
+        .expect("counting outstanding invitations")
     }
 
     /// The account at an address, which the tests need to prove it with.
@@ -163,9 +245,12 @@ async fn an_invitation_to_a_proven_address_lands_as_a_membership() {
             &h.org,
             "ana@westlabs.com",
             "admin",
-            &h.admin,
-            "admin",
+            Inviter {
+                id: &h.admin,
+                username: "admin",
+            },
             &account,
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("inviting her");
@@ -539,9 +624,12 @@ async fn a_second_invitation_to_one_address_is_the_same_offer() {
             &h.org,
             "ana@westlabs.com",
             "admin",
-            &h.admin,
-            "admin",
+            Inviter {
+                id: &h.admin,
+                username: "admin",
+            },
             &account,
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("inviting her again");
@@ -582,9 +670,12 @@ async fn an_address_whose_offer_ran_out_can_be_invited_again() {
             &h.org,
             "ana@westlabs.com",
             "member",
-            &h.admin,
-            "admin",
+            Inviter {
+                id: &h.admin,
+                username: "admin",
+            },
             &account,
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("inviting her again after the first offer ran out");
@@ -646,9 +737,12 @@ async fn a_role_is_admin_or_member() {
             &h.org,
             "ana@westlabs.com",
             "owner",
-            &h.admin,
-            "admin",
+            Inviter {
+                id: &h.admin,
+                username: "admin",
+            },
             &account,
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect_err("owner is not a role");
@@ -706,7 +800,13 @@ async fn a_proof_that_did_not_take_completes_nothing() {
     // the product lets her.
     let (ana, _) = h
         .accounts
-        .create_user(&h.org, "ana", "ana@westlabs.com", "member")
+        .create_user(
+            &h.org,
+            "ana",
+            "ana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("a member");
 
@@ -730,9 +830,12 @@ async fn a_proof_that_did_not_take_completes_nothing() {
             &next_door,
             "ana@westlabs.com",
             "admin",
-            &h.admin,
-            "admin",
+            Inviter {
+                id: &h.admin,
+                username: "admin",
+            },
             &account,
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("next door invites her");
@@ -849,7 +952,13 @@ async fn an_organisation_you_can_use() {
     // Ana is a member here, with a principal here.
     let (ana, _) = h
         .accounts
-        .create_user(&h.org, "ana", "ana@westlabs.com", "member")
+        .create_user(
+            &h.org,
+            "ana",
+            "ana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("a member");
 
@@ -872,7 +981,13 @@ async fn an_organisation_you_can_use() {
     // Somebody who belongs there already, and a machine of theirs.
     let (sam, _) = h
         .accounts
-        .create_user(&next_door, "sam", "sam@next-door.test", "admin")
+        .create_user(
+            &next_door,
+            "sam",
+            "sam@next-door.test",
+            "admin",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("an administrator next door");
     let db_there = h.db.as_org(next_door.clone());
@@ -918,9 +1033,12 @@ async fn an_organisation_you_can_use() {
             &next_door,
             "ana@westlabs.com",
             "member",
-            &h.admin,
-            "admin",
+            Inviter {
+                id: &h.admin,
+                username: "admin",
+            },
             &account,
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("next door invites her");
@@ -1120,12 +1238,24 @@ async fn an_account_in_two_organisations_cannot_be_removed() {
 
     let (ana, _) = h
         .accounts
-        .create_user(&h.org, "ana", "ana@westlabs.com", "member")
+        .create_user(
+            &h.org,
+            "ana",
+            "ana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("a member");
     let (sam, _) = h
         .accounts
-        .create_user(&h.org, "sam", "sam@westlabs.com", "member")
+        .create_user(
+            &h.org,
+            "sam",
+            "sam@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("another member, in one organisation only");
 
@@ -1153,9 +1283,12 @@ async fn an_account_in_two_organisations_cannot_be_removed() {
             &next_door,
             "ana@westlabs.com",
             "member",
-            &h.admin,
-            "admin",
+            Inviter {
+                id: &h.admin,
+                username: "admin",
+            },
             &account,
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("next door invites her");
@@ -1314,7 +1447,13 @@ async fn an_inviter_whose_principal_is_not_their_account_still_has_a_name() {
     // An administrator, the ordinary way, so there is an account to point at.
     let (sam, _) = h
         .accounts
-        .create_user(&h.org, "sam", "sam@westlabs.com", "admin")
+        .create_user(
+            &h.org,
+            "sam",
+            "sam@westlabs.com",
+            "admin",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("an administrator");
 
@@ -1371,12 +1510,15 @@ async fn an_inviter_whose_principal_is_not_their_account_still_has_a_name() {
             &h.org,
             "ana@westlabs.com",
             "member",
-            &UserId::from_stored(minted.clone()),
-            "sam",
+            Inviter {
+                id: &UserId::from_stored(minted.clone()),
+                username: "sam",
+            },
             &h.accounts
                 .create_invited_user(&h.org, "ana@westlabs.com", "member")
                 .await
                 .expect("an account for her"),
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("an invitation from a principal with its own id");
@@ -1397,4 +1539,340 @@ async fn an_inviter_whose_principal_is_not_their_account_still_has_a_name() {
          could not name them — which is an outstanding invitation from \
          nobody, with nothing to say why"
     );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// The seat gate.
+//
+// `billing::seats` is where the rule is written down; these are where it is
+// held. **Every one of them is built so the two candidate behaviours
+// disagree** — a build that counted only members, one that let an invitation
+// through with no seat free, one that refused somebody accepting, and one
+// that put a ceiling on a self-hosted installation each redden exactly one of
+// these and leave the rest green.
+// ═══════════════════════════════════════════════════════════════════════════
+
+use crate::billing::seats::Allowance;
+
+/// **A seat is held from the moment an invitation is sent.**
+///
+/// The organisation pays for two and holds one — the administrator. One
+/// invitation goes out, and the second is refused although **nobody new has
+/// joined**: the first invitation is still outstanding and it is holding the
+/// seat.
+///
+/// **This is the test a build that counts only members fails.** After the
+/// first invitation there is still exactly one membership — `create_invited_
+/// user` writes an account with none, and the address is unproven, so nothing
+/// completes — so a count of `memberships` alone reads one of two and lets
+/// the second invitation through. The control underneath proves the refusal
+/// is about the seat rather than about anything else in the fixture.
+#[tokio::test]
+async fn an_outstanding_invitation_holds_a_seat() {
+    let h = here().await;
+
+    h.invite_within("ana@westlabs.com", "member", Allowance::Of(2))
+        .await
+        .expect("the second of two seats");
+    assert_eq!(
+        h.is_member(&h.who("ana@westlabs.com").await).await,
+        None,
+        "the fixture is wrong: ana has joined, so the test below would pass \
+         on a build that counts only members"
+    );
+
+    let refused = h
+        .invite_within("dan@westlabs.com", "member", Allowance::Of(2))
+        .await
+        .expect_err("a third holder was admitted into two seats");
+    assert_eq!(
+        format!("{refused:#}"),
+        crate::billing::seats::copy::NO_SEAT_FREE
+    );
+
+    // **The control.** The same call, the same fixture, one more seat sold.
+    h.invite_within("dan@westlabs.com", "member", Allowance::Of(3))
+        .await
+        .expect("a third seat admitted a third holder");
+}
+
+/// **Nothing is written when there is no seat.**
+///
+/// A refusal that left the invitation behind would be the gate reporting one
+/// thing and the table holding another — and the next read of *who is
+/// outstanding* would show somebody who was never invited.
+#[tokio::test]
+async fn an_invitation_refused_for_want_of_a_seat_writes_nothing() {
+    let h = here().await;
+    assert_eq!(h.outstanding_count().await, 0);
+
+    let refused = h
+        .invite_within("ana@westlabs.com", "member", Allowance::Of(1))
+        .await
+        .expect_err("a second holder was admitted into one seat");
+    assert_eq!(
+        format!("{refused:#}"),
+        crate::billing::seats::copy::NO_SEAT_FREE
+    );
+    assert_eq!(
+        h.outstanding_count().await,
+        0,
+        "a refused invitation was written anyway"
+    );
+    assert_eq!(
+        h.is_member(&h.who("ana@westlabs.com").await).await,
+        None,
+        "a refused invitation left a membership"
+    );
+}
+
+/// **Somebody accepting an invitation is never refused for want of a seat.**
+///
+/// Their seat was spent when it was sent, and that is the whole purpose of
+/// the rule: the refusal belongs on the administrator who can buy one, not on
+/// the person saying yes.
+///
+/// The two halves are deliberately in one test and at the same instant. The
+/// organisation is full — the invitation underneath is refused on the line
+/// above — and the person it is already waiting for walks straight in. A
+/// build that consulted the seat count on the way through `complete_for`
+/// fails the second half while the first stays green.
+#[tokio::test]
+async fn accepting_an_invitation_is_never_refused_for_want_of_a_seat() {
+    let h = here().await;
+
+    // Two seats: the administrator, and ana's invitation. Full.
+    h.invite_within("ana@westlabs.com", "member", Allowance::Of(2))
+        .await
+        .expect("the second of two seats");
+    h.invite_within("dan@westlabs.com", "member", Allowance::Of(2))
+        .await
+        .expect_err(
+            "the fixture is wrong: there is a seat free, so the \
+                     acceptance below proves nothing",
+        );
+
+    // The door is shut, and the person it was already open for walks
+    // through it.
+    let ana = h.who("ana@westlabs.com").await;
+    h.accounts
+        .prove_email(&ana, "ana@westlabs.com")
+        .await
+        .expect("proving an address a code reached");
+
+    assert_eq!(
+        h.is_member(&ana).await.as_deref(),
+        Some("member"),
+        "somebody accepting an invitation was refused for want of a seat, \
+         which is the one refusal this rule exists to make impossible"
+    );
+    assert!(
+        h.accepted_at(&h.invitation_for("ana@westlabs.com").await)
+            .await
+            .is_some(),
+        "the membership was written and the invitation was left outstanding"
+    );
+}
+
+/// **Withdrawing an invitation frees the seat**, with no money moving.
+///
+/// That is what makes holding one at send safe, and it is a live count
+/// rather than a number anybody keeps: the same call that was refused
+/// succeeds once the row is out of `outstanding`.
+#[tokio::test]
+async fn withdrawing_an_invitation_frees_the_seat() {
+    let h = here().await;
+
+    let ana = h
+        .invite_within("ana@westlabs.com", "member", Allowance::Of(2))
+        .await
+        .expect("the second of two seats");
+    h.invite_within("dan@westlabs.com", "member", Allowance::Of(2))
+        .await
+        .expect_err("a third holder was admitted into two seats");
+
+    assert!(
+        h.invitations
+            .revoke(&h.org, &ana.invitation.id)
+            .await
+            .expect("withdrawing an invitation"),
+        "the fixture is wrong: nothing was withdrawn"
+    );
+
+    h.invite_within("dan@westlabs.com", "member", Allowance::Of(2))
+        .await
+        .expect("the withdrawn invitation did not give its seat back");
+}
+
+/// **Re-inviting an address this organisation already holds takes no second
+/// seat.**
+///
+/// The partial unique index makes the second write a refresh of the first
+/// rather than a new row, so nothing is consumed — and an administrator
+/// extending an expiring invitation at exactly their seat count must not be
+/// told to buy a seat for somebody who already has one.
+#[tokio::test]
+async fn re_inviting_an_address_already_invited_takes_no_second_seat() {
+    let h = here().await;
+
+    h.invite_within("ana@westlabs.com", "member", Allowance::Of(2))
+        .await
+        .expect("the second of two seats");
+    assert_eq!(h.outstanding_count().await, 1);
+
+    h.invite_within("ana@westlabs.com", "admin", Allowance::Of(2))
+        .await
+        .expect(
+            "a full organisation could not refresh an invitation it \
+                 already holds",
+        );
+    assert_eq!(
+        h.outstanding_count().await,
+        1,
+        "re-inviting wrote a second row, so it did consume a second seat"
+    );
+}
+
+/// **Two administrators inviting into the last seat fill it once.**
+///
+/// The race the whole arrangement is shaped around, driven rather than
+/// argued. Both calls start against the same count of one-held-of-two; the
+/// lock serialises them, the second reads two of two and is refused.
+///
+/// **A build that read the count outside the transaction fails this**, and
+/// fails it as *two invitations written* rather than as an error — which is
+/// why the assertion is on the table and not only on the results.
+#[tokio::test]
+async fn two_administrators_inviting_into_the_last_seat_fill_it_once() {
+    let h = here().await;
+
+    // Both accounts first, so the only thing racing is the seat.
+    for address in ["ana@westlabs.com", "dan@westlabs.com"] {
+        h.accounts
+            .create_invited_user(&h.org, address, "member")
+            .await
+            .expect("an account to invite");
+    }
+    let account = |address: &str| {
+        let accounts = h.accounts.clone();
+        let address = address.to_string();
+        async move {
+            accounts
+                .account_at(&address)
+                .await
+                .expect("looking for an account")
+                .expect("the account made above")
+        }
+    };
+    let (ana, dan) = tokio::join!(account("ana@westlabs.com"), account("dan@westlabs.com"));
+
+    let go = |address: &'static str, account: crate::invitations::Account| {
+        let invitations = h.invitations.clone();
+        let org = h.org.clone();
+        let admin = h.admin.clone();
+        async move {
+            invitations
+                .invite(
+                    &org,
+                    address,
+                    "member",
+                    Inviter {
+                        id: &admin,
+                        username: "admin",
+                    },
+                    &account,
+                    Allowance::Of(2),
+                )
+                .await
+        }
+    };
+    let (first, second) = tokio::join!(go("ana@westlabs.com", ana), go("dan@westlabs.com", dan));
+
+    let won = [&first, &second].into_iter().filter(|r| r.is_ok()).count();
+    assert_eq!(
+        won, 1,
+        "two administrators inviting into the last seat both won it: \
+         {first:?} / {second:?}"
+    );
+    assert_eq!(
+        h.outstanding_count().await,
+        1,
+        "two invitations were written into one free seat"
+    );
+    let refused = [first, second]
+        .into_iter()
+        .find_map(|r| r.err())
+        .expect("one of the two was refused");
+    assert_eq!(
+        format!("{refused:#}"),
+        crate::billing::seats::copy::NO_SEAT_FREE
+    );
+}
+
+/// **A self-hosted installation is never given a seat ceiling.**
+///
+/// The hardest standing constraint on this seam, measured through the
+/// statement rather than through the type: `Allowance::Unlimited` is what
+/// every installation with no Firetower Cloud gets, and it admits whoever
+/// turns up with no lock taken and no count read.
+#[tokio::test]
+async fn a_self_hosted_installation_is_never_given_a_seat_ceiling() {
+    let h = here().await;
+    for n in 0..6 {
+        h.invite_within(
+            &format!("p{n}@westlabs.com"),
+            "member",
+            Allowance::Unlimited,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("a self-hosted installation refused p{n}: {e:#}"));
+    }
+    assert_eq!(h.outstanding_count().await, 6);
+}
+
+/// **Adding somebody directly is the same act with the same cost**, so it is
+/// the same refusal.
+///
+/// `POST /api/v1/users` is the door on a Firetower that cannot send email and
+/// it ends in a membership just as an invitation does. A gate on one and not
+/// the other is a gate with a door beside it.
+#[tokio::test]
+async fn adding_somebody_directly_is_refused_when_no_seat_is_free() {
+    let h = here().await;
+
+    let refused = h
+        .accounts
+        .create_user(
+            &h.org,
+            "ana",
+            "ana@westlabs.com",
+            "member",
+            Allowance::Of(1),
+        )
+        .await
+        .expect_err("a second holder was added directly into one seat");
+    assert_eq!(
+        format!("{refused:#}"),
+        crate::billing::seats::copy::NO_SEAT_FREE
+    );
+    assert!(
+        h.accounts
+            .account_at("ana@westlabs.com")
+            .await
+            .expect("looking for an account")
+            .is_none(),
+        "a refused direct add left an account behind"
+    );
+
+    // **The control**, so the refusal is about the seat and not the fixture.
+    h.accounts
+        .create_user(
+            &h.org,
+            "ana",
+            "ana@westlabs.com",
+            "member",
+            Allowance::Of(2),
+        )
+        .await
+        .expect("a second seat admitted a second holder");
 }

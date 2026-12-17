@@ -2809,7 +2809,13 @@ mod tests {
 
     async fn person(accounts: &Accounts, org: &crate::org::Org, name: &str) -> UserId {
         accounts
-            .create_user(org, name, &format!("{name}@example.test"), "member")
+            .create_user(
+                org,
+                name,
+                &format!("{name}@example.test"),
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0

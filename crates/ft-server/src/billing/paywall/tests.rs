@@ -499,6 +499,11 @@ fn only_a_cancelled_subscription_reads_as_unsubscribed() {
         monthly_cents: 7500,
         currency: "USD".into(),
         status: status.into(),
+        // Neither is read by `subscribed`, which is the point of naming them:
+        // the renewal date and whether it renews are what the Billing pane
+        // draws, and the paywall decides nothing from either.
+        current_period_end: None,
+        cancel_at_period_end: None,
     };
 
     assert!(
