@@ -312,6 +312,12 @@ function Resize({
                     resize that changes what the machine can run. */}
                 <span className="text-ui text-dim">{copy.architectureOf(s.architecture)}</span>
                 <span className="text-ui text-dim">{disk(s.diskGb)} disk</span>
+                {/* **The `1fr` column, deliberately empty.** The chooser puts
+                    the region here; this sheet cannot — a resize keeps the
+                    region it has, which is why there is no region picker on
+                    it either. The cell is held open rather than removed so
+                    that the two rows share one grid and the figures on them
+                    line up where somebody moves between the two screens. */}
                 <span />
                 {current && <span className="text-micro text-mute">{copy.CURRENT}</span>}
                 <span className="whitespace-nowrap text-ui text-bone">
