@@ -166,7 +166,7 @@ export function Machines({ live, open: asked = null }: { live: boolean; open?: s
 
                     Every machine without a lease keeps the line it has
                     always had. */}
-                <s>{isBeingMade(h) ? beingMadeAs(h, shapes) : reported(h)}</s>
+                <s>{saidOf(h, shapes)}</s>
               </span>
               {/* A machine is personal until it is shared, so whoever added it
                   shares it — the same as a workspace. Taking one back out of a
@@ -272,6 +272,28 @@ function isComingUp(h: Host): boolean {
     h.lease?.state === "provisioning" ||
     h.lease?.state === "awaiting_stock"
   );
+}
+
+/**
+ * What a machine is, on its own row: what it was rented as, then what it
+ * says about itself.
+ *
+ * **The class name leads, on every machine we made.** A class is called
+ * `Linux ARM Large EU` now and the architecture in it is a fact a customer
+ * needs about a machine they already have, not only one they are choosing:
+ * an x86 image that fails on it fails after the machine exists. It was
+ * drawn nowhere on a rented machine that had finished coming up.
+ *
+ * **First, so it is the part that survives.** `.r .tx s` ellipsises, and
+ * what gets cut is the end — so the specifications go after the name and
+ * not before it. Nothing is lost that is not also in the panel below.
+ *
+ * A machine nobody rented has no class and keeps the line it always had.
+ */
+export function saidOf(h: Host, shapes: Shape[]): string {
+  const says = isBeingMade(h) ? beingMadeAs(h, shapes) : reported(h);
+  const mine = shapeOf(h, shapes);
+  return mine ? [mine.displayName, says].filter(Boolean).join(" · ") : says;
 }
 
 /** What the machine itself has said about its own size. */
@@ -814,8 +836,17 @@ function BeingMade({
 
       <dl className="space-y-1">
         {mine && (
+          /* **The class, then what it is made of.** The name says platform,
+             architecture, size and region and says nothing about how big —
+             so both lines are needed and neither repeats the other. The
+             name is bone and the specifications are dim beneath it, which
+             is the same order the chooser this machine was picked from
+             draws them in. */
           <Fact label={rent.SHAPE}>
-            {[gb(mine.memoryMb), `${mine.cpus} vCPU`, `${disk(mine.diskGb)} disk`].join(" · ")}
+            {mine.displayName}
+            <span className="mt-0.5 block text-meta text-dim">
+              {[gb(mine.memoryMb), `${mine.cpus} vCPU`, `${disk(mine.diskGb)} disk`].join(" · ")}
+            </span>
           </Fact>
         )}
         {lease && <Fact label={rent.WHERE}>{lease.region}</Fact>}

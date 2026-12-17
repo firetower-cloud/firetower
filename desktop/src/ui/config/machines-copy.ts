@@ -26,6 +26,8 @@
  * none of this is reachable at all. The AGPL build does not advertise.
  */
 
+import type { Architecture } from "~/api/generated/model";
+
 /* ── The two verbs ─────────────────────────────────────────────────────── */
 
 /** The menu's two entries, and the two buttons in the blocked moment. */
@@ -87,6 +89,36 @@ export const NAME = "Name";
 export const OPTIONAL = "optional";
 
 /** On a size that is out of stock, at the moment of choosing. */
+/**
+ * The processor architecture, as a reader of the catalogue meets it.
+ *
+ * **The field, never the name.** `Shape.architecture` is `x86` or `arm` and
+ * this is the only thing that turns one into the other. The display name
+ * says it too — `Linux ARM Large EU` — but a name is copy and a field is a
+ * fact: reading the architecture out of a display string is the mistake the
+ * chooser already made once with a regex over the same field, and it is a
+ * worse mistake here, because getting it wrong tells somebody their x86
+ * image will run when it will not.
+ *
+ * **`ARM` and `x86`, which is how the catalogue's own names write them.**
+ * One is an acronym and one is lowercase by universal convention, and the
+ * row and its title saying the same word two ways is the failure `/mo`
+ * against *a month* is already written down as.
+ *
+ * **Nothing when the catalogue does not say.** Not `x86`: a default in
+ * either direction is a claim about somebody's machine that nothing
+ * checked, and this is the one field where a confident wrong answer is
+ * worse than an absent one — the owner's rule is that we display ARM when
+ * we know we use ARM, and the other half of it is that we do not announce
+ * x86 when we do not know.
+ *
+ * **No sentence anywhere near it.** What ARM means is not this row's to
+ * teach; somebody who needs to know will ask, and a line of explanation
+ * under a chooser is the thing the whole of this screen is written against.
+ */
+export const architectureOf = (of: Architecture | null | undefined) =>
+  of === "arm" ? "ARM" : of === "x86" ? "x86" : null;
+
 export const NONE_RIGHT_NOW = "none right now";
 /** On a size that comes off a different production line. */
 export const READY_IN_HOURS = "ready in hours";

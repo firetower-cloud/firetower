@@ -21,12 +21,22 @@
  * * a **member** of a deployment that does sell gets the same, because a
  *   subscription has no per-person narrowing and there is no reduced version
  *   of it to show.
+ *
+ * **And a fourth, since the machine classes arrived.** A class is called
+ * `Linux ARM Large EU` now and carries an hourly rate, a monthly figure and
+ * an architecture. None of that may reach a Firetower with no supplier:
+ * `api::router_for` does not mount the machines routes without one, so
+ * `GET /v1/machines/shapes` is a 404 and there is no catalogue to draw —
+ * and the one control that survives on that installation, *Add a machine*,
+ * has to say nothing about price or architecture when it has no shapes to
+ * say it about. There is no setting to turn any of this off, because there
+ * is nothing to turn off.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getMeQueryKey } from "~/api/generated/auth/auth";
-import type { Me, User } from "~/api/generated/model";
+import type { Host, Me, Shape, User } from "~/api/generated/model";
 import { mayManageBilling, panesFor } from "~/ui/config/organisation";
 import { paneAt } from "~/ui/config/panes";
 /* **Imported at the top rather than awaited inside the test**, which is
@@ -150,5 +160,78 @@ describe("the address does not resolve to a pane a self-hoster cannot have", () 
        heading and by the one control only it has. */
     expect(html, "it fell through to something other than People").toContain("<h1>People</h1>");
     expect(html).toContain('data-testid="people-add"');
+  });
+});
+
+/**
+ * **The machine classes, which a self-hoster has none of.**
+ *
+ * The rail and the address are pinned above; this is the other route a
+ * price could take onto a self-hosted screen, which is a component drawing
+ * one from an empty catalogue rather than a pane being listed.
+ */
+describe("no machine class, and no figure from one, on a Firetower with no supplier", () => {
+  const verb = async (canRent: boolean, shapes: Shape[]) => {
+    const { AddMachineVerb } = await import("~/ui/config/AddMachine");
+    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return renderToStaticMarkup(
+      <QueryClientProvider client={cache}>
+        <AddMachineVerb
+          canRent={canRent}
+          shapes={shapes}
+          onConnect={() => {}}
+          onCreate={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+  };
+
+  /**
+   * **One verb, one press, and no money on it.** `canRent` is false on
+   * every installation that does not rent, and the collapsed control is
+   * what it draws: no menu, no chevron, no *From …* line and no class.
+   */
+  it("draws the bare verb, with no price and no class on it", async () => {
+    const html = await verb(false, []);
+    expect(html).toContain("Add a machine");
+    for (const leak of ["From", "/h", "/mo", "ARM", "x86", "Linux ARM Large EU"]) {
+      expect(html, `${leak} reached a self-hoster`).not.toContain(leak);
+    }
+  });
+
+  /**
+   * **And an empty catalogue is silent on a deployment that does rent.**
+   * The 404 and the empty list are different answers to the same question
+   * and both of them mean *there is nothing to price*; a *From …* line
+   * composed from no shapes would be a figure invented on the client.
+   */
+  it("says nothing when the catalogue answered with nothing", async () => {
+    const html = await verb(true, []);
+    expect(html).toContain("Add a machine");
+    expect(html).not.toContain("From");
+    expect(html).not.toContain("/mo");
+  });
+
+  /**
+   * **The line that a rented machine's row carries is a rented machine's.**
+   * Every machine on a self-hosted installation is one somebody connected
+   * over ssh, so it has no lease, no class and nothing new on it — the same
+   * line it has always had.
+   */
+  it("leaves a machine nobody rented reading exactly as it did", async () => {
+    const { saidOf } = await import("~/ui/config/Machines");
+    const mine = {
+      id: "h_1",
+      name: "atlas",
+      path: "/",
+      state: "Online",
+      compute: { kind: "Server", host: "10.0.0.4" },
+      cpus: 8,
+      memoryMb: 16_384,
+      workerVersion: "0.80.0",
+    } as unknown as Host;
+    /* No catalogue at all is what a self-hoster has; no lease is what every
+       machine on one has. Either alone must be enough. */
+    expect(saidOf(mine, [])).toBe("8 vCPU · 16 GB · worker 0.80.0");
   });
 });

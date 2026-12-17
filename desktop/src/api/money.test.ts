@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { cheapest, cheapestRate, money, perHour, perHourAndMonth, perMonth, rate } from "./money";
+import {
+  HOURS_IN_A_MONTH,
+  cheapest,
+  cheapestRate,
+  money,
+  perHour,
+  perHourAndMonth,
+  perMonth,
+  rate,
+} from "./money";
 import type { Money, Rate } from "~/api/generated/model";
 
 const at = (cents: number, currency: string): Money => ({ cents, currency });
@@ -185,5 +194,29 @@ describe("the cheapest rate of a set", () => {
   /** Two currencies are not comparable, exactly as in `cheapest`. */
   it("is nothing at all across currencies", () => {
     expect(cheapestRate([per(14_858, "USD"), per(12_000, "EUR")])).toBeUndefined();
+  });
+});
+
+describe("a month of an hourly machine is 730 of its hours", () => {
+  /**
+   * **The number, and nothing that multiplies by it.**
+   *
+   * The catalogue computes `Shape.pricePerMonth` as 730 hours of the rate,
+   * and this side draws what it is given: one figure worked out in two
+   * places is two places that eventually disagree, and the one on the
+   * screen would be the one nobody checked against the invoice. The
+   * constant is here so that a test can assert the server did it —
+   * `config/machine-classes.test.tsx` is where that happens, against the
+   * shared fixture — and so that a reader of `perHourAndMonth` knows what
+   * relates its two halves.
+   */
+  it("is 730, which is a year's hours over twelve", () => {
+    expect(HOURS_IN_A_MONTH).toBe(730);
+    expect(8760 / 12).toBe(HOURS_IN_A_MONTH);
+  });
+
+  /** The pair, end to end, on the ARM class's own figures. */
+  it("reads as the pair the chooser draws", () => {
+    expect(perHourAndMonth(per(70_000, "USD"), at(5110, "USD"))).toBe("$0.07/h · $51.10/mo");
   });
 });

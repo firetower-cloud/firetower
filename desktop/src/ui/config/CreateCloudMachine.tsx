@@ -296,12 +296,33 @@ export function ComesWith({ shapes }: { shapes: Shape[] }) {
 }
 
 /**
- * One size, as tabular columns rather than a sentence.
+ * One size: its name, then tabular columns rather than a sentence.
  *
- * Three columns — memory, processor, disk — so `4 / 8 / 16 / 32` reads as
- * one quantity doubling in a glance, which a sentence cannot do. Memory
- * leads, not disk: the measured binding constraint is repository-dependent
- * and memory is the one somebody can reason about.
+ * **The name is back, and it is the most important thing on the row.** This
+ * drew no name at all. That was right while `displayName` held the
+ * provider's own SKU — the row would have been naming a company we do not
+ * name and a part number that means nothing — and the reason has gone: a
+ * class is called `Linux ARM Large EU` now, which is platform,
+ * architecture, size and region, and is the thing somebody is choosing.
+ *
+ * **`ARM` in that name is load-bearing.** Large is the only ARM class and
+ * the architecture changes what a customer can run: an x86 container image
+ * or a prebuilt x86 binary fails on it, or worse succeeds and produces the
+ * wrong artefact. A chooser that does not say so is a chooser somebody
+ * picks an ARM machine from without being told, so the name is not
+ * optional here and it is not allowed to be truncated. The fact is stated;
+ * no sentence explains it.
+ *
+ * **Its own line above the columns, because 600px will not hold both.**
+ * Measured, not assumed — `scripts/measure-shape-rows.mjs`. Beside the
+ * columns the name gets what is left of a fixed `w-[40rem]` sheet after
+ * memory, processor, disk, region and a pair of figures, and
+ * `Linux x86 Extra large EU` does not fit in it. Above them it has the
+ * row. The columns are untouched, so `4 / 8 / 16 / 32` still reads as one
+ * quantity doubling in a glance — which is the whole reason they are
+ * columns and not a sentence. Memory leads, not disk: the measured binding
+ * constraint is repository-dependent and memory is the one somebody can
+ * reason about.
  *
  * The slot after the clause answers one question — *what stands between me
  * and this machine* — and stock and build time are two answers to it.
@@ -324,28 +345,54 @@ export function ShapeRow({
       onClick={onPick}
       aria-pressed={on}
       data-testid={`shape-${shape.code}`}
-      className={`grid w-full grid-cols-[4.5rem_4.5rem_5.5rem_1fr_auto_auto] items-baseline gap-3 rounded-lg px-3 py-2.5 text-left ${
+      className={`grid w-full grid-cols-[4.5rem_4.5rem_auto_5.5rem_1fr_auto_auto] items-baseline gap-x-3 gap-y-1 rounded-lg px-3 py-2.5 text-left ${
         on ? "bg-overlay" : "hover:bg-raise"
       }`}
     >
-      <span className="text-ui text-bone">{gb(shape.memoryMb)}</span>
-      <span className="text-ui text-dim">{processor(shape)}</span>
-      <span className="text-ui text-dim">{disk(shape.diskGb)} disk</span>
-      {/* **Where it is, and never whose hardware it is.** This drew
-          `displayName`, which the catalogue filled with the provider's own
-          SKU — the supplier's name and its part number — so the chooser
-          was naming a company we do not name and a code that means nothing
-          to a reader. The
-          region is the fact somebody actually chooses on. `code` is a
-          provider SKU too and is a key and a test id here, never text.
+      {/* **Across every column, so it is never the thing that gets cut.**
+          `col-span-full` rather than a seventh column: a name competing
+          with the figures for width is the arrangement that loses `ARM`
+          off the end of `Linux ARM Large EU`, and there is no width at
+          which that is acceptable.
 
-          **And a region code is a provider address, not a place.** `hel1`
-          is how the supplier is told which building to use; it tells
-          somebody choosing where their machine goes nothing at all, and it
-          is the same leak in a smaller font. `regionLabel` is the half a
-          person reads and the catalogue fills it — the code stays only as
-          the fallback for a catalogue that does not, which draws what it
-          always drew rather than nothing. */}
+          **No `truncate`, and `min-w-0` so it wraps instead.** A grid item
+          floors at its min-content width by default, so without this the
+          name pushes the row wider than the sheet and is cut by the
+          modal's own `overflow-hidden` — the same loss by a different
+          route. Allowed to shrink and never told to ellipsise, it takes a
+          second line, which is the one failure mode that keeps every
+          character. */}
+      <span className="col-span-full min-w-0 text-ui text-bone">{shape.displayName}</span>
+      {/* Dim, where it used to be bone: the loudest thing on a row is what
+          the row is called, and with a name above them the three
+          specifications are one rank quieter together rather than one of
+          them being promoted over the other two. */}
+      <span className="text-ui text-dim">{gb(shape.memoryMb)}</span>
+      <span className="text-ui text-dim">{processor(shape)}</span>
+      {/* **Its own column, beside the processor it is a fact about.**
+          A column rather than a word inside the processor cell, because a
+          column reads *down*: three rows saying `x86` and one saying `ARM`
+          make the odd one out visible in the glance that the memory column
+          is already drawn for. Empty where the catalogue did not say, which
+          is a cell with nothing in it rather than a guess — see
+          `machines-copy.architectureOf`. */}
+      <span className="text-ui text-dim">{copy.architectureOf(shape.architecture)}</span>
+      <span className="text-ui text-dim">{disk(shape.diskGb)} disk</span>
+      {/* **A region code is a provider address, not a place.** `hel1` is how
+          the supplier is told which building to use; it tells somebody
+          choosing where their machine goes nothing at all. `regionLabel`
+          is the half a person reads and the catalogue fills it — the code
+          stays only as the fallback for a catalogue that does not, which
+          draws what it always drew rather than nothing.
+
+          **Kept, now that the name says the region too.** Every class in
+          the hosted catalogue ends in `EU` and this column reads `Europe`
+          beside it, which is the same fact twice in two vocabularies. It
+          stays because the name is the catalogue's string and not a
+          promise: a catalogue whose display names do not encode a region
+          would lose the region entirely, and this is the column that was
+          put here for exactly that reader. Worth revisiting once every
+          class name carries it. */}
       <span className="min-w-0 truncate text-meta text-mute">
         {shape.regionLabel || shape.region}
       </span>

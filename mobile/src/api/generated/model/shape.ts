@@ -5,6 +5,7 @@
  * The Firetower control plane: API, scheduling, and worker transports.
  * OpenAPI spec version: 0
  */
+import type { Architecture } from './architecture';
 import type { ImageManifest } from './imageManifest';
 import type { Money } from './money';
 import type { Rate } from './rate';
@@ -17,6 +18,7 @@ import type { Term } from './term';
  * One size a machine can be rented in, as the catalogue offers it.
  */
 export interface Shape {
+  architecture?: null | Architecture;
   code: ShapeCode;
   /** @minimum 0 */
   cpus: number;

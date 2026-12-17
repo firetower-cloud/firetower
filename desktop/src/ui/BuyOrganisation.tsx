@@ -121,7 +121,13 @@ import {
   useRentMachine,
 } from "~/api/generated/machines/machines";
 import type { Shape, ShapeCode } from "~/api/generated/model";
-import { cheapest, money as formatMoney, perMonth as pricePerMonth } from "~/api/money";
+import {
+  cheapest,
+  money as formatMoney,
+  perHourAndMonth,
+  perMonth as pricePerMonth,
+} from "~/api/money";
+import { disk, gb } from "~/ui/config/CreateCloudMachine";
 import { Icon } from "~/components/ui";
 import * as copy from "~/ui/org-copy";
 import * as machines from "~/ui/config/machines-copy";
@@ -468,12 +474,29 @@ function moveBetweenRows(e: React.KeyboardEvent<HTMLDivElement>) {
 /**
  * One size, as the row shape every pane in this product uses.
  *
- * **`CreateCloudMachine`'s six columns reduced to three facts**, because the
- * decision here is not the decision there. The full sheet is for somebody
- * choosing a machine; this is somebody ninety seconds into a signup, on a
- * phone, who wants to know how big and how much. So: the catalogue's own
- * display name, the disk under it — the one specification the name leaves
- * out — and the price.
+ * **Three lines rather than a line and a figure beside it**, and the reason
+ * is the names. A class is called `Linux ARM Large EU` now, where it was
+ * called `Standard`: platform, architecture, size and region, because
+ * specifications in a name rot when the hardware behind a class changes.
+ * The name is therefore both longer and more load-bearing than it was —
+ * `ARM` in it is the fact that decides whether somebody's x86 container
+ * image runs at all — so it gets the width of the row to itself, and what
+ * used to sit to its right sits under it.
+ *
+ * **Measured rather than argued.** With the name and the pair on one line
+ * at 390px, `scripts/measure-onboarding.mjs` reports the name ellipsised:
+ * `.r .tx` is `min-width: 0` and `.r .said` is `flex: none`, so every
+ * character the price gains is a character the name loses, and the
+ * characters at the end of `Linux ARM Large EU` are the ones that cannot be
+ * lost. Stacked, the name has the row.
+ *
+ * **Both figures, because this is a surface somebody is choosing from.**
+ * That is `api/money.perHourAndMonth`'s rule and this step is its clearest
+ * case: four classes, one above the other, being compared. The monthly
+ * figure is the catalogue's own `pricePerMonth`, which it computes as 730
+ * hours of the rate beside it — the arithmetic is the server's, so that one
+ * figure is not worked out in two places. The two figures are their own
+ * explanation, and there is no sentence under them.
  *
  * **Out of stock is not here**, because [`offeredShapes`] has already
  * removed it. That is the owner's reversal of the approved artifact and the
@@ -491,7 +514,25 @@ function MachineRow({
   where: boolean;
   onPick: () => void;
 }) {
-  const said = [copy.diskOf(shape.diskGb), where ? shape.regionLabel || shape.region : null]
+  /* **Every specification, because the name no longer carries any of
+     them.** `Standard · 8 vCPU · 16 GB` said two of them in the title;
+     `Linux ARM Large EU` says none, so the line under it is the whole
+     machine rather than the one fact the title left out. The architecture
+     leads it and comes from the field — see `org-copy.specsOf`.
+
+     The region stays conditional on the catalogue having more than one, as
+     it always has. Every class in the hosted catalogue ends in its region,
+     so this is empty there — it is kept for a catalogue whose display names
+     do not say, which is what every catalogue did before this scheme. */
+  const said = [
+    copy.specsOf(
+      machines.architectureOf(shape.architecture),
+      shape.cpus,
+      gb(shape.memoryMb),
+      disk(shape.diskGb),
+    ),
+    where ? shape.regionLabel || shape.region : null,
+  ]
     .filter(Boolean)
     .join(" · ");
 
@@ -509,28 +550,15 @@ function MachineRow({
       <span className="tx">
         <b>{shape.displayName}</b>
         <s>{said}</s>
+        {/* The price, under the machine rather than beside it. One dim line,
+            which is how `Configuration → Machines` already draws a machine's
+            price — so the row chosen here is the row seen there. The amounts
+            carry their own currency from the catalogue; there is no symbol
+            written down in this file. */}
+        <s data-testid={`machine-price-${shape.code}`}>
+          {perHourAndMonth(shape.pricePerHour, shape.pricePerMonth)}
+        </s>
       </span>
-      {/* One dim line, which is how `Configuration → Machines` already draws
-          a machine's price — so the row chosen here is the row seen there.
-          The amount carries its own currency from the catalogue; there is no
-          symbol written down in this file. */}
-      {/* **The monthly figure alone here, and the pair in the chooser.**
-          Measured, not assumed: with both figures on this row, at 390px —
-          the width `measure-onboarding.mjs` sweeps because it is the
-          owner's phone — `Standard · 8 vCPU · 16 GB` ellipsises by 18px.
-          `.r .said` is `flex: none`, so every character the price gains is
-          a character the name loses, and a machine's name is the thing
-          somebody reads to tell two rows apart.
-
-          The chooser in `Configuration → Machines` keeps both, because its
-          sheet is a fixed `w-[40rem]` and its row has 600px whatever the
-          window does — `scripts/measure-shape-rows.mjs`.
-
-          It is also the better answer for this screen on its own terms: a
-          person here is buying one machine once, not browsing a ladder,
-          and an hourly rate earns its place by being compared against
-          another shape's. */}
-      <span className="said text-right">{pricePerMonth(shape.pricePerMonth)}</span>
       {/* **The fill is the state, and the tick is the confirmation.** A tick
           at the end of a row is the last thing read on a phone and the row
           is being pressed by a thumb that is covering it, so
@@ -1451,6 +1479,10 @@ function messageOf(error: unknown): string | undefined {
  * this file rather than whatever happens to be exported.
  */
 export const __test = {
+  /* The machine step's row, so that what it draws can be asserted on the
+     markup it draws rather than on the source that draws it. `ShapeRow` is
+     exported from `CreateCloudMachine` for the same reason. */
+  MachineRow,
   money,
   isAnAddress,
   outcomeOf,

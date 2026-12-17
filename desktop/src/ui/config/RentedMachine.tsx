@@ -291,14 +291,34 @@ function Resize({
                 onClick={() => setPicked(current ? null : s)}
                 aria-pressed={picked?.code === s.code}
                 data-testid={`resize-to-${s.code}`}
-                className={`grid w-full grid-cols-[4.5rem_4.5rem_5.5rem_1fr_auto_auto] items-baseline gap-3 rounded-lg px-3 py-2.5 text-left ${
+                className={`grid w-full grid-cols-[4.5rem_4.5rem_auto_5.5rem_1fr_auto_auto] items-baseline gap-x-3 gap-y-1 rounded-lg px-3 py-2.5 text-left ${
                   picked?.code === s.code ? "bg-overlay" : "hover:bg-raise"
                 }`}
               >
-                <span className="text-ui text-bone">{gb(s.memoryMb)}</span>
+                {/* **The name, across the row and never truncated.** It was
+                    in the fourth column behind a `truncate`, which is the
+                    one thing it may not be: a class is called
+                    `Linux ARM Large EU` now and `ARM` is the end of the
+                    string, so ellipsising it is ellipsising the fact that
+                    decides whether somebody's build runs. The chooser this
+                    sheet shares a grid with made the same move, measured
+                    the same way — `scripts/measure-shape-rows.mjs`. */}
+                <span className="col-span-full min-w-0 text-ui text-bone">{s.displayName}</span>
+                <span className="text-ui text-dim">{gb(s.memoryMb)}</span>
                 <span className="text-ui text-dim">{s.cpus} vCPU</span>
+                {/* The chooser's architecture column, on the sheet that
+                    shares its grid. A ladder somebody is moving along is a
+                    ladder they can move from x86 onto ARM, which is the one
+                    resize that changes what the machine can run. */}
+                <span className="text-ui text-dim">{copy.architectureOf(s.architecture)}</span>
                 <span className="text-ui text-dim">{disk(s.diskGb)} disk</span>
-                <span className="min-w-0 truncate text-meta text-mute">{s.displayName}</span>
+                {/* **The `1fr` column, deliberately empty.** The chooser puts
+                    the region here; this sheet cannot — a resize keeps the
+                    region it has, which is why there is no region picker on
+                    it either. The cell is held open rather than removed so
+                    that the two rows share one grid and the figures on them
+                    line up where somebody moves between the two screens. */}
+                <span />
                 {current && <span className="text-micro text-mute">{copy.CURRENT}</span>}
                 <span className="whitespace-nowrap text-ui text-bone">
                   {perHourAndMonth(s.pricePerHour, s.pricePerMonth)}

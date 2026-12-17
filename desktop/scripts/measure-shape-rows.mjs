@@ -134,11 +134,11 @@ site.close();
 const pad = (s, n) => String(s).padEnd(n);
 console.log(
   `\nrows from ${ROWS}\n\n` +
-    pad("viewport", 10) + pad("shape", 16) + pad("row", 8) + pad("overflow", 10) + "text clipped",
+    pad("viewport", 10) + pad("shape", 24) + pad("row", 8) + pad("overflow", 10) + "text clipped",
 );
 for (const r of out) {
   console.log(
-    pad(`${r.viewport}px`, 10) + pad(r.code, 16) + pad(`${r.w}px`, 8) +
+    pad(`${r.viewport}px`, 10) + pad(r.code, 24) + pad(`${r.w}px`, 8) +
       pad(r.overflow > 0 ? `${r.overflow}px` : "none", 10) +
       (r.clipped.length ? r.clipped.join(", ") : "none"),
   );

@@ -30,6 +30,7 @@ export * from './annotationVersion.ts';
 export * from './answer.ts';
 export * from './apiError.ts';
 export * from './approveScheduleParams.ts';
+export * from './architecture.ts';
 export * from './artifact.ts';
 export * from './artifactNaming.ts';
 export * from './artifactRow.ts';

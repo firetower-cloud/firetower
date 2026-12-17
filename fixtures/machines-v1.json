@@ -3,7 +3,7 @@
   "create_machine": {
     "orgId": "o_01jf8s7k3n9q2wz4y6b0t5mxdc",
     "tenantId": "6f1b0d3a-6e9c-4a3f-9a2b-7c5d8e0f1a23",
-    "shape": "standard-4x16",
+    "shape": "linux-arm-large-eu",
     "sshKeys": [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleControlPlaneKey firetower",
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleCustomerKey customer"
@@ -12,13 +12,13 @@
   "machine_accepted": {
     "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
     "state": "provisioning",
-    "shape": "standard-4x16",
+    "shape": "linux-arm-large-eu",
     "region": "eu"
   },
   "machine_status": {
     "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
     "state": "installing",
-    "shape": "standard-4x16",
+    "shape": "linux-arm-large-eu",
     "region": "eu",
     "address": {
       "host": "203.0.113.17",
@@ -29,7 +29,7 @@
   "machine_installed": {
     "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
     "state": "ready",
-    "shape": "standard-4x16",
+    "shape": "linux-arm-large-eu",
     "region": "eu",
     "address": {
       "host": "203.0.113.17",
@@ -38,12 +38,12 @@
     }
   },
   "resize_machine": {
-    "to": "standard-8x32"
+    "to": "linux-x86-xlarge-eu"
   },
   "machine_resized": {
     "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
     "state": "ready",
-    "shape": "standard-8x32"
+    "shape": "linux-x86-xlarge-eu"
   },
   "machine_released": {
     "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
@@ -61,19 +61,20 @@
     }
   },
   "shape": {
-    "code": "standard-4x16",
+    "code": "linux-arm-large-eu",
     "region": "eu",
     "kind": "general",
-    "displayName": "Standard · 8 vCPU · 16 GB",
+    "architecture": "arm",
+    "displayName": "Linux ARM Large EU",
     "cpus": 8,
     "memoryMb": 16384,
     "diskGb": 160,
     "pricePerMonth": {
-      "cents": 2700,
+      "cents": 5110,
       "currency": "USD"
     },
     "pricePerHour": {
-      "micros": 42286,
+      "micros": 70000,
       "currency": "USD"
     },
     "term": "prorated",
@@ -82,38 +83,40 @@
   "machine_catalogue": {
     "shapes": [
       {
-        "code": "standard-2x4",
+        "code": "linux-x86-small-eu",
         "region": "eu",
         "kind": "general",
-        "displayName": "Standard · 2 vCPU · 4 GB",
+        "architecture": "x86",
+        "displayName": "Linux x86 Small EU",
         "cpus": 2,
         "memoryMb": 4096,
         "diskGb": 40,
         "pricePerMonth": {
-          "cents": 1000,
+          "cents": 1168,
           "currency": "USD"
         },
         "pricePerHour": {
-          "micros": 14858,
+          "micros": 16000,
           "currency": "USD"
         },
         "term": "prorated",
         "inStock": true
       },
       {
-        "code": "standard-4x16",
+        "code": "linux-arm-large-eu",
         "region": "eu",
         "kind": "general",
-        "displayName": "Standard · 8 vCPU · 16 GB",
+        "architecture": "arm",
+        "displayName": "Linux ARM Large EU",
         "cpus": 8,
         "memoryMb": 16384,
         "diskGb": 160,
         "pricePerMonth": {
-          "cents": 2700,
+          "cents": 5110,
           "currency": "USD"
         },
         "pricePerHour": {
-          "micros": 42286,
+          "micros": 70000,
           "currency": "USD"
         },
         "term": "prorated",

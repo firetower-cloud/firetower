@@ -13122,6 +13122,14 @@
           }
         }
       },
+      "Architecture": {
+        "type": "string",
+        "description": "Which instruction set a shape's processor runs.\n\n**Shown, never substituted.** The owner's rule on this is that we do not\nfall back to ARM by default — we display ARM when we know we use ARM.\n`arm` genuinely changes what a customer can run: an x86 container image\nor a prebuilt x86 binary fails on it, or worse succeeds and produces the\nwrong artefact. So this is a fact about the machine somebody is buying\nrather than a detail of how it is built.\n\n**It is also in [`Shape::display_name`]** — `Linux ARM Large EU` — which\nis where a reader meets it, because the new codes are\nplatform · architecture · size · region. This field is the same fact in\na form a program can check, so that nothing has to parse a display\nstring to know what it is selling. `processor` in the desktop chooser\nused to read the chip out of `display_name` with a regex and that is\nexactly the mistake this prevents a second time.",
+        "enum": [
+          "x86",
+          "arm"
+        ]
+      },
       "Artifact": {
         "allOf": [
           {
@@ -22669,6 +22677,17 @@
           "inStock"
         ],
         "properties": {
+          "architecture": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Architecture",
+                "description": "Which instruction set it runs — see [`Architecture`].\n\n**`None` is \"this catalogue does not say\", and it is drawn as\nnothing.** Not as `x86`: a default in either direction is a claim\nabout somebody's machine that nothing checked, and the one wearing\nthe wrong answer breaks a build either way round. It is optional for\n`Shape::region_label`'s reason — so the hosted catalogue can fill it\nwithout this side changing — and `region_label`'s note is the same\nnote."
+              }
+            ]
+          },
           "code": {
             "$ref": "#/components/schemas/ShapeCode"
           },
