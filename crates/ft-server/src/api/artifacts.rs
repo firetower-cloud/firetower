@@ -993,6 +993,7 @@ mod tests {
         (
             AppState {
                 paywall: Default::default(),
+                seats: Default::default(),
                 // Off, which is every deployment that has not set the variable.
                 provisioning: Default::default(),
                 billing: Default::default(),
@@ -1247,7 +1248,13 @@ mod tests {
         let org = crate::org::Org::resolved(state.db.org().await.unwrap());
         let (lisa, _password) = state
             .accounts
-            .create_user(&org, "lisa", "lisa@example.test", "member")
+            .create_user(
+                &org,
+                "lisa",
+                "lisa@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
         let hers = publish(
@@ -1361,6 +1368,7 @@ mod tests {
                 "ana",
                 "ana@example.test",
                 "member",
+                crate::billing::seats::Allowance::Unlimited,
             )
             .await
             .unwrap()

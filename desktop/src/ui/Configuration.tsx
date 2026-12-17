@@ -39,8 +39,15 @@ import { People } from "~/ui/config/People";
 import { Teams } from "~/ui/config/Teams";
 import { Directories } from "~/ui/config/Directories";
 import { Usage } from "~/ui/config/Usage";
+import { Billing } from "~/ui/config/Billing";
 import { useMe } from "~/api/generated/auth/auth";
-import { deploymentMode, mayOperateDeployment, opensOn, roleRead } from "~/ui/config/organisation";
+import {
+  deploymentMode,
+  mayManageBilling,
+  mayOperateDeployment,
+  opensOn,
+  roleRead,
+} from "~/ui/config/organisation";
 import { Settling, Trouble } from "~/ui/config/bits";
 import { trouble, why } from "~/data";
 
@@ -120,7 +127,15 @@ function Pane({ at, open }: { at: string; open: string | null }) {
       </div>
     );
   }
-  const refused = deployment && !mayOperateDeployment(deploymentMode(), me.data?.user);
+  /* **Two panes whose address resolves for everybody and whose screen does
+     not.** The deployment pane has been one all along; Billing is the second
+     and for a sharper reason — on a self-hosted Firetower there is no
+     subscription behind it, no route mounted, and nothing it could draw.
+     Answering People is what makes *no new route for a self-hoster* true of
+     the address and not only of the rail. */
+  const refused =
+    (deployment && !mayOperateDeployment(deploymentMode(), me.data?.user)) ||
+    (at === "billing" && !mayManageBilling(me.data));
 
   switch (refused ? opensOn() : at) {
     case "repositories":
@@ -147,6 +162,8 @@ function Pane({ at, open }: { at: string; open: string | null }) {
       return <Directories />;
     case "usage":
       return <Usage />;
+    case "billing":
+      return <Billing />;
     case "vault":
       return <Secrets />;
     case "server":

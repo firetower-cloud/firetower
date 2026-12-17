@@ -52,7 +52,13 @@ async fn fixture() -> Fixture {
         .await
         .unwrap();
     let (member_user, _temporary) = accounts
-        .create_user(&org, "ana", "ana@westlabs.com", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .unwrap();
 
@@ -67,6 +73,7 @@ async fn fixture() -> Fixture {
     let fleet = crate::fleet::Fleet::new(db.clone());
     let state = AppState {
         paywall: Default::default(),
+        seats: Default::default(),
         // Off, which is every deployment that has not set the variable.
         provisioning: Default::default(),
         billing: Default::default(),

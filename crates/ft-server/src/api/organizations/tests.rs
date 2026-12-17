@@ -63,6 +63,7 @@ async fn fixture(provisioning: Provisioning) -> Fixture {
         .expect("the policy row the migration seeds");
     let state = crate::AppState {
         paywall: Default::default(),
+        seats: Default::default(),
         names: crate::preview::Names::from_vault(&vault, &org),
         invitations: crate::invitations::Invitations::new(db.pool().clone()),
         access: crate::access::Access::new(db.pool().clone()),
@@ -587,7 +588,13 @@ async fn a_caller_without_the_credential_learns_nothing_about_what_is_taken() {
     let on = provisioning_on().await;
     let org = crate::org::Org::resolved(on.here.clone());
     on.accounts
-        .create_user(&org, "ana", "ana@westlabs.com", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody with an address");
 
@@ -989,7 +996,13 @@ async fn a_request_that_is_refused_leaves_nothing_behind() {
     let on = provisioning_on().await;
     let org = crate::org::Org::resolved(on.here.clone());
     on.accounts
-        .create_user(&org, "ana", "ana@westlabs.com", "member")
+        .create_user(
+            &org,
+            "ana",
+            "ana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody to collide with");
 
@@ -1092,7 +1105,13 @@ async fn an_existing_person_cannot_be_the_first_administrator_of_a_new_organisat
     let org = crate::org::Org::resolved(on.here.clone());
     let (ana, _) = on
         .accounts
-        .create_user(&org, "ana", "ana@westlabs.com", "admin")
+        .create_user(
+            &org,
+            "ana",
+            "ana@westlabs.com",
+            "admin",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("an administrator here");
 
@@ -1149,7 +1168,13 @@ async fn adopting_somebody_changes_no_other_organisation() {
     // Dana, an administrator of the installation's own organisation.
     let (dana, _) = on
         .accounts
-        .create_user(&here, "dana", "dana@westlabs.com", "admin")
+        .create_user(
+            &here,
+            "dana",
+            "dana@westlabs.com",
+            "admin",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("an administrator here");
 
@@ -1179,14 +1204,17 @@ async fn adopting_somebody_changes_no_other_organisation() {
             &next_door_org,
             "dana@westlabs.com",
             "member",
-            &ft_core::UserId::from_stored(
-                made["administrator"]["id"]
-                    .as_str()
-                    .expect("an id")
-                    .to_string(),
-            ),
-            "admin",
+            crate::invitations::Inviter {
+                id: &ft_core::UserId::from_stored(
+                    made["administrator"]["id"]
+                        .as_str()
+                        .expect("an id")
+                        .to_string(),
+                ),
+                username: "admin",
+            },
             &account,
+            crate::billing::seats::Allowance::Unlimited,
         )
         .await
         .expect("next door invites her");
@@ -1300,7 +1328,13 @@ async fn adopting_writes_no_row_of_users() {
     let here = crate::org::Org::resolved(on.here.clone());
     let (dana, _) = on
         .accounts
-        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .create_user(
+            &here,
+            "dana",
+            "dana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody here");
 
@@ -1534,7 +1568,13 @@ async fn an_adopted_organisation_answers_with_no_password() {
     let on = provisioning_on().await;
     let here = crate::org::Org::resolved(on.here.clone());
     on.accounts
-        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .create_user(
+            &here,
+            "dana",
+            "dana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody here");
 
@@ -1605,7 +1645,13 @@ async fn adopting_needs_the_provisioning_credential() {
     let on = provisioning_on().await;
     let here = crate::org::Org::resolved(on.here.clone());
     on.accounts
-        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .create_user(
+            &here,
+            "dana",
+            "dana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody here");
     let body = || json!({ "name": "Dana's Own", "email": "dana@westlabs.com" });
@@ -1631,7 +1677,13 @@ async fn adopting_needs_the_provisioning_credential() {
     let off = provisioning_off().await;
     let there = crate::org::Org::resolved(off.here.clone());
     off.accounts
-        .create_user(&there, "dana", "dana@westlabs.com", "member")
+        .create_user(
+            &there,
+            "dana",
+            "dana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody there");
     let (status, refusal) = off.adopt(Some(CREDENTIAL), body()).await;
@@ -1695,7 +1747,13 @@ async fn an_address_with_no_account_is_refused_and_names_the_other_endpoint() {
     // apart into two refusals that each say the other is impossible.
     let here = crate::org::Org::resolved(on.here.clone());
     on.accounts
-        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .create_user(
+            &here,
+            "dana",
+            "dana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody here");
     let (status, refusal) = on
@@ -1732,7 +1790,13 @@ async fn a_switched_off_account_is_not_adopted() {
     let here = crate::org::Org::resolved(on.here.clone());
     let (dana, _) = on
         .accounts
-        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .create_user(
+            &here,
+            "dana",
+            "dana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody here");
     on.accounts
@@ -1786,7 +1850,13 @@ async fn an_adopted_administrator_can_use_the_organisation() {
     let here = crate::org::Org::resolved(on.here.clone());
     let (dana, password) = on
         .accounts
-        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .create_user(
+            &here,
+            "dana",
+            "dana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody here");
 
@@ -2080,7 +2150,13 @@ async fn adopting_does_not_move_a_session_that_is_looking_at_something() {
     let here = crate::org::Org::resolved(on.here.clone());
     let (dana, _) = on
         .accounts
-        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .create_user(
+            &here,
+            "dana",
+            "dana@westlabs.com",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
         .await
         .expect("somebody here");
 

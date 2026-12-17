@@ -1,6 +1,6 @@
 //! The one thing in this repository that calls Firetower Cloud about money.
 //!
-//! Five calls, server to server, over [`TOKEN_ENV`]. It is the layer the
+//! Seven calls, server to server, over [`TOKEN_ENV`]. It is the layer the
 //! onboarding design found missing: *"the cloud API is finished and the
 //! Firetower half of it is almost entirely missing"*, which is why the thing
 //! that takes money was not on the surface it belongs on.
@@ -40,6 +40,7 @@
 //! the far end.
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -118,6 +119,28 @@ pub struct Subscription {
     pub monthly_cents: i64,
     pub currency: String,
     pub status: String,
+    /// When the period already paid for ends — the **renewal date**, for a
+    /// subscription that renews.
+    ///
+    /// Null for an organisation with no subscription at the provider, and for
+    /// the window before the provider has supplied a period: a completed
+    /// checkout carries none. The Billing pane draws no date at all rather
+    /// than inventing one.
+    #[serde(default)]
+    pub current_period_end: Option<DateTime<Utc>>,
+    /// Whether the subscription **ends** at [`Self::current_period_end`]
+    /// rather than renewing there.
+    ///
+    /// **Three values, and null is not false.** The far side's own field,
+    /// passed through: `false` is the positive claim that money moves again
+    /// on that date, `true` is a cancellation already asked for, and `null`
+    /// is *nobody has said* — which is what every row written before the
+    /// column existed reads, for up to a month. The pane labels the one date
+    /// `Renews`, `Ends` and `Paid to` off exactly this, and a client that
+    /// read null as false would assert renewal about the customer the column
+    /// was added for.
+    #[serde(default)]
+    pub cancel_at_period_end: Option<bool>,
 }
 
 /// What was charged to start, as the **provider** reported it.
@@ -141,6 +164,57 @@ pub struct Subscribed {
     /// one.
     #[serde(default)]
     pub invoice: Option<FirstInvoice>,
+}
+
+/// A new seat count, previewed or applied.
+///
+/// **One request shape for both**, which is the far side's own rule: *"a
+/// preview reached by a different path from the change it previews is a
+/// preview of something else."* The same validation runs either way, so a
+/// seat count that would be refused is refused while somebody is still
+/// reading a figure rather than after they have pressed the button.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeSeats {
+    /// How many seats to bill for after the change.
+    #[schema(example = 5, minimum = 1)]
+    pub seats: i32,
+    /// **False quotes and changes nothing. True applies it.**
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+/// What a seat change costs, as the **provider** computed it.
+///
+/// Every field is the far side's and nothing here is derived. **Negative
+/// `amountDueCents` is a credit**, which is what a reduction produces and
+/// what a screen must say out loud rather than render as a charge.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProrationPreview {
+    /// Cents due now, prorated across the part of the period still to run.
+    /// Negative on a reduction.
+    pub amount_due_cents: i64,
+    /// Cents per month after the change.
+    pub monthly_cents: i64,
+    pub currency: String,
+    /// When the next ordinary invoice falls due, where the provider says.
+    #[serde(default)]
+    pub next_invoice_at: Option<DateTime<Utc>>,
+}
+
+/// What a seat change did, and what it would have cost.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatsChanged {
+    pub preview: ProrationPreview,
+    /// True when the change was made. False means this was a quote and
+    /// nothing was asked of anybody.
+    pub applied: bool,
+    /// The subscription after the change, and **null on a preview** —
+    /// there is no "after" to report.
+    #[serde(default)]
+    pub subscription: Option<Subscription>,
 }
 
 /// What ending an organisation's subscription did, as Firetower Cloud
@@ -199,7 +273,8 @@ impl std::fmt::Display for CloudError {
     }
 }
 
-/// Firetower Cloud, over HTTP, for the four calls that sell an organisation.
+/// Firetower Cloud, over HTTP, for the calls that sell an organisation and
+/// then keep it.
 pub struct Selling {
     http: reqwest::Client,
     /// Where Firetower Cloud is, with no trailing slash.
@@ -395,6 +470,62 @@ impl Selling {
             self.http
                 .get(self.at(&format!("/v1/organisations/{org_id}/subscription"))),
             "reading the subscription",
+        )
+        .await
+    }
+
+    /// A page on the payment provider where this organisation's card,
+    /// invoices and cancellation live.
+    ///
+    /// **One door for every subscription the organisation holds**, because
+    /// the provider's portal is per *customer* and an organisation has one:
+    /// the far side resolves it from the id in this path and from nothing
+    /// else. A second control going to the same place would be a reader
+    /// being asked to work out whether it goes somewhere different.
+    ///
+    /// **Nothing is written and nothing is charged.** The link is single-use
+    /// and short-lived, so this is called each time somebody asks rather than
+    /// stored; asking twice mints two links and refuses neither.
+    ///
+    /// **A cancellation made on that page does not come back through this
+    /// call.** It arrives at the far side as a webhook and shows up on the
+    /// next [`Self::subscription`] read as `cancelAtPeriodEnd`.
+    pub async fn billing_portal(&self, org_id: &str) -> Result<HostedPage, CloudError> {
+        self.send(
+            self.http
+                .post(self.at(&format!("/v1/organisations/{org_id}/billing-portal"))),
+            "opening the billing portal",
+        )
+        .await
+    }
+
+    /// Quote a new seat count, or apply one.
+    ///
+    /// **The same call for both, which is what makes the quote honest.** A
+    /// preview fetched from one route and applied through another is a
+    /// preview of something else; the far side states that rule on the
+    /// endpoint and this client has no second path that could break it.
+    ///
+    /// **Nothing here computes a proration.** `seats` and `confirm` go out;
+    /// an amount in integer cents comes back, and it is the provider's.
+    /// `amountDueCents` is negative on a reduction — the credit — and this
+    /// side neither clamps it nor changes its sign.
+    ///
+    /// **`confirm: true` moves money and is not safe to retry blindly.**
+    /// Seat changes bill immediately, so a second confirmed call for a seat
+    /// count that has already been applied is a second quote of nothing — the
+    /// far side settles the difference between what is billed and what is
+    /// asked for, which for an unchanged number is nought.
+    pub async fn change_seats(
+        &self,
+        org_id: &str,
+        change: &ChangeSeats,
+    ) -> Result<SeatsChanged, CloudError> {
+        self.send(
+            self.http
+                .post(self.at(&format!("/v1/organisations/{org_id}/subscription/seats")))
+                .json(change),
+            "changing the seat count",
         )
         .await
     }

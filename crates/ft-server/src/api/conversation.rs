@@ -2019,6 +2019,7 @@ mod live {
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let state = crate::AppState {
             paywall: Default::default(),
+            seats: Default::default(),
             provisioning: Default::default(),
             invitations: crate::invitations::Invitations::new(db.pool().clone()),
             updates: crate::updates::Updates::new(db.pool().clone()),

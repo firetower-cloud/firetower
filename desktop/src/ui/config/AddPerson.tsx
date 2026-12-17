@@ -44,6 +44,27 @@
  * It sends them to the Firetower itself rather than to a download. Signing in
  * is where the apps are offered, so that is one link instead of two, and the
  * order is the one that works.
+ *
+ * ## It spends a seat, so it offers one
+ *
+ * **Adding somebody directly and inviting them are the same act with the
+ * same cost**: both end in a membership and both spend a seat. So where none
+ * is free this sheet sells one rather than refusing — the cost on screen
+ * above the form, before anybody types, because sending somebody to a
+ * billing page to do arithmetic before a colleague can start work is
+ * friction in the wrong place. `config/seat-offer.tsx` is that offer,
+ * written once and drawn by both doors so neither can come to say something
+ * different about one seat.
+ *
+ * **The gate is elsewhere and is untouched.** `accounts::create_user` takes
+ * the same `Allowance` and calls the same `billing::seats::take` inside the
+ * transaction that writes the membership, and it still answers
+ * `seats::copy::NO_SEAT_FREE` for a seat that genuinely cannot be sold. What
+ * is here is the screen that stops somebody meeting that refusal.
+ *
+ * **A deployment that sells no organisations sees none of it.** There is no
+ * subscription to read, so there is no strip, no money row and no changed
+ * word on the submit.
  */
 import { useState } from "react";
 import { Check, Clipboard, Eye, EyeOff, X } from "lucide-react";
@@ -53,6 +74,9 @@ import { useCreateUser } from "~/api/generated/organization/organization";
 import { useSetupState } from "~/api/generated/setup/setup";
 import { why } from "~/data";
 import { ROLES } from "~/ui/config/organisation";
+import * as billing from "~/ui/config/billing-copy";
+import { SeatStrip } from "~/ui/config/SeatTiles";
+import { SeatCost, titleOf, useSeatOffer } from "~/ui/config/seat-offer";
 
 /** A password said once, and who it is for. */
 export type Handed = {
@@ -76,22 +100,65 @@ export function AddPerson({
   const [role, setRole] = useState("member");
   const ready = username.trim() !== "" && email.trim() !== "";
 
+  /* **This door spends a seat too**, so it offers one where none is free
+     rather than refusing — the same act with the same cost as inviting, and
+     the same offer from the same place. On a Firetower that sells no
+     organisations the hook answers with no plan and nothing below changes.
+
+     The server still refuses: `accounts::create_user` takes the same
+     `Allowance` and calls the same `billing::seats::take` inside the
+     transaction that writes the membership. This is what stops somebody
+     meeting that refusal. */
+  const offer = useSeatOffer();
+  /** Either leg in flight. One press, two acts, one word for both. */
+  const pending = create.isPending || offer.buying;
+
   /* The refusals are the server's and they are specific: *there is already a
      user called ana*, *ana@acme.com is already somebody's here*. Both are
      shown as the sentence the server wrote rather than reduced to "that did
      not work" — the whole value of the message is which of the two it is. */
-  const go = () => {
-    if (!ready || create.isPending) return;
+  const add = () =>
     create.mutate(
       { data: { username: username.trim(), email: email.trim(), role } },
       { onSuccess: (made) => onAdded({ username: made.user.username, password: made.password, fresh: true }) },
     );
+
+  const go = () => {
+    if (!ready || pending || offer.quoting || !!offer.failed) return;
+    /* **The seat first, then the account.** The only order that never
+       leaves a membership holding a seat nobody paid for, and a no-op where
+       no seat has to be bought. */
+    offer.buyThen(add);
   };
 
   return (
     <Sheet label="Add a person" title="Add a person" says="The server makes them a password and shows it to you once." onClose={onClose}>
       <div className="dbody scroll-slim">
         <div className="form">
+          {/* **First child of the form**, so the cost is read before the
+              submit rather than under it — the invitation sheet's own
+              arrangement, and for its reason. */}
+          {offer.plan ? (
+            <SeatStrip
+              users={offer.users}
+              invitations={offer.invitations}
+              seats={offer.plan.seats}
+              typed={email}
+              adding={offer.adding}
+            />
+          ) : null}
+
+          <SeatCost
+            offer={offer}
+            plan={offer.plan ? titleOf(offer.plan.plan) : ""}
+            ids={{
+              added: "add-person-seat-added",
+              error: "add-person-seat-error",
+              settling: "add-person-seat-settling",
+              cost: "add-person-seat-cost",
+            }}
+          />
+
           <label className="fld">
             <span>Username</span>
             <span className="hint">What they sign in with. It cannot be changed later.</span>
@@ -151,8 +218,19 @@ export function AddPerson({
         <button onClick={onClose} className="btn quiet ml-auto">
           Cancel
         </button>
-        <button disabled={!ready || create.isPending} onClick={go} className="btn primary disabled:opacity-50">
-          {create.isPending ? "Adding…" : "Add"}
+        {/* **Five words when a seat has to be bought, and the shipped word
+            otherwise.** `Add a seat and add` doubles the verb and reads as a
+            typo, so the purchase takes `payFor`'s own `Pay for` — the words
+            this feature already uses on the one other control that charges a
+            card on press. The amount is on the line above; this says what
+            happens. */}
+        <button
+          data-testid="add-person-submit"
+          disabled={!ready || pending || offer.quoting || !!offer.failed}
+          onClick={go}
+          className="btn primary disabled:opacity-50"
+        >
+          {pending ? "Adding…" : offer.adding && !offer.bought ? billing.PAY_AND_ADD : "Add"}
         </button>
       </div>
     </Sheet>
@@ -343,7 +421,13 @@ export function Sheet({
         aria-modal
         aria-label={label}
         data-testid={testId}
-        className="flex max-h-[80vh] w-[29rem] flex-col overflow-hidden rounded-xl border border-line lift shadow-(--shadow-float)"
+        /* **`max-w-` is not this design's bug, and it is this design's
+           find.** Every sheet in the product is 464px wide with no maximum,
+           so every one of them overflows a 390px viewport by 74px — found by
+           drawing the invitation sheet at the width the owner reads it at.
+           One utility, and it fixes this sheet, the invitation sheet and
+           everything else that opens over a narrow window. */
+        className="flex max-h-[80vh] w-[29rem] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-line lift shadow-(--shadow-float)"
       >
         <div className="flex items-start gap-2 border-b border-line px-4 py-3">
           <span className="min-w-0 flex-1">

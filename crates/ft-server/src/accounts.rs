@@ -1398,6 +1398,7 @@ impl Accounts {
         username: &str,
         email: &str,
         role: &str,
+        allowance: crate::billing::seats::Allowance,
     ) -> Result<(User, String)> {
         let username = username.trim();
         anyhow::ensure!(!username.is_empty(), "a user needs a username");
@@ -1423,6 +1424,22 @@ impl Accounts {
         // ever retry it.
         let acting = self.acting_in(org);
         let mut tx = acting.pool().begin().await?;
+
+        // ── The seat, taken before the membership that holds it ───────────
+        //
+        // **The same check and the same sentence as inviting**, because it is
+        // the same act with the same cost: this door is how somebody is added
+        // on a Firetower that cannot send email, and it ends in a membership
+        // either way. `billing::seats::take` is the one definition of
+        // `held` on this side, so the two doors cannot come to disagree about
+        // what a full organisation is.
+        //
+        // Inside this transaction, like the invitation's, so the count and
+        // the write are one unit rather than a read followed by a hope.
+        // `Allowance::Unlimited` returns before the lock, so a self-hosted
+        // installation pays nothing for this.
+        crate::billing::seats::take(&mut tx, org, email, allowance).await?;
+
         let in_org = OrgId::from_stored(org.as_str().to_string());
         let slug = crate::access::Access::provision_principal(
             tx.tx(),
@@ -4166,7 +4183,13 @@ mod tests {
     async fn a_password_once_had_can_never_be_unhad() {
         let (accounts, org) = claimed().await;
         let (sam, _) = accounts
-            .create_user(&org, "sam", "sam@westlabs.com", "member")
+            .create_user(
+                &org,
+                "sam",
+                "sam@westlabs.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("somebody with a password");
 
@@ -4580,7 +4603,13 @@ mod tests {
         let (accounts, org) = claimed().await;
 
         let (added, password) = accounts
-            .create_user(&org, "sam", "sam@westlabs.com", "member")
+            .create_user(
+                &org,
+                "sam",
+                "sam@westlabs.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("somebody added in People");
         assert!(
@@ -4631,12 +4660,24 @@ mod tests {
         let org = crate::org::Org::resolved(db.org().await.unwrap());
 
         accounts
-            .create_user(&org, "ana", "ana@westlabs.com", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@westlabs.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
 
         let refused = accounts
-            .create_user(&org, "ana2", "Ana@Westlabs.com", "member")
+            .create_user(
+                &org,
+                "ana2",
+                "Ana@Westlabs.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect_err("the same mailbox, shouted");
         assert!(
@@ -4672,7 +4713,13 @@ mod tests {
         let org = crate::org::Org::resolved(db.org().await.unwrap());
 
         let first = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0;
@@ -4700,7 +4747,13 @@ mod tests {
 
         // So the next Ana is a different person, and is named like one.
         let second = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0;
@@ -4720,7 +4773,13 @@ mod tests {
         let admin = UserId::from_stored(admin);
 
         let ana = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0;
@@ -4768,7 +4827,13 @@ mod tests {
         let accounts = Accounts::new(db.pool().clone());
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -4819,7 +4884,13 @@ mod tests {
 
         // And the next `ana` inherits nothing, which is the whole point.
         let again = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -4869,7 +4940,13 @@ mod tests {
         // Somebody has to be left to administer the place — and they ran
         // something in that container too, which is the record at risk.
         let mel = accounts
-            .create_user(&org, "mel", "mel@example.test", "admin")
+            .create_user(
+                &org,
+                "mel",
+                "mel@example.test",
+                "admin",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -5388,6 +5465,7 @@ mod tests {
                 username,
                 "admin@second.test",
                 "admin",
+                crate::billing::seats::Allowance::Unlimited,
             )
             .await
             .unwrap();
@@ -5443,6 +5521,7 @@ mod tests {
                 "dana",
                 "dana@second.test",
                 "admin",
+                crate::billing::seats::Allowance::Unlimited,
             )
             .await
             .unwrap();
@@ -6013,7 +6092,13 @@ mod tests {
     async fn one_persons_organisations_are_not_anothers() {
         let (accounts, kevin, here, next_door) = in_two_organisations().await;
         let (ana, _) = accounts
-            .create_user(&here, "ana", "ana@here.test", "member")
+            .create_user(
+                &here,
+                "ana",
+                "ana@here.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
 
@@ -6159,6 +6244,7 @@ mod tests {
                 "ana",
                 "ana@here.test",
                 "member",
+                crate::billing::seats::Allowance::Unlimited,
             )
             .await
             .unwrap();
@@ -6211,7 +6297,13 @@ mod tests {
         let second = crate::org::Org::resolved("org_second");
 
         let refused = accounts
-            .create_user(&second, "kevin", "kevin@second.test", "member")
+            .create_user(
+                &second,
+                "kevin",
+                "kevin@second.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await;
         assert!(
             refused.is_err(),
@@ -6220,7 +6312,13 @@ mod tests {
         );
 
         accounts
-            .create_user(&second, "ana", "ana@second.test", "member")
+            .create_user(
+                &second,
+                "ana",
+                "ana@second.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("a name nobody has is still free in that organisation");
     }
@@ -6240,7 +6338,13 @@ mod tests {
             .unwrap();
         let here = accounts.org().await.unwrap();
         accounts
-            .create_user(&here, "ana", "ana@acme.test", "member")
+            .create_user(
+                &here,
+                "ana",
+                "ana@acme.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
         sqlx::query("INSERT INTO organizations (id, name) VALUES ('org_second', 'Second')")
@@ -6250,7 +6354,13 @@ mod tests {
         let second = crate::org::Org::resolved("org_second");
 
         let refused = accounts
-            .create_user(&second, "ana2", "ana@acme.test", "member")
+            .create_user(
+                &second,
+                "ana2",
+                "ana@acme.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await;
         assert!(
             refused.is_err(),
@@ -6259,7 +6369,13 @@ mod tests {
         );
 
         let folded = accounts
-            .create_user(&second, "ana3", "ANA@ACME.TEST", "member")
+            .create_user(
+                &second,
+                "ana3",
+                "ANA@ACME.TEST",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await;
         assert!(
             folded.is_err(),
@@ -6267,7 +6383,13 @@ mod tests {
         );
 
         accounts
-            .create_user(&second, "ana4", "someone-else@acme.test", "member")
+            .create_user(
+                &second,
+                "ana4",
+                "someone-else@acme.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("an address nobody has is still free in that organisation");
     }
@@ -6353,7 +6475,13 @@ mod tests {
         // switch off the last one, and a fixture that cannot be switched off
         // is a fixture that proves nothing.
         let (dana, _) = accounts
-            .create_user(&org, "dana", "dana@example.com", "member")
+            .create_user(
+                &org,
+                "dana",
+                "dana@example.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
         const HERS: &str = "a password of her own";
@@ -6474,7 +6602,13 @@ mod tests {
             .unwrap();
         let org = home(&accounts).await;
         let (dana, _) = accounts
-            .create_user(&org, "dana", "dana@example.com", "member")
+            .create_user(
+                &org,
+                "dana",
+                "dana@example.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
 
@@ -6668,7 +6802,13 @@ mod tests {
         // Somebody else to be this organisation's other administrator, so
         // the demotion below is not refused as the last one.
         accounts
-            .create_user(&here, "ana", "ana@example.test", "admin")
+            .create_user(
+                &here,
+                "ana",
+                "ana@example.test",
+                "admin",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("a second administrator here");
 
@@ -6739,7 +6879,13 @@ mod tests {
         // candidate behaviour agrees — which is what a mutation run said
         // about the first version of this test.
         let (ana, _password) = accounts
-            .create_user(&here, "ana", "ana@example.test", "member")
+            .create_user(
+                &here,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("an ordinary member of this organisation");
         let hers: String =

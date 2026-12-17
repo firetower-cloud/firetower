@@ -121,6 +121,19 @@
 //! `mail::available` is consulted — not depended on — so a broken relay costs
 //! a message and not the feature.
 //!
+//! ## A seat is held from the moment an invitation is sent
+//!
+//! **`held = members + outstanding invitations`**, and
+//! [`crate::billing::seats`] is where that rule and its consequences are
+//! written down. What this module owns is the half that has to be *atomic*:
+//! the count and the insert are one transaction under one lock, because two
+//! administrators inviting into the last seat at once is a real race the
+//! moment sending an invitation is the thing that spends a seat.
+//!
+//! **[`complete_for`] asks nothing and refuses nothing.** Somebody accepting
+//! an invitation is never turned away for want of a seat — theirs was spent
+//! when it was sent, and that is the whole purpose of the rule.
+//!
 //! ## Scoping
 //!
 //! Three of the four statements here take an organisation and run through a
@@ -138,6 +151,7 @@ use serde::Serialize;
 use sqlx::Row;
 use utoipa::ToSchema;
 
+use crate::billing::seats::Allowance;
 use crate::db::Pool;
 use crate::org::{Org, Scoped};
 
@@ -331,9 +345,9 @@ impl Invitations {
         org: &Org,
         email: &str,
         role: &str,
-        by: &UserId,
-        by_username: &str,
+        by: Inviter<'_>,
         account: &Account,
+        allowance: Allowance,
     ) -> Result<Written> {
         anyhow::ensure!(matches!(role, "admin" | "member"), "{}", copy::NOT_A_ROLE);
         let email = crate::accounts::check_address(email)?;
@@ -350,6 +364,20 @@ impl Invitations {
 
         let scoped = self.acting_in(org);
         let mut tx = scoped.pool().begin().await?;
+
+        // ── The seat, taken before the row that holds it ──────────────────
+        //
+        // **One transaction, and the lock is what makes it one.** Read the
+        // count, decide, then insert, all inside this `tx`: a count taken
+        // before `begin` and acted on after it is the read-then-write that
+        // lets two administrators both see the last seat free and both take
+        // it. The loser leaves a member on the wrong side of the gate, and
+        // the only screen that can tell them so is the no-seat door.
+        //
+        // Costs a self-hosted installation one `SELECT 1` and nothing else —
+        // `Allowance::Unlimited` short-circuits before the lock is taken, so
+        // there is no serialisation point on a deployment that sells nothing.
+        crate::billing::seats::take(&mut tx, org, email, allowance).await?;
 
         // `ON CONFLICT` names the index's own predicate, which is what
         // PostgreSQL needs to infer a *partial* unique index. Without the
@@ -372,7 +400,7 @@ impl Invitations {
         .bind(org.as_str())
         .bind(email)
         .bind(role)
-        .bind(by.as_str())
+        .bind(by.id.as_str())
         .bind(Utc::now() + chrono::Duration::days(GOOD_FOR_DAYS))
         .fetch_one(&mut *tx)
         .await
@@ -398,7 +426,7 @@ impl Invitations {
                 org_id: OrgId::from_stored(row.get::<String, _>("org_id")),
                 email: row.get("email"),
                 role: row.get("role"),
-                invited_by: Some(by_username.to_string()),
+                invited_by: Some(by.username.to_string()),
                 created_at: row.get("created_at"),
                 expires_at: row.get("expires_at"),
             },
@@ -433,6 +461,26 @@ impl Invitations {
         .context("withdrawing an invitation")?;
         Ok(done.rows_affected() == 1)
     }
+}
+
+/// Who is doing the inviting.
+///
+/// **Two fields that always travel together and always describe one
+/// person.** They were two parameters until the seat count became a third
+/// thing this call takes; what tipped it over was clippy's argument count,
+/// and what makes it the right answer rather than a workaround is that
+/// nothing ever has one of these without the other. The id goes on the row
+/// and the username goes on the answer, which is why both are needed and
+/// neither can be looked up from the other without a query this call has no
+/// reason to make.
+#[derive(Debug, Clone, Copy)]
+pub struct Inviter<'a> {
+    /// Whose principal the row records. `invitations.invited_by` references
+    /// `principals(id)`.
+    pub id: &'a UserId,
+    /// What to put on the answer and in the notification, which is
+    /// `users.username` rather than the principal's name.
+    pub username: &'a str,
 }
 
 /// What the caller found, or made, for the address being invited.

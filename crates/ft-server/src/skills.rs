@@ -4385,7 +4385,13 @@ mod tests {
         // Ana predates the built-in entirely: no `d/firetower` yet, so there
         // is nothing for the offer at her creation to give her.
         let (ana, _) = accounts
-            .create_user(&org, "ana", "ana@westlabs.com", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@westlabs.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
         assert!(
@@ -4456,7 +4462,13 @@ mod tests {
         // Somebody who joins afterwards gets it from the other end, because
         // the once-only offer has already run and will not run for them.
         let (zoe, _) = accounts
-            .create_user(&org, "zoe", "zoe@westlabs.com", "member")
+            .create_user(
+                &org,
+                "zoe",
+                "zoe@westlabs.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
         skills.offer_builtins_to(zoe.id.as_str()).await.unwrap();
@@ -7337,7 +7349,13 @@ mod tests {
         let accounts = Accounts::new(pool.clone());
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -7491,7 +7509,13 @@ mod tests {
             let org = org.clone();
             async move {
                 accounts
-                    .create_user(&org, name, &format!("{name}@example.test"), "member")
+                    .create_user(
+                        &org,
+                        name,
+                        &format!("{name}@example.test"),
+                        "member",
+                        crate::billing::seats::Allowance::Unlimited,
+                    )
                     .await
                     .unwrap()
                     .0
@@ -7654,7 +7678,13 @@ mod tests {
         let skills = Skills::new(pool.clone());
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = Accounts::new(pool)
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -7728,7 +7758,13 @@ mod tests {
         let skills = Skills::new(pool.clone());
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = Accounts::new(pool)
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -7800,7 +7836,13 @@ mod tests {
         let vault = Vault::new(pool.clone(), RootKey::generate());
         let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap()
             .0
@@ -8244,7 +8286,13 @@ mod tests {
         let org = crate::org::Org::resolved(db.org().await.unwrap());
 
         let (ana, _) = accounts
-            .create_user(&org, "ana", "ana@example.test", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@example.test",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
 

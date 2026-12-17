@@ -157,6 +157,28 @@ pub struct Me {
     /// in the unpaid one and `false` the moment they switch.
     #[serde(default)]
     pub must_subscribe: bool,
+    /// Whether this person has a Billing pane to go to.
+    ///
+    /// **`false` on every self-hosted Firetower**, because there is no
+    /// subscription to draw and never will be — and the interface answers
+    /// that by leaving the pane out entirely rather than greying it.
+    /// `config/organisation.ts` states the rule it is read by: *"a disabled
+    /// pane invites a support question; an absent one does not."*
+    ///
+    /// **One field for two conditions, because the interface has one
+    /// question**, which is `can_rent_machines`'s arrangement one field up
+    /// and for the same reason. It is `true` when this installation sells
+    /// organisations *and* this person administers the one they are looking
+    /// at. A member of a Cloud tenant gets what a self-hoster gets: no row,
+    /// because a subscription has no per-person narrowing and there is no
+    /// reduced version of it to show.
+    ///
+    /// **A capability and not a security boundary.**
+    /// `api::selling::administered` is what actually refuses, on every one
+    /// of the routes behind this pane, and it would refuse just as hard if
+    /// this field said `true`.
+    #[serde(default)]
+    pub can_manage_billing: bool,
 }
 
 /// Which organisation to move this session to.
@@ -449,6 +471,12 @@ pub(super) async fn me(
         None => false,
     };
 
+    // **The same `Option` every route behind the pane is mounted on**, asked
+    // through the object that already holds the answer, so the row and the
+    // routes cannot come to disagree about whether this deployment sells
+    // anything. `can_rent_machines` two conditions up is the shape.
+    let can_manage_billing = state.paywall.sells_organisations() && user.role == "admin";
+
     Ok(Json(Me {
         organizations: state.accounts.memberships_of(&user.id).await?,
         user,
@@ -456,6 +484,7 @@ pub(super) async fn me(
         current,
         can_rent_machines,
         must_subscribe,
+        can_manage_billing,
     }))
 }
 
@@ -2358,7 +2387,13 @@ mod tests {
             .await
             .unwrap();
         let (member_user, member_password) = accounts
-            .create_user(&org, "ana", "ana@westlabs.com", "member")
+            .create_user(
+                &org,
+                "ana",
+                "ana@westlabs.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .unwrap();
 
@@ -2382,6 +2417,7 @@ mod tests {
 
         let state = AppState {
             paywall: Default::default(),
+            seats: Default::default(),
             // Off, which is every deployment that has not set the variable.
             provisioning: Default::default(),
             billing: Default::default(),
@@ -5304,7 +5340,13 @@ mod tests {
         let (gone, _) = f
             .state
             .accounts
-            .create_user(&org, "gone", "gone@westlabs.com", "member")
+            .create_user(
+                &org,
+                "gone",
+                "gone@westlabs.com",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
             .await
             .expect("somebody who used to be here");
         f.state

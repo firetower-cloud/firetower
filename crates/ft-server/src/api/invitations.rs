@@ -168,6 +168,27 @@ pub(super) async fn invite(
         }
     }
 
+    // **How many seats this organisation pays for, read before anything is
+    // written.** `Allowance::Unlimited` on every self-hosted installation and
+    // for the installation's own organisation, which is reached without a
+    // network call at all — see `billing::seats`.
+    //
+    // **The decision is not made here.** This is the number; the comparison
+    // and the insert happen together, inside `invitations::invite`'s
+    // transaction, because a count read at this line and acted on three lines
+    // later is the race two administrators inviting into the last seat win
+    // both halves of.
+    //
+    // **An outage refuses.** A seat count that cannot be read cannot be
+    // checked, and inviting on that basis is how somebody ends up being
+    // served without having been paid for. The administrator is standing in
+    // front of the screen and the remedy is the same button.
+    let allowance = state
+        .seats
+        .allowance(org)
+        .await
+        .map_err(|e| super::selling::translate(e, "reading the seat count"))?;
+
     // **The account is made before the invitation, in its own transaction.**
     // It has to be: `invitations::invite` needs something for the membership
     // to land on. An account left behind by an invitation that then fails is
@@ -186,7 +207,17 @@ pub(super) async fn invite(
 
     let written = state
         .invitations
-        .invite(org, &email, &request.role, &me.id, &me.username, &account)
+        .invite(
+            org,
+            &email,
+            &request.role,
+            crate::invitations::Inviter {
+                id: &me.id,
+                username: &me.username,
+            },
+            &account,
+            allowance,
+        )
         .await
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
 
