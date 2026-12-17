@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { cheapest, money, perMonth } from "./money";
-import type { Money } from "~/api/generated/model";
+import { cheapest, cheapestRate, money, perHour, perHourAndMonth, perMonth, rate } from "./money";
+import type { Money, Rate } from "~/api/generated/model";
 
 const at = (cents: number, currency: string): Money => ({ cents, currency });
+const per = (micros: number, currency: string): Rate => ({ micros, currency });
 
 describe("a price is written in the currency it came in", () => {
   /**
@@ -88,5 +89,101 @@ describe("the cheapest of a set", () => {
     // screen under a verb.
     expect(cheapest([at(2900, "USD"), at(2500, "EUR")])).toBeUndefined();
     expect(cheapest([])).toBeUndefined();
+  });
+});
+
+describe("an hourly rate keeps the digits a monthly price does not need", () => {
+  /**
+   * **The reason `Rate` is not `Money`.** The cheapest machine is $0.0149 an
+   * hour. In cents that is 1.49, and both ways of forcing it into a cents
+   * field are badly wrong: $0.01 is a third under and $0.02 is a third over.
+   */
+  it("shows a sub-cent rate instead of rounding it to a cent", () => {
+    expect(rate(per(14_858, "USD"))).toBe("$0.0149");
+    expect(rate(per(22_858, "USD"))).toBe("$0.0229");
+  });
+
+  /**
+   * Two rungs of the ladder must not render identically. If they do, the
+   * figure has stopped telling anybody anything.
+   */
+  it("tells two rungs apart", () => {
+    expect(rate(per(14_858, "USD"))).not.toEqual(rate(per(22_858, "USD")));
+  });
+
+  /** `$0.2` reads as a typo on the one kind of string that has to look exact. */
+  it("never shows a single decimal place", () => {
+    expect(rate(per(200_000, "USD"))).toBe("$0.20");
+    expect(rate(per(1_500_000, "USD"))).toBe("$1.50");
+  });
+
+  it("uses the catalogue's currency, like every other figure here", () => {
+    expect(rate(per(14_858, "USD"))).not.toContain("€");
+    expect(rate(per(14_858, "EUR"))).not.toContain("$");
+    expect(rate(per(14_858, "USD"))).not.toContain("US$");
+  });
+
+  it("falls back to the code rather than to a naked number", () => {
+    expect(rate(per(14_858, "XYZ"))).toContain("XYZ");
+  });
+
+  it("says the unit of time once, as /h", () => {
+    expect(perHour(per(14_858, "USD"))).toBe("$0.0149/h");
+    expect(perHour(per(14_858, "USD"))).not.toContain("an hour");
+  });
+});
+
+describe("what a machine costs, both ways", () => {
+  /**
+   * **The string the owner asked for.** Two figures, a middot, and no
+   * sentence between them saying which one is paid — the figures are the
+   * explanation, and a row needing a paragraph would be a row drawn wrongly.
+   */
+  it("is the hourly rate and the monthly price, in that order", () => {
+    expect(perHourAndMonth(per(14_858, "USD"), at(1000, "USD"))).toBe("$0.0149/h · $10/mo");
+  });
+
+  /**
+   * A catalogue that publishes no hourly rate draws the monthly figure
+   * alone. Half a string — a stray middot, or `/h` with nothing before it —
+   * is worse than one figure, and `pricePerHour` is optional on the wire
+   * precisely so `backend` could add it without this side changing.
+   */
+  it("falls back to the monthly figure rather than half a string", () => {
+    expect(perHourAndMonth(undefined, at(1000, "USD"))).toBe("$10/mo");
+    expect(perHourAndMonth(null, at(1000, "USD"))).toBe("$10/mo");
+    expect(perHourAndMonth(undefined, at(1000, "USD"))).not.toContain("·");
+  });
+
+  /** Both halves carry the catalogue's currency, not one of ours. */
+  it("carries the currency through both halves", () => {
+    const both = perHourAndMonth(per(14_858, "EUR"), at(1000, "EUR"));
+    expect(both).not.toContain("$");
+  });
+});
+
+describe("the cheapest rate of a set", () => {
+  it("is the smallest when they share a currency", () => {
+    expect(cheapestRate([per(42_286, "USD"), per(14_858, "USD"), per(22_858, "USD")])).toEqual(
+      per(14_858, "USD"),
+    );
+  });
+
+  /**
+   * **A floor is the floor of each column, not one shape's pair.** The
+   * supplier prices by the hour and by the month independently, so a *From*
+   * line takes the cheapest of each — taking the hourly rate belonging to
+   * whichever shape is cheapest monthly would publish, on a ladder where
+   * the two ever disagree, a figure nobody can buy.
+   */
+  it("ignores the ones a catalogue did not publish", () => {
+    expect(cheapestRate([undefined, per(22_858, "USD"), null])).toEqual(per(22_858, "USD"));
+    expect(cheapestRate([undefined, null])).toBeUndefined();
+    expect(cheapestRate([])).toBeUndefined();
+  });
+
+  /** Two currencies are not comparable, exactly as in `cheapest`. */
+  it("is nothing at all across currencies", () => {
+    expect(cheapestRate([per(14_858, "USD"), per(12_000, "EUR")])).toBeUndefined();
   });
 });

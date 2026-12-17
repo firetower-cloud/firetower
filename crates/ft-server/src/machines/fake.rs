@@ -58,8 +58,8 @@ use std::sync::{Mutex, MutexGuard};
 use super::{AcquireError, Acquisition, MachineSupplier};
 use crate::org::Org;
 
-/// The sizes the fake offers: code, region, cpus, memory, disk, cents,
-/// currency, term.
+/// The sizes the fake offers: code, region, cpus, memory, disk, cents a
+/// month, micros an hour, currency, term.
 ///
 /// Two terms on purpose — see the module note. The codes are product codes,
 /// as a real catalogue's are, and name no provider.
@@ -70,6 +70,12 @@ use crate::org::Org;
 /// currency would let a hard-coded symbol pass every test in this file. The
 /// `us` row is denominated differently from the `eu` ones for exactly that
 /// reason.
+///
+/// **The hourly figure is not the monthly one over 730**, and deliberately
+/// not: the real catalogue reads both from its supplier because a month is
+/// sold more cheaply than 730 hours of the same machine. A fake that divided
+/// one into the other would let a reader that assumed they were related pass
+/// every test in this file.
 type Row = (
     &'static str,
     &'static str,
@@ -77,6 +83,7 @@ type Row = (
     u32,
     u64,
     u32,
+    i64,
     i64,
     &'static str,
     Term,
@@ -91,6 +98,7 @@ const CATALOGUE: &[Row] = &[
         8_192,
         80,
         1_600,
+        2_600,
         "EUR",
         Term::Prorated,
     ),
@@ -102,6 +110,7 @@ const CATALOGUE: &[Row] = &[
         16_384,
         160,
         3_200,
+        5_100,
         "EUR",
         Term::Prorated,
     ),
@@ -113,6 +122,7 @@ const CATALOGUE: &[Row] = &[
         16_384,
         160,
         3_600,
+        5_800,
         "USD",
         Term::Prorated,
     ),
@@ -127,6 +137,7 @@ const CATALOGUE: &[Row] = &[
         65_536,
         640,
         24_000,
+        37_000,
         "EUR",
         Term::Monthly,
     ),
@@ -139,6 +150,7 @@ const CATALOGUE: &[Row] = &[
         32_768,
         1_000,
         34_900,
+        53_000,
         "EUR",
         Term::Monthly,
     ),
@@ -316,50 +328,56 @@ impl MachineSupplier for FakeSupplier {
         Ok(CATALOGUE
             .iter()
             .map(
-                |(code, region, kind, cpus, memory_mb, disk_gb, cents, currency, term)| Shape {
-                    code: ShapeCode::from_stored(*code),
-                    region: RegionCode::from_stored(*region),
-                    // **Left unset on purpose.** A label is what a real
-                    // catalogue reads off its provider or its regions
-                    // table, and a fake that invented "Europe" would let a
-                    // reader that cannot cope with its absence pass every
-                    // test in this file. `None` is what every catalogue
-                    // answered before the field existed.
-                    region_label: None,
-                    kind: *kind,
-                    display_name: format!("{cpus} vCPU · {} GB", memory_mb / 1_024),
-                    cpus: *cpus,
-                    memory_mb: *memory_mb,
-                    disk_gb: *disk_gb,
-                    // **Named as the image names them**, because that is what
-                    // a probed manifest carries: `node`, not "Node.js". A
-                    // fake that prettified them would let a reader that
-                    // cannot cope with the real spelling pass every test in
-                    // this file.
-                    //
-                    // No `built` and no versions: the fake makes nothing, so
-                    // it has no build date and no installed version to read.
-                    image: Some(ft_core::lease::ImageManifest {
-                        base: Some("Ubuntu 24.04".into()),
-                        built: None,
-                        tools: ["docker", "git", "tmux", "go", "node", "npm", "pnpm"]
-                            .iter()
-                            .map(|t| ft_core::lease::ImageTool {
-                                name: (*t).to_string(),
-                                version: None,
-                            })
-                            .collect(),
-                    }),
-                    price_per_month: Money {
-                        cents: *cents,
-                        currency: CurrencyCode::from_stored(*currency),
-                    },
-                    term: *term,
-                    in_stock: !sold_out.iter().any(|(c, r)| c == code && r == region),
-                    // Nothing is made, so there is no image to report. The
-                    // interface draws no contents list for a shape that
-                    // does not publish one, which is the state this leaves
-                    // it in.
+                |(code, region, kind, cpus, memory_mb, disk_gb, cents, micros, currency, term)| {
+                    Shape {
+                        code: ShapeCode::from_stored(*code),
+                        region: RegionCode::from_stored(*region),
+                        // **Left unset on purpose.** A label is what a real
+                        // catalogue reads off its provider or its regions
+                        // table, and a fake that invented "Europe" would let a
+                        // reader that cannot cope with its absence pass every
+                        // test in this file. `None` is what every catalogue
+                        // answered before the field existed.
+                        region_label: None,
+                        kind: *kind,
+                        display_name: format!("{cpus} vCPU · {} GB", memory_mb / 1_024),
+                        cpus: *cpus,
+                        memory_mb: *memory_mb,
+                        disk_gb: *disk_gb,
+                        // **Named as the image names them**, because that is what
+                        // a probed manifest carries: `node`, not "Node.js". A
+                        // fake that prettified them would let a reader that
+                        // cannot cope with the real spelling pass every test in
+                        // this file.
+                        //
+                        // No `built` and no versions: the fake makes nothing, so
+                        // it has no build date and no installed version to read.
+                        image: Some(ft_core::lease::ImageManifest {
+                            base: Some("Ubuntu 24.04".into()),
+                            built: None,
+                            tools: ["docker", "git", "tmux", "go", "node", "npm", "pnpm"]
+                                .iter()
+                                .map(|t| ft_core::lease::ImageTool {
+                                    name: (*t).to_string(),
+                                    version: None,
+                                })
+                                .collect(),
+                        }),
+                        price_per_month: Money {
+                            cents: *cents,
+                            currency: CurrencyCode::from_stored(*currency),
+                        },
+                        price_per_hour: Some(ft_core::lease::Rate {
+                            micros: *micros,
+                            currency: CurrencyCode::from_stored(*currency),
+                        }),
+                        term: *term,
+                        in_stock: !sold_out.iter().any(|(c, r)| c == code && r == region),
+                        // Nothing is made, so there is no image to report. The
+                        // interface draws no contents list for a shape that
+                        // does not publish one, which is the state this leaves
+                        // it in.
+                    }
                 },
             )
             .collect())
@@ -395,7 +413,7 @@ impl MachineSupplier for FakeSupplier {
 
         let row = Self::row(shape).ok_or_else(|| AcquireError::UnknownShape(shape.clone()))?;
         let region = RegionCode::from_stored(row.1);
-        let term = row.8;
+        let term = row.9;
 
         let mut held = self.held();
         if let Some(limit) = held.limit {

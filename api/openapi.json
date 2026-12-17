@@ -20445,6 +20445,25 @@
           }
         }
       },
+      "Rate": {
+        "type": "object",
+        "description": "A **rate** — an amount per unit of time — in the currency it is in.\n\nMillionths of a currency unit rather than cents, which is why this is a\nsecond type beside [`Money`] rather than a field on it.\n\nThe supplier quotes an hourly figure of $0.0104 for the smallest machine.\nIn cents that is 1.04, which a cents field cannot hold: rounded it is\n$0.01 and ceiled it is $0.02 — 4% under and 92% over before any margin.\nA rate is multiplied by hundreds of hours before anybody is billed for\nit, so the third decimal place is real money by the end of a month.\n\n[`Money`] is an **amount somebody is billed** — whole, final, read off a\nscreen. A `Rate` is a **figure that gets multiplied**, and what makes it\nsafe is precision rather than roundness. `desktop/src/api/money.ts`\nrenders both and is the only thing that decides how either looks.",
+        "required": [
+          "micros",
+          "currency"
+        ],
+        "properties": {
+          "currency": {
+            "$ref": "#/components/schemas/CurrencyCode"
+          },
+          "micros": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Millionths of a currency unit, per hour. $1.00 an hour is\n`1_000_000`. **Integer, never a float.**",
+            "example": 14858
+          }
+        }
+      },
       "RawSource": {
         "type": "string",
         "description": "Which agent's output a raw frame came from.\n\nCarried so that a frame kept for later is still interpretable later: the\nbytes alone do not say whose they are.",
@@ -22451,9 +22470,20 @@
             "format": "int64",
             "minimum": 0
           },
+          "pricePerHour": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Rate",
+                "description": "What one hour of it costs, in micros — see [`Rate`].\n\nBeside the monthly figure and not derived from it: the supplier\nanswers both in one call, and a month is sold more cheaply than 730\nhours of the same machine. Dividing one into the other would throw\nthat discount away and disagree with the invoice.\n\n`None` is a catalogue that does not publish one — every supplier\nanswered without it before this field existed, and a missing rate is\ndrawn as nothing rather than invented."
+              }
+            ]
+          },
           "pricePerMonth": {
             "$ref": "#/components/schemas/Money",
-            "description": "What one month of it costs, **and in which currency**.\n\nOne value rather than a number and an assumption — see [`Money`]. A\nre-priced or re-denominated catalogue is read, not mirrored here."
+            "description": "What one month of it costs, **and in which currency**.\n\nOne value rather than a number and an assumption — see [`Money`]. A\nre-priced or re-denominated catalogue is read, not mirrored here.\n\n**The catalogue computes this per request** from what the machine\ncosts its supplier, so it moves when a supplier's price moves. What\nit does not move is a machine somebody is already renting: a lease\ncopies its rate when it is created. So this is what a machine rented\n*now* will cost for as long as it runs, which is the thing worth\nputting on a button."
           },
           "region": {
             "$ref": "#/components/schemas/RegionCode"

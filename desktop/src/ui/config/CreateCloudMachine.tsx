@@ -39,7 +39,7 @@ import { useMemo, useState } from "react";
 import { X } from "lucide-react";
 import { useListShapes, useRentMachine } from "~/api/generated/machines/machines";
 import type { Shape, ShapeKind } from "~/api/generated/model";
-import { money, perMonth, cheapest } from "~/api/money";
+import { perMonth, perHourAndMonth, cheapest, cheapestRate } from "~/api/money";
 import * as copy from "~/ui/config/machines-copy";
 
 /** Which of the two lists a shape belongs in. The catalogue says. */
@@ -72,11 +72,27 @@ export function CreateCloudMachine({ onClose, onMade }: { onClose: () => void; o
     [shapes, kind],
   );
 
+  // **Both figures, each the cheapest of its own column.** Not the hourly
+  // rate belonging to whichever shape is cheapest by the month: a *From*
+  // line is a floor, and the floor of two columns is the floor of each. The
+  // supplier prices the two independently, so on a ladder where they ever
+  // disagree about which shape is cheapest, taking one shape's pair would
+  // publish a number somebody cannot actually buy.
   const kinds = useMemo(() => {
-    const out: { kind: Kind; from: ReturnType<typeof cheapest> }[] = [];
+    const out: {
+      kind: Kind;
+      from: ReturnType<typeof cheapest>;
+      fromHour: ReturnType<typeof cheapestRate>;
+    }[] = [];
     for (const k of ["general", "apple"] as const) {
       const of = shapes.filter((s) => kindOf(s) === k);
-      if (of.length > 0) out.push({ kind: k, from: cheapest(of.map((s) => s.pricePerMonth)) });
+      if (of.length > 0) {
+        out.push({
+          kind: k,
+          from: cheapest(of.map((s) => s.pricePerMonth)),
+          fromHour: cheapestRate(of.map((s) => s.pricePerHour)),
+        });
+      }
     }
     return out;
   }, [shapes]);
@@ -116,7 +132,7 @@ export function CreateCloudMachine({ onClose, onMade }: { onClose: () => void; o
           )}
 
           {kind === null
-            ? kinds.map(({ kind: k, from }) => (
+            ? kinds.map(({ kind: k, from, fromHour }) => (
                 <button
                   key={k}
                   onClick={() => setKind(k)}
@@ -125,7 +141,11 @@ export function CreateCloudMachine({ onClose, onMade }: { onClose: () => void; o
                 >
                   <span className="text-title text-bone">{CALLED[k]}</span>
                   <span className="text-meta text-dim">{WHAT_IT_IS_FOR[k]}</span>
-                  {from && <span className="text-meta text-mute">{copy.from(perMonth(from))}</span>}
+                  {from && (
+                    <span className="text-meta text-mute">
+                      {copy.from(perHourAndMonth(fromHour, from))}
+                    </span>
+                  )}
                 </button>
               ))
             : (
@@ -330,7 +350,14 @@ export function ShapeRow({
         {shape.regionLabel || shape.region}
       </span>
       {!shape.inStock && <span className="text-micro text-mute">{copy.NONE_RIGHT_NOW}</span>}
-      <span className="text-ui text-bone">{money(shape.pricePerMonth)}</span>
+      {/* **Both figures, and no sentence between them.** The hourly rate is
+          what a prorated shape accrues at and the monthly figure is what it
+          comes to; a row that needed a paragraph to say so would be a row
+          drawn wrongly. A catalogue that publishes no hourly rate draws the
+          monthly one alone — see `perHourAndMonth`. */}
+      <span className="whitespace-nowrap text-ui text-bone">
+        {perHourAndMonth(shape.pricePerHour, shape.pricePerMonth)}
+      </span>
     </button>
   );
 }

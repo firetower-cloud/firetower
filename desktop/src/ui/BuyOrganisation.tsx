@@ -514,6 +514,22 @@ function MachineRow({
           a machine's price — so the row chosen here is the row seen there.
           The amount carries its own currency from the catalogue; there is no
           symbol written down in this file. */}
+      {/* **The monthly figure alone here, and the pair in the chooser.**
+          Measured, not assumed: with both figures on this row, at 390px —
+          the width `measure-onboarding.mjs` sweeps because it is the
+          owner's phone — `Standard · 8 vCPU · 16 GB` ellipsises by 18px.
+          `.r .said` is `flex: none`, so every character the price gains is
+          a character the name loses, and a machine's name is the thing
+          somebody reads to tell two rows apart.
+
+          The chooser in `Configuration → Machines` keeps both, because its
+          sheet is a fixed `w-[40rem]` and its row has 600px whatever the
+          window does — `scripts/measure-shape-rows.mjs`.
+
+          It is also the better answer for this screen on its own terms: a
+          person here is buying one machine once, not browsing a ladder,
+          and an hourly rate earns its place by being compared against
+          another shape's. */}
       <span className="said text-right">{pricePerMonth(shape.pricePerMonth)}</span>
       {/* **The fill is the state, and the tick is the confirmation.** A tick
           at the end of a row is the last thing read on a phone and the row

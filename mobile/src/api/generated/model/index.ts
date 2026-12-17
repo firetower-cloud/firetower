@@ -302,6 +302,7 @@ export * from './pullState';
 export * from './question';
 export * from './questionOption';
 export * from './rankedPlan';
+export * from './rate';
 export * from './rawSource';
 export * from './reach';
 export * from './reached';
