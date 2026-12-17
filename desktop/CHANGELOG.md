@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.54.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.53.0...desktop-v0.54.0) (2026-12-16)
+
+
+### Features
+
+* **onboarding:** a pricing card, and a step count decided once ([de02495](https://github.com/firetower-cloud/firetower/commit/de02495fca3404bf7375df78ffca944b4f0c7b10))
+* **onboarding:** a pricing card, and a step count decided once ([4bb4caa](https://github.com/firetower-cloud/firetower/commit/4bb4caa7efe51b417ef025be58a27dea920c2eff))
+* **server:** an organisation that was never paid for cannot use Firetower ([d409ab4](https://github.com/firetower-cloud/firetower/commit/d409ab4305b7caae4f5adcef02d54ed4e5720bc2))
+* **server:** Firetower Cloud cannot be used without paying ([dc92c3d](https://github.com/firetower-cloud/firetower/commit/dc92c3d5eb726472f426839bedf70785c7ad345d))
+
+
+### Bug Fixes
+
+* **clients:** remove Settings from the profile menu ([0cf26b3](https://github.com/firetower-cloud/firetower/commit/0cf26b33dadc65593c0b14f9bf94c587c5498b4e))
+* **clients:** remove Settings from the profile menu ([f054159](https://github.com/firetower-cloud/firetower/commit/f0541597bf4c73d4751f35ea68c8dd2da1fd2e84))
+* **clients:** the Vault is reachable from the configuration index ([4760a65](https://github.com/firetower-cloud/firetower/commit/4760a652398f30736502463fd83ac8aca1ed9df9))
+* **desktop:** an account with no organisation never gets the setup wizard ([e0924fe](https://github.com/firetower-cloud/firetower/commit/e0924fe89e0765142a5dc625ded4e45f2492a6ed))
+* **desktop:** deleting an organisation leaves the pane it was deleted from ([ce20de1](https://github.com/firetower-cloud/firetower/commit/ce20de1ab6c4797d0e1234ec9f9444212177ff1a))
+* **desktop:** deleting your own organisation lands on the door, not the setup wizard ([716c4f1](https://github.com/firetower-cloud/firetower/commit/716c4f1b291feca3cd78315ca8a53d847a4c818d))
+* **onboarding:** the paywall's door onto step 2 is the resumed state ([08dd07d](https://github.com/firetower-cloud/firetower/commit/08dd07dd7f2fd7bc37f66ceb5aeadd8a2a8767e0))
+
 ## [0.53.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.52.0...desktop-v0.53.0) (2026-12-16)
 
 

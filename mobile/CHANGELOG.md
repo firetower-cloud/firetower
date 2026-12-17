@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.35.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.34.0...mobile-v0.35.0) (2026-12-16)
+
+
+### Features
+
+* **onboarding:** a pricing card, and a step count decided once ([de02495](https://github.com/firetower-cloud/firetower/commit/de02495fca3404bf7375df78ffca944b4f0c7b10))
+* **onboarding:** a pricing card, and a step count decided once ([4bb4caa](https://github.com/firetower-cloud/firetower/commit/4bb4caa7efe51b417ef025be58a27dea920c2eff))
+* **server:** an organisation that was never paid for cannot use Firetower ([d409ab4](https://github.com/firetower-cloud/firetower/commit/d409ab4305b7caae4f5adcef02d54ed4e5720bc2))
+* **server:** Firetower Cloud cannot be used without paying ([dc92c3d](https://github.com/firetower-cloud/firetower/commit/dc92c3d5eb726472f426839bedf70785c7ad345d))
+
 ## [0.34.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.33.0...mobile-v0.34.0) (2026-12-16)
 
 
