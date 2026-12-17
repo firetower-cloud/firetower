@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.83.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.82.0...firetower-v0.83.0) (2026-12-16)
+
+
+### Features
+
+* **onboarding:** a pricing card, and a step count decided once ([de02495](https://github.com/firetower-cloud/firetower/commit/de02495fca3404bf7375df78ffca944b4f0c7b10))
+* **onboarding:** a pricing card, and a step count decided once ([4bb4caa](https://github.com/firetower-cloud/firetower/commit/4bb4caa7efe51b417ef025be58a27dea920c2eff))
+* **server:** an organisation that was never paid for cannot use Firetower ([d409ab4](https://github.com/firetower-cloud/firetower/commit/d409ab4305b7caae4f5adcef02d54ed4e5720bc2))
+* **server:** Firetower Cloud cannot be used without paying ([dc92c3d](https://github.com/firetower-cloud/firetower/commit/dc92c3d5eb726472f426839bedf70785c7ad345d))
+
+
+### Bug Fixes
+
+* **onboarding:** the paywall's door onto step 2 is the resumed state ([08dd07d](https://github.com/firetower-cloud/firetower/commit/08dd07dd7f2fd7bc37f66ceb5aeadd8a2a8767e0))
+* **server:** the paywall joins the audits that pin this boundary ([b1347c9](https://github.com/firetower-cloud/firetower/commit/b1347c9b37dfda8131971360f06600b867ae6e36))
+
 ## [0.82.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.81.0...firetower-v0.82.0) (2026-12-16)
 
 
