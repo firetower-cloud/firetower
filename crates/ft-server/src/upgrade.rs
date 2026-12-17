@@ -2590,6 +2590,16 @@ fn a_published_migration_is_never_edited() {
             "2c368f664d013b11eb6e2f7c756ed9fc226f35c66f9b2ced5d907a415e0b2738\
              693b93cf73a51463ffda658b413f47fc",
         ),
+        // **0.83.0, the release that refuses an unpaid organisation.** Frozen
+        // the moment that tag went out: an installation has applied it and
+        // recorded this checksum, so editing the file now would make its
+        // upgrade refuse.
+        (
+            20261219120000,
+            "firetower-v0.83.0",
+            "fd1a3db3b3cae7e14738c7c522d34370f9f05eca03c600231dcfecdd795f169e\
+             79fdf46bbf8f00ab7f9468e7fb39369e",
+        ),
     ];
 
     /// The programme's migrations that have **not** shipped, and so are still
@@ -2642,7 +2652,7 @@ fn a_published_migration_is_never_edited() {
     // carried by a release. It moves to `PUBLISHED` with its checksum and
     // the tag that ships it — by whoever merges that release, which is the
     // arrangement the note above argues for.
-    const UNPUBLISHED: &[(i64, &str)] = &[(20261219120000, "0.82.0")];
+    const UNPUBLISHED: &[(i64, &str)] = &[];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
     // is the released version — `0.76.0` beside the tag `firetower-v0.76.0`.
