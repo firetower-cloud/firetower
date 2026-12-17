@@ -94,7 +94,17 @@ export function Billing() {
      because a deployment with no supplier answers 404 and that is an answer:
      the row is absent, like the card's. */
   const shapes = useListShapes({ query: { retry: false } });
-  const cheapestCloud = cheapest((shapes.data ?? []).map((s) => s.pricePerMonth));
+  /* **The floor, and the class it belongs to.** The class is found back
+     from the figure rather than picked separately, so `cheapest`'s
+     mixed-currency guard decides both rather than one of them guessing. */
+  const priced = (shapes.data ?? []).map((shape) => ({ shape, price: shape.pricePerMonth }));
+  const cheapestCloud = cheapest(priced.map((p) => p.price));
+  const cheapestClass = cheapestCloud
+    ? priced.find(
+        (p) =>
+          p.price.cents === cheapestCloud.cents && p.price.currency === cheapestCloud.currency,
+      )?.shape
+    : undefined;
 
   const portal = useOpenBillingPortal();
   const [reducing, setReducing] = useState(false);
@@ -315,6 +325,14 @@ export function Billing() {
               </span>
               <span className="tx">
                 <b>{copy.CLOUD_MACHINES}</b>
+                {/* **The class the floor belongs to, and the only place this
+                    pane names one.** A *From …* figure on its own is a
+                    number with nothing attached to it, and the fix is the
+                    name rather than a sentence explaining what it is the
+                    cheapest of. The name carries the architecture and the
+                    region — `Linux x86 Small EU` — so the two facts the
+                    rest of this pane cannot show arrive with it. */}
+                {cheapestClass ? <s>{cheapestClass.displayName}</s> : null}
               </span>
               <span className="said text-bone">
                 {copy.optional(copy.from(perMonth(cheapestCloud)))}

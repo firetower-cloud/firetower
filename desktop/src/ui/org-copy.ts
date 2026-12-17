@@ -459,13 +459,43 @@ export const AGENTS_RUN_ON = "Agents run on a machine. Rent one now, or connect 
 export const OWN_MACHINE = "I will use my own machine";
 
 /**
- * The second line of a shape row.
+ * The second line of a shape row: what the machine is.
  *
- * The one thing `Shape.displayName` leaves out and the one thing that
- * differs between rows worth differing on at this moment. Composed rather
- * than written down, so a re-sized catalogue re-words itself.
+ * **It used to be the disk alone** — *160 GB disk* — because the old class
+ * names carried the processor and the memory in them and the disk was the
+ * one thing they left out. The new names carry none of it: they are
+ * platform, architecture, size and region, so *Linux ARM Large EU* says
+ * what kind of machine and where, and says nothing at all about how big.
+ * All of the specifications are therefore new information rather than a
+ * repeat of the line above, which is why all of them are here.
+ *
+ * **The architecture leads.** Of the four facts on this line it is the only
+ * one that can make a machine *unusable* rather than smaller or slower: an
+ * x86 container image or a prebuilt x86 binary fails on ARM, or worse
+ * succeeds and produces the wrong artefact. The standard this product
+ * writes to says to lead with the user's concern, and on this line that is
+ * it. It comes from `Shape.architecture` through
+ * `machines-copy.architectureOf` — the field and never the name — and is
+ * **absent rather than guessed** on a catalogue that does not say.
+ *
+ * **`disk` stays on the last figure and the memory goes bare.** Two numbers
+ * both reading *GB* on one line are two numbers that need telling apart,
+ * and the product already tells them apart this way — the Machines pane and
+ * the create sheet both write a bare `GB` for memory and `GB disk` for the
+ * disk. One vocabulary, and the alternative was a second noun on the memory
+ * figure that nothing else in the product uses.
+ *
+ * Composed from the catalogue rather than written down, so a re-sized class
+ * re-words itself. `vCPU` without the `cores` alternative the create sheet
+ * carries: `offeredShapes` is prorated-only, so nothing below the hairline
+ * reaches this step.
  */
-export const diskOf = (gb: number) => `${gb} GB disk`;
+export const specsOf = (
+  architecture: string | null,
+  cpus: number,
+  memory: string,
+  disk: string,
+) => [architecture, `${cpus} vCPU`, memory, `${disk} disk`].filter(Boolean).join(" · ");
 
 /** Naming the destination before a page with somebody else's branding on it. */
 export const CONTINUE_TO_STRIPE = "Continue to Stripe";

@@ -147,6 +147,24 @@ const BOOT = {
 const browser = await webkit.launch();
 const rows = [];
 
+/* The four classes the catalogue publishes — `fixtures/machines-v1.json`
+   is the same four, and `pricePerMonth` is 730 hours of the rate because
+   that is what a customer pays. `Linux x86 Small EU` is the cheapest, so
+   it is the name the *From …* row carries. */
+const klass = (code, displayName, architecture, cpus, memoryMb, diskGb, micros) => ({
+  code, region: "eu", regionLabel: "Europe", kind: "general", architecture, displayName,
+  cpus, memoryMb, diskGb,
+  pricePerMonth: { cents: Math.round((micros * 730) / 10_000), currency: "USD" },
+  pricePerHour: { micros, currency: "USD" },
+  term: "prorated", inStock: true,
+});
+const SHAPES = [
+  klass("linux-x86-small-eu", "Linux x86 Small EU", "x86", 2, 4096, 40, 16_000),
+  klass("linux-x86-standard-eu", "Linux x86 Standard EU", "x86", 4, 8192, 80, 34_000),
+  klass("linux-arm-large-eu", "Linux ARM Large EU", "arm", 8, 16_384, 160, 70_000),
+  klass("linux-x86-xlarge-eu", "Linux x86 Extra large EU", "x86", 16, 32_768, 640, 310_000),
+];
+
 async function open(size, { plan = subscription(5), hash = "#/configuration/billing" } = {}) {
   const page = await browser.newPage({ viewport: size, colorScheme: "dark", deviceScaleFactor: 2 });
   page.on("pageerror", (e) => console.log("  pageerror:", String(e).slice(0, 200)));
@@ -185,6 +203,13 @@ async function open(size, { plan = subscription(5), hash = "#/configuration/bill
     if (path === `/api/v1/organizations/${ORG}/subscription`) return send(plan);
     if (path === "/api/v1/users") return send(USERS);
     if (path === "/api/v1/invitations") return send(INVITATIONS);
+    /* **The catalogue, so the cloud-machines row is actually drawn.** It
+       fell through to `[]` and the row is absent on an empty catalogue —
+       so the longest string on that row was being measured by measuring
+       nothing, which is a clipping check that cannot fail. These are the
+       four classes `fixtures/machines-v1.json` publishes; the floor is the
+       first and its name is what the row carries. */
+    if (path === "/api/v1/machines/shapes") return send(SHAPES);
     if (path.endsWith("/subscription/seats"))
       /* A plausible quote, so the money row and the credit line are drawn at
          their real length rather than as a skeleton. */
@@ -246,7 +271,8 @@ console.log(
     pad("scrolls x", 11) +
     pad("content", 10) +
     pad("under 44 · ours", 22) +
-    "under 44 · inherited",
+    pad("under 44 · inherited", 34) +
+    "text clipped · this pane",
 );
 for (const r of rows) {
   console.log(
@@ -256,14 +282,17 @@ for (const r of rows) {
       pad(r.sideways ? `${r.sideways}px` : "no", 11) +
       pad(r.content ? `${r.content}px` : "-", 10) +
       pad(r.ours.length ? r.ours.join(", ") : "none", 22) +
-      (r.small.length ? r.small.join(", ") : "none"),
+      pad(r.small.length ? r.small.join(", ").slice(0, 32) : "none", 34) +
+      ((r.clipped ?? []).length ? r.clipped.join(", ") : "none"),
   );
 }
 /* **Tap targets are only asked about below the breakpoint**, which is the
    rule `.first` already follows: a pointer is not a fingertip, and a 30px
    stepper button on a desk is correct. And only this design's own, for the
    reason in the header. */
-const bad = rows.filter((r) => r.cut > 0 || r.sideways > 0 || (r.width <= 560 && r.ours.length));
+const bad = rows.filter(
+  (r) => r.cut > 0 || r.sideways > 0 || (r.width <= 560 && r.ours.length) || (r.clipped ?? []).length,
+);
 console.log(
   bad.length
     ? `\n${bad.length} row(s) still wrong`
@@ -332,7 +361,33 @@ async function measure(page, size, screen) {
         if (MINE.test(id) && !ours.includes(said)) ours.push(said);
       }
     }
-    return { cut, worst, sideways, content, small, ours };
+    /* **Text that does not fit the box it is in.** `cut` cannot see this:
+       a column with `min-width: 0` never overflows the window, it
+       ellipsises inside its own cell — so a row losing the end of its
+       words is invisible to every other number here. `measure-onboarding`
+       grew the same column for the same reason, after an 18px clip
+       shipped. It matters on this pane because the cloud-machines row now
+       carries a class name under its label, and a class name is the thing
+       that says `ARM`.
+
+       **Split the way the tap targets are**, because the chrome clips at
+       every width including the desk — the organisation's own name does,
+       at 1280 — and a column that counted that would be reporting the
+       shell to somebody reading about this pane. Inside the pane or the
+       open sheet is this design's; anything else is inherited. */
+    const clipped = [];
+    const inherited = [];
+    const mine = sheet ?? document.querySelector('[data-testid="billing-pane"]');
+    for (const el of document.querySelectorAll("body *")) {
+      if (el.children.length > 0) continue;
+      const over = el.scrollWidth - el.clientWidth;
+      if (over > 1 && el.textContent.trim()) {
+        const said = `${el.textContent.trim().slice(0, 24)} −${Math.round(over)}px`;
+        (mine && mine.contains(el) ? clipped : inherited).push(said);
+      }
+    }
+
+    return { cut, worst, sideways, content, small, ours, clipped, inherited };
   });
   return { viewport: `${size.width}×${size.height}`, width: size.width, screen, ...got };
 }

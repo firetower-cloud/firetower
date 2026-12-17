@@ -379,6 +379,33 @@ pub enum ShapeKind {
     Apple,
 }
 
+/// Which instruction set a shape's processor runs.
+///
+/// **Shown, never substituted.** The owner's rule on this is that we do not
+/// fall back to ARM by default — we display ARM when we know we use ARM.
+/// `arm` genuinely changes what a customer can run: an x86 container image
+/// or a prebuilt x86 binary fails on it, or worse succeeds and produces the
+/// wrong artefact. So this is a fact about the machine somebody is buying
+/// rather than a detail of how it is built.
+///
+/// **It is also in [`Shape::display_name`]** — `Linux ARM Large EU` — which
+/// is where a reader meets it, because the new codes are
+/// platform · architecture · size · region. This field is the same fact in
+/// a form a program can check, so that nothing has to parse a display
+/// string to know what it is selling. `processor` in the desktop chooser
+/// used to read the chip out of `display_name` with a regex and that is
+/// exactly the mistake this prevents a second time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Architecture {
+    /// 64-bit x86. What every Firetower shape was until Large.
+    X86,
+    /// 64-bit ARM. Large is the only one, and it is the only machine that
+    /// exists in that gap — the x86 machine with Large's specs provisions
+    /// one time in nine.
+    Arm,
+}
+
 /// How a shape is sold, which decides what releasing one does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -417,6 +444,17 @@ pub struct Shape {
     pub region_label: Option<String>,
     /// Which of the two lists this belongs in. See [`ShapeKind`].
     pub kind: ShapeKind,
+    /// Which instruction set it runs — see [`Architecture`].
+    ///
+    /// **`None` is "this catalogue does not say", and it is drawn as
+    /// nothing.** Not as `x86`: a default in either direction is a claim
+    /// about somebody's machine that nothing checked, and the one wearing
+    /// the wrong answer breaks a build either way round. It is optional for
+    /// `Shape::region_label`'s reason — so the hosted catalogue can fill it
+    /// without this side changing — and `region_label`'s note is the same
+    /// note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<Architecture>,
     /// What to call it on screen.
     pub display_name: String,
     pub cpus: u32,
@@ -666,8 +704,8 @@ mod tests {
 
     /// **A catalogue that says nothing new looks exactly as it did.**
     ///
-    /// `regionLabel`, `image` and `pricePerHour` are all additive, and all
-    /// have to be *absent* rather than `null` when unset.
+    /// `regionLabel`, `image`, `pricePerHour` and `architecture` are all
+    /// additive, and all have to be *absent* rather than `null` when unset.
     /// `fixtures/machines-v1.json` is committed identically in `backend` and
     /// compared by key path on both sides, so a `null` here is a key there —
     /// a contract break in a repository this one cannot change, for fields
@@ -688,6 +726,7 @@ mod tests {
                 currency: CurrencyCode::from_stored("USD"),
             },
             price_per_hour: None,
+            architecture: None,
             term: Term::Prorated,
             in_stock: true,
             image: None,
@@ -695,9 +734,9 @@ mod tests {
         let json = serde_json::to_value(&plain).expect("it serialises");
         let on_the_wire: Vec<&String> = json.as_object().expect("an object").keys().collect();
         assert!(
-            !on_the_wire
-                .iter()
-                .any(|k| *k == "regionLabel" || *k == "image" || *k == "pricePerHour"),
+            !on_the_wire.iter().any(|k| {
+                *k == "regionLabel" || *k == "image" || *k == "pricePerHour" || *k == "architecture"
+            }),
             "an unfilled field is on the wire: {on_the_wire:?}"
         );
 
@@ -712,6 +751,47 @@ mod tests {
             serde_json::from_value::<Shape>(older).expect("it reads"),
             plain
         );
+    }
+
+    /// **`arm` survives the wire, and absent is not `x86`.**
+    ///
+    /// The one field on a shape that a wrong answer is worse than no answer
+    /// on. Large is the only ARM class and an x86 container image fails on
+    /// it, or worse succeeds and produces the wrong artefact — so a
+    /// catalogue that does not say must read as *not saying*, and a
+    /// catalogue that says `arm` must still say `arm` at the other end.
+    #[test]
+    fn an_architecture_is_carried_and_never_guessed() {
+        let large: Shape = serde_json::from_value(serde_json::json!({
+            "code": "linux-arm-large-eu", "region": "eu", "kind": "general",
+            "architecture": "arm", "displayName": "Linux ARM Large EU",
+            "cpus": 8, "memoryMb": 16384, "diskGb": 160,
+            "pricePerMonth": { "cents": 5110, "currency": "USD" },
+            "pricePerHour": { "micros": 70000, "currency": "USD" },
+            "term": "prorated", "inStock": true,
+        }))
+        .expect("it reads");
+        assert_eq!(large.architecture, Some(Architecture::Arm));
+        assert_eq!(
+            serde_json::to_value(&large).expect("it serialises")["architecture"],
+            serde_json::json!("arm"),
+            "lower case on the wire, as every other enum on this type is"
+        );
+
+        // **And the name says it too**, which is where a reader meets it.
+        // Platform, architecture, size, region — so a catalogue whose name
+        // and whose field disagree is a catalogue bug this would catch.
+        assert!(large.display_name.contains("ARM"));
+
+        // A catalogue that does not say says nothing, rather than `x86`.
+        let quiet: Shape = serde_json::from_value(serde_json::json!({
+            "code": "standard-4x16", "region": "eu", "kind": "general",
+            "displayName": "Standard", "cpus": 4, "memoryMb": 16384, "diskGb": 160,
+            "pricePerMonth": { "cents": 3200, "currency": "USD" },
+            "term": "prorated", "inStock": true,
+        }))
+        .expect("it reads");
+        assert_eq!(quiet.architecture, None);
     }
 
     /// **The image says what is on it, and absent is not empty.**

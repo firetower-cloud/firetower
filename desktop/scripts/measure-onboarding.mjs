@@ -67,12 +67,18 @@ if (!existsSync(join(DIST, "index.html"))) {
 }
 
 /* ── the catalogue, as `GET /v1/machines/shapes` answers ────────────────
-   The four rungs `20261216000003` seeds, at the prices it computes and with
-   the display names it writes. The longest of them is
-   `Standard · 16 vCPU · 32 GB`, and it is **in stock on purpose**: a row
-   that is not drawn cannot clip, so putting the longest name on the row
-   that is withheld would have made the measurement look clean by measuring
-   nothing.
+   The four classes the catalogue publishes, at the prices it computes and
+   with the display names it writes — `fixtures/machines-v1.json` is the
+   same four. The longest of them is `Linux x86 Extra large EU`, and it is
+   **in stock on purpose**: a row that is not drawn cannot clip, so putting
+   the longest name on the row that is withheld would have made the
+   measurement look clean by measuring nothing.
+
+   **`Linux ARM Large EU` is the row this exists for.** `ARM` is the end of
+   that string and the end of a string is what an ellipsis takes, so a clip
+   of any size on that row is a customer choosing an ARM machine without
+   being told. The `text clipped` column is the only number here that can
+   see it.
 
    **One out of stock, and it is the row that is not drawn.** Keeping it in
    the fixture is what makes that measurable: the step should show three
@@ -84,18 +90,18 @@ if (!existsSync(join(DIST, "index.html"))) {
    falls back to the monthly figure alone through `perHourAndMonth`, so the
    A and B runs differ by the fixture and not by the build. */
 const HOURLY = process.env.HOURLY !== "0";
-const rung = (code, displayName, cpus, memoryMb, diskGb, cents, micros, inStock = true) => ({
-  code, region: "eu", regionLabel: "Europe", kind: "general", displayName,
+const rung = (code, displayName, architecture, cpus, memoryMb, diskGb, cents, micros, inStock = true) => ({
+  code, region: "eu", regionLabel: "Europe", kind: "general", architecture, displayName,
   cpus, memoryMb, diskGb,
   pricePerMonth: { cents, currency: "USD" },
   ...(HOURLY ? { pricePerHour: { micros, currency: "USD" } } : {}),
   term: "prorated", inStock,
 });
 const SHAPES = [
-  rung("standard-2x4", "Standard · 2 vCPU · 4 GB", 2, 4096, 40, 1000, 14_858),
-  rung("standard-2x8", "Standard · 4 vCPU · 8 GB", 4, 8192, 80, 1500, 22_858, false),
-  rung("standard-4x16", "Standard · 8 vCPU · 16 GB", 8, 16_384, 160, 2700, 42_286),
-  rung("standard-8x32", "Standard · 16 vCPU · 32 GB", 16, 32_768, 320, 5000, 80_143),
+  rung("linux-x86-small-eu", "Linux x86 Small EU", "x86", 2, 4096, 40, 1168, 16_000),
+  rung("linux-x86-standard-eu", "Linux x86 Standard EU", "x86", 4, 8192, 80, 2482, 34_000, false),
+  rung("linux-arm-large-eu", "Linux ARM Large EU", "arm", 8, 16_384, 160, 5110, 70_000),
+  rung("linux-x86-xlarge-eu", "Linux x86 Extra large EU", "x86", 16, 32_768, 640, 22_630, 310_000),
 ];
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json" };
@@ -239,7 +245,7 @@ try {
       if (step === "3" && (await page.locator('[data-testid="machines-continue"]').count())) {
         /* Continue is dead until a row is pressed, which with the skip
            beside it is the whole of how the step says it is optional. */
-        const row = page.locator('[data-testid="machine-shape-standard-4x16"]');
+        const row = page.locator('[data-testid="machine-shape-linux-arm-large-eu"]');
         if (await row.count()) {
           await row.click();
           await page.waitForTimeout(120);

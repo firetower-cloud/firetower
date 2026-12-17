@@ -340,6 +340,15 @@ impl MachineSupplier for FakeSupplier {
                         // answered before the field existed.
                         region_label: None,
                         kind: *kind,
+                        // **Left unset for `region_label`'s reason**, and it
+                        // is the more important of the two: a fake that
+                        // answered `x86` for everything would let a reader
+                        // that cannot cope with a catalogue which does not
+                        // say pass every test in this file — and the one
+                        // thing that must never happen to this field is a
+                        // confident wrong answer. The desktop's own fixtures
+                        // carry both values; this carries neither.
+                        architecture: None,
                         display_name: format!("{cpus} vCPU · {} GB", memory_mb / 1_024),
                         cpus: *cpus,
                         memory_mb: *memory_mb,

@@ -49,6 +49,7 @@ export const listShapesResponseMemoryMbMin = 0;
 
 
 export const ListShapesResponseItem = zod.object({
+  "architecture": zod.union([zod.null(),zod.enum(['x86', 'arm']).describe('Which instruction set it runs — see [`Architecture`].\n\n**`None` is "this catalogue does not say", and it is drawn as\nnothing.** Not as `x86`: a default in either direction is a claim\nabout somebody\'s machine that nothing checked, and the one wearing\nthe wrong answer breaks a build either way round. It is optional for\n`Shape::region_label`\'s reason — so the hosted catalogue can fill it\nwithout this side changing — and `region_label`\'s note is the same\nnote.')]).optional(),
   "code": zod.string().describe('Which size is being rented, by Firetower Cloud\'s catalogue code.\n\nA code and not a size: what `standard-4x16` costs, how much memory it has\nand whether it is sold by the hour are the catalogue\'s answers, read with\n`MachineSupplier::catalogue`. Carrying only the code means a re-priced\ncatalogue does not have to be mirrored here.'),
   "cpus": zod.int().min(listShapesResponseCpusMin),
   "diskGb": zod.int().min(listShapesResponseDiskGbMin),

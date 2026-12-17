@@ -1390,7 +1390,12 @@ describe("the machines step", () => {
     expect(copy.AGENTS_RUN_ON).toBe(
       "Agents run on a machine. Rent one now, or connect your own later.",
     );
-    expect(copy.diskOf(160)).toBe("160 GB disk");
+    expect(copy.specsOf("ARM", 8, "16 GB", "160 GB")).toBe(
+      "ARM · 8 vCPU · 16 GB · 160 GB disk",
+    );
+    /* A catalogue that does not say its architecture draws no architecture,
+       rather than the line claiming an x86 nothing checked. */
+    expect(copy.specsOf(null, 8, "16 GB", "160 GB")).toBe("8 vCPU · 16 GB · 160 GB disk");
     expect(machines.onceItIsReady("$32/mo")).toBe("$32/mo, once it is ready");
   });
 });

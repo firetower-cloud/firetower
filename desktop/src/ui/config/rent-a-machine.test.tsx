@@ -36,16 +36,25 @@ import type { Host, Shape } from "~/api/generated/model";
 
 const AT = "2026-12-06T00:00:00Z";
 
+/**
+ * The ARM class, because it is the one with a rule attached to it.
+ *
+ * `$0.070` an hour, and `pricePerMonth` is 730 of them — the figure drawn
+ * beside a class is `api/money.monthlyOf`, which multiplies, so a fixture
+ * whose monthly field disagreed with its rate would be asserting a price
+ * nothing draws.
+ */
 const shape = (over: Partial<Shape> = {}): Shape => ({
-  code: "standard-4x16",
+  code: "linux-arm-large-eu",
   region: "eu",
   kind: "general",
-  displayName: "Standard",
-  cpus: 4,
+  architecture: "arm",
+  displayName: "Linux ARM Large EU",
+  cpus: 8,
   memoryMb: 16384,
   diskGb: 160,
-  pricePerMonth: { cents: 2700, currency: "USD" },
-  pricePerHour: { micros: 42286, currency: "USD" },
+  pricePerMonth: { cents: 5110, currency: "USD" },
+  pricePerHour: { micros: 70_000, currency: "USD" },
   term: "prorated",
   inStock: true,
   ...over,
@@ -229,9 +238,30 @@ describe("the hourly rate is on the screen, not only on the wire", () => {
    */
   it("draws both figures on a shape row", () => {
     const html = draw(<ShapeRow shape={shape()} on={false} onPick={() => {}} />);
-    expect(html).toContain("$0.0423/h");
-    expect(html).toContain("$27/mo");
+    expect(html).toContain("$0.07/h");
+    /* 730 hours of $0.07, which is what a month of an hourly machine costs.
+       Not `pricePerMonth` off the wire — see `api/money.monthlyOf`. */
+    expect(html).toContain("$51.10/mo");
     expect(html).toContain("·");
+  });
+
+  /**
+   * **The name, which this row drew nowhere at all.**
+   *
+   * It was deliberately omitted while `displayName` held the provider's own
+   * SKU. The names are the product's own now — platform, architecture, size
+   * and region — and `ARM` in one of them decides whether a customer's x86
+   * container image runs, so the row that an ARM machine is chosen from may
+   * not be silent about it. Asserted on rendered markup, for the reason the
+   * test above it is: a formatter nobody calls passes a test of the
+   * formatter.
+   */
+  it("names the class on the row an ARM machine is chosen from", () => {
+    const html = draw(<ShapeRow shape={shape()} on={false} onPick={() => {}} />);
+    expect(html).toContain("Linux ARM Large EU");
+    /* **And the whole of it.** `truncate` on this span is the one way the
+       architecture leaves the screen while the row still looks right. */
+    expect(html).not.toMatch(/class="[^"]*\btruncate\b[^"]*"[^>]*>Linux ARM Large EU/);
   });
 
   /**
@@ -242,38 +272,53 @@ describe("the hourly rate is on the screen, not only on the wire", () => {
    */
   it("says From on the card that stands for a line, and not on a row", () => {
     const cheap = shape({
-      code: "standard-2x4",
-      pricePerMonth: { cents: 1000, currency: "USD" },
-      pricePerHour: { micros: 14858, currency: "USD" },
+      code: "linux-x86-small-eu",
+      architecture: "x86",
+      displayName: "Linux x86 Small EU",
+      pricePerMonth: { cents: 1168, currency: "USD" },
+      pricePerHour: { micros: 16_000, currency: "USD" },
     });
-    expect(onKindCards([shape(), cheap])).toContain("From $0.0149/h · $10/mo");
+    expect(onKindCards([shape(), cheap])).toContain("From $0.016/h · $11.68/mo");
 
     const row = draw(<ShapeRow shape={cheap} on={false} onPick={() => {}} />);
-    expect(row).toContain("$0.0149/h · $10/mo");
+    expect(row).toContain("$0.016/h · $11.68/mo");
     expect(row).not.toContain("From");
   });
 
   /**
-   * **The floor of each column, not one shape's pair.** The supplier prices
-   * by the hour and by the month independently. On a catalogue where the
-   * two disagree about which shape is cheapest, taking the monthly winner's
-   * hourly rate would publish a number nobody can buy — so this builds a
-   * catalogue where they do disagree and checks both halves are the lowest.
+   * **The floor of each column, not one shape's pair.**
+   *
+   * **The catalogue this is about changed, and the rule did not.** While a
+   * supplier quoted an hourly figure and a monthly one independently, two
+   * hourly shapes could disagree about which was cheapest. They cannot any
+   * more: a month is 730 of the hour, so for two hourly shapes the two
+   * floors are always the same shape.
+   *
+   * They can still disagree, and this is the catalogue where they do — an
+   * hourly class beside a shape sold **by the month**, which publishes no
+   * rate at all. `cheapestRate` cannot see the monthly one and `cheapest`
+   * can, so the hour comes off the class and the month off the shape with
+   * no rate. Taking either shape's pair whole would publish a figure
+   * nobody can buy, which is the defect the two functions exist to stop.
    */
   it("takes the lowest of each figure, even when they belong to different shapes", () => {
-    const cheapByMonth = shape({
-      code: "a",
-      pricePerMonth: { cents: 1000, currency: "USD" },
-      pricePerHour: { micros: 90_000, currency: "USD" },
+    const hourly = shape({
+      code: "linux-x86-standard-eu",
+      architecture: "x86",
+      displayName: "Linux x86 Standard EU",
+      pricePerMonth: { cents: 2482, currency: "USD" },
+      pricePerHour: { micros: 34_000, currency: "USD" },
     });
-    const cheapByHour = shape({
-      code: "b",
-      pricePerMonth: { cents: 9900, currency: "USD" },
-      pricePerHour: { micros: 14_858, currency: "USD" },
+    const byTheMonth = shape({
+      code: "dedicated-16x64",
+      displayName: "Dedicated",
+      term: "monthly",
+      pricePerMonth: { cents: 2000, currency: "USD" },
+      pricePerHour: undefined,
     });
-    // $10 is the cheaper month and belongs to `a`; $0.0149 is the cheaper
-    // hour and belongs to `b`. The line carries one from each.
-    expect(onKindCards([cheapByMonth, cheapByHour])).toContain("From $0.0149/h · $10/mo");
+    /* $20 is the cheaper month and belongs to the monthly shape; $0.034 is
+       the only hour there is and belongs to the other. One from each. */
+    expect(onKindCards([hourly, byTheMonth])).toContain("From $0.034/h · $20/mo");
   });
 
   /**
@@ -286,7 +331,9 @@ describe("the hourly rate is on the screen, not only on the wire", () => {
     const html = draw(
       <ShapeRow shape={shape({ pricePerHour: undefined })} on={false} onPick={() => {}} />,
     );
-    expect(html).toContain("$27/mo");
+    /* No rate to multiply, so `monthlyOf` falls back to what the catalogue
+       published — which is the whole of a monthly shape's price. */
+    expect(html).toContain("$51.10/mo");
     expect(html).not.toContain("/h");
     expect(html).not.toContain("·");
   });
@@ -306,7 +353,7 @@ describe("the fifty-five seconds a machine takes to arrive", () => {
   const leased = (state: NonNullable<Host["lease"]>["state"], over: Partial<Host> = {}) =>
     machine({
       state: "Unreachable",
-      lease: { reference: "l_1", shape: "standard-4x16", region: "eu", state },
+      lease: { reference: "l_1", shape: "linux-arm-large-eu", region: "eu", state },
       ...over,
     });
 
@@ -603,7 +650,7 @@ describe("a machine that is still being made", () => {
   const leased = (state: NonNullable<Host["lease"]>["state"], over: Partial<Host> = {}) =>
     machine({
       state: "Unreachable",
-      lease: { reference: "l_1", shape: "standard-4x16", region: "eu", state },
+      lease: { reference: "l_1", shape: "linux-arm-large-eu", region: "eu", state },
       ...over,
     });
 

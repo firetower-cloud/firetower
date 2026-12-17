@@ -172,6 +172,31 @@ export function perHourAndMonth(hourly: Rate | null | undefined, monthly: Money)
 }
 
 /**
+ * How many hours a month is, where one is quoted beside a rate.
+ *
+ * **730, which is a year's hours over twelve** — 8760/12 — and not 720 or
+ * 744. Every machine is billed by the hour against a Stripe meter, so a
+ * month of one is this many of them, and the number is the same in January
+ * as in February.
+ *
+ * **Nothing in this module multiplies by it.** `Shape.pricePerMonth` is the
+ * catalogue's own answer and the catalogue is where the arithmetic happens:
+ * two places computing one figure is two places that eventually disagree,
+ * and the one on the screen would be the one nobody checked against the
+ * invoice. This is here so that a test can assert the server did it, and so
+ * that a reader of `perHourAndMonth` knows what relates its two halves.
+ *
+ * **Not to be confused with the supplier's monthly figure.** A provider
+ * quotes an hourly price *and* a monthly one, and its monthly is cheaper
+ * than 730 of its hours because it is a cap on what Firetower is charged —
+ * which is why `Shape::price_per_hour`'s own note says the two are read
+ * independently and never derived from each other. That is about what a
+ * machine costs *us*. What a customer pays has no cap, so for them the
+ * relationship is exact.
+ */
+export const HOURS_IN_A_MONTH = 730;
+
+/**
  * The cheapest of a set, for the *From …* line under a verb.
  *
  * **`undefined` when the set is empty or spans currencies.** Picking the
