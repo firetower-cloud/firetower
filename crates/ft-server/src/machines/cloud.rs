@@ -549,7 +549,15 @@ impl MachineSupplier for CloudSupplier {
         let got: MachineStatus = self
             .read(
                 self.http
-                    .post(self.at(&format!("/v1/machines/{}/installed", r.as_str()))),
+                    .post(self.at(&format!("/v1/machines/{}/installed", r.as_str())))
+                    // **An empty body, so the request carries
+                    // `Content-Length: 0`.** Without it `reqwest` sends
+                    // neither a length nor a chunked encoding, and Google's
+                    // front end answers `411 Length Required` before the
+                    // request reaches the service — so this call never
+                    // arrived, no lease ever reached `ready`, and nothing
+                    // was ever billed. See `no_bodyless_post_leaves_this_file`.
+                    .body(""),
                 "record that the worker arrived",
             )
             .await?;
@@ -588,6 +596,62 @@ impl MachineSupplier for CloudSupplier {
 
 #[cfg(test)]
 mod tests {
+
+    /// **A POST with no body is refused by Google's front end with `411
+    /// Length Required`, before it reaches the service.**
+    ///
+    /// `reqwest` sends neither `Content-Length` nor `Transfer-Encoding` for a
+    /// request built with no body, and the load balancer in front of
+    /// Firetower Cloud will not accept that on a POST. The request never
+    /// arrives, so the service logs nothing and the failure looks like the
+    /// far end being silent.
+    ///
+    /// It cost a production incident: `installed` is how a rented machine
+    /// becomes `ready`, `ready` is the only thing that starts billing, and a
+    /// real customer's machine ran for half an hour earning nothing while
+    /// this call 411'd on every retry. `billing_portal` had the same defect
+    /// and had simply never been pressed.
+    ///
+    /// Asked of the source rather than by making a request, because the
+    /// thing that goes wrong is somebody adding a *new* bodyless POST — and
+    /// a test that needs a network to notice is one that notices too late.
+    #[test]
+    fn no_bodyless_post_leaves_this_crate() {
+        const SOURCES: &[(&str, &str)] = &[
+            ("machines/cloud.rs", include_str!("cloud.rs")),
+            ("billing/cloud.rs", include_str!("../billing/cloud.rs")),
+        ];
+
+        let mut bad = Vec::new();
+        for (name, source) in SOURCES {
+            for (n, line) in source.lines().enumerate() {
+                if !line.contains(".post(self.at(") {
+                    continue;
+                }
+                // The builder continues over the next several lines, and a
+                // comment can sit between the verb and the body — this one
+                // does. Sixteen is comfortably past the longest such gap and
+                // still short of the next call.
+                let rest: String = source
+                    .lines()
+                    .skip(n)
+                    .take(16)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !rest.contains(".json(") && !rest.contains(".body(") {
+                    bad.push(format!("{name}:{}", n + 1));
+                }
+            }
+        }
+
+        assert!(
+            bad.is_empty(),
+            "these POSTs carry no body, so they will be refused `411 Length \
+             Required` by the front end and never reach Firetower Cloud: \
+             {bad:#?} — add `.body(\"\")` so the request carries \
+             `Content-Length: 0`."
+        );
+    }
     use super::*;
 
     /// **The catalogue asks on behalf of a tenant.**

@@ -499,7 +499,11 @@ impl Selling {
     pub async fn billing_portal(&self, org_id: &str) -> Result<HostedPage, CloudError> {
         self.send(
             self.http
-                .post(self.at(&format!("/v1/organisations/{org_id}/billing-portal"))),
+                .post(self.at(&format!("/v1/organisations/{org_id}/billing-portal")))
+                // The same `411` as `installed` — see that call. This one has
+                // never been exercised in production, so it was waiting to
+                // fail the first time somebody pressed the button.
+                .body(""),
             "opening the billing portal",
         )
         .await
