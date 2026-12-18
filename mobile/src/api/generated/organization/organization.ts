@@ -742,8 +742,8 @@ export const useCreateMyOrganisation = <TError = ApiError,
 }
 
 /**
- * **The money is stopped first and the delete does not happen if it
- * cannot be.** See the order below, which is the whole of this handler.
+ * **Refused while anything is still running, rather than tearing it down.**
+ * See the three checks below, which are the whole of this handler.
  * @summary Delete the organisation, and everything filed under it.
  */
 export const deleteMyOrganisation = async (orgId: string, options?: Parameters<typeof http>[1]): Promise<void> => {
