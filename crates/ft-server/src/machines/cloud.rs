@@ -32,6 +32,30 @@
 //!
 //! `backend`'s `machines/mod.rs` carries the same paragraph from the far end.
 //!
+//! ## Two credentials open this wire, and the second one is why
+//!
+//! An installation that was **bought** holds an `ftc_` credential, issued to
+//! it by Firetower Cloud and kept in the vault. That is
+//! [`super::credential`], it is unchanged, and it is what this supplier
+//! presents whenever there is one.
+//!
+//! Firetower Cloud's *own* control plane — `cloud.usefiretower.com` — holds
+//! no `ftc_` and cannot be issued one: the route that issues them
+//! authenticates a Firebase user and resolves an installation that account
+//! owns, and nobody bought this deployment. What it does hold, and has held
+//! since selling shipped, is [`crate::billing::cloud::TOKEN_ENV`] — the
+//! credential it presents to register an organisation and subscribe it.
+//!
+//! So that is what it presents here too, in the same header, to the same
+//! service, in the same direction. Firetower Cloud binds it to one
+//! installation of its own and refuses every other, so the credential cannot
+//! be aimed at a customer's. `backend`'s `installation.rs` carries the
+//! security argument whole from the far end, including what it gives up.
+//!
+//! **The narrower credential wins.** An installation that holds an `ftc_`
+//! uses it, whatever else is set, so nothing about this changes what a bought
+//! installation does.
+//!
 //! ## What it holds, and what it must never hold
 //!
 //! A base address, a tenant id and a handle on the credential for *Firetower
@@ -96,6 +120,14 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 /// declaration here would be a second place for the spelling to drift.
 pub use crate::billing::cloud::URL_ENV;
 
+/// What this deployment presents when it holds no `ftc_`, and the header it
+/// goes in.
+///
+/// **One declaration for one credential**, for `URL_ENV`'s reason: these are
+/// `billing::cloud`'s and are re-exported rather than re-spelled, so the
+/// value and the place it goes cannot drift from the ones selling uses.
+pub(crate) use crate::billing::cloud::{HEADER as TO_CLOUD_HEADER, TOKEN_ENV as TO_CLOUD_ENV};
+
 /// Which installation this is, as Firetower Cloud named it.
 ///
 /// Not a secret: an opaque identifier that is **checked** on the far side
@@ -114,6 +146,17 @@ enum Credential {
     /// The vault. See [`super::credential`] for why it is the vault and not
     /// the digest pattern `crate::provisioning` uses.
     InTheVault(OrgVault),
+    /// **This deployment's own credential for Firetower Cloud**, which it
+    /// already holds in order to sell an organisation. Presented in
+    /// [`TO_CLOUD_HEADER`] and never as a bearer — see the module note.
+    ///
+    /// Held as a value rather than read per call, which is what the vault arm
+    /// above exists to avoid. It costs nothing here: this is the same
+    /// `String` `billing::cloud::Selling` already holds for the life of the
+    /// process, so the credential is resident either way and a second handle
+    /// on it adds no exposure. `Zeroizing` so that the *copy* this type made
+    /// is cleared when the supplier is dropped.
+    TheDeployments(Zeroizing<String>),
     /// A value in hand. **Tests only**, and unbuildable in a release binary.
     #[cfg(test)]
     InHand(String),
@@ -148,6 +191,24 @@ impl CloudSupplier {
         vault: OrgVault,
     ) -> Result<Self> {
         Self::with(base, tenant_id, Credential::InTheVault(vault))
+    }
+
+    /// One presenting the credential this deployment already holds.
+    ///
+    /// **For the deployment that can never be issued an `ftc_`**, which is
+    /// exactly one: Firetower Cloud's own control plane. Every other
+    /// installation reaches [`Self::new`] because it holds one — see
+    /// `switch::cloud`, which tries the vault first.
+    pub fn presenting_what_it_holds(
+        base: impl Into<String>,
+        tenant_id: impl Into<String>,
+        token: &str,
+    ) -> Result<Self> {
+        Self::with(
+            base,
+            tenant_id,
+            Credential::TheDeployments(Zeroizing::new(token.to_string())),
+        )
     }
 
     fn with(
@@ -219,9 +280,37 @@ impl CloudSupplier {
     async fn credential(&self, what: &str) -> Result<Zeroizing<String>> {
         match &self.credential {
             Credential::InTheVault(vault) => credential::present(vault, what).await,
+            Credential::TheDeployments(value) => Ok(value.clone()),
             #[cfg(test)]
             Credential::InHand(value) => Ok(Zeroizing::new(value.clone())),
         }
+    }
+
+    /// A request with this deployment's credential on it, in the place that
+    /// credential goes.
+    ///
+    /// **The one place either credential is attached**, so a seventh call
+    /// added later cannot be written to present the wrong one — and so the
+    /// decision is read once rather than at six call sites.
+    ///
+    /// An `ftc_` is a bearer, which is what `backend`'s `installation.rs`
+    /// reads. The deployment's own is **not**: it goes in
+    /// [`TO_CLOUD_HEADER`], because two bearer credentials already arrive at
+    /// that service on `Authorization` and a third would make telling them
+    /// apart a thing that has to be got right rather than one that cannot be
+    /// got wrong. `backend`'s `provisioning.rs` makes that argument.
+    async fn presenting(
+        &self,
+        request: reqwest::RequestBuilder,
+        what: &str,
+    ) -> Result<reqwest::RequestBuilder> {
+        Ok(match &self.credential {
+            Credential::TheDeployments(token) => request.header(TO_CLOUD_HEADER, token.as_str()),
+            // Read for one call, with a reason in the access log.
+            Credential::InTheVault(_) => request.bearer_auth(self.credential(what).await?.as_str()),
+            #[cfg(test)]
+            Credential::InHand(_) => request.bearer_auth(self.credential(what).await?.as_str()),
+        })
     }
 
     /// Asking what this installation may rent.
@@ -256,8 +345,9 @@ impl CloudSupplier {
         request: reqwest::RequestBuilder,
         what: &str,
     ) -> Result<T> {
-        let answer = request
-            .bearer_auth(self.credential(what).await?.as_str())
+        let answer = self
+            .presenting(request, what)
+            .await?
             .send()
             .await
             .with_context(|| format!("asking Firetower Cloud to {what}"))?;
@@ -341,8 +431,8 @@ impl MachineSupplier for CloudSupplier {
     /// a fault behind a state that looks deliberate.
     async fn catalogue(&self) -> Result<Vec<Shape>> {
         let answer = self
-            .shapes_request()
-            .bearer_auth(self.credential("say what it has").await?.as_str())
+            .presenting(self.shapes_request(), "say what it has")
+            .await?
             .send()
             .await
             .context("asking Firetower Cloud what it has")?;
@@ -387,15 +477,12 @@ impl MachineSupplier for CloudSupplier {
         // Read for this one call. A credential the vault cannot give back is
         // `Unavailable` rather than `Refused`: nothing was decided about this
         // request, and the next attempt may well find a database that answers.
-        let credential = self
-            .credential("rent a machine")
+        let asking = self
+            .presenting(self.http.post(self.at("/v1/machines")), "rent a machine")
             .await
             .map_err(|e| AcquireError::Unavailable(format!("{e:#}")))?;
 
-        let answer = self
-            .http
-            .post(self.at("/v1/machines"))
-            .bearer_auth(credential.as_str())
+        let answer = asking
             .json(&CreateMachine {
                 // **The organisation that will be billed**, and it is an
                 // `Org` rather than a `String` all the way to here for that
@@ -519,6 +606,103 @@ mod tests {
             Credential::InHand("ftc_test_credential".into()),
         )
         .expect("a supplier is built")
+    }
+
+    /// One presenting the credential a deployment already holds, which is
+    /// the only kind Firetower Cloud's own control plane can have.
+    fn presenting_what_it_holds() -> CloudSupplier {
+        CloudSupplier::presenting_what_it_holds(
+            "https://cloud.example",
+            "t_7",
+            A_DEPLOYMENT_CREDENTIAL,
+        )
+        .expect("a supplier is built")
+    }
+
+    /// Thirty-two characters, so a value the far side's own length floor
+    /// would accept. See `backend`'s `provisioning::MINIMUM_TOKEN`.
+    const A_DEPLOYMENT_CREDENTIAL: &str = "k7qf2x9mra4td8bz0cjn5pvw1hsy6ge3";
+
+    /// **Each credential goes where that credential goes, and nowhere else.**
+    ///
+    /// Two bearer credentials already arrive at Firetower Cloud on
+    /// `Authorization` — a Firebase ID token and an `ftc_` — and a third
+    /// would make telling them apart a thing that has to be got right. So
+    /// the deployment's own travels in its own header, and this is the
+    /// measurement rather than the intention.
+    ///
+    /// The assertion that earns its place is the **negative** one in each
+    /// half: a `presenting` that attached both would satisfy the positives
+    /// and would put a deployment secret on a header a generated client
+    /// overwrites, and an `ftc_` in `x-firetower-to-cloud` would be refused
+    /// by a service that never looks for one there.
+    #[tokio::test]
+    async fn each_credential_travels_where_that_credential_goes() {
+        let deployment = presenting_what_it_holds();
+        let asked = deployment
+            .presenting(deployment.shapes_request(), "say what it has")
+            .await
+            .expect("a credential in hand needs no vault")
+            .build()
+            .expect("the request is built");
+        assert_eq!(
+            asked
+                .headers()
+                .get(TO_CLOUD_HEADER)
+                .map(|v| v.to_str().unwrap()),
+            Some(A_DEPLOYMENT_CREDENTIAL)
+        );
+        assert!(
+            asked
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .is_none(),
+            "the deployment's credential is not a bearer and must not be sent as one"
+        );
+
+        // The control, and the behaviour nothing about this may change: an
+        // installation that was issued a credential presents it exactly as
+        // it did before.
+        let issued = supplier();
+        let asked = issued
+            .presenting(issued.shapes_request(), "say what it has")
+            .await
+            .expect("a credential in hand needs no vault")
+            .build()
+            .expect("the request is built");
+        assert_eq!(
+            asked
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .map(|v| v.to_str().unwrap()),
+            Some("Bearer ftc_test_credential")
+        );
+        assert!(
+            asked.headers().get(TO_CLOUD_HEADER).is_none(),
+            "an issued credential in the deployment's header would be refused \
+             by a service that never looks for one there"
+        );
+    }
+
+    /// And the installation on the request is the same either way.
+    ///
+    /// The tenant is configuration, not a property of the credential, and a
+    /// build that derived it from one would answer for the wrong
+    /// installation on exactly one of the two paths — which is the half
+    /// nobody runs locally.
+    #[test]
+    fn the_tenant_is_named_whichever_credential_is_held() {
+        for it in [supplier(), presenting_what_it_holds()] {
+            let asked = it.shapes_request().build().expect("the request is built");
+            assert_eq!(
+                asked
+                    .url()
+                    .query_pairs()
+                    .find(|(k, _)| k == "tenantId")
+                    .map(|(_, v)| v.to_string()),
+                Some("t_7".to_string())
+            );
+        }
     }
 
     #[test]

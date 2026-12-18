@@ -19,6 +19,27 @@
 //!   the environment because neither is a secret; the credential is read
 //!   from the vault, because it is.
 //!
+//! ## And the one deployment that can never be issued a credential
+//!
+//! `FIRETOWER_MACHINES=cloud` used to mean *and holds an `ftc_`*, full stop.
+//! It cannot mean only that, because Firetower Cloud's own control plane —
+//! `cloud.usefiretower.com` — can never hold one: the route that issues an
+//! `ftc_` authenticates a Firebase user and resolves an installation that
+//! account owns, and nobody bought this deployment.
+//!
+//! So [`cloud`] falls back, in that order and no other: **an `ftc_` if there
+//! is one**, and otherwise the credential this deployment already holds for
+//! Firetower Cloud — [`crate::billing::cloud::TOKEN_ENV`], the one that
+//! sells an organisation. Same service, same direction, same header; the far
+//! side binds it to one installation of its own and refuses every other.
+//! [`super::cloud`] carries that argument and `backend`'s `installation.rs`
+//! carries the whole of it.
+//!
+//! **The order is the whole of the no-regression claim.** An installation
+//! that holds an `ftc_` reaches the vault arm and never looks at the second,
+//! so nothing about a bought installation changes — and an installation that
+//! holds neither is off, loudly, exactly as it was.
+//!
 //! ## The credential is not a variable any more
 //!
 //! `FIRETOWER_CLOUD_TOKEN` was a `String` on [`CloudSupplier`], read once
@@ -121,10 +142,45 @@ pub const COMING_UP_FOR: Duration = Duration::from_secs(12);
 /// because the one thing this function must never do is make an installation
 /// that rents nothing depend on a database read.
 pub async fn from_env(vault: Option<&OrgVault>) -> Option<Arc<dyn MachineSupplier>> {
+    from_reader(|key| std::env::var(key).ok(), vault).await
+}
+
+/// [`from_env`] with the reading handed in, so a test can ask **which
+/// variables were read** and not only what was returned.
+///
+/// ## The switch is read first and alone
+///
+/// An installation that never heard of renting reads exactly one variable —
+/// the one that would have to be read to find out — and this function
+/// returns on the next line. The three below are a deployment that asked for
+/// something, and a self-hosted Firetower is not one.
+///
+/// That is the half of *"no variable read"* a return value cannot show, and
+/// it is why this seam exists rather than the four reads sitting inline:
+/// `tests::an_installation_that_was_told_nothing_reads_one_variable` is the
+/// measurement, with a control beside it so an implementation that read
+/// nothing at all would fail rather than pass.
+///
+/// It became worth measuring when the deployment's own credential became a
+/// second way into the cloud arm — that variable is set on **every** selling
+/// deployment, so reading it before the switch had spoken is the regression
+/// a self-hoster would feel.
+pub(crate) async fn from_reader(
+    read: impl Fn(&str) -> Option<String>,
+    vault: Option<&OrgVault>,
+) -> Option<Arc<dyn MachineSupplier>> {
+    let switch = read(MACHINES_ENV);
+    let switch = switch.as_deref().map(str::trim).filter(|v| !v.is_empty())?;
+
+    let fake_address = read(FAKE_ADDRESS_ENV);
+    let delivered = read(credential::DELIVERED_BY);
+    let deployments = read(super::cloud::TO_CLOUD_ENV);
+
     chosen(
-        std::env::var(MACHINES_ENV).ok().as_deref(),
-        std::env::var(FAKE_ADDRESS_ENV).ok().as_deref(),
-        std::env::var(credential::DELIVERED_BY).ok().as_deref(),
+        Some(switch),
+        fake_address.as_deref(),
+        delivered.as_deref(),
+        deployments.as_deref(),
         vault,
     )
     .await
@@ -143,6 +199,7 @@ pub async fn chosen(
     value: Option<&str>,
     fake_address: Option<&str>,
     delivered: Option<&str>,
+    deployments: Option<&str>,
     vault: Option<&OrgVault>,
 ) -> Option<Arc<dyn MachineSupplier>> {
     // An empty variable is an unset one. `FIRETOWER_MACHINES=` in a compose
@@ -167,7 +224,9 @@ pub async fn chosen(
     }
 
     if value.eq_ignore_ascii_case("cloud") {
-        return cloud(delivered, vault).await.map(|c| Arc::new(c) as _);
+        return cloud(delivered, deployments, vault)
+            .await
+            .map(|c| Arc::new(c) as _);
     }
 
     tracing::warn!("{}", copy::not_a_known_value(value));
@@ -181,53 +240,76 @@ pub async fn chosen(
 /// earns a warning: somebody asked for renting and did not get it, which is
 /// not the ordinary silence an unset variable earns. Each of the three has
 /// its own sentence, because they are three different things to go and fix.
-async fn cloud(delivered: Option<&str>, vault: Option<&OrgVault>) -> Option<CloudSupplier> {
+async fn cloud(
+    delivered: Option<&str>,
+    deployments: Option<&str>,
+    vault: Option<&OrgVault>,
+) -> Option<CloudSupplier> {
     let Some((base, tenant_id)) = CloudSupplier::where_it_is() else {
         tracing::warn!("{}", copy::CLOUD_IS_MISSING_ITS_ADDRESS);
         return None;
     };
 
+    // **The issued credential first.** An installation that holds one uses
+    // it and never reaches the arm below, which is what makes this change
+    // nothing at all for a bought installation.
+    //
     // No vault is a process with no database to read a credential from. It
     // is not a deployment state — start-up has one by the time it asks — and
-    // it is here so that a test may ask this question without one.
-    let vault = vault?;
-
-    // Deliver first, then ask. A deployment that has just been given its
-    // first credential should be renting on this boot and not the next one.
-    match credential::delivered(delivered) {
-        Ok(value) => {
-            if let Err(e) = credential::adopt(vault, value).await {
-                tracing::warn!("{}: {e:#}", copy::THE_CREDENTIAL_COULD_NOT_BE_STORED);
+    // it is here so that a test may ask this question without one. It is not
+    // a reason to stop, either: the deployment's own credential needs no
+    // vault.
+    if let Some(vault) = vault {
+        // Deliver first, then ask. A deployment that has just been given its
+        // first credential should be renting on this boot and not the next
+        // one.
+        match credential::delivered(delivered) {
+            Ok(value) => {
+                if let Err(e) = credential::adopt(vault, value).await {
+                    tracing::warn!("{}: {e:#}", copy::THE_CREDENTIAL_COULD_NOT_BE_STORED);
+                    return None;
+                }
+            }
+            // Nothing delivered. Whatever the vault holds stands, which is
+            // what makes a credential outlive the deployment that handed it
+            // over.
+            Err(NotDelivered::Nothing) => {}
+            Err(NotDelivered::NotACredential) => {
+                tracing::warn!("{}", copy::THAT_IS_NOT_A_CREDENTIAL);
                 return None;
             }
         }
-        // Nothing delivered. Whatever the vault holds stands, which is what
-        // makes a credential outlive the deployment that handed it over.
-        Err(NotDelivered::Nothing) => {}
-        Err(NotDelivered::NotACredential) => {
-            tracing::warn!("{}", copy::THAT_IS_NOT_A_CREDENTIAL);
-            return None;
+
+        match credential::held(vault).await {
+            // A client that will not build is worth nothing and is not worth
+            // a panic either: the installation rents nothing, which is the
+            // state almost every installation is in anyway.
+            Ok(true) => return CloudSupplier::new(base, tenant_id, vault.clone()).ok(),
+            Ok(false) => {}
+            // A database that could not be read, which is not the same thing
+            // as a credential that is not there and is not fixed the same
+            // way. **Not a fall-through**: a vault that cannot be asked may
+            // be holding an `ftc_`, and renting over the wider credential
+            // instead of the narrower one is not a decision to make on a
+            // failed read.
+            Err(e) => {
+                tracing::warn!("{}: {e:#}", copy::THE_CREDENTIAL_COULD_NOT_BE_READ);
+                return None;
+            }
         }
     }
 
-    match credential::held(vault).await {
-        Ok(true) => {}
-        Ok(false) => {
-            tracing::warn!("{}", copy::CLOUD_HAS_NO_CREDENTIAL);
-            return None;
-        }
-        // A database that could not be read, which is not the same thing as
-        // a credential that is not there and is not fixed the same way.
-        Err(e) => {
-            tracing::warn!("{}: {e:#}", copy::THE_CREDENTIAL_COULD_NOT_BE_READ);
-            return None;
-        }
-    }
+    // **No `ftc_`.** The one deployment that can never be issued one is
+    // Firetower Cloud's own control plane, and what it does hold is the
+    // credential it already presents to sell an organisation. See the module
+    // note, and `super::cloud` for what the far side does with it.
+    let Some(token) = deployments.map(str::trim).filter(|t| !t.is_empty()) else {
+        tracing::warn!("{}", copy::CLOUD_HAS_NO_CREDENTIAL);
+        return None;
+    };
 
-    // A client that will not build is worth nothing and is not worth a panic
-    // either: the installation rents nothing, which is the state almost every
-    // installation is in anyway.
-    CloudSupplier::new(base, tenant_id, vault.clone()).ok()
+    tracing::info!("{}", copy::RENTING_OVER_THE_CREDENTIAL_IT_HAS);
+    CloudSupplier::presenting_what_it_holds(base, tenant_id, token).ok()
 }
 
 /// `user@host`, or `user@host:port`.
@@ -405,14 +487,33 @@ mod copy {
         "Renting is off: FIRETOWER_MACHINES=cloud also needs FIRETOWER_CLOUD_URL and \
          FIRETOWER_CLOUD_TENANT.";
 
-    /// Said when the address is there and the credential is not.
+    /// Said when the address is there and neither credential is.
     ///
     /// Its own sentence rather than a clause in the one above, because it is
     /// a different thing to go and do: the address is configuration and the
     /// credential is a secret, and they are set in different places.
+    ///
+    /// Three sentences and the third is the exception beside the rule.
+    /// Almost everybody reading this wants the first answer; the one
+    /// deployment that cannot use it is Firetower Cloud's own control plane,
+    /// and sending it to a variable it can never obtain a value for would be
+    /// the worst of the three outcomes.
     pub const CLOUD_HAS_NO_CREDENTIAL: &str =
         "Renting is off: this Firetower holds no credential for Firetower Cloud. Set \
-         FIRETOWER_CLOUD_MACHINES_TOKEN and restart.";
+         FIRETOWER_CLOUD_MACHINES_TOKEN and restart. Firetower Cloud's own control plane \
+         sets FIRETOWER_TO_CLOUD_TOKEN instead.";
+
+    /// Said when renting is on over the credential this deployment already
+    /// had.
+    ///
+    /// Renting being on is the outcome and goes first. Which credential is
+    /// the fact that surprises somebody later — it is the selling one, and
+    /// an issued credential outranks it the moment there is one — so the
+    /// second sentence says what changes that rather than explaining how it
+    /// came about.
+    pub const RENTING_OVER_THE_CREDENTIAL_IT_HAS: &str =
+        "Renting is on, over FIRETOWER_TO_CLOUD_TOKEN. Set \
+         FIRETOWER_CLOUD_MACHINES_TOKEN and this Firetower will use that instead.";
 
     /// Said when the delivered value is not shaped like a credential.
     ///
@@ -455,46 +556,154 @@ mod tests {
     use super::*;
     use crate::machines::an_org;
 
-    /// Whatever the three arguments that are not the switch itself are, for
+    /// Thirty-two characters, so a value that would pass the far side's own
+    /// length floor. See `backend`'s `provisioning::MINIMUM_TOKEN`.
+    const A_DEPLOYMENT_CREDENTIAL: &str = "k7qf2x9mra4td8bz0cjn5pvw1hsy6ge3";
+
+    /// Whatever the four arguments that are not the switch itself are, for
     /// a test that is only about the switch.
     ///
-    /// No credential delivered and no vault, which is every test below: the
-    /// fake arm reaches neither, and the cloud arm is being asserted to stop
-    /// before it would.
+    /// No credential of either kind and no vault, which is every test below:
+    /// the fake arm reaches none of them, and the cloud arm is being asserted
+    /// to stop before it would.
     async fn fake(address: Option<&str>) -> Option<Arc<dyn MachineSupplier>> {
-        chosen(Some("fake"), address, None, None).await
+        chosen(Some("fake"), address, None, None, None).await
     }
 
     /// **Row 1 of the gate.** No variable, no supplier.
+    ///
+    /// Extended when the deployment's own credential became a second way in:
+    /// the switch is still the switch, and **every** credential this process
+    /// could be holding is tried against it here. A build that read one of
+    /// them before the switch had spoken — which is the shape of the
+    /// regression a self-hoster would feel — reaches a supplier from the last
+    /// two cases.
     #[tokio::test]
     async fn an_installation_that_was_told_nothing_rents_from_nobody() {
-        assert!(chosen(None, None, None, None).await.is_none());
+        assert!(chosen(None, None, None, None, None).await.is_none());
         // And an empty one is an unset one, which is how a compose file
         // turns this off without deleting the line.
-        assert!(chosen(Some(""), None, None, None).await.is_none());
-        assert!(chosen(Some("   "), None, None, None).await.is_none());
+        assert!(chosen(Some(""), None, None, None, None).await.is_none());
+        assert!(chosen(Some("   "), None, None, None, None).await.is_none());
         // Including when a credential has been left behind in the
         // environment. The switch is the switch; a credential nothing asked
         // to use is not a deployment that rents.
-        assert!(chosen(None, None, Some("ftc_left_over"), None)
+        assert!(chosen(None, None, Some("ftc_left_over"), None, None)
             .await
             .is_none());
+        // And including the credential **every selling deployment already
+        // has**, which is the one that would turn renting on for somebody
+        // who never asked for it.
+        assert!(
+            chosen(None, None, None, Some(A_DEPLOYMENT_CREDENTIAL), None)
+                .await
+                .is_none(),
+            "a deployment that sells organisations and was told nothing about \
+             machines rents from nobody"
+        );
+        assert!(chosen(
+            None,
+            None,
+            Some("ftc_left_over"),
+            Some(A_DEPLOYMENT_CREDENTIAL),
+            None
+        )
+        .await
+        .is_none());
+    }
+
+    /// **"No variable read" — measured, not asserted.**
+    ///
+    /// The other half of `api::tests::nothing_about_a_missing_supplier_is_logged`:
+    /// that one reads the source for a line a self-hoster would see, and this
+    /// one counts what the process actually asked its environment for.
+    ///
+    /// The mutation it exists for is one line long and looks harmless —
+    /// hoisting the three reads above the `?`. Every other test in this file
+    /// stays green through it, because the *return value* is identical.
+    ///
+    /// The control at the end is what stops this passing against a
+    /// `from_reader` that read nothing at all.
+    #[tokio::test]
+    async fn an_installation_that_was_told_nothing_reads_one_variable() {
+        use std::sync::Mutex;
+
+        let asked: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let supplier = from_reader(
+            |key| {
+                asked.lock().unwrap().push(key.to_string());
+                None
+            },
+            None,
+        )
+        .await;
+
+        assert!(supplier.is_none());
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![MACHINES_ENV.to_string()],
+            "an installation with no machine configuration read something \
+             other than the switch"
+        );
+
+        // The control: a deployment that asked for renting does read the
+        // rest. `cloud` with nowhere to send a request still has no
+        // supplier, which is not what is being asserted here.
+        asked.lock().unwrap().clear();
+        let _ = from_reader(
+            |key| {
+                asked.lock().unwrap().push(key.to_string());
+                (key == MACHINES_ENV).then(|| "cloud".to_string())
+            },
+            None,
+        )
+        .await;
+        let read = asked.lock().unwrap().clone();
+        for key in [
+            MACHINES_ENV,
+            FAKE_ADDRESS_ENV,
+            credential::DELIVERED_BY,
+            super::super::cloud::TO_CLOUD_ENV,
+        ] {
+            assert!(
+                read.iter().any(|k| k == key),
+                "a deployment that asked for renting never read {key}: {read:?}"
+            );
+        }
     }
 
     /// A typo does not quietly become a supplier, and does not become one
     /// quietly either — but it still leaves the installation with none.
     #[tokio::test]
     async fn a_value_this_build_does_not_know_leaves_it_off() {
-        assert!(chosen(Some("a-provider"), None, None, None).await.is_none());
-        assert!(chosen(Some("fakes"), None, None, None).await.is_none());
+        assert!(chosen(Some("a-provider"), None, None, None, None)
+            .await
+            .is_none());
+        assert!(chosen(Some("fakes"), None, None, None, None)
+            .await
+            .is_none());
+        // A credential in hand does not rescue a value this build cannot
+        // read: `FIRETOWER_MACHINES=clod` on a selling deployment is a typo,
+        // not a deployment that rents.
+        assert!(chosen(
+            Some("clod"),
+            None,
+            None,
+            Some(A_DEPLOYMENT_CREDENTIAL),
+            None
+        )
+        .await
+        .is_none());
     }
 
     #[tokio::test]
     async fn asking_for_the_fake_gets_one() {
         assert!(fake(None).await.is_some());
         // Spelled however it was typed: this is read off a shell line.
-        assert!(chosen(Some("FAKE"), None, None, None).await.is_some());
-        assert!(chosen(Some(" fake "), None, None, None).await.is_some());
+        assert!(chosen(Some("FAKE"), None, None, None, None).await.is_some());
+        assert!(chosen(Some(" fake "), None, None, None, None)
+            .await
+            .is_some());
     }
 
     /// `cloud` with no Firetower Cloud to point at is an installation with
@@ -507,18 +716,34 @@ mod tests {
             super::super::cloud::URL_ENV,
             super::super::cloud::TENANT_ENV,
             credential::DELIVERED_BY,
+            super::super::cloud::TO_CLOUD_ENV,
         ] {
             assert!(
                 std::env::var(key).is_err(),
                 "{key} is set in this test process, so this assertion proves nothing"
             );
         }
-        assert!(chosen(Some("cloud"), None, None, None).await.is_none());
-        // And a credential on its own does not make a deployment that rents:
-        // there is still nowhere to present it.
-        assert!(chosen(Some("cloud"), None, Some("ftc_abc_def"), None)
+        assert!(chosen(Some("cloud"), None, None, None, None)
             .await
             .is_none());
+        // And a credential on its own does not make a deployment that rents:
+        // there is still nowhere to present it. Both of them, because either
+        // alone would be a way in if the address check were skipped.
+        assert!(chosen(Some("cloud"), None, Some("ftc_abc_def"), None, None)
+            .await
+            .is_none());
+        assert!(
+            chosen(
+                Some("cloud"),
+                None,
+                None,
+                Some(A_DEPLOYMENT_CREDENTIAL),
+                None
+            )
+            .await
+            .is_none(),
+            "a credential with nowhere to present it is not a deployment that rents"
+        );
     }
 
     #[tokio::test]
