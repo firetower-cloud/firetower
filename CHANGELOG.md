@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.85.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.84.0...firetower-v0.85.0) (2026-12-18)
+
+
+### Features
+
+* **server:** rent over the credential this deployment already holds ([9c1715b](https://github.com/firetower-cloud/firetower/commit/9c1715b62693d76c13296ae3ddbd498b7625d4fa))
+* **server:** rent over the credential this deployment already holds ([4567184](https://github.com/firetower-cloud/firetower/commit/4567184d00eb4748af9224e8b68867d58d62c0a3))
+
 ## [0.84.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.83.0...firetower-v0.84.0) (2026-12-17)
 
 
