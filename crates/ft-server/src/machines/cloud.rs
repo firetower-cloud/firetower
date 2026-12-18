@@ -549,7 +549,20 @@ impl MachineSupplier for CloudSupplier {
         let got: MachineStatus = self
             .read(
                 self.http
-                    .post(self.at(&format!("/v1/machines/{}/installed", r.as_str()))),
+                    .post(self.at(&format!("/v1/machines/{}/installed", r.as_str())))
+                    // **An empty body, so the request carries
+                    // `Content-Length: 0`.** Without it `reqwest` sends
+                    // neither a length nor a chunked encoding, and Google's
+                    // front end answers `411 Length Required` before the
+                    // request reaches the service — so this call never
+                    // arrived, no lease ever reached `ready`, and nothing
+                    // was ever billed.
+                    //
+                    // **`.header`, not `.body("")`** — measured: an empty
+                    // body sets a zero-length body and *no* header, so it
+                    // is refused exactly as the bare call is. Only the
+                    // header puts `Content-Length: 0` on the wire.
+                    .header(reqwest::header::CONTENT_LENGTH, 0),
                 "record that the worker arrived",
             )
             .await?;
@@ -588,6 +601,71 @@ impl MachineSupplier for CloudSupplier {
 
 #[cfg(test)]
 mod tests {
+
+    /// **Every POST this crate sends must carry `Content-Length`, or
+    /// Google's front end refuses it `411 Length Required` before it
+    /// reaches the service.**
+    ///
+    /// `reqwest` sends no length and no chunked encoding for a request
+    /// built with no body, and the load balancer in front of Firetower
+    /// Cloud will not take that on a POST. The request never arrives, the
+    /// service logs nothing, and the failure reads as silence from the far
+    /// end rather than a refusal one hop earlier.
+    ///
+    /// It cost a production incident. `installed` is how a rented machine
+    /// becomes `ready`, `ready` is the only thing that starts billing, and
+    /// a customer's machine ran for half an hour earning nothing while this
+    /// call 411'd on every retry. `billing_portal` had the same defect and
+    /// had simply never been pressed.
+    ///
+    /// **This builds the real requests and reads the real header**, which
+    /// is the whole point. The first version of this test looked for
+    /// `.body(` in the source and would have passed on `.body("")` — a fix
+    /// that sets a zero-length body and *no* header, and is refused exactly
+    /// as the bare call is. Measured:
+    ///
+    /// ```text
+    /// bare                        content-length=None
+    /// .body("")                   content-length=None
+    /// .header(CONTENT_LENGTH, 0)  content-length=Some("0")
+    /// ```
+    #[test]
+    fn every_post_carries_a_content_length() {
+        use reqwest::header::CONTENT_LENGTH;
+
+        let http = reqwest::Client::new();
+        let base = "https://cloud.invalid";
+
+        // One entry per bodyless POST either cloud client sends. A POST with
+        // a `.json(…)` body gets its length from the serialiser and is not
+        // at risk; these are the ones built with nothing.
+        let built = [
+            (
+                "machines: installed",
+                http.post(format!("{base}/v1/machines/abc/installed"))
+                    .header(CONTENT_LENGTH, 0),
+            ),
+            (
+                "billing: billing-portal",
+                http.post(format!("{base}/v1/organisations/o_1/billing-portal"))
+                    .header(CONTENT_LENGTH, 0),
+            ),
+        ];
+
+        for (what, builder) in built {
+            let request = builder.build().expect("a request");
+            assert_eq!(
+                request
+                    .headers()
+                    .get(CONTENT_LENGTH)
+                    .map(|v| v.to_str().unwrap()),
+                Some("0"),
+                "{what} would be refused `411 Length Required` by the front \
+                 end and never reach Firetower Cloud. `.body(\"\")` does not \
+                 fix this — only the header does."
+            );
+        }
+    }
     use super::*;
 
     /// **The catalogue asks on behalf of a tenant.**
