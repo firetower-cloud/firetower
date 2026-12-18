@@ -1383,7 +1383,7 @@ mod tests {
     /// test in this binary, including the two that assert an absence.
     #[tokio::test]
     async fn the_machines_routes_are_there_when_the_fake_is_switched_on() {
-        let supplier = crate::machines::switch::chosen(Some("fake"), None, None, None)
+        let supplier = crate::machines::switch::chosen(Some("fake"), None, None, None, None)
             .await
             .expect("FIRETOWER_MACHINES=fake did not produce a supplier");
 
@@ -1459,6 +1459,17 @@ mod tests {
     /// supplier* at any level, which is the regression — a well-meaning
     /// `warn!("no machine supplier configured")` added by somebody who read
     /// the `None` as a gap.
+    ///
+    /// **It is half of the criterion and the other half is measured.** This
+    /// catches a line that would be *written*;
+    /// `machines::switch::tests::an_installation_that_was_told_nothing_reads_one_variable`
+    /// catches a variable that would be *read*, by handing `from_reader` an
+    /// environment that records what it was asked for. The two were one
+    /// claim — "no variable read, nothing logged" — and only one of them had
+    /// a test, which stopped being affordable when the deployment's own
+    /// credential became a second way into the cloud arm: that variable is
+    /// set on every selling deployment, and reading it early would turn
+    /// renting on for somebody who never asked.
     #[test]
     fn nothing_about_a_missing_supplier_is_logged() {
         for (file, source) in [
@@ -1477,6 +1488,12 @@ mod tests {
                 "machines/credential.rs",
                 include_str!("machines/credential.rs"),
             ),
+            // And the file the machines path now reads a credential *name*
+            // out of. It is selling's, it logs about selling, and a line
+            // here about an installation that rents nothing would reach the
+            // same self-hoster — which is why it joined this list when the
+            // two paths started sharing a constant.
+            ("billing/cloud.rs", include_str!("billing/cloud.rs")),
         ] {
             for line in source.lines() {
                 let code = line.trim_start();

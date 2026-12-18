@@ -57,7 +57,13 @@ pub const URL_ENV: &str = "FIRETOWER_CLOUD_URL";
 pub const TOKEN_ENV: &str = "FIRETOWER_TO_CLOUD_TOKEN";
 
 /// The header Firetower Cloud reads it from.
-const HEADER: &str = "x-firetower-to-cloud";
+///
+/// `pub(crate)` because [`crate::machines::cloud`] presents the same
+/// credential in the same header, for the one deployment that holds no `ftc_`
+/// and can never be issued one. **One declaration for one header**, which is
+/// [`URL_ENV`]'s arrangement and the reason it is worth copying: a second
+/// literal is a second place for the spelling to drift.
+pub(crate) const HEADER: &str = "x-firetower-to-cloud";
 
 /// How long one call gets.
 ///
