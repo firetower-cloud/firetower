@@ -96,9 +96,10 @@ Three refusals are their own sentences rather than "no subagent called that":
   named with their leads and point at `team` as the way to hand the whole task
   to one. That last part matters: a sentence that sent the session to the
   person instead would make `team` invisible exactly where it is needed. With
-  no teams to name it says where to make one. A team whose lead sits on a
-  profile that owner cannot see is listed by name alone rather than left out:
-  a gap would under-report what they have.
+  no teams to name it says how to draw one, and names `create_team` rather
+  than a screen, because the agent reading it has the tool. A team whose lead
+  sits on a profile that owner cannot see is listed by name alone rather than
+  left out: a gap would under-report what they have.
 
 ## Starting one
 

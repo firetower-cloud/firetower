@@ -733,9 +733,15 @@ pub(crate) fn position_label(position: &crate::agent_teams::Position, ambiguous:
 ///
 /// Said when there are none, and said again when the teams could not be read
 /// — a refusal that lost its list is still a refusal an agent can act on.
+///
+/// **It had a pronoun and lost its antecedent.** It used to open "Start *it*
+/// as a team", following "this session is not in a team, so it does the work
+/// itself" — where *it* was the task. That refusal is gone, and this now
+/// lands after a list of profiles, where the nearest noun is a profile. It
+/// also sent an agent to a screen for the one thing it has a tool for.
 const NO_TEAMS_TO_START: &str =
-    "Start it as a team on the Agent teams screen — a team is a lead and the profiles under it, \
-     and the profiles under the lead are the ones it can hand work to.";
+    "There are no teams to hand a whole task to. `create_team` draws one: a lead, and the \
+     profiles it can hand work to.";
 
 /// What to say to a session with no team, which is the teams its owner has.
 ///
@@ -6554,7 +6560,11 @@ mod tests {
         let said = offering(&reach);
         assert!(said.contains("no profiles to hand work to"), "{said}");
         assert!(said.contains("`create_profile`"), "{said}");
-        assert!(said.contains("Agent teams screen"), "{said}");
+        // And no teams either, each with the tool that makes one. Neither
+        // sentence leans on the other for a pronoun: this one follows "no
+        // subagent called …", and either can be read on its own.
+        assert!(said.contains("no teams to hand a whole task to"), "{said}");
+        assert!(said.contains("`create_team`"), "{said}");
 
         for (name, does) in [("Boss", "Leads."), ("Writer", "Writes.")] {
             handle(

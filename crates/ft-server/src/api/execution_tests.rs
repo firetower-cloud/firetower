@@ -2594,15 +2594,14 @@ async fn a_session_with_no_profile_is_told_it_can_start_other_agents() {
         said.contains("A person is asked before any team starts"),
         "{said}"
     );
-    // And the one argument a plain session has no other way to learn.
-    assert!(
-        said.contains("`placement: \"new\"`") && said.contains("workspace and branch of its own"),
-        "{said}"
-    );
+    /* **And nothing about `placement`.** `SPAWN_DESCRIPTION` and the
+    `placement` parameter both say what `new` does, and the tool list is not
+    filtered — so a third copy would be three in one context window. */
+    assert!(!said.contains("placement"), "{said}");
 
     // Short, because every plain session carries it on every turn.
     assert!(
-        said.lines().count() < 16,
+        said.lines().count() < 10,
         "this is in context on every turn of every plain session — got {} lines:\n{said}",
         said.lines().count()
     );
@@ -2653,6 +2652,156 @@ async fn a_session_with_no_profile_is_told_it_can_start_other_agents() {
     assert!(
         !theirs.contains("Starting other agents"),
         "a profile that is not in a team is not told it can delegate — got {theirs}"
+    );
+}
+
+/// What a session with no profile is told survives a restart.
+///
+/// **Three sites compose a persona and all three have to agree.** `relaunch`
+/// did not: it composed one only from a stored profile, so a session with
+/// none came back with an empty persona — and `ft_worker::write_persona`
+/// removes the file for an empty one. What the session is told lasted until
+/// its first restart, and recreating the container to upgrade Firetower
+/// restarts every session at once. The ordinary way to arrive is not the
+/// Restart button: it is typing the next message into a session whose agent
+/// an upgrade ended.
+///
+/// **Worse than losing it outright.** `set_persona` is guarded by the same
+/// emptiness, so the stored copy survived while the file did not, and nothing
+/// on the server showed the agent had lost it. That is what the last
+/// assertion of each case is for: the two have to say the same thing.
+///
+/// **Asserted on what reaches `StartAgent`**, because the defect was the
+/// wiring rather than the composer. `persona_of` had the right answer the
+/// whole time and `relaunch` never asked it.
+#[tokio::test]
+async fn what_a_plain_agent_is_told_survives_a_restart() {
+    let (state, _principal, _host, ready, owner, launched) = watched_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+
+    /// The spec a restart hands the worker.
+    ///
+    /// The recorded launches are cleared first because a relaunch is a second
+    /// frame for the *same* session and `started` returns the first match —
+    /// without this an assertion reads whatever came before and passes.
+    async fn restarted(
+        state: &AppState,
+        launched: &Launches,
+        owner: &str,
+        id: &ft_core::SessionId,
+    ) -> ft_proto::StartAgent {
+        launched.lock().unwrap().clear();
+        let stored = state.db.session(id).await.unwrap().expect("the session");
+        super::sessions::relaunch(state, &org_of(state).await, &stored, owner)
+            .await
+            .expect("it restarts");
+        started(launched, id).await
+    }
+
+    let session =
+        |prompt: &'static str, body: serde_json::Value, launch: super::sessions::Launch| {
+            let state = state.clone();
+            let owner = owner.clone();
+            async move {
+                let mut asked = serde_json::json!({ "prompt": prompt, "agent": "ClaudeCode" });
+                for (key, value) in body.as_object().cloned().unwrap_or_default() {
+                    asked[key] = value;
+                }
+                super::sessions::create_session_as(
+                    state.clone(),
+                    org_of(&state).await,
+                    owner,
+                    "admin".into(),
+                    serde_json::from_value(asked).unwrap(),
+                    launch,
+                )
+                .await
+                .expect("a session")
+            }
+        };
+
+    // A session a person started with no profile, which is "Just an agent".
+    let bare = session(
+        "look at the deploy",
+        serde_json::json!({}),
+        super::sessions::Launch::default(),
+    )
+    .await;
+    let given = state
+        .db
+        .persona(&bare.id)
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    assert!(
+        given.contains("## Starting other agents"),
+        "the premise: it was told at all — got {given:?}"
+    );
+
+    let again = restarted(&state, &launched, &owner, &bare.id).await;
+    assert!(
+        again.persona.contains("## Starting other agents"),
+        "an empty persona here deletes the file on the worker, so the agent comes back not \
+         knowing it can start anything — got {:?}",
+        again.persona
+    );
+    assert_eq!(
+        again.persona, given,
+        "and it comes back with the words the server still says it has"
+    );
+
+    /* A child is told nothing, across a restart as well. The gate is one
+    condition in one place now, so it cannot hold at one site and lapse at
+    another — which is the whole of what went wrong here. */
+    let child = session(
+        "the part it handed out",
+        serde_json::json!({}),
+        super::sessions::Launch {
+            lineage: Some(super::sessions::Lineage {
+                parent: bare.id.clone(),
+                reason: None,
+                req: Some("r1".into()),
+            }),
+            ..Default::default()
+        },
+    )
+    .await;
+    let theirs = restarted(&state, &launched, &owner, &child.id).await;
+    assert_eq!(
+        theirs.persona, "",
+        "a child standing nowhere is refused by `reach_of`, so telling it costs it a turn"
+    );
+    assert!(
+        state.db.persona(&child.id).await.unwrap().is_none(),
+        "and the server agrees it has none"
+    );
+
+    /* **A session on a profile still comes back as that profile.** This half
+    was never broken — `relaunch` has always re-composed from the stored
+    profile, and the hole was only ever the session that had none — and it is
+    the half a shared composer could quietly break. */
+    let operator = a_profile(&state, &owner, "Operator").await;
+    let on_a_profile = session(
+        "run it",
+        serde_json::json!({ "profile": operator }),
+        super::sessions::Launch::default(),
+    )
+    .await;
+    let back = restarted(&state, &launched, &owner, &on_a_profile.id).await;
+    assert!(
+        back.persona.contains("the \"Operator\" profile"),
+        "{:?}",
+        back.persona
+    );
+    assert!(
+        !back.persona.contains("## Starting other agents"),
+        "and is not handed guidance written for a session with no profile — got {:?}",
+        back.persona
+    );
+    assert_eq!(
+        state.db.persona(&on_a_profile.id).await.unwrap().as_deref(),
+        Some(back.persona.as_str()),
+        "the stored copy and the frame say the same thing"
     );
 }
 

@@ -1291,8 +1291,10 @@ you were asked to do. Don't mention it, and don't try again.
 /// Short, for the reason the other two are short: it is in context on every
 /// turn of every plain session, including the ones that will never start
 /// anything. The rules of a spawn are on the `spawn` tool itself, which this
-/// session already has; what is here is only the three things it cannot find
-/// out any other way.
+/// session already has and reads unfiltered; what is here is only the two
+/// things it cannot find out any other way. A line about `placement` was cut
+/// for exactly that reason — `SPAWN_DESCRIPTION` and the `placement`
+/// parameter both carry it, so a third copy was three in one context window.
 pub const SOLO_DELEGATION_GUIDANCE: &str = "\
 ## Starting other agents
 
@@ -1302,9 +1304,6 @@ one agent on that saved profile. `list_profiles` names them.
 To hand out the whole task, call `spawn` with `team: \"<name>\"`. It starts that
 team's lead, which can hand work on to everybody in the team. `list_teams`
 names them. A person is asked before any team starts.
-
-`placement: \"new\"` gives the child a workspace and branch of its own. Without
-it the child shares yours.
 ";
 
 /// What a Manager is told about handing work off.
