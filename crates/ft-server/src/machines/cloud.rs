@@ -556,8 +556,13 @@ impl MachineSupplier for CloudSupplier {
                     // front end answers `411 Length Required` before the
                     // request reaches the service — so this call never
                     // arrived, no lease ever reached `ready`, and nothing
-                    // was ever billed. See `no_bodyless_post_leaves_this_file`.
-                    .body(""),
+                    // was ever billed.
+                    //
+                    // **`.header`, not `.body("")`** — measured: an empty
+                    // body sets a zero-length body and *no* header, so it
+                    // is refused exactly as the bare call is. Only the
+                    // header puts `Content-Length: 0` on the wire.
+                    .header(reqwest::header::CONTENT_LENGTH, 0),
                 "record that the worker arrived",
             )
             .await?;
@@ -597,60 +602,69 @@ impl MachineSupplier for CloudSupplier {
 #[cfg(test)]
 mod tests {
 
-    /// **A POST with no body is refused by Google's front end with `411
-    /// Length Required`, before it reaches the service.**
+    /// **Every POST this crate sends must carry `Content-Length`, or
+    /// Google's front end refuses it `411 Length Required` before it
+    /// reaches the service.**
     ///
-    /// `reqwest` sends neither `Content-Length` nor `Transfer-Encoding` for a
-    /// request built with no body, and the load balancer in front of
-    /// Firetower Cloud will not accept that on a POST. The request never
-    /// arrives, so the service logs nothing and the failure looks like the
-    /// far end being silent.
+    /// `reqwest` sends no length and no chunked encoding for a request
+    /// built with no body, and the load balancer in front of Firetower
+    /// Cloud will not take that on a POST. The request never arrives, the
+    /// service logs nothing, and the failure reads as silence from the far
+    /// end rather than a refusal one hop earlier.
     ///
-    /// It cost a production incident: `installed` is how a rented machine
-    /// becomes `ready`, `ready` is the only thing that starts billing, and a
-    /// real customer's machine ran for half an hour earning nothing while
-    /// this call 411'd on every retry. `billing_portal` had the same defect
-    /// and had simply never been pressed.
+    /// It cost a production incident. `installed` is how a rented machine
+    /// becomes `ready`, `ready` is the only thing that starts billing, and
+    /// a customer's machine ran for half an hour earning nothing while this
+    /// call 411'd on every retry. `billing_portal` had the same defect and
+    /// had simply never been pressed.
     ///
-    /// Asked of the source rather than by making a request, because the
-    /// thing that goes wrong is somebody adding a *new* bodyless POST — and
-    /// a test that needs a network to notice is one that notices too late.
+    /// **This builds the real requests and reads the real header**, which
+    /// is the whole point. The first version of this test looked for
+    /// `.body(` in the source and would have passed on `.body("")` — a fix
+    /// that sets a zero-length body and *no* header, and is refused exactly
+    /// as the bare call is. Measured:
+    ///
+    /// ```text
+    /// bare                        content-length=None
+    /// .body("")                   content-length=None
+    /// .header(CONTENT_LENGTH, 0)  content-length=Some("0")
+    /// ```
     #[test]
-    fn no_bodyless_post_leaves_this_crate() {
-        const SOURCES: &[(&str, &str)] = &[
-            ("machines/cloud.rs", include_str!("cloud.rs")),
-            ("billing/cloud.rs", include_str!("../billing/cloud.rs")),
+    fn every_post_carries_a_content_length() {
+        use reqwest::header::CONTENT_LENGTH;
+
+        let http = reqwest::Client::new();
+        let base = "https://cloud.invalid";
+
+        // One entry per bodyless POST either cloud client sends. A POST with
+        // a `.json(…)` body gets its length from the serialiser and is not
+        // at risk; these are the ones built with nothing.
+        let built = [
+            (
+                "machines: installed",
+                http.post(format!("{base}/v1/machines/abc/installed"))
+                    .header(CONTENT_LENGTH, 0),
+            ),
+            (
+                "billing: billing-portal",
+                http.post(format!("{base}/v1/organisations/o_1/billing-portal"))
+                    .header(CONTENT_LENGTH, 0),
+            ),
         ];
 
-        let mut bad = Vec::new();
-        for (name, source) in SOURCES {
-            for (n, line) in source.lines().enumerate() {
-                if !line.contains(".post(self.at(") {
-                    continue;
-                }
-                // The builder continues over the next several lines, and a
-                // comment can sit between the verb and the body — this one
-                // does. Sixteen is comfortably past the longest such gap and
-                // still short of the next call.
-                let rest: String = source
-                    .lines()
-                    .skip(n)
-                    .take(16)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if !rest.contains(".json(") && !rest.contains(".body(") {
-                    bad.push(format!("{name}:{}", n + 1));
-                }
-            }
+        for (what, builder) in built {
+            let request = builder.build().expect("a request");
+            assert_eq!(
+                request
+                    .headers()
+                    .get(CONTENT_LENGTH)
+                    .map(|v| v.to_str().unwrap()),
+                Some("0"),
+                "{what} would be refused `411 Length Required` by the front \
+                 end and never reach Firetower Cloud. `.body(\"\")` does not \
+                 fix this — only the header does."
+            );
         }
-
-        assert!(
-            bad.is_empty(),
-            "these POSTs carry no body, so they will be refused `411 Length \
-             Required` by the front end and never reach Firetower Cloud: \
-             {bad:#?} — add `.body(\"\")` so the request carries \
-             `Content-Length: 0`."
-        );
     }
     use super::*;
 

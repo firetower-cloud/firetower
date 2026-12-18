@@ -503,7 +503,7 @@ impl Selling {
                 // The same `411` as `installed` — see that call. This one has
                 // never been exercised in production, so it was waiting to
                 // fail the first time somebody pressed the button.
-                .body(""),
+                .header(reqwest::header::CONTENT_LENGTH, 0),
             "opening the billing portal",
         )
         .await
