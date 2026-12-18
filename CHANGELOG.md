@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.85.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.85.0...firetower-v0.85.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **machines:** a POST with no body is refused 411 and never arrives ([c98583e](https://github.com/firetower-cloud/firetower/commit/c98583e33f3f087e20e616871b3f3819d64a93a2))
+* **machines:** a POST with no body is refused 411 and never arrives ([d6a6abf](https://github.com/firetower-cloud/firetower/commit/d6a6abfa80fcec6ca3ce1e9d7cf8421e1aa80ef3))
+* the header, not an empty body — `.body("")` sets no Content-Length ([ac7c2fd](https://github.com/firetower-cloud/firetower/commit/ac7c2fd6a2a3b587ba926bbaf309fde3c98b2896))
+
 ## [0.85.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.84.0...firetower-v0.85.0) (2026-12-18)
 
 
