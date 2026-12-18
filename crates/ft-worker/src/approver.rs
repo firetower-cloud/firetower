@@ -172,9 +172,10 @@ for goes to the person. There is no cap on how many you start or how many run \
 at once — dispatch what the work actually needs, and no more, since each one \
 costs tokens and a workspace. \
 `team` is the other way to hand work out, and it is not `role` with a wider \
-reach. `role` is one position under you. `team` is a whole agent team you are \
-not in: the child starts as that team's lead, and that lead can hand work to \
-everybody under it. Reach for `team` when the person names a team, or when the \
+reach. `role` is one agent: a position under you, or any saved profile if you \
+are in no team. `team` is a whole agent team you are not in: the child starts \
+as that team's lead, and that lead can hand work to everybody under it. \
+Reach for `team` when the person names a team, or when the \
 work needs a shape nobody under you has — `list_teams` says what there is. \
 Pass one or the other, never both. Starting a team is put to the person every \
 time and waits for their answer, however many you have started before; a \
@@ -1484,6 +1485,22 @@ mod tests {
         assert!(
             description.contains("put to the person every time"),
             "the agent is told it will be asked, so a pause is not a failure — got {description}"
+        );
+        /* **What `role` reaches, for the session reading this.** The sentence
+        said flatly that `role` is one position under you, which is true in a
+        team and false for a session a person started standing nowhere: that
+        one reaches every profile its owner can see. An agent told it has no
+        positions concludes it has no `role` to pass. */
+        assert!(
+            description.contains("any saved profile if you are in no team"),
+            "{description}"
+        );
+        // Across the line the edit above fell on. A `\` continuation eats the
+        // newline and the next line's indentation, so a dropped trailing
+        // space joins two words and nothing else notices.
+        assert!(
+            description.contains("hand work to everybody under it. Reach for `team`"),
+            "{description}"
         );
     }
 

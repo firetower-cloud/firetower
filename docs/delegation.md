@@ -40,8 +40,15 @@ Ending a lead ends its children. A branch a child pushed stays on the remote.
 **Who a lead may hand work to is a team, not a profile.** A profile carries no
 reach of its own — see [agent-teams.md](agent-teams.md), which is where that
 whole question now lives. What a session may `spawn` is the positions directly
-under the position it occupies, and a session with no position cannot delegate
-at all.
+under the position it occupies.
+
+**One session stands nowhere, and reaches every profile its owner can see.**
+No position, no profile, nobody above it: "Just an agent", which is what a
+person gets when they start a session and pick nothing. Drawing its reach from
+a team it is not in leaves it able to hand work to nobody at all, which is not
+a rule anybody chose. It is still a `role` spawn in every other respect — the
+profile's pins win, and no card is raised. Carrying a profile does not grant
+this, and neither does being somebody's child.
 
 A lead names a saved profile with `role: "<name>"` and gets its instructions
 and its skills rather than describing a child inline. A profile says
@@ -148,10 +155,10 @@ Every check a person starting a session meets, a lead meets.
 — a child could not spawn at all — because reach was a property of a profile
 and a child had nowhere to stand. It stands on a position now, so depth is a
 property of the team that was drawn: at most six levels and fifty positions
-(`agent_teams::MAX_DEPTH`, `MAX_POSITIONS`). A session with no position still
-reaches nobody by `role`, which is the ordinary case for anything started as a
-bare profile — and is why `team` exists, since otherwise there was no path to
-acquire reach after the session had started.
+(`agent_teams::MAX_DEPTH`, `MAX_POSITIONS`). A session started as a bare
+profile still reaches nobody by `role`; a session started as no profile at all
+reaches every profile its owner can see. `team` is the way either of them
+hands out a whole shape, and the only one a person is asked about.
 
 There is no cap on how many children a lead starts, nor on how many of them run
 at once; the spawn tool says so, and asks the agent to dispatch what the work

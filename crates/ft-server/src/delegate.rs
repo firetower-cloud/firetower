@@ -663,12 +663,17 @@ async fn usable_account(state: &AppState, owner: &str, id: &str, agent: Agent) -
 
 /// Who a session may hand work to, and why there is nobody when there is not.
 ///
-/// One type for two answers. **The first is the one this feature exists for:**
-/// a session standing on a position reaches the positions directly under it,
-/// and nothing else — not what its owner can see, not what its profile once
-/// listed.
+/// One type for three answers. **The first is the one this feature exists
+/// for:** a session standing on a position reaches the positions directly
+/// under it, and nothing else — not what its owner can see, not what its
+/// profile once listed.
 ///
-/// **The second is the compatibility window.** A session that started before
+/// **The second is the session standing nowhere that a person started.** No
+/// team, no profile, nobody above it. It reaches every profile its owner can
+/// see, each with no position, because the alternative is a session that can
+/// hand work to nobody at all.
+///
+/// **The third is the compatibility window.** A session that started before
 /// teams existed, or that was started as a bare profile, still answers the old
 /// question: a Manager reached any profile its owner could see, narrowed by
 /// `delegate_scope`. That is deprecated and still read, so work already in
@@ -683,6 +688,16 @@ struct Reach {
     /// What to say when there is nobody to hand to, which differs by how the
     /// reach was arrived at.
     nobody: String,
+    /// The other way out, said after the list when a name did not resolve.
+    ///
+    /// Empty on a team: the positions under you are the whole of your reach,
+    /// and there is nothing else to point at. For a session a person started
+    /// that stands nowhere it is the teams it can see — a name that did not
+    /// resolve is the one moment that session is trying to hand work out, and
+    /// `team` is the other way to do it. That sentence used to be the whole of
+    /// the refusal those sessions got, and losing it with the refusal would
+    /// cost them the only mention of teams they ever read.
+    otherwise: String,
 }
 
 /// The first line of a position's extra instructions, as the phrase that tells
@@ -724,17 +739,21 @@ const NO_TEAMS_TO_START: &str =
 
 /// What to say to a session with no team, which is the teams its owner has.
 ///
+/// Said after the profiles it can use, when a `role` it named did not resolve
+/// — see [`Reach::otherwise`]. It was the whole of the refusal such a session
+/// used to get, before it had a reach of its own.
+///
 /// **Scoped to the owner, at Viewer**, the same read `api::sessions`'
 /// `standing_for` makes before it starts one: a team somebody cannot see is
 /// not a team to offer them. A lead whose profile is redacted is listed by
 /// team name alone rather than left out — the team is still startable, and a
 /// gap would read as *you have fewer teams than you have*.
 ///
-/// **Infallible, deliberately.** Before this listed anything, the refusal was
+/// **Infallible, deliberately.** Before this listed anything, the sentence was
 /// a literal and could not go wrong; reading the teams can. A database blip
-/// that turned "this session is not in a team" into "reading the agent teams
-/// somebody can see" would cost the agent the one sentence it could act on,
-/// which is a worse trade than losing the names.
+/// that turned the names into "reading the agent teams somebody can see" would
+/// cost the agent the one thing it could act on, which is a worse trade than
+/// losing the names.
 async fn teams_to_start(state: &AppState, owner: &str) -> String {
     // Matched rather than defaulted, so the two stay different things here:
     // no teams is a fact about the owner, a failed read is a fact about the
@@ -766,9 +785,9 @@ async fn teams_to_start(state: &AppState, owner: &str) -> String {
         // installation. The same words `list_teams` answers with.
         /* **It points at the thing it can do.** This sentence used to end
         "ask the person to start it", which was true while a session with no
-        position had no way to start one itself. `team` is that way, and this
-        refusal is exactly what a bare "Just an agent" session reads at the
-        moment it wants to hand work out — so a sentence that sends it to the
+        position had no way to start one itself. `team` is that way, and a
+        bare "Just an agent" session reads this at the moment it wanted
+        something it could not find — so a sentence that sends it to the
         person makes the feature invisible at the only moment it is needed. */
         false => format!(
             "Teams you can see: {}. To hand the whole task to one, call `spawn` again with \
@@ -805,8 +824,55 @@ async fn reach_of(
                 here.name, team.name
             ),
             at,
+            // In a team the reach is the reach. `team` is not a second way
+            // out of one: a session in a team cannot start another.
+            otherwise: String::new(),
         });
     }
+
+    /* ── a session standing nowhere that a person started ───────────────
+    "Just an agent": no position, no profile, nobody above it. It reaches
+    every profile its owner can see, each paired with no position — which is
+    the one thing `at_position` cannot give it, and the same list
+    `api::sessions::persona_for` names in its prompt.
+
+    **A branch rather than a widening of the window below.** The two build
+    the same list from the same read and are not the same thing: the window
+    is deprecated and goes when `can_delegate` and `delegate_scope` go, and
+    this does not. Folding them together would make deleting the window a
+    refactor of the live path, which is how a deprecation stops happening. */
+    let Some(profile) = profile else {
+        /* **Only a session a person started.** A child stands on the position
+        it was spawned into, and the branch above answers for it; a child
+        with no position was started outside a team, and there is nothing
+        under it by construction. It has somebody to tell, which is the lead
+        that started it. */
+        if lead.parent_id.is_some() {
+            bail!(
+                "this session is in no team and another agent started it, so there is nobody to \
+                 hand work to. Do the work, or say in your hand-back what it needs."
+            );
+        }
+        let at: Vec<(Option<crate::agent_teams::Position>, crate::roles::Role)> = state
+            .roles
+            .visible(lead.owner.as_str(), crate::access::Level::Viewer)
+            .await?
+            .into_iter()
+            .map(|r| (None, r))
+            .collect();
+        /* The teams, read as `standing_for` reads one: scoped to this
+        session's owner at Viewer, because a team somebody cannot see is not
+        a team to offer them. Read on every spawn from a bare session and
+        used only when a name misses — one indexed select against the dozen
+        a spawn already makes, for a sentence that has to be right at the
+        moment it is needed rather than cheap. */
+        return Ok(Reach {
+            nobody: "There are no profiles to hand work to. `create_profile` makes one."
+                .to_string(),
+            at,
+            otherwise: teams_to_start(state, lead.owner.as_str()).await,
+        });
+    };
 
     /* ── the compatibility window ───────────────────────────────────────
     Deprecated. `roles.can_delegate` and `roles.delegate_scope` are read
@@ -814,18 +880,6 @@ async fn reach_of(
     MCP server refuses the keys by name. This is what keeps a session that
     started before the cut, and an installation that upgraded this morning,
     working until somebody draws the team. */
-    let Some(profile) = profile else {
-        /* **Named, because a screen is not an answer.** This refusal used to
-        point at Agent teams and stop, so an agent could not tell the person
-        the one thing they could act on: that a team they already drew would
-        have done the work. The teams are read as `standing_for` reads one,
-        scoped to the lead's owner at Viewer — what somebody cannot see is
-        not something to offer them. */
-        bail!(
-            "this session is not in a team, so it does the work itself. {}",
-            teams_to_start(state, lead.owner.as_str()).await
-        );
-    };
     if !profile.can_delegate {
         bail!(
             "this session is not in a team, so it does the work itself. A profile no longer \
@@ -857,6 +911,9 @@ async fn reach_of(
                  team on the Agent teams screen and put the profiles under its lead."
             .to_string(),
         at,
+        // Nothing added here. The window is for finishing work that already
+        // started, and it ends; what it says should not grow.
+        otherwise: String::new(),
     })
 }
 
@@ -890,7 +947,7 @@ async fn spawn(state: &AppState, request: &AgentRequest, launching: Launching) -
 
     A session with no position is one started as a bare profile, or as no
     profile at all, or before teams existed. It falls through to `reach`
-    below, where the compatibility window answers for it. */
+    below, which answers for all three. */
     let standing = match lead.position_id.as_deref() {
         Some(id) => state.agent_teams.at_position(id).await?,
         None => None,
@@ -935,9 +992,9 @@ async fn spawn(state: &AppState, request: &AgentRequest, launching: Launching) -
     let (position, role) = match &launching {
         /* **A team launch does not read this session's reach at all**, and
         must not: `team` is not a name inside the reach, it is a whole other
-        team handed over with a person's say-so. A session standing nowhere
-        has no reach, and `reach_of` would refuse it before the question was
-        reached.
+        team handed over with a person's say-so, and no reach holds one — a
+        session standing nowhere reaches the profiles its owner can see, and
+        a team is not one of them.
 
         What it does instead is start the child as **team B's lead** — B's
         lead profile, standing on B's lead position. That is the line that
@@ -1749,6 +1806,19 @@ fn ambiguous(
     )
 }
 
+/// What to say when a name did not resolve: who this session can use, and
+/// then the other way out where it has one.
+///
+/// The second half is empty in a team, and is the teams a session standing
+/// nowhere can see — see [`Reach::otherwise`].
+fn offering(reach: &Reach) -> String {
+    let listed = listed(reach);
+    match reach.otherwise.is_empty() {
+        true => listed,
+        false => format!("{listed} {}", reach.otherwise),
+    }
+}
+
 /// What to list when a name did not resolve.
 ///
 /// **In a team, one entry per position**, named the way [`picked`] will take
@@ -1759,7 +1829,7 @@ fn ambiguous(
 /// *name* with a collision marked: `Engineer, Engineer` is the truth and reads
 /// as a bug, and de-duplicating in silence would hide a thing a lead can act
 /// on.
-fn offering(reach: &Reach) -> String {
+fn listed(reach: &Reach) -> String {
     if reach.at.is_empty() {
         return reach.nobody.clone();
     }
@@ -6410,29 +6480,81 @@ mod tests {
             .contains("Nothing sits under you"));
     }
 
-    /// A session with no position is refused, and the refusal names the teams
-    /// its owner already has.
+    /// A session a person started that stands nowhere reaches every profile
+    /// its owner can see.
     ///
-    /// The refusal used to point at the Agent teams screen and stop, so the
-    /// agent could not say the one useful thing: that a team is already drawn
-    /// and the person only has to start it.
+    /// **The one session with nowhere to stand.** No position, no profile,
+    /// nobody above it — so a reach drawn only from a team leaves it able to
+    /// hand work to nobody at all, and a person who asks it to start a Feature
+    /// Manager is told it cannot. Each profile comes back with no position,
+    /// which is what everything downstream of `reach_of` already handles.
     #[tokio::test]
-    async fn a_session_with_no_team_is_told_which_teams_there_are() {
-        /// Standing nowhere and carrying no profile, which is "Just an agent".
-        async fn refusal(state: &AppState, session: &Session) -> String {
-            match reach_of(state, session, None, None).await {
-                Ok(_) => panic!("a session with no position cannot spawn"),
-                Err(e) => e.to_string(),
-            }
-        }
-
+    async fn a_session_a_person_started_reaches_every_profile_its_owner_can_see() {
         let (state, db, admin) = library().await;
         let (host, lead) = lead_for(&db, &admin).await;
         let bare = db.session(&lead).await.unwrap().expect("the session");
 
-        // Before any team exists, the sentence that was always there.
-        let refused = refusal(&state, &bare).await;
-        assert!(refused.contains("Agent teams screen"), "{refused}");
+        for (name, does) in [("Feature Manager", "Leads a feature."), ("QA", "Tests it.")] {
+            handle(
+                &state,
+                &call(
+                    host.clone(),
+                    &lead,
+                    "create_profile",
+                    json!({ "name": name, "does": does }),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+
+        let reach = reach_of(&state, &bare, None, None)
+            .await
+            .expect("a session a person started may hand work out");
+        let mut named: Vec<&str> = reach.at.iter().map(|(_, r)| r.name.as_str()).collect();
+        named.sort();
+        assert_eq!(
+            named,
+            vec!["Feature Manager", "QA"],
+            "every profile it can see"
+        );
+        assert!(
+            reach.at.iter().all(|(p, _)| p.is_none()),
+            "and none of them stands anywhere"
+        );
+
+        // The name the person actually asked for resolves, the way a position
+        // name does — including the case they typed it in.
+        let (position, role) = picked(&reach, "Feature Manager")
+            .unwrap()
+            .expect("the profile the person named");
+        assert!(position.is_none(), "there is no position to stand on");
+        assert_eq!(role.name, "Feature Manager");
+        assert!(
+            picked(&reach, "qa").unwrap().is_some(),
+            "resolved by name, any case"
+        );
+    }
+
+    /// A session with no position is told which teams there are.
+    ///
+    /// This sentence was once the whole of the refusal such a session got. It
+    /// has a reach now, so it is said after the profiles it can use: `team` is
+    /// still the only way to hand out a whole shape, and the only one a person
+    /// is asked about.
+    #[tokio::test]
+    async fn a_session_with_no_team_is_told_which_teams_there_are() {
+        let (state, db, admin) = library().await;
+        let (host, lead) = lead_for(&db, &admin).await;
+        let bare = db.session(&lead).await.unwrap().expect("the session");
+
+        // Before any profile or team exists: what it has, and how to get one.
+        let reach = reach_of(&state, &bare, None, None).await.unwrap();
+        assert!(reach.at.is_empty(), "the premise: nothing to hand to yet");
+        let said = offering(&reach);
+        assert!(said.contains("no profiles to hand work to"), "{said}");
+        assert!(said.contains("`create_profile`"), "{said}");
+        assert!(said.contains("Agent teams screen"), "{said}");
 
         for (name, does) in [("Boss", "Leads."), ("Writer", "Writes.")] {
             handle(
@@ -6463,28 +6585,284 @@ mod tests {
         .await
         .unwrap();
 
-        let refused = refusal(&state, &bare).await;
-        // The rule is unchanged; what it offers is not.
+        let reach = reach_of(&state, &bare, None, None).await.unwrap();
+        let said = offering(&reach);
+        // What it can start on its own, first.
+        assert!(said.contains("Subagents you can use:"), "{said}");
+        assert!(said.contains("Boss") && said.contains("Writer"), "{said}");
+        // Then the whole shape, which still goes to a person.
+        assert!(said.contains("Teams you can see:"), "{said}");
+        assert!(said.contains("Product (led by Boss)"), "{said}");
+        /* **It points at `team`, not at the person.** This is what a bare
+        "Just an agent" session reads at the moment it wanted something it
+        could not find, so what it names is the whole of what that session
+        learns it can do. */
+        assert!(said.contains("call `spawn` again with `team`"), "{said}");
         assert!(
-            refused.contains("this session is not in a team"),
+            said.contains("A person is asked before any team starts"),
+            "{said}"
+        );
+        assert!(!said.contains("ask the person to start it"), "{said}");
+        // A team is named by its lead, not by everybody in it. Asserted on the
+        // teams sentence itself, because Writer is now a profile this session
+        // can start and is named in the list above it.
+        assert!(
+            !reach.otherwise.contains("Writer"),
+            "got {}",
+            reach.otherwise
+        );
+    }
+
+    /// A session standing on a team position keeps its strict reach: the
+    /// positions directly under it, and nothing else.
+    ///
+    /// **The feature the team model exists for.** Giving a session standing
+    /// nowhere the profiles its owner can see must not leak into a session
+    /// that stands somewhere — a profile off the team is still a name that
+    /// does not resolve, and there is nothing else for it to be offered.
+    #[tokio::test]
+    async fn a_team_position_still_reaches_only_what_is_under_it() {
+        let (state, db, admin) = library().await;
+        let (host, lead) = lead_for(&db, &admin).await;
+        let bare = db.session(&lead).await.unwrap().expect("the session");
+
+        for (name, does) in [
+            ("Boss", "Leads."),
+            ("Writer", "Writes."),
+            ("Stranger", "Is in no team."),
+        ] {
+            handle(
+                &state,
+                &call(
+                    host.clone(),
+                    &lead,
+                    "create_profile",
+                    json!({ "name": name, "does": does }),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        handle(
+            &state,
+            &call(
+                host.clone(),
+                &lead,
+                "create_team",
+                json!({
+                    "name": "Product",
+                    "lead": "Boss",
+                    "members": [{ "profile": "Writer" }],
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+        let team = state
+            .agent_teams
+            .visible(&admin, crate::access::Level::Viewer)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|t| t.name == "Product")
+            .expect("the team");
+        let standing = (team.clone(), team.lead().cloned().expect("a lead"));
+
+        let reach = reach_of(&state, &bare, Some(&standing), None)
+            .await
+            .unwrap();
+        let named: Vec<&str> = reach.at.iter().map(|(_, r)| r.name.as_str()).collect();
+        assert_eq!(named, vec!["Writer"], "only what is drawn under the lead");
+        assert!(
+            picked(&reach, "Stranger").unwrap().is_none(),
+            "a profile off the team is not a name that resolves"
+        );
+        // And it is offered nothing else: a session in a team cannot start
+        // another one, so there is no second way out to point at.
+        assert_eq!(reach.otherwise, "");
+        assert!(!offering(&reach).contains("Teams you can see"));
+    }
+
+    /// A child standing on no position still cannot hand work on.
+    ///
+    /// Only a session a person started gains the profiles its owner can see.
+    /// A child was started outside a team, so there is nothing under it by
+    /// construction — and it is not told about teams either, because
+    /// `plan_team_spawn` refuses a child as well.
+    #[tokio::test]
+    async fn a_child_standing_nowhere_still_cannot_spawn() {
+        let (state, db, admin) = library().await;
+        let (host, lead) = lead_for(&db, &admin).await;
+
+        for (name, does) in [("Boss", "Leads."), ("Writer", "Writes.")] {
+            handle(
+                &state,
+                &call(
+                    host.clone(),
+                    &lead,
+                    "create_profile",
+                    json!({ "name": name, "does": does }),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        handle(
+            &state,
+            &call(
+                host.clone(),
+                &lead,
+                "create_team",
+                json!({
+                    "name": "Product",
+                    "lead": "Boss",
+                    "members": [{ "profile": "Writer" }],
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+
+        let (_, second) = lead_for(&db, &admin).await;
+        db.set_lineage(&second, &lead, None, None).await.unwrap();
+        let child = db.session(&second).await.unwrap().expect("the session");
+        assert!(
+            child.parent_id.is_some(),
+            "the premise: this session really is a child"
+        );
+
+        let refused = match reach_of(&state, &child, None, None).await {
+            Ok(_) => panic!("a child standing nowhere has nobody under it"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            refused.contains("in no team and another agent started it"),
             "{refused}"
         );
-        assert!(refused.contains("Product (led by Boss)"), "{refused}");
-        assert!(refused.contains("Teams you can see:"), "{refused}");
-        /* **It points at `team`, not at the person.** This is the sentence a
-        bare session reads at the moment it wants to delegate, so what it
-        names is the whole of what that session learns it can do. */
         assert!(
-            refused.contains("call `spawn` again with `team`"),
+            refused.contains("nobody to hand work to"),
+            "across the line continuation — {refused}"
+        );
+        assert!(refused.contains("hand-back"), "and what to do — {refused}");
+        // Not pointed at teams: a child cannot start one of those either.
+        assert!(!refused.contains("Teams you can see"), "{refused}");
+    }
+
+    /// The deprecated profile reach is still read, for both of its columns.
+    ///
+    /// A session a person started on a profile that still carries the old
+    /// reach goes on getting it, narrowed by `delegate_scope` — which is
+    /// narrower than what the bare session beside it now gets, and stays that
+    /// way. The window closes when the columns go, not here.
+    #[tokio::test]
+    async fn the_old_profile_reach_is_still_read() {
+        let (state, db, admin) = library().await;
+        let (host, lead) = lead_for(&db, &admin).await;
+        let bare = db.session(&lead).await.unwrap().expect("the session");
+
+        for (name, does) in [("Writer", "Writes."), ("Stranger", "Off the scope.")] {
+            handle(
+                &state,
+                &call(
+                    host.clone(),
+                    &lead,
+                    "create_profile",
+                    json!({ "name": name, "does": does }),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        let writer = state
+            .roles
+            .visible(&admin, crate::access::Level::Viewer)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "Writer")
+            .expect("the profile");
+
+        let mut manager = writer.clone();
+        manager.name = "Manager".into();
+        manager.can_delegate = true;
+        manager.delegate_scope = vec![writer.id.clone()];
+
+        let reach = reach_of(&state, &bare, None, Some(&manager)).await.unwrap();
+        let named: Vec<&str> = reach.at.iter().map(|(_, r)| r.name.as_str()).collect();
+        assert_eq!(named, vec!["Writer"], "narrowed by the old scope");
+        assert_eq!(reach.otherwise, "", "the window gains nothing new");
+
+        // And a profile that never carried the old reach is still refused,
+        // rather than falling through to what a bare session now gets.
+        manager.can_delegate = false;
+        let refused = match reach_of(&state, &bare, None, Some(&manager)).await {
+            Ok(_) => panic!("a profile carries no reach of its own"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            refused.contains("A profile no longer carries who it hands work to"),
             "{refused}"
         );
+    }
+
+    /// A `spawn` carrying `team` still starts nothing on its own.
+    ///
+    /// **The card is what starts a team, every time.** The worker turns a
+    /// `spawn` naming one into a plan, a card and a commit; a `team` arriving
+    /// at a plain spawn is a worker from before that path existed. Giving a
+    /// bare session a reach must not become a way for one to slip past the
+    /// person.
+    #[tokio::test]
+    async fn a_spawn_carrying_team_still_starts_nothing() {
+        let (state, db, admin) = library().await;
+        let (host, lead) = lead_for(&db, &admin).await;
+
+        for (name, does) in [("Boss", "Leads."), ("Writer", "Writes.")] {
+            handle(
+                &state,
+                &call(
+                    host.clone(),
+                    &lead,
+                    "create_profile",
+                    json!({ "name": name, "does": does }),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        handle(
+            &state,
+            &call(
+                host.clone(),
+                &lead,
+                "create_team",
+                json!({
+                    "name": "Product",
+                    "lead": "Boss",
+                    "members": [{ "profile": "Writer" }],
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+
+        let refused = handle(
+            &state,
+            &call(
+                host.clone(),
+                &lead,
+                "spawn",
+                json!({ "goal": "ship it", "team": "Product" }),
+            ),
+        )
+        .await
+        .expect_err("a team is never started without the card")
+        .to_string();
+        assert!(refused.contains("has to be put to the person"), "{refused}");
         assert!(
-            refused.contains("A person is asked before any team starts"),
-            "{refused}"
+            db.child_by_req(&lead, "r_1").await.unwrap().is_none(),
+            "and nothing was started"
         );
-        assert!(!refused.contains("ask the person to start it"), "{refused}");
-        // A team is named by its lead, not by everybody in it.
-        assert!(!refused.contains("Writer"), "{refused}");
     }
 
     /// A team whose lead sits on a profile this owner cannot see is listed by

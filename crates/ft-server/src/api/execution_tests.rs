@@ -2540,6 +2540,122 @@ async fn a_second_agent_takes_the_workspaces_profile_and_a_child_does_not() {
     );
 }
 
+/// A session with no profile is told it can start other agents, and a child
+/// is not.
+///
+/// **It was told nothing at all.** A session a person starts as "Just an
+/// agent" composed no system prompt, so nothing in its context said
+/// delegation existed; it found out by calling `spawn` and reading a refusal.
+/// A profile's persona has carried this since teams arrived, and the one
+/// session with no profile was the one session that never saw it.
+///
+/// The gate is lineage, and it matches `delegate::reach_of`: a child standing
+/// nowhere is still refused, so telling it would cost it a turn.
+#[tokio::test]
+async fn a_session_with_no_profile_is_told_it_can_start_other_agents() {
+    let (state, _principal, _host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+
+    let start = |launch: super::sessions::Launch, prompt: &'static str| {
+        let state = state.clone();
+        let owner = owner.clone();
+        async move {
+            super::sessions::create_session_as(
+                state.clone(),
+                org_of(&state).await,
+                owner,
+                "admin".into(),
+                serde_json::from_value(serde_json::json!({
+                    "prompt": prompt,
+                    "agent": "ClaudeCode",
+                }))
+                .unwrap(),
+                launch,
+            )
+            .await
+            .expect("a session")
+        }
+    };
+
+    let bare = start(super::sessions::Launch::default(), "look at the deploy").await;
+    let said = state
+        .db
+        .persona(&bare.id)
+        .await
+        .unwrap()
+        .expect("a session a person started is told what it can start");
+    // The two verbs, and how to find the names for each.
+    assert!(said.contains("`role: \"<name>\"`"), "{said}");
+    assert!(said.contains("`list_profiles`"), "{said}");
+    assert!(said.contains("`team: \"<name>\"`"), "{said}");
+    assert!(said.contains("`list_teams`"), "{said}");
+    // The fact that costs something if it is missed.
+    assert!(
+        said.contains("A person is asked before any team starts"),
+        "{said}"
+    );
+    // And the one argument a plain session has no other way to learn.
+    assert!(
+        said.contains("`placement: \"new\"`") && said.contains("workspace and branch of its own"),
+        "{said}"
+    );
+
+    // Short, because every plain session carries it on every turn.
+    assert!(
+        said.lines().count() < 16,
+        "this is in context on every turn of every plain session — got {} lines:\n{said}",
+        said.lines().count()
+    );
+
+    let child = start(
+        super::sessions::Launch {
+            lineage: Some(super::sessions::Lineage {
+                parent: bare.id.clone(),
+                reason: None,
+                req: Some("r1".into()),
+            }),
+            ..Default::default()
+        },
+        "the part it handed out",
+    )
+    .await;
+    assert!(
+        state.db.persona(&child.id).await.unwrap().is_none(),
+        "a child standing nowhere cannot spawn, so telling it would cost it a turn"
+    );
+
+    /* A profile still composes its own persona, and this is not bolted on
+    top: a profile that is not a Manager must not read that it can delegate,
+    which is the rule the whole team model rests on. */
+    let plain = a_profile(&state, &owner, "Operator").await;
+    let on_a_profile = super::sessions::create_session_as(
+        state.clone(),
+        org_of(&state).await,
+        owner.clone(),
+        "admin".into(),
+        serde_json::from_value(serde_json::json!({
+            "prompt": "run it",
+            "agent": "ClaudeCode",
+            "profile": plain,
+        }))
+        .unwrap(),
+        super::sessions::Launch::default(),
+    )
+    .await
+    .expect("a session on a profile");
+    let theirs = state
+        .db
+        .persona(&on_a_profile.id)
+        .await
+        .unwrap()
+        .expect("a profile composes a persona");
+    assert!(theirs.contains("the \"Operator\" profile"), "{theirs}");
+    assert!(
+        !theirs.contains("Starting other agents"),
+        "a profile that is not in a team is not told it can delegate — got {theirs}"
+    );
+}
+
 // ── What a workspace's `gh` is handed ───────────────────────────────────
 //
 // `gh_vars` is checked without a database in `sessions::gh_tests`. These are
@@ -12238,15 +12354,18 @@ async fn reach_comes_from_the_position_and_nowhere_else() {
     state.fleet.stop_supervising(&host.id).await;
 }
 
-/// A session in no team at all hands a whole team the work, and the child
-/// stands on that team's lead.
+/// A session in no team at all hands a whole team the work, the child stands
+/// on that team's lead, and that lead hands work to the team.
 ///
-/// **The case the `team` argument exists for.** Reach is the children of the
-/// position a session occupies, and a session started as "Just an agent" has
-/// no position — so before this it could never hand work to anybody and there
-/// was no way to acquire reach later. `team` is a different verb rather than
-/// a looser check: it starts the team's lead, which is what a person does from
-/// the composer, and reach itself is untouched.
+/// **The whole journey, in one test.** The plan leg and the card are covered
+/// elsewhere; what is here is every step a person actually takes — "Just an
+/// agent" asks for Product, somebody says yes, Boss comes up standing on
+/// Product's lead position, and Boss starts Designer. Each leg was proven on
+/// its own and the join was not, which is the part that breaks.
+///
+/// **`team` is a different verb, not a looser `role`.** A session a person
+/// started reaches the profiles its owner can see, so `role` starts one of
+/// them, alone and standing nowhere. Only `team` hands over a shape.
 #[tokio::test]
 async fn a_session_in_no_team_starts_a_whole_team_as_its_child() {
     let (state, _principal, host, ready, owner) = fixture().await;
@@ -12256,6 +12375,9 @@ async fn a_session_in_no_team_starts_a_whole_team_as_its_child() {
     let boss = a_profile(&state, &owner, "Boss").await;
     let writer = a_profile(&state, &owner, "Writer").await;
     let designer = a_profile(&state, &owner, "Designer").await;
+    // Visible to the owner and in no team, which is what the bare session
+    // reaches and the team's lead does not.
+    let outsider = a_profile(&state, &owner, "Outsider").await;
 
     let team: crate::agent_teams::NewAgentTeam = serde_json::from_value(serde_json::json!({
         "name": "Product",
@@ -12301,24 +12423,42 @@ async fn a_session_in_no_team_starts_a_whole_team_as_its_child() {
         .await
         .unwrap();
 
-    // `role` is unchanged: with no position there is no reach, and naming one
-    // of Product's members is still refused.
-    let refused = crate::delegate::handle(
+    /* **`role` is the other verb, and it is one agent.** A session a person
+    started reaches the profiles its owner can see, so naming Writer starts
+    Writer — on no position, leading nobody. That is the contrast `team`
+    exists for: the same call with `team` starts Boss *with Product's tree
+    under it*, which no `role` can do.
+
+    `placement: "new"` is passed and must not be honoured: Writer pins
+    `here`. A role spawn from a session standing nowhere is a role spawn in
+    every other respect, and a pin that stopped binding here would be this
+    change quietly loosening one. */
+    let one = crate::delegate::handle(
         &state,
         &asks(
             &host,
             &bare,
             "r1",
             "spawn",
-            serde_json::json!({ "goal": "x", "role": "Writer" }),
+            serde_json::json!({ "goal": "x", "role": "Writer", "placement": "new" }),
         ),
     )
     .await
-    .unwrap_err()
-    .to_string();
-    assert!(
-        refused.contains("not in a team"),
-        "reach is untouched — got {refused}"
+    .unwrap();
+    assert!(one.starts_with("Started"), "it started — got {one}");
+    let alone = child_of(&state, &bare, "r1").await;
+    assert_eq!(alone.profile_id.as_deref(), Some(writer.as_str()));
+    assert_eq!(
+        alone.position_id, None,
+        "one agent on a profile, standing nowhere"
+    );
+    assert_eq!(alone.team_id, None);
+    let here = state.db.session(&bare).await.unwrap().unwrap().workspace_id;
+    assert!(here.is_some(), "the premise: the session has a workspace");
+    assert_eq!(
+        alone.workspace_id, here,
+        "the profile pins `here`, so the argument asking for a workspace of \
+         its own does not win"
     );
 
     /* The plan leg: it resolves the name, and says what starting it would
@@ -12394,7 +12534,69 @@ async fn a_session_in_no_team_starts_a_whole_team_as_its_child() {
         brief.contains("`role`"),
         "and told how to hand to them — got {brief}"
     );
-    let _ = (writer, designer);
+
+    /* **The last leg, and the only one that proves the journey.** Everything
+    above says the child was written down as Product's lead. This is the
+    child using it: `reach_of` reads the position it is standing on, finds
+    Product's first level, and starts Designer on Designer's own position.
+
+    A profile its owner can see but that Product does not hold is still not a
+    name here — the lead's reach is Product's, not the bare session's, and a
+    child does not inherit what started it. */
+    let on_the_team = crate::delegate::handle(
+        &state,
+        &asks(
+            &host,
+            &child.id,
+            "r2",
+            "spawn",
+            serde_json::json!({ "goal": "draw it", "role": "Designer" }),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(
+        on_the_team.starts_with("Started"),
+        "the team's lead hands work to its own members — got {on_the_team}"
+    );
+    let theirs = child_of(&state, &child.id, "r2").await;
+    assert_eq!(theirs.profile_id.as_deref(), Some(designer.as_str()));
+    assert_eq!(
+        theirs.position_id.as_deref(),
+        Some(
+            read.children_of(&lead_position.id)
+                .iter()
+                .find(|p| p.name == "Designer")
+                .expect("Designer's position")
+                .id
+                .as_str()
+        ),
+        "standing on Designer's position in Product"
+    );
+    assert_eq!(theirs.team_id.as_deref(), Some(team.as_str()));
+
+    let off_the_team = crate::delegate::handle(
+        &state,
+        &asks(
+            &host,
+            &child.id,
+            "r3",
+            "spawn",
+            serde_json::json!({ "goal": "x", "role": "Outsider" }),
+        ),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        off_the_team.contains("no subagent called \"Outsider\""),
+        "a profile off Product is not a name the lead can use — got {off_the_team}"
+    );
+    assert!(
+        !off_the_team.contains("Teams you can see"),
+        "and a session in a team is not offered another one — got {off_the_team}"
+    );
+    let _ = outsider;
 
     state.fleet.stop_supervising(&host.id).await;
 }

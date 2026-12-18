@@ -632,7 +632,15 @@ pub(crate) async fn create_session_as(
     let persona = match (&approved_persona, &profile) {
         (Some(approved), _) => Some(approved.clone()),
         (None, Some(p)) => Some(persona_for(&state, &owner, p, standing.as_ref()).await?),
-        (None, None) => None,
+        /* **A session with no profile is still told what it can start.** It
+        carried no system prompt at all, so nothing in its context said
+        delegation existed and it found out by being refused. Only one a
+        person started: a child with no position has nobody under it, and
+        `delegate::reach_of` refuses it. See [`ft_core::SOLO_DELEGATION_GUIDANCE`]. */
+        (None, None) => match lineage.is_some() {
+            true => None,
+            false => Some(ft_core::SOLO_DELEGATION_GUIDANCE.to_string()),
+        },
     };
 
     // What was actually asked for, if anything. A workspace may be created
@@ -2467,7 +2475,13 @@ async fn start_another_agent(
     .await?;
     let persona = match &profile {
         Some(p) => persona_for(&state, &owner, p, standing.as_ref()).await?,
-        None => String::new(),
+        // The same gate `create_session_as` keeps, because this starts the
+        // same kind of session: a second agent somebody added to a workspace
+        // stands nowhere and has the same reach, so it is told the same thing.
+        None => match lineage.is_some() {
+            true => String::new(),
+            false => ft_core::SOLO_DELEGATION_GUIDANCE.to_string(),
+        },
     };
 
     // What it is, recorded once the row exists — the same shape as the lineage
