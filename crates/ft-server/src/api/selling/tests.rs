@@ -240,8 +240,9 @@ fn the_delete_route_is_absent_without_a_firetower_cloud() {
         !has_delete(crate::api::router_for(None, None)),
         "a self-hosted installation is serving a route that deletes an \
          organisation and everything filed under it. Nothing asked for that \
-         door and nothing on that deployment can cancel the subscription it \
-         is supposed to end first"
+         door, and the checks behind it — what this organisation rents, and \
+         what Firetower Cloud says it is paying for — are questions a \
+         deployment with no Firetower Cloud cannot even ask"
     );
 
     let selling = configured();
@@ -250,6 +251,87 @@ fn the_delete_route_is_absent_without_a_firetower_cloud() {
         "the control: a deployment that sells organisations serves the route \
          that deletes one. Without this the assertion above would hold \
          against a build where the route had been deleted outright"
+    );
+}
+
+/// **And a self-hoster with a leased host reaches none of it**, which is the
+/// behavioural half of the pin above.
+///
+/// The route test proves the door is not mounted. This proves what that is
+/// worth: an installation with no Firetower Cloud, holding an organisation
+/// whose host carries a lease, answers the request without reading the
+/// lease, without calling anybody and without deleting anything.
+///
+/// **`fixture(None)` is the self-hoster**, which is what makes this a pin
+/// rather than a restatement: `AppState::selling` is `None`, so
+/// `delete_my_organisation` is not in the router and `still_running` — the
+/// only thing in this change that reads `hosts.lease` or reaches the network
+/// — has no caller at all.
+///
+/// `hosts.lease` is written here to make the point that it would not matter
+/// if one somehow existed. In production it never does: `set_host_lease` is
+/// the only writer of that column, the only caller is the renting surface,
+/// and that surface is absent for the same reason this route is.
+#[tokio::test]
+async fn a_self_hosted_installation_never_reaches_the_delete_refusal() {
+    let fixture = fixture(None).await;
+
+    let mine = fixture.an_organisation("Acme", "owner@acme.example").await;
+    let org = crate::org::Org::resolved(mine.as_str());
+    let scoped = fixture.db.as_org(org.clone());
+    let owner: String = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+        .bind("owner@acme.example")
+        .fetch_one(&fixture.db.pool().unguarded())
+        .await
+        .expect("the owner");
+    let host = scoped
+        .ensure_test_host("fire-01", &owner)
+        .await
+        .expect("a machine");
+    scoped
+        .set_host_lease(
+            &host.id,
+            Some(&ft_core::lease::Lease {
+                reference: ft_core::lease::LeaseRef::from_stored("l_1"),
+                shape: ft_core::lease::ShapeCode::from_stored("standard-4x16"),
+                region: ft_core::lease::RegionCode::from_stored("eu"),
+                state: ft_core::lease::LeaseState::Ready,
+                releases_at: None,
+            }),
+        )
+        .await
+        .expect("a lease");
+
+    let before = fixture.rows_of(&mine).await;
+    let token = fixture.session_for("owner@acme.example").await;
+    let (status, body) = fixture
+        .call(
+            "DELETE",
+            &format!("/api/v1/organizations/{mine}"),
+            Some(&token),
+            None,
+        )
+        .await;
+
+    // **Not a refusal from this change.** A 404 or a 405 is the router
+    // saying there is no such door; a 400 carrying one of the new sentences
+    // would mean the handler ran on a deployment that has no Firetower
+    // Cloud to have asked.
+    assert!(
+        status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED,
+        "a self-hoster was answered {status} by a route that should not \\
+         exist on their deployment: {body}"
+    );
+    assert_ne!(
+        body["message"],
+        copy::still_in_the_way(1, false),
+        "a self-hoster was told their organisation is still renting \\
+         machines. Nothing on that deployment rents anything"
+    );
+    assert_eq!(
+        fixture.rows_of(&mine).await,
+        before,
+        "a self-hoster's organisation was deleted"
     );
 }
 
@@ -520,11 +602,39 @@ impl CloudStub {
         }
     }
 
-    /// One that ends the subscription.
-    async fn cancelling() -> Self {
+    /// One where the organisation has **never been subscribed**, which is
+    /// the far side's `not_found` and is what a deletable organisation
+    /// looks like.
+    ///
+    /// Every delete test that expects to get through uses this: the one
+    /// call `delete_my_organisation` makes to Firetower Cloud is the read
+    /// that asks what is still running, and an organisation with nothing
+    /// running is one it has no subscription for.
+    async fn unsubscribed() -> Self {
+        Self::answering(
+            "HTTP/1.1 404 Not Found",
+            r#"{"error":{"code":"not_found","message":"We could not find that."}}"#,
+        )
+        .await
+    }
+
+    /// One where the organisation holds a subscription in this status.
+    ///
+    /// **`stripeSubscriptionId` is set**, which is what says a subscription
+    /// exists: `ft-cloud-api` keeps one row per organisation with no
+    /// history, so an organisation that intended to buy and was declined
+    /// has a row and a null id.
+    async fn subscribed(status: &'static str) -> Self {
         Self::answering(
             "HTTP/1.1 200 OK",
-            r#"{"orgId":"o_x","cancelled":true,"status":"canceled","endedAt":null}"#,
+            Box::leak(
+                format!(
+                    r#"{{"orgId":"o_x","stripeSubscriptionId":"sub_live","plan":"team",
+                        "seats":3,"priceCentsPerSeat":1500,"monthlyCents":4500,
+                        "currency":"USD","status":"{status}"}}"#
+                )
+                .into_boxed_str(),
+            ),
         )
         .await
     }
@@ -649,7 +759,7 @@ impl Fixture {
 /// turns this red.
 #[tokio::test]
 async fn an_administrator_of_one_organisation_cannot_delete_another() {
-    let stub = CloudStub::cancelling().await;
+    let stub = CloudStub::unsubscribed().await;
     let fixture = fixture(Some(stub.selling.clone())).await;
 
     let theirs = fixture
@@ -720,8 +830,8 @@ async fn an_administrator_of_one_organisation_cannot_delete_another() {
     );
     assert!(
         stub.requests().is_empty(),
-        "a refused delete still told Firetower Cloud to cancel somebody's \
-         subscription: {:?}",
+        "a refused delete still called Firetower Cloud about somebody \
+         else's organisation: {:?}",
         stub.requests()
     );
 }
@@ -740,7 +850,7 @@ async fn an_administrator_of_one_organisation_cannot_delete_another() {
 /// is what makes the test about the consequence rather than about a branch.
 #[tokio::test]
 async fn the_installations_own_organisation_cannot_be_deleted() {
-    let stub = CloudStub::cancelling().await;
+    let stub = CloudStub::unsubscribed().await;
     let fixture = fixture(Some(stub.selling.clone())).await;
 
     let here = fixture.db.org().await.expect("the installation's own");
@@ -793,23 +903,26 @@ async fn the_installations_own_organisation_cannot_be_deleted() {
     assert_eq!(fixture.rows_of(&here).await["organizations"], 1);
     assert!(
         stub.requests().is_empty(),
-        "the installation's own subscription was cancelled on the way to \
-         refusing: {:?}",
+        "the installation's own organisation reached Firetower Cloud on the \
+         way to being refused: {:?}",
         stub.requests()
     );
 }
 
-/// **A subscription that cannot be cancelled deletes nothing.**
+/// **If we cannot find out what is still running, nothing is deleted.**
 ///
-/// The ordering criterion. Firetower Cloud is unreachable here — the fixture
-/// points at an address nothing answers on — so the cancel fails, and what is
-/// asserted is that the organisation survives it whole.
+/// Firetower Cloud is unreachable here — the fixture points at an address
+/// nothing answers on — so the question *does this organisation still hold a
+/// subscription* has no answer, and what is asserted is that the
+/// organisation survives it whole.
 ///
-/// The failure this prevents is the one the whole change is about: an
-/// organisation deleted while its card goes on being charged every month,
-/// with nothing left in this database that names what the charge is for.
+/// **Fail closed, and this is the direction that matters.** Reading *we
+/// could not find out* as *nothing is in the way* would delete the only
+/// record of an organisation whose card is still being charged every month,
+/// with nothing left in this database that names what the charge is for. The
+/// cost of the other direction is that somebody waits a few minutes.
 #[tokio::test]
-async fn a_subscription_that_cannot_be_cancelled_deletes_nothing() {
+async fn a_delete_is_refused_when_firetower_cloud_cannot_be_asked() {
     let fixture = fixture(Some(configured())).await;
 
     let mine = fixture.an_organisation("Acme", "owner@acme.example").await;
@@ -834,9 +947,9 @@ async fn a_subscription_that_cannot_be_cancelled_deletes_nothing() {
     assert_eq!(
         fixture.rows_of(&mine).await,
         before,
-        "the organisation was deleted even though its subscription could \
-         not be cancelled, so somebody is now paying every month for \
-         something that does not exist"
+        "the organisation was deleted without it being established that \
+         nothing is still billing for it, so somebody may now be paying \
+         every month for something that does not exist"
     );
 }
 
@@ -856,7 +969,7 @@ async fn a_subscription_that_cannot_be_cancelled_deletes_nothing() {
 /// a delete with no `WHERE` clause at all.
 #[tokio::test]
 async fn deleting_an_organisation_destroys_everything_filed_under_it() {
-    let stub = CloudStub::cancelling().await;
+    let stub = CloudStub::unsubscribed().await;
     let fixture = fixture(Some(stub.selling.clone())).await;
 
     let mine = fixture.an_organisation("Acme", "owner@acme.example").await;
@@ -931,13 +1044,24 @@ async fn deleting_an_organisation_destroys_everything_filed_under_it() {
         .expect("counting the installation row");
     assert_eq!(installation, 1);
 
-    // And the money was stopped, on the way, over the right call.
+    // **One call to Firetower Cloud, and it is a read.** This route used to
+    // cancel the subscription on the way through; the owner's ruling is that
+    // it must not, so what goes out is the question *what is this
+    // organisation still paying for* and nothing that changes anything.
     let asked = stub.requests();
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert!(
-        asked[0].starts_with(&format!("DELETE /v1/organisations/{mine}/subscription ")),
+        asked[0].starts_with(&format!("GET /v1/organisations/{mine}/subscription ")),
         "the wrong call was made to Firetower Cloud: {}",
         asked[0].lines().next().unwrap_or_default()
+    );
+    assert!(
+        !asked
+            .iter()
+            .any(|r| r.starts_with("DELETE /v1/organisations")),
+        "a delete cancelled somebody's subscription as a side effect. They \
+         are supposed to be refused until they have cancelled it themselves: \
+         {asked:?}"
     );
     assert!(
         asked[0].to_lowercase().contains("x-firetower-to-cloud:"),
@@ -946,21 +1070,24 @@ async fn deleting_an_organisation_destroys_everything_filed_under_it() {
     );
 }
 
-/// **An organisation still renting machines is not deleted.**
+/// **An organisation still renting machines is not deleted, and the refusal
+/// says how many.**
 ///
 /// A rented machine is held by a lease on the `hosts` row, and `hosts`
 /// cascades from `organizations`. Deleting would destroy the only record of
-/// the lease while Firetower Cloud goes on charging for the machine, with
-/// nothing left that could ever release it — and cancelling the subscription
-/// does not stop a machine, because a machine is a separate charge.
+/// the lease while Firetower Cloud goes on charging for a Hetzner server,
+/// with nothing left that could ever release it.
 ///
-/// The host is given a lease rather than merely existing, which is the whole
-/// narrowing: an organisation with machines its operator added themselves has
-/// nothing rented and deletes normally. The second half of the test is that
-/// control.
+/// Two machines, so the count in the sentence is a count and not the word
+/// "a" — a refusal that said *still renting machines* and nothing else would
+/// pass with one, with two and with none of them named.
+///
+/// The host with a lease is beside one without: an organisation with
+/// machines its operator added themselves has nothing rented and deletes
+/// normally. The control at the foot is that half.
 #[tokio::test]
 async fn an_organisation_still_renting_machines_is_not_deleted() {
-    let stub = CloudStub::cancelling().await;
+    let stub = CloudStub::unsubscribed().await;
     let fixture = fixture(Some(stub.selling.clone())).await;
 
     let mine = fixture.an_organisation("Acme", "owner@acme.example").await;
@@ -976,27 +1103,39 @@ async fn an_organisation_still_renting_machines_is_not_deleted() {
         .ensure_test_host("fire-01", &owner)
         .await
         .expect("a machine");
-    // A machine of the organisation's own beside it, which stays for the
+    let also_rented = scoped
+        .ensure_test_host("fire-02", &owner)
+        .await
+        .expect("a second rented machine");
+    // A machine of the organisation's own beside them, which stays for the
     // whole test: the refusal has to be about the **lease** and not about
     // having machines, and the control at the foot deletes with this one
     // still here.
     scoped
         .ensure_test_host("their-own-01", &owner)
         .await
-        .expect("a second machine");
-    scoped
-        .set_host_lease(
-            &rented.id,
-            Some(&ft_core::lease::Lease {
-                reference: ft_core::lease::LeaseRef::from_stored("l_1"),
-                shape: ft_core::lease::ShapeCode::from_stored("standard-4x16"),
-                region: ft_core::lease::RegionCode::from_stored("eu"),
-                state: ft_core::lease::LeaseState::Ready,
-                releases_at: None,
-            }),
-        )
-        .await
-        .expect("a lease");
+        .expect("a machine they added themselves");
+    for (host, state) in [
+        (&rented.id, ft_core::lease::LeaseState::Ready),
+        // **`releasing` is live.** The machine is still there, still
+        // working and still being charged for to the end of its term, which
+        // is the orphan this refusal exists to prevent.
+        (&also_rented.id, ft_core::lease::LeaseState::Releasing),
+    ] {
+        scoped
+            .set_host_lease(
+                host,
+                Some(&ft_core::lease::Lease {
+                    reference: ft_core::lease::LeaseRef::from_stored("l_1"),
+                    shape: ft_core::lease::ShapeCode::from_stored("standard-4x16"),
+                    region: ft_core::lease::RegionCode::from_stored("eu"),
+                    state,
+                    releases_at: None,
+                }),
+            )
+            .await
+            .expect("a lease");
+    }
 
     let token = fixture.session_for("owner@acme.example").await;
     let (status, body) = fixture
@@ -1009,18 +1148,53 @@ async fn an_organisation_still_renting_machines_is_not_deleted() {
         .await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["message"], copy::STILL_RENTING_MACHINES, "{body}");
-    assert_eq!(fixture.rows_of(&mine).await["organizations"], 1);
+    assert_eq!(
+        body["message"],
+        copy::still_in_the_way(2, false),
+        "the refusal does not name what is in the way, so somebody reading \\
+         it has to go and count their own machines: {body}"
+    );
     assert!(
-        stub.requests().is_empty(),
-        "the subscription was cancelled on the way to refusing the delete, \
-         so the organisation is still here and is no longer being billed: \
-         {:?}",
-        stub.requests()
+        body["message"].as_str().unwrap_or_default().contains('2'),
+        "the refusal does not carry the count at all: {body}"
+    );
+    assert_eq!(fixture.rows_of(&mine).await["organizations"], 1);
+
+    // **A failed lease is not live and must not block for ever.** The
+    // column stays populated until the control plane next hears about the
+    // machine, and nobody is being charged for one.
+    scoped
+        .set_host_lease(
+            &also_rented.id,
+            Some(&ft_core::lease::Lease {
+                reference: ft_core::lease::LeaseRef::from_stored("l_1"),
+                shape: ft_core::lease::ShapeCode::from_stored("standard-4x16"),
+                region: ft_core::lease::RegionCode::from_stored("eu"),
+                state: ft_core::lease::LeaseState::Failed,
+                releases_at: None,
+            }),
+        )
+        .await
+        .expect("a failed lease");
+    let (status, body) = fixture
+        .call(
+            "DELETE",
+            &format!("/api/v1/organizations/{mine}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["message"],
+        copy::still_in_the_way(1, false),
+        "a lease that has **failed** was counted as a machine in the way. \\
+         Nobody is being charged for it and the organisation can never be \\
+         deleted: {body}"
     );
 
-    // **The control.** Release the rented one and it deletes — so the
-    // refusal is about the lease and not about having machines at all.
+    // **The control.** Release the live one and it deletes — so the refusal
+    // is about the lease and not about having machines at all.
     scoped
         .set_host_lease(&rented.id, None)
         .await
@@ -1036,9 +1210,162 @@ async fn an_organisation_still_renting_machines_is_not_deleted() {
     assert_eq!(
         status,
         StatusCode::NO_CONTENT,
-        "an organisation whose machines are its own was still refused, so \
-         the refusal above is about having machines rather than about \
+        "an organisation whose machines are its own was still refused, so \\
+         the refusal above is about having machines rather than about \\
          renting them: {body}"
+    );
+}
+
+/// **An organisation that still holds a subscription is not deleted, and
+/// nothing cancels it for them.**
+///
+/// The owner's ruling: *"the user should have no active subscription, no
+/// active machine, so the user has to destroy everything on his own
+/// before."* This route used to cancel it on the way through — a billing
+/// decision taken for somebody as a side effect of a different request, with
+/// no undo and no credit for the remainder of a period already paid for.
+///
+/// **The `DELETE` to Firetower Cloud is asserted absent**, which is the half
+/// that reddens if the cancel comes back.
+#[tokio::test]
+async fn an_organisation_with_a_subscription_is_not_deleted_and_nothing_cancels_it() {
+    let stub = CloudStub::subscribed("active").await;
+    let fixture = fixture(Some(stub.selling.clone())).await;
+
+    let mine = fixture.an_organisation("Acme", "owner@acme.example").await;
+    fixture.a_credential_in(&mine).await;
+    let before = fixture.rows_of(&mine).await;
+    let token = fixture.session_for("owner@acme.example").await;
+
+    let (status, body) = fixture
+        .call(
+            "DELETE",
+            &format!("/api/v1/organizations/{mine}"),
+            Some(&token),
+            None,
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], copy::still_in_the_way(0, true), "{body}");
+    assert_eq!(
+        fixture.rows_of(&mine).await,
+        before,
+        "the organisation was deleted while it was still subscribed"
+    );
+    assert!(
+        !stub
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("DELETE /v1/organisations")),
+        "the subscription was cancelled on the way to refusing the delete. \\
+         Nobody asked for that, there is no undo, and the remainder of the \\
+         period is not credited back: {:?}",
+        stub.requests()
+    );
+}
+
+/// **A subscription being retried still blocks**, and one that has ended
+/// does not.
+///
+/// `past_due` and `unpaid` are subscriptions the provider still holds and
+/// may still collect on. Reading only `active` as *in the way* would delete
+/// an organisation out from under a card that is still being charged, which
+/// is the same orphan by a narrower door. `canceled` is the one word that
+/// means there is nothing left.
+#[tokio::test]
+async fn only_a_subscription_that_has_ended_stops_blocking_the_delete() {
+    for (status_word, blocks) in [
+        ("active", true),
+        ("trialing", true),
+        ("past_due", true),
+        ("unpaid", true),
+        ("incomplete", true),
+        ("canceled", false),
+        ("incomplete_expired", false),
+    ] {
+        let stub = CloudStub::subscribed(status_word).await;
+        let fixture = fixture(Some(stub.selling.clone())).await;
+        let mine = fixture.an_organisation("Acme", "owner@acme.example").await;
+        let token = fixture.session_for("owner@acme.example").await;
+
+        let (status, body) = fixture
+            .call(
+                "DELETE",
+                &format!("/api/v1/organizations/{mine}"),
+                Some(&token),
+                None,
+            )
+            .await;
+
+        let expected = if blocks {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::NO_CONTENT
+        };
+        assert_eq!(
+            status, expected,
+            "a subscription in {status_word:?} answered {status}, and it \\
+             should have been {expected}: {body}"
+        );
+    }
+}
+
+/// **And both at once are one sentence naming both.**
+///
+/// Somebody with a machine and a subscription is told about both rather than
+/// being sent round twice — which is the whole of why the two halves are
+/// read before either is reported.
+#[tokio::test]
+async fn a_delete_blocked_by_both_names_both() {
+    let stub = CloudStub::subscribed("active").await;
+    let fixture = fixture(Some(stub.selling.clone())).await;
+
+    let mine = fixture.an_organisation("Acme", "owner@acme.example").await;
+    let org = crate::org::Org::resolved(mine.as_str());
+    let scoped = fixture.db.as_org(org.clone());
+    let owner: String = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+        .bind("owner@acme.example")
+        .fetch_one(&fixture.db.pool().unguarded())
+        .await
+        .expect("the owner");
+    for name in ["fire-01", "fire-02"] {
+        let host = scoped
+            .ensure_test_host(name, &owner)
+            .await
+            .expect("a machine");
+        scoped
+            .set_host_lease(
+                &host.id,
+                Some(&ft_core::lease::Lease {
+                    reference: ft_core::lease::LeaseRef::from_stored("l_1"),
+                    shape: ft_core::lease::ShapeCode::from_stored("standard-4x16"),
+                    region: ft_core::lease::RegionCode::from_stored("eu"),
+                    state: ft_core::lease::LeaseState::Ready,
+                    releases_at: None,
+                }),
+            )
+            .await
+            .expect("a lease");
+    }
+
+    let token = fixture.session_for("owner@acme.example").await;
+    let (status, body) = fixture
+        .call(
+            "DELETE",
+            &format!("/api/v1/organizations/{mine}"),
+            Some(&token),
+            None,
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let message = body["message"].as_str().unwrap_or_default().to_string();
+    assert_eq!(message, copy::still_in_the_way(2, true), "{body}");
+    assert!(
+        message.contains('2') && message.contains("subscription"),
+        "the refusal names one of the two things in the way and not the \\
+         other, so somebody clears it and is refused again: {message}"
     );
 }
 

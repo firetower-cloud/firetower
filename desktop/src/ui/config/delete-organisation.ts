@@ -66,9 +66,9 @@ export function deletableOrganisation({
  *
  * - **what goes**, named concretely enough to recognise their own work in,
  *   and that there is no way back;
- * - **the money**, because the subscription ends and nothing comes back —
- *   somebody who expected a refund for the rest of the month has been told
- *   before they type rather than after;
+ * - **the money**, because an organisation that is still paying for
+ *   anything cannot be deleted at all, and somebody who does not know that
+ *   presses a button and reads a refusal;
  * - **what survives**, because the one thing an administrator will not
  *   predict is whether they are about to destroy a colleague's login.
  *
@@ -85,12 +85,31 @@ export const copy = {
     "Everything in it goes: workspaces, sessions and transcripts, agents and profiles, skills, connected repositories and machines, and every stored credential. There is no undo.",
 
   /**
-   * The subscription ends at the moment of the delete and nothing is
-   * refunded. Both halves are the server's actual behaviour — see
-   * `BillingDriver::cancel_now` — and the second half is the one somebody
-   * would otherwise find out about from an invoice.
+   * **What has to be true before this works**, which is a different
+   * sentence from the one that used to be here.
+   *
+   * It said *The subscription ends now. The rest of the month already paid
+   * for is not refunded.* That was the server's behaviour: the delete
+   * cancelled the subscription on its way through. It no longer does —
+   * `api::selling::delete_my_organisation` refuses while an organisation
+   * holds a subscription or a live lease, on the owner's ruling that
+   * somebody should tear their own things down deliberately rather than
+   * have a delete do it for them.
+   *
+   * Left as it was, this screen would promise an ending that does not
+   * happen and then refuse the person on the same screen, with the two
+   * sentences contradicting each other.
+   *
+   * **The refund clause went with it.** Nothing is refunded when a
+   * subscription is cancelled, but that is the billing screen's
+   * consequence now rather than this one's, and stating it here would be
+   * describing a different button.
+   *
+   * The name survives the rewrite: both things in the way are things the
+   * organisation is being charged for.
    */
-  THE_MONEY: "The subscription ends now. The rest of the month already paid for is not refunded.",
+  THE_MONEY:
+    "Cancel the subscription and release any rented machines first. Deleting does not stop either of them.",
 
   /** The one outcome an administrator will not predict. */
   ACCOUNTS_STAY:
@@ -110,10 +129,16 @@ export const copy = {
 
   /**
    * **The dialog stands on its own.** Somebody may have scrolled past the
-   * notes above, or arrived from a keyboard shortcut, so the two facts that
-   * decide are repeated here — and only those two.
+   * notes above, or arrived from a keyboard shortcut, so the fact that
+   * decides is repeated here — and only that one.
+   *
+   * It carried a second sentence about the subscription ending and not
+   * being refunded. That is gone for [`THE_MONEY`]'s reason: the delete
+   * ends nothing, and an organisation only reaches this dialog's outcome
+   * once its subscription has already been cancelled elsewhere. What is
+   * left is the one thing somebody cannot undo.
    */
-  CONFIRM_BODY: "Everything in it goes and there is no undo. The subscription ends now and is not refunded.",
+  CONFIRM_BODY: "Everything in it goes and there is no undo.",
 
   CONFIRM_ACTION: "Delete organisation",
 } as const;
