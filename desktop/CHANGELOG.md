@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.55.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.55.0...desktop-v0.55.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **onboarding:** machines you own reads "Unlimited", quietly ([ab49ed5](https://github.com/firetower-cloud/firetower/commit/ab49ed52ea2a3ac2d6b3e44994e50fbe5ae37411))
+* **onboarding:** machines you own reads "Unlimited", quietly ([2f2fb41](https://github.com/firetower-cloud/firetower/commit/2f2fb41425ffff755181e51d094341dae91e22be))
+
 ## [0.55.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.54.0...desktop-v0.55.0) (2026-12-17)
 
 
