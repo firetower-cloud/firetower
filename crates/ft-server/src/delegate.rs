@@ -734,14 +734,20 @@ pub(crate) fn position_label(position: &crate::agent_teams::Position, ambiguous:
 /// Said when there are none, and said again when the teams could not be read
 /// — a refusal that lost its list is still a refusal an agent can act on.
 ///
-/// **It had a pronoun and lost its antecedent.** It used to open "Start *it*
-/// as a team", following "this session is not in a team, so it does the work
-/// itself" — where *it* was the task. That refusal is gone, and this now
-/// lands after a list of profiles, where the nearest noun is a profile. It
-/// also sent an agent to a screen for the one thing it has a tool for.
+/// **An instruction, and it has to stay one.** Two paths reach it and only
+/// one of them knows how many teams there are: the other is a read that
+/// failed, where nobody knows. So this says what to do and asserts nothing
+/// about what exists, which is what the original managed and what a rewrite
+/// of it to "there are no teams" quietly gave away.
+///
+/// What the original did not manage is a pronoun. It opened "Start *it* as a
+/// team", following "this session is not in a team, so it does the work
+/// itself" — where *it* was the task. That refusal is gone, and this lands
+/// after a list of profiles now, where the nearest noun is a profile. It also
+/// sent an agent to a screen for the one thing it has a tool for.
 const NO_TEAMS_TO_START: &str =
-    "There are no teams to hand a whole task to. `create_team` draws one: a lead, and the \
-     profiles it can hand work to.";
+    "To hand a whole task to a team, draw one with `create_team`: a lead, and the profiles it \
+     can hand work to.";
 
 /// What to say to a session with no team, which is the teams its owner has.
 ///
@@ -6560,11 +6566,18 @@ mod tests {
         let said = offering(&reach);
         assert!(said.contains("no profiles to hand work to"), "{said}");
         assert!(said.contains("`create_profile`"), "{said}");
-        // And no teams either, each with the tool that makes one. Neither
-        // sentence leans on the other for a pronoun: this one follows "no
-        // subagent called …", and either can be read on its own.
-        assert!(said.contains("no teams to hand a whole task to"), "{said}");
-        assert!(said.contains("`create_team`"), "{said}");
+        /* And how to get a team, with the tool that draws one. Neither
+        sentence leans on the other for a pronoun, and this one claims
+        nothing about how many teams exist — the same words are said when
+        the read for them *failed*, where nobody knows. */
+        assert!(
+            said.contains("To hand a whole task to a team, draw one with `create_team`"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("no teams"),
+            "it says what to do, not how many there are — got {said}"
+        );
 
         for (name, does) in [("Boss", "Leads."), ("Writer", "Writes.")] {
             handle(
