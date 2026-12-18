@@ -1083,8 +1083,7 @@ export function BuyOrganisation({
                 id="plan-machines-own"
                 icon={HardDrive}
                 label={copy.MACHINES_YOU_OWN}
-                said={copy.FREE_UNLIMITED}
-                loud
+                said={copy.UNLIMITED}
               />
               <FactRow
                 id="plan-unmetered"
