@@ -117,14 +117,65 @@ pub struct AdoptedOrganizationRequest {
 /// Only the name is treated this way. The organisation id is a ULID this
 /// process minted and the username went through
 /// `create_user`'s charset check, so neither is attacker-shaped.
+/// Which door the provisioning credential was presented at.
+///
+/// **An enum rather than two `&'static str` arguments**, which is what this
+/// started as: the sentence an operator reads in the log and the sentence the
+/// caller is answered with are both per-door, they are both strings, and two
+/// strings in a row is an order a call site can get wrong silently. Here they
+/// cannot be swapped, and adding a third door is a variant rather than a pair
+/// of literals at a call site.
+///
+/// The copy lives with the door it belongs to:
+/// [`crate::provisioning::copy`] for the one this module serves, and
+/// `api::selling::copy` for the one next door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Door {
+    /// `POST /api/v1/organizations` and `…/for-existing-account`.
+    CreatingAnOrganisation,
+    /// `POST /api/v1/subscription-confirmations/stale` —
+    /// `api::selling::subscription_is_stale`, which is Firetower Cloud
+    /// saying that what this installation was last told about an
+    /// organisation is out of date.
+    ReCheckingASubscription,
+}
+
+impl Door {
+    /// What the caller was trying to do, for the operator's three log lines.
+    fn doing(self) -> &'static str {
+        match self {
+            Self::CreatingAnOrganisation => "create an organisation",
+            Self::ReCheckingASubscription => "have a subscription re-checked",
+        }
+    }
+
+    /// The one sentence the caller is answered with, however it failed.
+    fn refusal(self) -> &'static str {
+        match self {
+            Self::CreatingAnOrganisation => copy::NEEDS_THE_CREDENTIAL,
+            Self::ReCheckingASubscription => {
+                crate::api::selling::copy::NEEDS_THE_CREDENTIAL_TO_RE_CHECK
+            }
+        }
+    }
+}
+
 /// **The credential, checked before anything else.**
 ///
-/// One implementation for both handlers, which is the point: a second
+/// One implementation for all three handlers, which is the point: a second
 /// endpoint on this path that forgot the gate would be an unauthenticated
 /// way to create organisations, and a copied `match` is how that happens.
-/// Neither handler can run without calling this, because neither reaches
+/// Neither handler here can run without calling this, because neither reaches
 /// `state.accounts` any other way.
-fn permitted(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+///
+/// **`pub(super)` for the third caller**, which is `api::selling::
+/// subscription_is_stale` — the other endpoint on this deployment authorized
+/// by a credential rather than by a session. It is the same credential, the
+/// same four outcomes and the same split between what the log says and what
+/// the caller is told, so a second copy of this `match` would be a second
+/// place for one of those to go wrong. What differs is two sentences, and
+/// [`Door`] is what carries them.
+pub(super) fn permitted(state: &AppState, headers: &HeaderMap, door: Door) -> Result<(), ApiError> {
     // **Before the body is looked at.** A caller without the credential gets
     // the same refusal for a well-formed request and a nonsense one, so
     // nothing here can be used to find out which addresses or usernames are
@@ -146,20 +197,22 @@ fn permitted(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
     // screen, and no session is involved here — there is nothing to sign back
     // in to. `desktop/src/client/http.ts`'s `meansSignedOut` is where that
     // reading lives.
-    let refused = || ApiError::new(ErrorCode::Forbidden, copy::NEEDS_THE_CREDENTIAL);
+    let refused = || ApiError::new(ErrorCode::Forbidden, door.refusal());
     match state.provisioning.permits(headers) {
         Permitted::Yes => {}
         Permitted::NotEnabled => {
             tracing::debug!(
-                "somebody tried to create an organisation and {} is not set, so this \
-                 Firetower creates none",
+                "somebody tried to {} and {} is not set, so this Firetower \
+                 answers neither door",
+                door.doing(),
                 crate::provisioning::TOKEN_ENV
             );
             return Err(refused());
         }
         Permitted::WrongCredential => {
             tracing::warn!(
-                "an organisation was asked for without this Firetower's provisioning credential"
+                "somebody tried to {} without this Firetower's provisioning credential",
+                door.doing()
             );
             return Err(refused());
         }
@@ -211,7 +264,7 @@ pub(super) async fn create_organization(
     headers: HeaderMap,
     Json(request): Json<NewOrganizationRequest>,
 ) -> ApiResult<Json<NewOrganization>> {
-    permitted(&state, &headers)?;
+    permitted(&state, &headers, Door::CreatingAnOrganisation)?;
     let made = state
         .accounts
         .create_organization(&request.name, &request.username, &request.email)
@@ -285,7 +338,7 @@ pub(super) async fn adopt_organization(
     headers: HeaderMap,
     Json(request): Json<AdoptedOrganizationRequest>,
 ) -> ApiResult<Json<AdoptedOrganization>> {
-    permitted(&state, &headers)?;
+    permitted(&state, &headers, Door::CreatingAnOrganisation)?;
     let made = state
         .accounts
         .adopt_organization(&request.name, &request.email)

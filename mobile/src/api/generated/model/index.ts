@@ -397,6 +397,7 @@ export * from './skillVersionId';
 export * from './slashCommand';
 export * from './sort';
 export * from './sshKey';
+export * from './staleConfirmation';
 export * from './startedRun';
 export * from './step';
 export * from './stepState';
