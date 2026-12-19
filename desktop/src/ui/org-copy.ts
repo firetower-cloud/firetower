@@ -439,7 +439,7 @@ export const AGENTS_RUN_ON = "Agents run on a machine. Rent one now, or connect 
  * **It replaced *Not now*, and the six words do work the two could not.**
  * *Not now* was about postponing. This is about a machine somebody already
  * has, and it is the second half of a sentence the card before it started:
- * *Machines you own · Free, unlimited*. The only route on this screen to the
+ * *Machines you own · Unlimited*. The only route on this screen to the
  * free thing is the control that leaves it, and now that control says so.
  *
  * The owner's wording, and it came through `human-ui-copy` unchanged.

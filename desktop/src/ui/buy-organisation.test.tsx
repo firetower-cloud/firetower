@@ -1309,7 +1309,7 @@ describe("the machines step", () => {
    * is the only control in the flow that points at the free row on the card
    * before it.
    *
-   * The card leads with *Machines you own · Free, unlimited* and this is the
+   * The card leads with *Machines you own · Unlimited* and this is the
    * button for the person that is true of. `machines-skip` keeps its id, so
    * an engineer's diff on that control is copy only.
    */
