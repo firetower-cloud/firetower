@@ -15139,12 +15139,18 @@
           "agentAccounts",
           "secrets",
           "skills",
-          "projects"
+          "projects",
+          "environments"
         ],
         "properties": {
           "agentAccounts": {
             "type": "integer",
             "format": "int64"
+          },
+          "environments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "**Counted so a directory holding one cannot be deleted**, for exactly\nthe reason a project is: a directory slug is reusable, and that\nexemption rests entirely on `delete_directory` requiring emptiness. An\nenvironment left at `d.backend.acme_ci` after the directory died would\nbe handed to the next `Backend` somebody made — along with a setup\nscript and a set of variables nobody there chose."
           },
           "hosts": {
             "type": "integer",
@@ -16042,6 +16048,7 @@
           "role",
           "agentTeam",
           "project",
+          "environment",
           "repository"
         ]
       },

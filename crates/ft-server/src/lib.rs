@@ -22,6 +22,9 @@ pub mod connectors;
 pub mod db;
 pub mod delegate;
 pub mod diagnose;
+/// What a session starts *with*: variables, a setup script and the
+/// repositories it brings, named once and pointed at by a project.
+pub mod environments;
 pub mod fleet;
 pub mod forward;
 pub mod install;
@@ -129,6 +132,10 @@ pub struct AppState {
     /// What a workspace belongs *with*, as against who can reach it. Orthogonal
     /// to `access` by design, and Placed so that it reuses the same predicate.
     pub projects: projects::Projects,
+    /// What a session started in a project begins *with*. Placed like a
+    /// project, and gated at `admin` throughout because everything in one is
+    /// executed in somebody else's session — see [`environments`].
+    pub environments: environments::Environments,
     /// Which plans work in a workspace may run on, and who orders them.
     ///
     /// The one place limit policy is set. A session resolves it from its
@@ -330,6 +337,7 @@ impl AppState {
             roles: self.roles.as_org(org),
             agent_teams: self.agent_teams.as_org(org),
             projects: self.projects.as_org(org),
+            environments: self.environments.as_org(org),
             limits: self.limits.as_org(org),
 
             // **The vault's organisation is on the key, not on the handle**,
@@ -495,6 +503,7 @@ impl AppState {
             ("roles", self.roles.pool()),
             ("agent_teams", self.agent_teams.pool()),
             ("projects", self.projects.pool()),
+            ("environments", self.environments.pool()),
             ("limits", self.limits.pool()),
         ]
     }
@@ -725,6 +734,7 @@ pub async fn run(config: Config) -> Result<()> {
         roles: roles::Roles::new(db_pool.clone()),
         agent_teams: agent_teams::AgentTeams::new(db_pool.clone()),
         projects: projects::Projects::new(db_pool.clone()),
+        environments: environments::Environments::new(db_pool.clone()),
         limits: limits::Limits::new(db_pool.clone()),
         forwards: Default::default(),
         previews: Default::default(),

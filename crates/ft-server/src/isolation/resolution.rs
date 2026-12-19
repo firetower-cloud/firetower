@@ -234,6 +234,7 @@ impl Standing {
             roles: crate::roles::Roles::new(db.pool().clone()),
             agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
             projects: crate::projects::Projects::new(db.pool().clone()),
+            environments: crate::environments::Environments::new(db.pool().clone()),
             limits: crate::limits::Limits::new(db.pool().clone()),
             connections: crate::providers::Connections::opened(db.pool().clone())
                 .await
@@ -1042,6 +1043,15 @@ const INSTALLATION_KEYED: &[(&str, usize, &str, &str)] = &[
         "Db, twice: `Home::default()` in `migrated` for the handle the \
          process starts with, and the same in `adopt`, which is `migrated` \
          for a schema somebody else has already brought up to date",
+    ),
+    (
+        "environments.rs",
+        1,
+        "environments",
+        "Environments, Projects' shape: its reads are decided by path and \
+         its paths are built from slugs unique within an organisation, and \
+         it reaches across into `projects` and `environment_repos`, which \
+         have to be the same organisation's",
     ),
     (
         "limits.rs",

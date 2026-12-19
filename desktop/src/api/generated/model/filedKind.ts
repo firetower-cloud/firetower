@@ -19,5 +19,6 @@ export const FiledKind = {
   role: 'role',
   agentTeam: 'agentTeam',
   project: 'project',
+  environment: 'environment',
   repository: 'repository',
 } as const;

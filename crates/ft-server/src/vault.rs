@@ -224,9 +224,17 @@ pub enum Verification {
 /// * the **`agent` scope** is an agent account's own credential. It moves when
 ///   the account moves ([`crate::access::Access::transfer`]) and a path of its
 ///   own would be a second answer that could disagree;
-/// * the **`env:` scopes** are a repository's variables, which belong to the
-///   repository for the same reason — and `env:r_01…` is not a legal ltree
-///   label anyway, the colon ends it;
+/// * the **`environment:` scopes** are an environment's variables, which
+///   belong to the environment: `Access::transfer` re-seals them when it is
+///   filed, and a path of their own would be a second answer that could
+///   disagree with where the environment is;
+/// * the **`env:` scopes** were meant to be a repository's variables and no
+///   longer name anything. `api::repos::env_scope` is `repo:<id>`, so what
+///   actually keeps those rows pathless is the third case below — they are
+///   written with `Key::shared`, whose owner is `''`. The arm is left in
+///   place because removing it is a change to the one statement that creates
+///   a secret, for no behaviour; it is noted so that nobody reads it as the
+///   rule that is doing the work;
 /// * an **owner who is not a person** — the install's own (`''`), or a
 ///   directory, which only happens by transfer and which already set the path.
 ///
@@ -244,7 +252,7 @@ pub enum Verification {
 /// `FROM principals WHERE id = $n`, because this one is aliased. Searching by
 /// the shape you expect finds the shapes you expected.
 const WHERE_A_NEW_SECRET_LANDS: &str = "CASE \
-     WHEN $1 <> 'agent' AND $1 NOT LIKE 'env:%' \
+     WHEN $1 <> 'agent' AND $1 NOT LIKE 'env:%' AND $1 NOT LIKE 'environment:%' \
      THEN (SELECT ('u.' || u.slug || '.' || \
                    trim(both '_' from regexp_replace(lower($1), '[^a-z0-9]+', '_', 'g')) || '.' || \
                    trim(both '_' from regexp_replace(lower($2), '[^a-z0-9]+', '_', 'g')))::ltree \

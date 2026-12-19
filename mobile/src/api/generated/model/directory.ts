@@ -13,6 +13,15 @@ import type { Level } from './level';
  */
 export interface Directory {
   agentAccounts: number;
+  /**
+     * **Counted so a directory holding one cannot be deleted**, for exactly
+     * the reason a project is: a directory slug is reusable, and that
+     * exemption rests entirely on `delete_directory` requiring emptiness. An
+     * environment left at `d.backend.acme_ci` after the directory died would
+     * be handed to the next `Backend` somebody made — along with a setup
+     * script and a set of variables nobody there chose.
+     */
+  environments: number;
   hosts: number;
   id: DirectoryId;
   level?: null | Level;
