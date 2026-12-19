@@ -41,6 +41,18 @@ struct Fixture {
 
 /// An installation, with or without a Firetower Cloud to sell through.
 async fn fixture(selling: Option<Arc<Selling>>) -> Fixture {
+    fixture_with(selling, Default::default()).await
+}
+
+/// The same, with a provisioning credential set.
+///
+/// Only the invalidation tests need one — every other route here is
+/// session-authed — and `Default::default()` is the deployment that has set
+/// none, which is what [`fixture`] keeps giving everything else.
+async fn fixture_with(
+    selling: Option<Arc<Selling>>,
+    provisioning: crate::provisioning::Provisioning,
+) -> Fixture {
     let (db, _admin) = Db::open_for_test_owned().await.expect("a test database");
     let accounts = Accounts::new(db.pool().clone());
     let here = db.org().await.expect("the installation's organisation");
@@ -83,7 +95,7 @@ async fn fixture(selling: Option<Arc<Selling>>) -> Fixture {
             .expect("the git hosts"),
         policy: policy.clone(),
         sign_in,
-        provisioning: Default::default(),
+        provisioning,
         billing: Default::default(),
         accounts: accounts.clone(),
         fleet: crate::fleet::Fleet::new(db.clone()),
@@ -1736,5 +1748,339 @@ async fn recording_a_subscription_opens_the_gate_without_asking_again() {
         asked_before + 1,
         "the request after the purchase asked Firetower Cloud about a \
          subscription this process had just recorded itself"
+    );
+}
+
+// ── Firetower Cloud saying "ask again" ─────────────────────────────────────
+
+/// What `FIRETOWER_PROVISIONING_TOKEN` is set to in these tests.
+///
+/// `provisioning::MINIMUM_TOKEN` characters, because `Provisioning::from_env`
+/// refuses to start on fewer — so a shorter one here would be testing a
+/// deployment that cannot exist.
+const CREDENTIAL: &str = "a-provisioning-credential-long-enough";
+
+impl Fixture {
+    /// Tell this installation its confirmation for an organisation is out of
+    /// date, the way Firetower Cloud does.
+    ///
+    /// Its own helper rather than a fourth argument on [`Fixture::call`]
+    /// because the credential goes in a header of its own — a session token
+    /// on `Authorization` is the one thing this endpoint does **not** take.
+    async fn stale(&self, org_id: &str, credential: Option<&str>) -> StatusCode {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(crate::api::selling::STALE_CONFIRMATION_PATH)
+            .header("content-type", "application/json");
+        if let Some(credential) = credential {
+            request = request.header(crate::provisioning::HEADER, credential);
+        }
+        let mut request = request
+            .body(Body::from(json!({ "orgId": org_id }).to_string()))
+            .expect("a request");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [203, 0, 113, 9],
+                44000,
+            ))));
+        self.app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("the application answered")
+            .status()
+    }
+
+    /// When this installation last had a subscription confirmed for an
+    /// organisation, or `None`.
+    async fn confirmation(&self, org: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.accounts
+            .subscription_seen(&crate::org::Org::resolved(org))
+            .await
+            .expect("reading the confirmation")
+    }
+}
+
+/// **A self-hoster gains no route**, which is the hardest standing constraint
+/// on this seam.
+///
+/// Absent from the contract without a `Selling`, present with one, and the
+/// second half is what stops this passing on a build where the handler was
+/// never registered at all.
+#[test]
+fn the_invalidation_route_is_absent_without_a_firetower_cloud() {
+    let path = crate::api::selling::STALE_CONFIRMATION_PATH;
+
+    let (_, without) = crate::api::router_for(None, None).split_for_parts();
+    assert!(
+        !without.paths.paths.contains_key(path),
+        "a self-hosted installation is serving {path}. It has no Firetower \
+         Cloud to be told by, no paywall for the telling to be prompt about, \
+         and now a credentialed door it never asked for"
+    );
+
+    let selling = configured();
+    let (_, with) = crate::api::router_for(None, Some(&selling)).split_for_parts();
+    assert!(
+        with.paths.paths.contains_key(path),
+        "the control: a deployment that sells organisations serves {path}. \
+         Without this the assertion above would hold against a build where \
+         the route had been deleted outright"
+    );
+}
+
+/// **And a self-hoster answers this path exactly as it answers a path it has
+/// never heard of.**
+///
+/// The route test one screen up proves the door is not mounted. This is what
+/// that is worth from outside: an unauthenticated caller gets the same thing
+/// for this path as for a made-up one, so nothing about the deployment is
+/// disclosed by asking.
+///
+/// **The made-up path is the point.** Without it this would be a test that
+/// 404 is 404, which is true of every build including one where the endpoint
+/// was mounted for everybody and simply spelled differently. With it, the two
+/// are held equal — and the third row is the control that makes the equality
+/// mean something: on a deployment that *does* sell, the same request reaches
+/// the handler and is refused by the credential instead.
+///
+/// It also records something that was got wrong first time. `auth::require`
+/// is a `layer` on the API router, so it runs only for paths that router
+/// matched — an unmounted path never reaches the gate at all, and the
+/// difference between a conditional exemption and an unconditional one is
+/// invisible from here. The condition is kept for what it does to the *next*
+/// change rather than to this one; the comment at that line says so.
+#[tokio::test]
+async fn the_invalidation_hole_is_only_on_a_deployment_that_sells() {
+    const NEVER_A_ROUTE: &str = "/api/v1/not-a-route-on-any-firetower";
+
+    let self_hosted = fixture_with(
+        None,
+        crate::provisioning::Provisioning::from_env(Some(CREDENTIAL.into())).expect("a credential"),
+    )
+    .await;
+    let (made_up, _) = self_hosted.call("POST", NEVER_A_ROUTE, None, None).await;
+    assert_eq!(
+        self_hosted.stale("o_whatever", None).await,
+        made_up,
+        "a self-hosted installation answers this path differently from one it \
+         has never heard of, so an unauthenticated stranger can tell that it \
+         has been told about this endpoint"
+    );
+
+    let cloud = fixture_with(
+        Some(configured()),
+        crate::provisioning::Provisioning::from_env(Some(CREDENTIAL.into())).expect("a credential"),
+    )
+    .await;
+    assert_eq!(
+        cloud.stale("o_whatever", None).await,
+        StatusCode::FORBIDDEN,
+        "the control: on a deployment that sells, the same request gets past \
+         the session gate and is refused by the credential. Without this the \
+         assertion above would hold on a build where the endpoint was \
+         unreachable everywhere, which is the same green for the opposite \
+         reason"
+    );
+    assert_ne!(
+        made_up,
+        StatusCode::FORBIDDEN,
+        "the two rows above are the same status, so the test cannot tell a \
+         deployment that serves this endpoint from one that does not"
+    );
+}
+
+/// **An unauthenticated caller cannot drop a confirmation.**
+///
+/// Anything that can drop one can be pointed at Firetower Cloud as a load
+/// generator, and anything that can drop one at will can also be used to walk
+/// a paying customer into a blocking call on every request. So the refusal is
+/// asserted on the *effect* and not only on the status: the confirmation is
+/// in place before, in place after, and the far side was never called.
+///
+/// Four callers, which are the four ways `Provisioning::permits` can say no.
+#[tokio::test]
+async fn an_uncredentialed_caller_cannot_drop_a_confirmation() {
+    let stub = CloudStub::subscribed("canceled").await;
+    let fixture = fixture_with(
+        Some(stub.selling.clone()),
+        crate::provisioning::Provisioning::from_env(Some(CREDENTIAL.into())).expect("a credential"),
+    )
+    .await;
+    let mine = fixture.an_organisation("Acme", "ash@example.com").await;
+    fixture.paid_for(&mine).await;
+    let before = fixture.confirmation(&mine).await.expect("a confirmation");
+    let asked_before = stub.requests().len();
+
+    for (what, credential) in [
+        ("no credential at all", None),
+        ("an empty one", Some("")),
+        ("the wrong one", Some("not-the-credential-but-long-enough")),
+        // A prefix of the real one, which a comparison that stopped at the
+        // first difference would be likeliest to admit.
+        ("a prefix of the right one", Some(&CREDENTIAL[..20])),
+    ] {
+        assert_eq!(
+            fixture.stale(&mine, credential).await,
+            StatusCode::FORBIDDEN,
+            "{what} was accepted at the door that drops a subscription \
+             confirmation"
+        );
+    }
+
+    assert_eq!(
+        fixture.confirmation(&mine).await,
+        Some(before),
+        "an uncredentialed call moved a paying customer's confirmation. The \
+         next request from them is a blocking call to Firetower Cloud, and \
+         anyone on the internet can cause one"
+    );
+    assert_eq!(
+        stub.requests().len(),
+        asked_before,
+        "an uncredentialed call reached Firetower Cloud. The endpoint that \
+         drops a confirmation is also an amplifier pointed at the service \
+         that takes the money"
+    );
+}
+
+/// **The whole way through: Firetower Cloud says *ask again*, and the next
+/// request from a cancelled organisation is refused.**
+///
+/// The ticket, through the shipped router and the shipped gate rather than
+/// through the `Paywall` type — `billing::paywall::tests` has that half.
+/// What this adds is everything between: the route being mounted, the gate
+/// stepping aside for it, the credential being accepted, the organisation
+/// being resolved out of the body, and the answer reaching the column the
+/// next request reads.
+///
+/// **Six hours is what is being removed.** The confirmation here is minutes
+/// old, so without the invalidation every assertion below would go on being
+/// `OK` until `CONFIRMED_FOR` ran out. The first two assertions prove that is
+/// the state we are in before anything is invalidated, which is what stops
+/// this being green against a build where the confirmation was never written.
+#[tokio::test]
+async fn a_cancellation_takes_effect_on_the_next_request() {
+    let stub = CloudStub::subscribed("canceled").await;
+    let fixture = fixture_with(
+        Some(stub.selling.clone()),
+        crate::provisioning::Provisioning::from_env(Some(CREDENTIAL.into())).expect("a credential"),
+    )
+    .await;
+    let mine = fixture.an_organisation("Acme", "blair@example.com").await;
+    let token = fixture.session_in("blair@example.com", &mine).await;
+    fixture.paid_for(&mine).await;
+
+    // **In, and in on the confirmation** — admitted with nothing asked of
+    // Firetower Cloud, which is what the next six hours would look like.
+    let (status, body) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the customer is not in the product before the cancellation, so \
+         nothing below measures the cancellation: {body}"
+    );
+    assert_eq!(
+        stub.requests().len(),
+        0,
+        "the confirmation was not doing the work — Firetower Cloud was asked \
+         anyway — so this test is about the ordinary re-ask and not about \
+         the invalidation"
+    );
+
+    assert_eq!(
+        fixture.stale(&mine, Some(CREDENTIAL)).await,
+        StatusCode::ACCEPTED,
+        "Firetower Cloud was refused at the door it is supposed to use"
+    );
+
+    // The question is asked behind the answer, so wait for what it writes
+    // rather than for a duration.
+    let cleared = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if fixture.confirmation(&mine).await.is_none() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        cleared.is_ok(),
+        "the invalidation was accepted and the confirmation is still there. \
+         The organisation goes on working for the rest of the six hours, \
+         which is the bug this endpoint exists for"
+    );
+
+    let (status, body) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_eq!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "the subscription was cancelled, the confirmation was dropped, and \
+         the product let them in anyway: {body}"
+    );
+}
+
+/// **An organisation this installation does not have is accepted and does
+/// nothing**, so the endpoint is not a way to find out which exist.
+///
+/// It would be a weak oracle — the caller already holds the credential that
+/// *creates* organisations — but an endpoint that answered differently is one
+/// somebody would later reach for to ask the question, and this one has no
+/// answer in it to give.
+#[tokio::test]
+async fn an_organisation_that_is_not_here_is_answered_the_same_way() {
+    let stub = CloudStub::subscribed("canceled").await;
+    let fixture = fixture_with(
+        Some(stub.selling.clone()),
+        crate::provisioning::Provisioning::from_env(Some(CREDENTIAL.into())).expect("a credential"),
+    )
+    .await;
+    let mine = fixture.an_organisation("Acme", "cam@example.com").await;
+
+    assert_eq!(
+        fixture
+            .stale("o_01never_heard_of_it", Some(CREDENTIAL))
+            .await,
+        StatusCode::ACCEPTED,
+        "an organisation this installation does not have was answered \
+         differently from one it does, which is an existence oracle"
+    );
+    // **Nothing was started**, so this is a fact and not a race: an unknown
+    // id returns before it has spawned anything, and there is no task in
+    // flight for this to be early for. Asserted before the control below,
+    // which *does* start one.
+    assert_eq!(
+        stub.requests().len(),
+        0,
+        "an organisation that does not exist here caused a call to Firetower \
+         Cloud. Every unknown id is then one outbound request, which is an \
+         amplifier with no bound on it"
+    );
+
+    // The control: the same credential, the same shape, an organisation that
+    // *is* here. Without it the assertion above holds on a build that
+    // answered 202 to everything including the real thing — and the far side
+    // being asked about it is what says the two were told apart.
+    assert_eq!(
+        fixture.stale(&mine, Some(CREDENTIAL)).await,
+        StatusCode::ACCEPTED,
+        "the control: an organisation that is here is accepted"
+    );
+    let asked = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if !stub.requests().is_empty() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        asked.is_ok(),
+        "the control: an organisation that is here was not asked about \
+         either, so the assertion above is about an endpoint that does \
+         nothing for anybody"
     );
 }

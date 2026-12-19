@@ -1,4 +1,4 @@
-//! An organisation's whole life: the seven calls between this surface and the
+//! An organisation's whole life: the eight calls between this surface and the
 //! money.
 //!
 //! The layer the onboarding design found missing. Every `/v1/organisations*`
@@ -63,6 +63,28 @@
 //! Making it general later is moving one registration. Making it general now
 //! and narrowing later is taking a button away from somebody who has used
 //! it.
+//!
+//! ## The one that nobody is behind
+//!
+//! `POST /api/v1/subscription-confirmations/stale` is the only route here a
+//! browser never makes. Firetower Cloud calls it when something has happened
+//! that could change what `billing::paywall` would answer about an
+//! organisation — a subscription deleted, a status moved, a payment failed,
+//! a payment cured — and what it says is *what you were last told is out of
+//! date*, never *refuse this organisation*. The paywall stays the only thing
+//! that decides.
+//!
+//! It is credentialed rather than session-authed, by the same
+//! `FIRETOWER_PROVISIONING_TOKEN` that stands in front of
+//! `POST /api/v1/organizations` — there is nobody behind the call to have a
+//! session. `auth::require` has a hole for it, conditioned on the same
+//! `Option` this whole module is mounted on, and `api::organizations::
+//! permitted` is the one implementation of the check.
+//!
+//! **Nothing is load-bearing on it arriving.** `billing::paywall::
+//! CONFIRMED_FOR` is the backstop it makes prompt, and a deployment that
+//! never hears from Firetower Cloud behaves exactly as it does without this
+//! route.
 //!
 //! The fourth creates one, and is the one that reverses a prior decision.
 //! `NoOrganisation.tsx` said: *"`provisioning.rs` rejected letting a tenant
@@ -860,7 +882,155 @@ async fn still_running(
     })
 }
 
-/// The seven routes, for a deployment that sells organisations.
+/// Where Firetower Cloud says a subscription confirmation has gone out of
+/// date.
+///
+/// **A literal path with nothing variable in it**, and that is not a
+/// stylistic choice. `auth::require` compares whole paths, and the exemption
+/// this endpoint needs is written against this constant — so a path with an
+/// organisation id in it would need a *matcher* in the gate, and a matcher in
+/// the gate is the shape that opens every future sub-path somebody adds. The
+/// organisation travels in the body instead.
+///
+/// Outside `/api/v1/organizations/` for the same reason: everything under
+/// that prefix is session-authed and administered, and a credentialed door
+/// among them is a door somebody will eventually reach by pattern-matching
+/// its neighbours.
+pub const STALE_CONFIRMATION_PATH: &str = "/api/v1/subscription-confirmations/stale";
+
+/// The organisation Firetower Cloud has something new to say about.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StaleConfirmation {
+    /// The organisation whose subscription should be asked about again.
+    ///
+    /// **The whole of the message.** There is deliberately no status, no
+    /// event kind, no `subscribed` flag and no reason: what arrives is *this
+    /// is out of date*, and what it is replaced with is whatever Firetower
+    /// Cloud answers when asked. A field here saying what the answer should
+    /// be would put `billing::paywall`'s policy in two repositories.
+    pub org_id: String,
+}
+
+/// Ask Firetower Cloud again about one organisation, now.
+///
+/// **The push half of `billing::paywall::CONFIRMED_FOR`**, and the whole of
+/// what this installation does with an invalidation. The module there carries
+/// the argument. What is worth having in front of the handler:
+///
+/// **It carries no verdict and this handler reaches no decision.** The body
+/// names an organisation and nothing else. What happens is
+/// `Paywall::ask_again`, which is the same call a request that found a stale
+/// confirmation makes, answered by the same `subscribed` over the same
+/// `Subscription`.
+///
+/// **Nothing is load-bearing on it arriving.** A caller that never calls, or
+/// is dropped, or finds this control plane mid-restart, leaves the
+/// installation exactly as it is without this endpoint: holding a
+/// confirmation that `CONFIRMED_FOR` expires on its own schedule. That is why
+/// the answer says nothing about what was found and why there is nothing here
+/// to retry.
+///
+/// **Cloud-only.** It is in [`router`], so it exists only where
+/// `FIRETOWER_CLOUD_URL` and `FIRETOWER_TO_CLOUD_TOKEN` are both set. A
+/// self-hosted Firetower serves no such path, has no paywall for it to be
+/// prompt about, and `auth::require`'s exemption for it is conditional on the
+/// same `Option` — so there is no route, no requirement and no new way for a
+/// request to fail there.
+#[utoipa::path(
+    post, path = "/api/v1/subscription-confirmations/stale", tag = "organization",
+    // **Declared, so the generated clients can send it**, which is
+    // `api::organizations`' reason: an endpoint whose credential is not in
+    // the contract is one the typed clients cannot call.
+    params((
+        "X-Firetower-Provisioning" = String, Header,
+        description = "This deployment's provisioning credential, from \
+                       FIRETOWER_PROVISIONING_TOKEN. The same credential \
+                       POST /api/v1/organizations takes."
+    )),
+    request_body = StaleConfirmation,
+    responses(
+        (status = 202,
+         description = "Taken. This Firetower will ask Firetower Cloud about \
+                        the organisation again.\n\n\
+                        **It says nothing about what was found**, and \
+                        deliberately: the question is asked behind this \
+                        answer, the caller is not the one who acts on it, and \
+                        a body describing the subscription would be a second \
+                        place for the two sides to disagree about who decides.\n\n\
+                        Also the answer for an organisation this installation \
+                        does not have, so nothing here enumerates them."),
+        (status = 400, body = ApiError, description = "Not an organisation id"),
+        (status = 403, body = ApiError,
+         description = "Not this deployment's provisioning credential. The \
+                        same answer whether none is configured, none was \
+                        sent, the wrong one was, or the header arrived twice."),
+        (status = 404, body = ApiError, description = "This Firetower does not sell organisations"),
+    ),
+)]
+pub(super) async fn subscription_is_stale(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<StaleConfirmation>,
+) -> ApiResult<axum::http::StatusCode> {
+    // **The credential, before anything is read or written.** The same
+    // implementation `api::organizations` uses, for its reason: a second copy
+    // of that `match` is how one of the four outcomes comes to be the one
+    // that is quietly admitted.
+    crate::api::organizations::permitted(
+        &state,
+        &headers,
+        crate::api::organizations::Door::ReCheckingASubscription,
+    )?;
+
+    // The 404 an unconfigured deployment gives. Unreachable through
+    // `router_for`, which mounts nothing without a `Selling` — and kept for
+    // the reason `fn selling` states one screen up, that a second way to
+    // reach a handler is one route registration away.
+    selling(&state)?;
+
+    let named = request.org_id.trim();
+    // **The same answer for an organisation that is not here**, which is why
+    // this returns rather than refusing. The caller holds the credential that
+    // creates organisations, so it is already believed about which exist and
+    // an oracle here would buy an attacker nothing — but an endpoint that
+    // answered differently is an endpoint somebody would later reach for to
+    // find out, and this one has nothing to find out with.
+    let Some(org) = state.accounts.organization_registered_here(named).await? else {
+        tracing::info!(
+            organization = ?named,
+            "Firetower Cloud says a subscription confirmation is out of date \
+             for an organisation this Firetower does not have"
+        );
+        return Ok(axum::http::StatusCode::ACCEPTED);
+    };
+
+    // **Handed over, not awaited**, which `api::auth::post_a_first_signin_code`
+    // argues at length and which is sharper here: behind this caller is a
+    // payment provider's webhook, and a provider that is not answered promptly
+    // retries. The work on the other side of this line is a call to Firetower
+    // Cloud with `billing::cloud`'s thirty-second patience behind it, and
+    // nothing in it can change what the caller is told — by the time it runs,
+    // the caller has been told.
+    //
+    // `tokio::spawn` and not an awaited future, so that a caller giving up on
+    // the connection does not cancel the question. An invalidation is cheap to
+    // lose and there is no reason to lose one to a client timeout.
+    let paywall = state.paywall.clone();
+    let asking_about = org.clone();
+    tokio::spawn(async move {
+        paywall.ask_again(&asking_about).await;
+    });
+
+    tracing::info!(
+        organization = %org,
+        "Firetower Cloud says this organisation's subscription confirmation \
+         is out of date; asking it again"
+    );
+    Ok(axum::http::StatusCode::ACCEPTED)
+}
+
+/// The eight routes, for a deployment that sells organisations.
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(create_my_organisation))
@@ -869,6 +1039,10 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(open_billing_portal))
         .routes(routes!(change_seats))
         .routes(routes!(delete_my_organisation))
+        // **The only one here that is not a browser's.** Server-to-server,
+        // credentialed rather than session-authed, and mounted on the same
+        // `Option` as the other seven — so it arrives and leaves with them.
+        .routes(routes!(subscription_is_stale))
 }
 
 #[cfg(test)]

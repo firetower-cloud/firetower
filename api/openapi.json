@@ -10694,6 +10694,72 @@
         }
       }
     },
+    "/api/v1/subscription-confirmations/stale": {
+      "post": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Ask Firetower Cloud again about one organisation, now.",
+        "description": "**The push half of `billing::paywall::CONFIRMED_FOR`**, and the whole of\nwhat this installation does with an invalidation. The module there carries\nthe argument. What is worth having in front of the handler:\n\n**It carries no verdict and this handler reaches no decision.** The body\nnames an organisation and nothing else. What happens is\n`Paywall::ask_again`, which is the same call a request that found a stale\nconfirmation makes, answered by the same `subscribed` over the same\n`Subscription`.\n\n**Nothing is load-bearing on it arriving.** A caller that never calls, or\nis dropped, or finds this control plane mid-restart, leaves the\ninstallation exactly as it is without this endpoint: holding a\nconfirmation that `CONFIRMED_FOR` expires on its own schedule. That is why\nthe answer says nothing about what was found and why there is nothing here\nto retry.\n\n**Cloud-only.** It is in [`router`], so it exists only where\n`FIRETOWER_CLOUD_URL` and `FIRETOWER_TO_CLOUD_TOKEN` are both set. A\nself-hosted Firetower serves no such path, has no paywall for it to be\nprompt about, and `auth::require`'s exemption for it is conditional on the\nsame `Option` — so there is no route, no requirement and no new way for a\nrequest to fail there.",
+        "operationId": "subscription_is_stale",
+        "parameters": [
+          {
+            "name": "X-Firetower-Provisioning",
+            "in": "header",
+            "description": "This deployment's provisioning credential, from FIRETOWER_PROVISIONING_TOKEN. The same credential POST /api/v1/organizations takes.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaleConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Taken. This Firetower will ask Firetower Cloud about the organisation again.\n\n**It says nothing about what was found**, and deliberately: the question is asked behind this answer, the caller is not the one who acts on it, and a body describing the subscription would be a second place for the two sides to disagree about who decides.\n\nAlso the answer for an organisation this installation does not have, so nothing here enumerates them."
+          },
+          "400": {
+            "description": "Not an organisation id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not this deployment's provisioning credential. The same answer whether none is configured, none was sent, the wrong one was, or the header arrived twice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This Firetower does not sell organisations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tasks": {
       "get": {
         "tags": [
@@ -23388,6 +23454,19 @@
           }
         ],
         "description": "Where an agent can run.\n\nThree kinds, and they are not a ladder — each is the right answer sometimes.\nPoking at a repository by hand wants the first; leaving an agent running for\nan hour wants the third.\nWhich private key ssh should offer when reaching a server.\n\nThis used to be one field, `identity_file`: a path on the machine running the\ncontrol plane. That was right while the control plane ran on the operator's\nown machine, and stopped being right in a container — the path is read\ninside the container, `~/.ssh/id_ed25519` names a file that exists on their\nmachine and not in this one, and no path they can type would bridge the two.\n\nSo a host now says *which* key rather than *where* it is, and only one of\nthese is still a path."
+      },
+      "StaleConfirmation": {
+        "type": "object",
+        "description": "The organisation Firetower Cloud has something new to say about.",
+        "required": [
+          "orgId"
+        ],
+        "properties": {
+          "orgId": {
+            "type": "string",
+            "description": "The organisation whose subscription should be asked about again.\n\n**The whole of the message.** There is deliberately no status, no\nevent kind, no `subscribed` flag and no reason: what arrives is *this\nis out of date*, and what it is replaced with is whatever Firetower\nCloud answers when asked. A field here saying what the answer should\nbe would put `billing::paywall`'s policy in two repositories."
+          }
+        }
       },
       "StartedRun": {
         "type": "object",
