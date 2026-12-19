@@ -1,10 +1,22 @@
 //! Keeping a session's own secrets out of what the worker writes down.
 //!
-//! The worker is handed every variable a session carries, so it is the one
-//! place that can recognise one in text it is about to persist. Nothing else
-//! can: the control plane sees the text after the fact, and `worker.db` is
-//! append-only and never pruned, so a secret that reaches it is there for the
-//! life of the machine.
+//! The worker is handed the environment a session carries, so it is the one
+//! place that can recognise one of its values in text it is about to persist.
+//! Nothing else can: the control plane sees the text after the fact, and
+//! `worker.db` is append-only and never pruned, so a secret that reaches it is
+//! there for the life of the machine.
+//!
+//! **The environment is not all of it.** A repository's variables also go into
+//! a `.env` file inside its checkout, and two configurations put a value in
+//! that file that never reaches the environment this is built from — so it is
+//! in no secret set and is replaced nowhere. Both are in
+//! `ft_server::api::sessions`, where the launch environment is assembled: two
+//! repositories setting the same variable keep one value between them and the
+//! loser is still written to its own file, and a repository that sets the
+//! agent's own key variable has it taken out of the environment entirely and
+//! written to its file all the same. A setup script whose tooling reads that
+//! file — which is what the file is for — can print either into a failure.
+//! Known, measured and not closed here.
 //!
 //! **This replaces whole values and nothing else.** Not a prefix, not a
 //! substring, not a pattern that looks like a key. That is a deliberate
