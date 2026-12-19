@@ -61,7 +61,7 @@
  * commit, the one before its effect runs. For one frame it drew one agent's
  * name over another agent's request, and a press submitted that pair.
  *
- * Nobody was answering as somebody else: `host_to_speak_in` wants the target
+ * Nobody was answering as somebody else: `host_to_work_in` wants the target
  * session and Writer on its workspace. What it could do is worse in a
  * quieter way — a request id is only unique *within* a session (Codex numbers
  * them from one), so the stale id can name a real and different permission in

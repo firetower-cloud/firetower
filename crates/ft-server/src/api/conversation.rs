@@ -834,7 +834,7 @@ pub(super) async fn interrupt_session(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Sent>> {
     let id = SessionId::from_stored(id);
-    let host = host_to_speak_in(&state, &principal, &id).await?;
+    let host = host_to_work_in(&state, &principal, &id).await?;
 
     state
         .fleet
@@ -871,7 +871,7 @@ pub(super) async fn answer_request(
     Json(answer): Json<Answer>,
 ) -> ApiResult<Json<Sent>> {
     let id = SessionId::from_stored(id);
-    let host = host_to_speak_in(&state, &principal, &id).await?;
+    let host = host_to_work_in(&state, &principal, &id).await?;
 
     state
         .fleet
@@ -932,7 +932,7 @@ pub(super) async fn choose_control(
     Json(chosen): Json<Chosen>,
 ) -> ApiResult<Json<Sent>> {
     let id = SessionId::from_stored(id);
-    let host = host_to_speak_in(&state, &principal, &id).await?;
+    let host = host_to_work_in(&state, &principal, &id).await?;
     super::accounts::ensure_not_switching(&state.db, &id).await?;
 
     state
@@ -1043,7 +1043,7 @@ pub(super) async fn attach_file(
     Json(file): Json<Attachment>,
 ) -> ApiResult<Json<Placed>> {
     let id = SessionId::from_stored(id);
-    let host = host_to_speak_in(&state, &principal, &id).await?;
+    let host = host_to_work_in(&state, &principal, &id).await?;
 
     let path = state
         .fleet
@@ -1089,21 +1089,25 @@ async fn host_of(
     Ok(session.host_id)
 }
 
-/// The same, for somebody about to speak in the conversation.
+/// The same, for somebody about to act in the conversation.
 ///
-/// **The owner, and nobody else.** A turn, an answer to a permission prompt,
-/// an interrupt, a change of model — every one of these drives an agent
-/// running on its owner's subscription. Writer on the workspace is a grant to
-/// work in the place; it was never a grant to spend somebody's account, and
-/// for a while it was both.
-pub(super) async fn host_to_speak_in(
+/// **Writer on the workspace, whoever started the session.** A turn, an answer
+/// to a permission prompt, an interrupt, a change of model — every one of these
+/// drives an agent running on its owner's subscription, and a writer grant on
+/// somebody's workspace is where that was agreed to. It was the owner alone
+/// until `docs/multiplayer.md`, which is the argument for the change.
+///
+/// Still `NotFound` rather than `Forbidden` for everybody else, which is the
+/// rule for a thing somebody was not meant to learn exists
+/// (`docs/permissions.md` §9).
+pub(super) async fn host_to_work_in(
     state: &AppState,
     principal: &Principal,
     id: &SessionId,
 ) -> ApiResult<ft_core::HostId> {
     let session = state
         .db
-        .session_to_speak_in(owner(principal)?, id)
+        .session_to_work_in(owner(principal)?, id)
         .await
         .map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no such session"))?;

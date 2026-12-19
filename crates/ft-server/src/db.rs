@@ -2869,40 +2869,26 @@ impl Db {
     /// — and the level a directory was shared at is the only promise this
     /// system makes.
     ///
+    /// **Speaking is working.** This was once two methods: `session_to_speak_in`
+    /// added `s.user_id = $owner`, so a colleague with writer could open a
+    /// terminal in the workspace and not type into the agent sitting in it.
+    /// Two people on one conversation is what that filter cost, and the thing
+    /// it was protecting — "you are about to spend somebody's subscription and
+    /// commit under their name" — is already what a writer grant on a personal
+    /// workspace says out loud. `docs/multiplayer.md` has the whole of it, and
+    /// `docs/permissions.md` §6 is where the rule now reads.
+    ///
+    /// **Still no administrator bypass**, because there was never a branch for
+    /// one: `access::filed_where` has four routes and `role = 'admin'` is in
+    /// none of them, and an `extra_perms` exception can never be `admin`. An
+    /// organisation administrator reaches somebody's personal root only by
+    /// being named on it, same as anybody.
+    ///
     /// Absent rather than refused, for the same reason as `session_of`: what
     /// somebody may not touch, they are not told is there. A viewer asking to
     /// delete gets the same 404 as a stranger.
     pub async fn session_to_work_in(&self, owner: &str, id: &SessionId) -> Result<Option<Session>> {
         self.one_session(owner, id, Level::Writer).await
-    }
-
-    /// One session, if they may *speak in* it.
-    ///
-    /// Writer on the workspace **and** the person who started it. The second
-    /// half is the whole of this: a conversation runs on its owner's agent
-    /// subscription and pushes with their git token, so somebody given writer
-    /// on the place would otherwise spend a colleague's credit and commit
-    /// under their name by typing into a box.
-    ///
-    /// Not derivable from the path, and deliberately so. A path says who is
-    /// responsible for a resource and can be handed to a directory; this says
-    /// whose credentials are inside a running process, which cannot be handed
-    /// to anybody. A place can be given away. A conversation cannot — which is
-    /// why joining somebody else's work means starting your own agent beside
-    /// it rather than taking theirs over.
-    ///
-    /// **No administrator bypass**, for the same reason personal paths have
-    /// none: being able to administer an organisation is not being able to
-    /// spend somebody's subscription.
-    pub async fn session_to_speak_in(
-        &self,
-        owner: &str,
-        id: &SessionId,
-    ) -> Result<Option<Session>> {
-        Ok(self
-            .one_session(owner, id, Level::Writer)
-            .await?
-            .filter(|s| s.owner.as_str() == owner))
     }
 
     async fn one_session(
@@ -5296,11 +5282,20 @@ fn visible_project_id(person: usize, org: usize) -> String {
 /// a request: `child_by_req` and `session` are the fleet's, `children_of` is
 /// the control plane acting for a lead, and `live_sessions` is consumed by
 /// "end all", which sends back a count rather than the rows.
+///
+/// **`may_speak` is the same predicate as `may_write`, and still its own
+/// column.** It was `({visible}) AND s.user_id = ${n}` — writer, *and* the
+/// person who started it — until a conversation stopped being one person's.
+/// The field stays on the wire because the clients read it as
+/// `maySpeak !== false`, so removing it would make every one of them draw a
+/// composer for a viewer: "never draw a control the server will refuse"
+/// (`docs/permissions.md` §9). Two columns saying the same thing today is the
+/// price of the two questions staying askable apart.
 fn session_columns(asking: Option<(usize, usize)>) -> String {
     match asking {
         Some((n, org)) => format!(
             "{SESSION_FIELDS}, {project}, ({visible}) AS may_write, \
-             (({visible}) AND s.user_id = ${n}) AS may_speak",
+             ({visible}) AS may_speak",
             project = visible_project_id(n, org),
             visible = filed_where("w", n, org, Level::Writer)
         ),

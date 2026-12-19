@@ -1195,96 +1195,12 @@ async fn a_viewer_may_look_and_may_not_steer() {
         Ok(()) => panic!("{label} let a viewer through"),
     };
 
-    refused(
-        "answering a permission prompt",
-        super::conversation::answer_request(
-            Acting(state.clone()),
-            Extension(viewer.clone()),
-            Path(id.as_str().to_string()),
-            Json(
-                serde_json::from_value(serde_json::json!({
-                    "req": "r_1",
-                    "decision": { "decision": "Allow" }
-                }))
-                .unwrap(),
-            ),
-        )
-        .await
-        .map(|_| ()),
-    );
-
-    refused(
-        "interrupting the agent",
-        super::conversation::interrupt_session(
-            Acting(state.clone()),
-            Extension(viewer.clone()),
-            Path(id.as_str().to_string()),
-        )
-        .await
-        .map(|_| ()),
-    );
-
-    refused(
-        "choosing the model",
-        super::conversation::choose_control(
-            Acting(state.clone()),
-            Extension(viewer.clone()),
-            Path(id.as_str().to_string()),
-            Json(
-                serde_json::from_value(serde_json::json!({
-                    "kind": "model",
-                    "value": "something-expensive"
-                }))
-                .unwrap(),
-            ),
-        )
-        .await
-        .map(|_| ()),
-    );
-
-    refused(
-        "pushing the branch",
-        super::sessions::push_session(
-            Acting(state.clone()),
-            Extension(viewer.clone()),
-            Path(id.as_str().to_string()),
-            None,
-        )
-        .await
-        .map(|_| ()),
-    );
-
-    refused(
-        "committing",
-        super::sessions::commit_session(
-            Acting(state.clone()),
-            Extension(viewer.clone()),
-            Path(id.as_str().to_string()),
-            Json(
-                serde_json::from_value(serde_json::json!({ "message": "theirs, signed by them" }))
-                    .unwrap(),
-            ),
-        )
-        .await
-        .map(|_| ()),
-    );
-
-    refused(
-        "opening a pull request",
-        super::sessions::open_pull_request(
-            Acting(state.clone()),
-            Extension(viewer.clone()),
-            Path(id.as_str().to_string()),
-            Json(
-                serde_json::from_value(
-                    serde_json::json!({ "title": "x", "body": "y", "draft": false }),
-                )
-                .unwrap(),
-            ),
-        )
-        .await
-        .map(|_| ()),
-    );
+    // The same list `a_writer_speaks_in_a_colleagues_conversation_and_a_viewer_cannot`
+    // puts a writer through, so the two verdicts are about one set of calls
+    // rather than two lists that drift until one is missing the call that broke.
+    for (label, out) in every_conversation_call(&state, &viewer, &id).await {
+        refused(label, out);
+    }
 
     refused(
         "attaching another repository",
@@ -1295,23 +1211,6 @@ async fn a_viewer_may_look_and_may_not_steer() {
             Json(
                 serde_json::from_value(serde_json::json!({ "repoId": "r_1", "branch": null }))
                     .unwrap(),
-            ),
-        )
-        .await
-        .map(|_| ()),
-    );
-
-    refused(
-        "sending preview notes",
-        super::annotations::send_annotations(
-            Acting(state.clone()),
-            Extension(viewer.clone()),
-            Path(id.as_str().to_string()),
-            Json(
-                serde_json::from_value(serde_json::json!({
-                    "notes": [{ "id": "a_1", "revision": 1 }]
-                }))
-                .unwrap(),
             ),
         )
         .await
@@ -1332,39 +1231,51 @@ async fn a_viewer_may_look_and_may_not_steer() {
     );
 }
 
-/// Writer on the room is not writer on the conversation.
+/// **The conversation is the place's**, and a viewer is still only looking.
 ///
-/// This is the one that is easy to get wrong, because every session-level
-/// permission used to be read off the workspace. A colleague given writer
-/// could type into somebody's agent — which runs on *their* subscription — and
-/// push the branch with *their* git token, under their name. Sharing a place
-/// was never meant to hand over an account.
+/// This test used to assert the opposite — `!seen.may_speak`, "the conversation
+/// is not his to speak in" — and it is rewritten rather than deleted, because
+/// it is the only place the writer/viewer line is drawn on the handlers that
+/// drive somebody else's agent. `docs/multiplayer.md` is why the line moved.
 ///
-/// What a writer may do instead is start their own agent beside it, which is a
-/// second session with their own credentials in it. That path is untouched.
+/// **Both halves in one fixture, deliberately.** "A viewer cannot speak" passes
+/// against a database with no session in it, so the session a broken build
+/// would have let them into is planted here and a *writer* is proved into it
+/// first. The viewer's `NotFound` then has to be the rule rather than a missing
+/// row. Restoring the owner filter reddens the writer half and leaves the
+/// viewer half green; granting a viewer writer by mistake does the reverse.
 #[tokio::test]
-async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
+async fn a_writer_speaks_in_a_colleagues_conversation_and_a_viewer_cannot() {
     let (state, _owner_principal, host, _ready, owner) = fixture().await;
 
     let org = crate::org::Org::resolved(state.db.org().await.unwrap());
-    let kevin = state
-        .accounts
-        .create_user(
-            &org,
-            "kevin",
-            "kevin@example.test",
-            "member",
-            crate::billing::seats::Allowance::Unlimited,
-        )
-        .await
-        .unwrap()
-        .0;
-    let writer = crate::auth::Principal {
-        subject: "kevin".into(),
-        via: crate::auth::Via::Session,
-        user: Some(kevin.clone()),
-        org: Some(state.accounts.org().await.unwrap()),
+    let account = |name: &'static str| {
+        let state = state.clone();
+        let org = org.clone();
+        async move {
+            let user = state
+                .accounts
+                .create_user(
+                    &org,
+                    name,
+                    &format!("{name}@example.test"),
+                    "member",
+                    crate::billing::seats::Allowance::Unlimited,
+                )
+                .await
+                .unwrap()
+                .0;
+            let principal = crate::auth::Principal {
+                subject: name.into(),
+                via: crate::auth::Via::Session,
+                user: Some(user.clone()),
+                org: Some(state.accounts.org().await.unwrap()),
+            };
+            (user, principal)
+        }
     };
+    let (kevin, writer) = account("kevin").await;
+    let (bob, viewer) = account("bob").await;
 
     let id = ft_core::SessionId::new();
     state
@@ -1396,123 +1307,211 @@ async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
         .workspace_id
         .unwrap();
 
-    // Writer on the workspace, by name. The most access anybody short of the
-    // owner can be given.
-    state
-        .access
-        .set_exception(
-            crate::access::FiledKind::Workspace,
-            workspace.as_str(),
-            kevin.id.as_str(),
-            crate::access::Level::Writer,
-        )
-        .await
-        .unwrap();
+    // One workspace, two grants. This is the bait: the same row, reachable at
+    // two levels, so neither verdict below can come from an empty fixture.
+    for (who, level) in [
+        (kevin.id.as_str(), crate::access::Level::Writer),
+        (bob.id.as_str(), crate::access::Level::Viewer),
+    ] {
+        state
+            .access
+            .set_exception(
+                crate::access::FiledKind::Workspace,
+                workspace.as_str(),
+                who,
+                level,
+            )
+            .await
+            .unwrap();
+    }
 
-    // He may work here — that is what the grant said.
-    let seen = state
+    // The predicate itself, both ways, before any handler is asked.
+    let his = state
         .db
         .session_to_work_in(kevin.id.as_str(), &id)
         .await
         .unwrap()
-        .expect("writer on the workspace");
-    assert!(seen.may_write, "the place is his to work in");
-    assert!(!seen.may_speak, "the conversation is not his to speak in");
-
+        .expect("a writer on the workspace reaches the session in it");
+    assert!(his.may_write, "the place is his to work in");
+    assert!(
+        his.may_speak,
+        "and so is the conversation — the composer is drawn from this"
+    );
+    assert!(
+        his.owner.as_str() != kevin.id.as_str(),
+        "and he is not its owner, which is the whole of what changed"
+    );
     assert!(
         state
             .db
-            .session_to_speak_in(kevin.id.as_str(), &id)
+            .session_to_work_in(bob.id.as_str(), &id)
             .await
             .unwrap()
             .is_none(),
-        "and the predicate that enforces it agrees"
+        "a viewer on the same workspace reaches the same session for reading only"
+    );
+    assert!(
+        !state
+            .db
+            .session_of(bob.id.as_str(), &id)
+            .await
+            .unwrap()
+            .expect("a viewer can still read it")
+            .may_speak,
+        "and is told so, rather than being shown a composer the server will refuse"
     );
 
-    let refused = |label: &str, out: ApiResult<()>| match out {
+    for (label, out) in every_conversation_call(&state, &writer, &id).await {
+        match out {
+            Err(e) => assert!(
+                !matches!(e.code, ErrorCode::NotFound),
+                "{label} refused a writer with NotFound — the gate, not the fixture"
+            ),
+            Ok(()) => {}
+        }
+    }
+
+    for (label, out) in every_conversation_call(&state, &viewer, &id).await {
+        match out {
+            Err(e) => assert!(
+                matches!(e.code, ErrorCode::NotFound),
+                "{label} refused a viewer, but with {:?} rather than NotFound — what \
+                 somebody may not touch, they are not told is there",
+                e.code
+            ),
+            Ok(()) => panic!("{label} let a viewer through"),
+        }
+    }
+
+    // **And ending is still the owner's.** `destroy_as` does not go through
+    // the widened predicate — it reads `session_to_work_in` and then compares
+    // `session.owner` itself — so this is pinned here rather than inherited.
+    // It is the one destructive verb in the set, and the shape of the mistake
+    // is a later tidy-up folding that inline check into the helper above "for
+    // consistency": every other call in this test says a writer may, and
+    // nothing but this says where that stops.
+    match super::sessions::destroy_session(
+        Acting(state.clone()),
+        Extension(writer.clone()),
+        Path(id.as_str().to_string()),
+        axum::extract::Query(Default::default()),
+    )
+    .await
+    {
         Err(e) => assert!(
             matches!(e.code, ErrorCode::NotFound),
-            "{label} refused a writer, but with {:?}",
+            "ending a colleague's agent refused a writer, but with {:?}",
             e.code
         ),
-        Ok(()) => panic!("{label} let a writer speak for the owner"),
-    };
+        Ok(_) => panic!("a writer ended somebody else's agent"),
+    }
+}
 
-    refused(
-        "sending a turn",
-        super::conversation::send_turn(
-            Acting(state.clone()),
-            Extension(writer.clone()),
-            Path(id.as_str().to_string()),
-            Json(
-                serde_json::from_value(serde_json::json!({ "text": "do as I say", "images": [] }))
-                    .unwrap(),
-            ),
-        )
-        .await
-        .map(|_| ()),
-    );
-
-    refused(
-        "answering a permission prompt",
-        super::conversation::answer_request(
-            Acting(state.clone()),
-            Extension(writer.clone()),
-            Path(id.as_str().to_string()),
-            Json(
-                serde_json::from_value(serde_json::json!({
-                    "req": "r_1", "decision": { "decision": "Allow" }
-                }))
-                .unwrap(),
-            ),
-        )
-        .await
-        .map(|_| ()),
-    );
-
-    refused(
-        "choosing the model, which spends their subscription",
-        super::conversation::choose_control(
-            Acting(state.clone()),
-            Extension(writer.clone()),
-            Path(id.as_str().to_string()),
-            Json(
-                serde_json::from_value(serde_json::json!({
-                    "kind": "model", "value": "something-expensive"
-                }))
-                .unwrap(),
-            ),
-        )
-        .await
-        .map(|_| ()),
-    );
-
-    refused(
-        "pushing with their git token",
-        super::sessions::push_session(
-            Acting(state.clone()),
-            Extension(writer.clone()),
-            Path(id.as_str().to_string()),
-            None,
-        )
-        .await
-        .map(|_| ()),
-    );
-
-    // Ending the workspace is disposal, and this workspace sits in the
-    // administrator's own space — so it is not a writer's to end.
-    refused(
-        "ending the whole workspace",
-        super::sessions::destroy_session(
-            Acting(state.clone()),
-            Extension(writer.clone()),
-            Path(id.as_str().to_string()),
-            axum::extract::Query(Default::default()),
-        )
-        .await
-        .map(|_| ())
-        .map_err(|e| ApiError::new(ErrorCode::NotFound, e.message)),
-    );
+/// Every handler that drives somebody else's agent, called as `who`.
+///
+/// One list rather than a battery per test, because the question asked of a
+/// writer and of a viewer is the same question with two answers, and two
+/// copies of the list drift until one of them is missing the call that broke.
+/// The thirteen enforcement points behind these sit on three wrappers —
+/// `host_to_work_in`, `speaking_context` and `annotations::writable` — so at
+/// least one call here goes through each.
+async fn every_conversation_call(
+    state: &AppState,
+    who: &crate::auth::Principal,
+    id: &ft_core::SessionId,
+) -> Vec<(&'static str, ApiResult<()>)> {
+    let at = || Path(id.as_str().to_string());
+    // Each body parsed at its own type, so a call that changes shape fails to
+    // compile here rather than being quietly sent the wrong thing.
+    macro_rules! json {
+        ($($body:tt)*) => {
+            Json(serde_json::from_value(serde_json::json!($($body)*)).unwrap())
+        };
+    }
+    vec![
+        (
+            "sending a turn",
+            super::conversation::send_turn(
+                Acting(state.clone()),
+                Extension(who.clone()),
+                at(),
+                json!({ "text": "do as I say", "images": [] }),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "answering a permission prompt",
+            super::conversation::answer_request(
+                Acting(state.clone()),
+                Extension(who.clone()),
+                at(),
+                json!({ "req": "r_1", "decision": { "decision": "Allow" } }),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "interrupting the agent",
+            super::conversation::interrupt_session(
+                Acting(state.clone()),
+                Extension(who.clone()),
+                at(),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "choosing the model, which spends the owner's subscription",
+            super::conversation::choose_control(
+                Acting(state.clone()),
+                Extension(who.clone()),
+                at(),
+                json!({ "kind": "model", "value": "something-expensive" }),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "pushing with the owner's git token",
+            super::sessions::push_session(Acting(state.clone()), Extension(who.clone()), at(), None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "committing",
+            super::sessions::commit_session(
+                Acting(state.clone()),
+                Extension(who.clone()),
+                at(),
+                json!({ "message": "theirs, signed by them" }),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "opening a pull request",
+            super::sessions::open_pull_request(
+                Acting(state.clone()),
+                Extension(who.clone()),
+                at(),
+                json!({ "title": "x", "body": "y", "draft": false }),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "sending preview notes",
+            super::annotations::send_annotations(
+                Acting(state.clone()),
+                Extension(who.clone()),
+                at(),
+                json!({ "notes": [{ "id": "a_1", "revision": 1 }] }),
+            )
+            .await
+            .map(|_| ()),
+        ),
+    ]
 }
 
 /// Ending an agent ends that agent, including the one that is also the place.
