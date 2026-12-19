@@ -2204,11 +2204,11 @@ impl Access {
                                 THEN environment_id ELSE NULL END \
                       WHERE id = $2",
                 )
-                    .bind(to.to_ltree())
-                    .bind(id)
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("there is already something filed at {to}"))?;
+                .bind(to.to_ltree())
+                .bind(id)
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| anyhow::anyhow!("there is already something filed at {to}"))?;
                 anyhow::ensure!(done.rows_affected() == 1, "no project here to file");
 
                 // Anything already filed where one of the workspaces would

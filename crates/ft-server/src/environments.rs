@@ -560,7 +560,12 @@ impl Environments {
     /// not is refused rather than skipped: a list silently shorter than the
     /// one somebody sent is a session that quietly does not have the codebase
     /// in it.
-    pub async fn set_repos(&self, person: &str, id: &str, repos: &[ft_core::RepoId]) -> Result<bool> {
+    pub async fn set_repos(
+        &self,
+        person: &str,
+        id: &str,
+        repos: &[ft_core::RepoId],
+    ) -> Result<bool> {
         if repos.len() > REPO_LIMIT {
             return Err(no(format!(
                 "an environment brings at most {REPO_LIMIT} repositories"
@@ -1195,9 +1200,7 @@ mod tests {
         assert!(said.starts_with("Staging is in u/"), "{said}");
         assert!(said.contains("this project is in d/backend"), "{said}");
         assert!(
-            said.ends_with(
-                "A project can only start with an environment filed in the same place."
-            ),
+            said.ends_with("A project can only start with an environment filed in the same place."),
             "{said}",
         );
 
@@ -1295,7 +1298,11 @@ mod tests {
                 .unwrap());
 
             let mut moves = vec![
-                (crate::access::FiledKind::Environment, id.as_str(), "staging"),
+                (
+                    crate::access::FiledKind::Environment,
+                    id.as_str(),
+                    "staging",
+                ),
                 (crate::access::FiledKind::Project, project.as_str(), "acme"),
             ];
             if !environment_first {
@@ -1845,7 +1852,14 @@ mod tests {
         let mut repos = Vec::new();
         for slug in ["acme/api", "acme/web"] {
             let repo = db
-                .ensure_repo(slug, &format!("git@github.com:{slug}.git"), None, None, me.as_str(), None)
+                .ensure_repo(
+                    slug,
+                    &format!("git@github.com:{slug}.git"),
+                    None,
+                    None,
+                    me.as_str(),
+                    None,
+                )
                 .await
                 .unwrap();
             repos.push(repo.id);
@@ -1855,7 +1869,11 @@ mod tests {
             .set_repos(me.as_str(), id.as_str(), &repos)
             .await
             .unwrap());
-        let seen = environments.one(me.as_str(), id.as_str()).await.unwrap().unwrap();
+        let seen = environments
+            .one(me.as_str(), id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(seen.repos, repos);
 
         // Reversed, which is the thing an add-and-remove pair could not say.
@@ -1864,7 +1882,11 @@ mod tests {
             .set_repos(me.as_str(), id.as_str(), &repos)
             .await
             .unwrap());
-        let seen = environments.one(me.as_str(), id.as_str()).await.unwrap().unwrap();
+        let seen = environments
+            .one(me.as_str(), id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(seen.repos, repos);
     }
 
