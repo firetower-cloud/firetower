@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.56.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.55.1...desktop-v0.56.0) (2026-12-19)
+
+
+### Features
+
+* **selling:** deleting an organisation is refused while it still has things running ([f14d978](https://github.com/firetower-cloud/firetower/commit/f14d978df3a4ffc13d1ceec26412b02879a1e317))
+* **selling:** deleting an organisation is refused while it still has things running ([6f741d2](https://github.com/firetower-cloud/firetower/commit/6f741d23414e9d830ba6511c07a2bf457fe0ccca))
+
 ## [0.55.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.55.0...desktop-v0.55.1) (2026-12-18)
 
 
