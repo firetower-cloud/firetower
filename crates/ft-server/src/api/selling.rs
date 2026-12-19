@@ -595,8 +595,8 @@ pub(super) async fn change_seats(
 
 /// Delete the organisation, and everything filed under it.
 ///
-/// **The money is stopped first and the delete does not happen if it
-/// cannot be.** See the order below, which is the whole of this handler.
+/// **Refused while anything is still running, rather than tearing it down.**
+/// See the three checks below, which are the whole of this handler.
 #[utoipa::path(
     delete, path = "/api/v1/organizations/{orgId}", tag = "organization",
     params(("orgId" = String, Path, description = "The organisation to delete.")),
@@ -604,25 +604,34 @@ pub(super) async fn change_seats(
         (status = 204,
          description = "Deleted. **Everything the organisation owned is \
                         gone**: every workspace, session, transcript, agent, \
-                        project, skill, connected repository, machine, \
-                        membership, invitation and stored credential. There \
-                        is no undo and no retention period.\n\n\
+                        project, skill, connected repository, membership, \
+                        invitation and stored credential. There is no undo \
+                        and no retention period.\n\n\
                         Accounts are not deleted. Somebody who was only in \
                         this organisation keeps their sign-in and is in no \
                         organisation.\n\n\
-                        The subscription at Firetower Cloud was ended before \
-                        anything here was deleted. **Nothing is refunded**; \
-                        the remainder of the period already paid for is not \
-                        credited back."),
+                        **Nothing was cancelled by this call.** An \
+                        organisation reaches here only once it holds no \
+                        subscription and rents no machines, so there was \
+                        nothing left to stop."),
         (status = 400, body = ApiError,
          description = "This is the installation's own organisation, or it \
-                        still holds machines rented from Firetower Cloud. \
-                        **Nothing was deleted and nothing was cancelled.**"),
+                        still holds an active subscription or rented \
+                        machines. **Nothing was deleted and nothing was \
+                        cancelled** — the message names what is in the way, \
+                        and each part has its own screen.\n\n\
+                        A machine is released from the machines screen and a \
+                        subscription is cancelled from the billing one. \
+                        Neither is done here: cancelling somebody's billing \
+                        as a side effect of a delete takes a decision for \
+                        them, and the remainder of a paid period is not \
+                        credited back."),
         (status = 401, body = ApiError, description = "Nobody is signed in"),
         (status = 404, body = ApiError, description = "No such organisation, or you do not administer it"),
         (status = 502, body = ApiError,
-         description = "Firetower Cloud did not answer, so the subscription \
-                        could not be ended. **Nothing was deleted** — the \
+         description = "Firetower Cloud did not answer, so whether this \
+                        organisation is still being billed could not be \
+                        established. **Nothing was deleted** — the \
                         organisation is intact and the same request can be \
                         sent again."),
     ),
@@ -645,7 +654,7 @@ pub(super) async fn delete_my_organisation(
     // anything below can name an organisation it was entitled to act in.
     let org = administered(&state, &principal, &org_id).await?;
 
-    // ── 2. Two organisations that may not be deleted ──────────────────────
+    // ── 2. The organisation that may never be deleted ─────────────────────
     //
     // **The installation's own.** `installation.org_id` cascades from
     // `organizations`, so deleting it takes the `installation` row and the
@@ -667,52 +676,37 @@ pub(super) async fn delete_my_organisation(
         ));
     }
 
-    // **And one that is still renting.** A machine rented from Firetower
-    // Cloud is held by a lease on the `hosts` row; `hosts` cascades from
-    // `organizations`. Deleting the organisation would destroy the only
-    // record of the lease while the machine goes on being charged, with
-    // nothing left that could ever release it — the same failure the
-    // subscription cancellation below exists to prevent, on a second
-    // charge that the cancellation does not touch.
+    // ── 3. And everything that is still running ───────────────────────────
     //
-    // Refused rather than released, because releasing is not always
-    // immediate: `ReleaseOutcome::AtEndOfTerm` keeps the machine and the
-    // charge to the end of a term already paid for, which is exactly the
-    // orphan being avoided. On an installation that rents nothing this
-    // reads no rows.
-    let renting = state.db.as_org(org.clone()).leased_hosts().await?;
-    if !renting.is_empty() {
+    // **Refused, naming what is in the way.** The owner's ruling: *"the user
+    // should have no active subscription, no active machine, so the user has
+    // to destroy everything on his own before."*
+    //
+    // This route used to cancel the subscription on the way through, which
+    // is the opposite of that — a billing decision taken for somebody as a
+    // side effect of a different request, with no undo and no credit for the
+    // remainder of a period already paid for. The machines were already
+    // refused rather than released, for a reason that applies to both:
+    // releasing is not always immediate, and `ReleaseOutcome::AtEndOfTerm`
+    // keeps the machine and the charge to the end of a term already paid
+    // for, which is exactly the orphan being avoided.
+    //
+    // **Both halves are read before either is reported**, so that somebody
+    // with a machine *and* a subscription is told about both at once rather
+    // than being sent round twice.
+    let blocking = still_running(&state, selling, &org).await?;
+    if blocking.anything() {
         tracing::info!(
             organization = %org_id,
-            machines = renting.len(),
-            "a delete was refused because the organisation is still renting"
+            machines = blocking.machines,
+            subscription = blocking.subscription,
+            "a delete was refused because the organisation is still running"
         );
         return Err(ApiError::new(
             ErrorCode::InvalidRequest,
-            copy::STILL_RENTING_MACHINES,
+            copy::still_in_the_way(blocking.machines, blocking.subscription),
         ));
     }
-
-    // ── 3. Stop the money, and stop here if it cannot be stopped ──────────
-    //
-    // **First, and the order is the point.** Reversed, a crash or an outage
-    // between the two leaves a customer billed every month for an
-    // organisation that no longer exists, with nothing in this database that
-    // names it and no screen that could cancel it. This way round, the same
-    // crash leaves an organisation that is not being billed — which the
-    // person can simply delete again, and which costs nobody anything in the
-    // meantime.
-    //
-    // The retry is safe because the far side is: a second cancel answers
-    // `cancelled: false`, charges nothing and refunds nothing.
-    // **`org.as_str()` and not the path**, which are equal by the check above
-    // — taking it from the organisation `administered` resolved is what makes
-    // the id that leaves this process one that was *found* rather than one
-    // that was sent. `org::of_membership` states the discipline.
-    let cancelled = selling
-        .cancel_subscription(org.as_str())
-        .await
-        .map_err(|e| translate(e, "ending an organisation's subscription"))?;
 
     // ── 4. Then everything else ───────────────────────────────────────────
     let destroyed = state
@@ -720,30 +714,150 @@ pub(super) async fn delete_my_organisation(
         .delete_organization(&org)
         .await
         .map_err(|e| {
-            // **Loud**, because the subscription has already been cancelled.
-            // Somebody is now not being billed for an organisation that is
-            // still here, and the way out is to send the same request again.
             tracing::error!(
                 organization = %org_id,
-                "the subscription was ended and the organisation could not \
-                 be deleted: {e:#}"
+                "deleting an organisation: {e:#}"
             );
             // **Its own sentence rather than the error's.**
             // `From<anyhow::Error>` would pass the database's words through
             // to somebody who has just typed a word to destroy their
-            // company's work, and they would not say the one thing that
-            // matters — that the billing has stopped and the delete has not.
-            // The detail stays in the line above.
-            ApiError::new(ErrorCode::Internal, copy::ENDED_BUT_NOT_DELETED)
+            // company's work. The detail stays in the line above.
+            ApiError::new(ErrorCode::Internal, copy::NOT_DELETED)
         })?;
 
     tracing::info!(
         organization = %org_id,
-        subscription_ended = cancelled.cancelled,
         credentials = destroyed.credentials,
         "an organisation was deleted"
     );
     Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// The code Firetower Cloud answers with for an organisation it holds no
+/// subscription for.
+///
+/// **A cross-repository coupling, and the only one in this handler**, so it
+/// is a constant with this paragraph beside it rather than a literal in a
+/// `match` guard — the arrangement `organisations::ORG_ID_PREFIX` already
+/// has one repository along.
+///
+/// It is `ApiError::not_found()`'s code on
+/// `GET /v1/organisations/{orgId}/subscription`, and it is the one answer
+/// that means *nothing is in the way* rather than *we could not find out*.
+/// If it ever stops matching, this handler stops deleting anything at all —
+/// every delete becomes a 502 — which is the direction a mistake here should
+/// fail in.
+const NEVER_SUBSCRIBED: &str = "not_found";
+
+/// What is still running in an organisation somebody has asked to delete.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct StillRunning {
+    /// Machines rented from Firetower Cloud whose lease is **live**.
+    machines: usize,
+    /// Whether Firetower Cloud still holds a subscription that has not
+    /// ended.
+    subscription: bool,
+}
+
+impl StillRunning {
+    fn anything(&self) -> bool {
+        self.machines > 0 || self.subscription
+    }
+}
+
+/// Read both halves of what is in the way.
+///
+/// ## A lease is live in any state that is not `released` or `failed`
+///
+/// `leased_hosts` answers *every machine with a lease on it*, which is a
+/// wider set: a lease that **failed** leaves the column populated until the
+/// control plane next hears about it, and a machine nobody is being charged
+/// for must not block a delete for ever. So the state is read, and the two
+/// terminal ones are dropped. It is the same definition `ft-cloud-api`'s
+/// `Lease::is_terminal` holds one repository along, which is the authority
+/// for what a lease state means.
+///
+/// `releasing` is **live**: the machine is still there, still working and
+/// still being charged for until its term runs out.
+///
+/// ## And a subscription that has not ended
+///
+/// Not *billable* — wider than that on purpose. `past_due` and `unpaid` are
+/// subscriptions the provider still holds and may still collect on, and
+/// deleting an organisation out from under one leaves nothing in this
+/// database that names what is being charged. Only the two statuses a
+/// subscription does not come back from are read as *nothing in the way*,
+/// which is `ft-cloud-api`'s `subscription_is_over` spelled here because
+/// this repository has no access to that function.
+///
+/// **An organisation that never subscribed answers 404 and blocks
+/// nothing.** Anything else from Firetower Cloud is refused rather than
+/// treated as an absence: *we could not find out* must not delete the only
+/// record of something that is still charging a card.
+async fn still_running(
+    state: &AppState,
+    selling: &crate::billing::cloud::Selling,
+    org: &crate::org::Org,
+) -> ApiResult<StillRunning> {
+    // On an installation that rents nothing this reads no rows at all —
+    // `hosts.lease` is null on every row of every self-hosted installation.
+    let machines = state
+        .db
+        .as_org(org.clone())
+        .leased_hosts()
+        .await?
+        .into_iter()
+        .filter(|host| {
+            host.lease.as_ref().is_some_and(|lease| {
+                !matches!(
+                    lease.state,
+                    ft_core::lease::LeaseState::Released | ft_core::lease::LeaseState::Failed
+                )
+            })
+        })
+        .count();
+
+    let subscription = match selling.subscription(org.as_str()).await {
+        Ok(subscription) => {
+            // The id, not the status, is what says a subscription exists —
+            // `ft-cloud-api` keeps one row per organisation with no history,
+            // so an organisation that intended to buy and was declined has a
+            // row and no subscription.
+            subscription.stripe_subscription_id.is_some()
+                && !matches!(
+                    subscription.status.as_str(),
+                    "canceled" | "incomplete_expired"
+                )
+        }
+        // Never subscribed. The far side's own `not_found`, which is the
+        // ordinary answer for an organisation that was registered and never
+        // reached the payment page.
+        Err(crate::billing::cloud::CloudError::Refused { ref code, .. })
+            if code == NEVER_SUBSCRIBED =>
+        {
+            false
+        }
+        Err(e) => {
+            tracing::error!(
+                organization = %org.as_str(),
+                "could not establish what an organisation is still paying for: {e:#}"
+            );
+            // `SupplierUnavailable`, which is `translate`'s own answer for
+            // a Firetower Cloud that did not answer and is the 502 the
+            // contract names. Its sentence is not reused: `PROVIDER_SILENT`
+            // is for a payment that did not go through, and the fact that
+            // matters here is that **nothing was deleted**.
+            return Err(ApiError::new(
+                ErrorCode::SupplierUnavailable,
+                copy::CANNOT_TELL_WHAT_IS_RUNNING,
+            ));
+        }
+    };
+
+    Ok(StillRunning {
+        machines,
+        subscription,
+    })
 }
 
 /// The seven routes, for a deployment that sells organisations.

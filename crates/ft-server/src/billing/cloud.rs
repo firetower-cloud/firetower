@@ -557,6 +557,14 @@ impl Selling {
     /// this call: a failed read at the far side is reported as a failure
     /// rather than as *there was nothing to cancel*, so there is no answer
     /// here that means "we could not find out".
+    ///
+    /// **Nothing in this repository calls this today.** Its one caller was
+    /// `delete_my_organisation`, which cancelled the subscription on the way
+    /// through; the owner's ruling is that a delete must refuse while a
+    /// subscription is live rather than end one as a side effect, so that
+    /// call went. The far side still serves the route and the method is kept
+    /// for the screen that cancels deliberately — but it must not come back
+    /// onto the delete path.
     pub async fn cancel_subscription(&self, org_id: &str) -> Result<Cancelled, CloudError> {
         self.send(
             self.http
