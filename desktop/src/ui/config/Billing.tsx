@@ -383,9 +383,20 @@ export function Billing() {
  * **No date at all draws no cell.** A subscription the provider has not yet
  * supplied a period for has nothing true to put here, and a label over an
  * empty value is worse than an absent figure.
+ *
+ * **Nor does a cancelled one.** A cancellation Stripe has already carried out
+ * leaves `current_period_end` standing and sets `cancel_at_period_end` to
+ * `false` — not because money moves again on that date, but because there is
+ * no longer a period end to cancel *at*. Read off that field alone this pane
+ * said `Renews 18 Jan` to an owner whose access had already stopped. None of
+ * the three labels is true of that date once the subscription is gone:
+ * `Renews` promises a charge that will not happen, `Ends` promises access
+ * that does not exist, and `Paid to` speaks for a refund this pane cannot
+ * see. So the cell goes, by the rule directly above it.
  */
 function Renewal({ of }: { of: Subscription }) {
   if (!of.currentPeriodEnd) return null;
+  if (of.status === "canceled" || of.status === "incomplete_expired") return null;
   const label =
     of.cancelAtPeriodEnd === true
       ? copy.ENDS
