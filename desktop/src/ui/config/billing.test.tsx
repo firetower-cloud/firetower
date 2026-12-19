@@ -203,6 +203,39 @@ describe("the renewal line has three states, not two", () => {
   });
 
   /**
+   * **A carried-out cancellation is the fourth state and it draws no cell.**
+   * Stripe leaves `current_period_end` standing and sets
+   * `cancel_at_period_end` to `false` — read off that field alone this pane
+   * told an owner whose access had already stopped `Renews 18 Jan`.
+   *
+   * Asserting the absence of the cell, not just the absence of the word:
+   * a fix that swapped `Renews` for `Ends` would still be claiming a date
+   * nothing can honour, and would pass a test that only banned one label.
+   */
+  it("draws no renewal cell once the subscription is cancelled", async () => {
+    const html = await pane({
+      subscription: plan({ status: "canceled", cancelAtPeriodEnd: false }),
+    });
+    expect(labelOf(html)).toBeUndefined();
+    expect(html).not.toContain('data-testid="billing-figure-renews"');
+    expect(html).not.toContain(copy.RENEWS);
+    expect(html).not.toContain("14 January");
+  });
+
+  /**
+   * The guard is keyed to the cancelled statuses and must not swallow the
+   * date for a subscription that is merely unpaid — `past_due` keeps access
+   * and keeps its renewal line, which `PastDue` is the control for.
+   */
+  it("keeps the renewal line for a subscription that is only past due", async () => {
+    const html = await pane({
+      subscription: plan({ status: "past_due", cancelAtPeriodEnd: false }),
+    });
+    expect(labelOf(html)).toBe(copy.RENEWS);
+    expect(html).toContain("14 January");
+  });
+
+  /**
    * **No date draws no cell.** A subscription the provider has not yet
    * supplied a period for has nothing true to put there, and a label over an
    * empty value is worse than an absent figure.
