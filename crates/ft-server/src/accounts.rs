@@ -2690,6 +2690,23 @@ impl Accounts {
         Ok(())
     }
 
+    /// The organisation with this id, if this installation has one.
+    ///
+    /// **Not a membership check and not an entitlement**, which is why it is
+    /// named after what it asks rather than after an `Org`. The one caller
+    /// is `api::selling::subscription_is_stale`, reached with the
+    /// deployment's provisioning credential and no account at all, and the
+    /// one thing it does with the answer is drop a cached subscription
+    /// confirmation. `org::registered_here` carries the whole of that
+    /// argument, including why this one may read `organizations` where
+    /// `of_membership` may not.
+    ///
+    /// Here, on `Accounts`, for `subscription_seen`'s reason three screens
+    /// up: `organizations` is this component's table.
+    pub async fn organization_registered_here(&self, id: &str) -> Result<Option<crate::org::Org>> {
+        crate::org::registered_here(&self.pool, id).await
+    }
+
     // ── signing in ─────────────────────────────────────────────────────
 
     /// Which organisation this installation was seeded with.

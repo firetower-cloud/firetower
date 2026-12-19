@@ -127,6 +127,41 @@
 //! itself. That is why the clearing half is built now rather than left for
 //! then — it is the half that is cheap here and expensive to retrofit.
 //!
+//! # Firetower Cloud can say *ask again*, and that is all it can say
+//!
+//! [`CONFIRMED_FOR`] is a ceiling on how long a cancelled organisation keeps
+//! working, and six hours is a long time to be wrong in. So Firetower Cloud
+//! tells this installation when something has happened that could change the
+//! answer — a subscription deleted, a status moved, a payment failed, a
+//! payment cured — and [`Paywall::ask_again`] asks it the question again
+//! there and then instead of waiting the window out.
+//!
+//! **It invalidates; it does not decide.** What arrives is *your
+//! confirmation for this organisation is out of date*, never *refuse this
+//! organisation*. The message carries no verdict and there is nothing in it
+//! to believe: what it causes is [`ask`], the same call the stale branch
+//! above makes, answered by the same [`subscribed`] over the same
+//! [`Subscription`]. A webhook that carried a verdict would put this
+//! module's policy in two repositories, and the day they disagreed the
+//! wrong one would be the one holding the money.
+//!
+//! **It is a promptness optimisation and not a correctness mechanism, and
+//! that is a rule rather than an observation.** Nothing here is load-bearing
+//! on it:
+//!
+//! * a call that is dropped, refused, or lands on a control plane that is
+//!   restarting changes nothing at all — the confirmation stands and
+//!   [`CONFIRMED_FOR`] expires it on exactly the schedule it does today;
+//! * a self-hosted installation has no Firetower Cloud to be told by, no
+//!   route to be told on, and a [`Paywall::nothing_is_sold`] that returns
+//!   before it has looked at anything;
+//! * nothing is *less* correct because this exists. The answer written back
+//!   is the far side's own, so the worst an invalidation can do is make this
+//!   installation right sooner.
+//!
+//! Anything that would make a dropped invalidation matter belongs in
+//! [`CONFIRMED_FOR`] instead.
+//!
 //! # A lapsed subscription is a different ticket
 //!
 //! This module is about an organisation that **never paid at all**. An
@@ -403,6 +438,45 @@ impl Paywall {
         }
         asked.insert(org.as_str().to_string(), now);
         true
+    }
+
+    /// **Firetower Cloud says what we were last told about this
+    /// organisation is out of date.** Ask it again, now.
+    ///
+    /// The push half of [`CONFIRMED_FOR`], and the whole of what this
+    /// installation does with an invalidation. The module header carries the
+    /// argument; the three things worth having in front of the code are:
+    ///
+    /// **It invalidates, it does not decide.** The caller supplies an
+    /// organisation and nothing else — no status, no verdict, no reason.
+    /// What happens next is [`ask`], which is the same call the stale branch
+    /// of [`Self::admits`] makes and writes the same answer in both
+    /// directions: a live subscription refreshes the confirmation, an ended
+    /// one clears it, and a far side that cannot say leaves it alone.
+    ///
+    /// **Nothing is load-bearing on it arriving.** A caller that never calls,
+    /// calls and is dropped, or calls a control plane that is restarting
+    /// leaves this installation exactly as it is today — holding a
+    /// confirmation that [`CONFIRMED_FOR`] will expire on its own schedule.
+    /// That is why there is nothing to report back and no failure to retry.
+    ///
+    /// **Deliberately not behind [`ASK_AGAIN_AFTER`].** That budget stands
+    /// between *unauthenticated request traffic* and the service that takes
+    /// the money — a tab left reloading on the paywall. This is a
+    /// credentialed call from Firetower Cloud itself, one per provider
+    /// event, and coalescing it into an ask that happened twenty seconds ago
+    /// would mean a cancellation arriving just after a routine refresh was
+    /// silently dropped — which is the six-hour window this exists to close,
+    /// reopened at a thirtieth of the size and far harder to see.
+    ///
+    /// A self-hosted installation never reaches the body: there is no route
+    /// to call this from — `api::router_for` merges `selling::router()` only
+    /// with a `Selling` — and no `Selling` to ask with if there were.
+    pub async fn ask_again(&self, org: &Org) {
+        let (Some(selling), Some(checks)) = (&self.0, &self.1) else {
+            return;
+        };
+        ask(selling, &checks.accounts, org).await;
     }
 
     /// Re-ask about an organisation whose confirmation has gone stale,

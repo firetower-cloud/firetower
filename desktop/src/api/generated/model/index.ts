@@ -397,6 +397,7 @@ export * from './skillVersionId.ts';
 export * from './slashCommand.ts';
 export * from './sort.ts';
 export * from './sshKey.ts';
+export * from './staleConfirmation.ts';
 export * from './startedRun.ts';
 export * from './step.ts';
 export * from './stepState.ts';

@@ -234,6 +234,55 @@ pub async fn of_membership(pool: &Pool, who: &str, wanted: &str) -> Result<Optio
     Ok(found.map(|(org,)| Org::resolved(org)))
 }
 
+/// An organisation **Firetower Cloud** named, if this installation has one.
+///
+/// The narrowest resolution path here, and the only one whose question comes
+/// from off the box. Its one caller is `api::selling::subscription_is_stale`
+/// — the door Firetower Cloud knocks on to say that what this installation
+/// was last told about an organisation's subscription is out of date.
+///
+/// ## Why this is an `Org` at all, and what it is deliberately not
+///
+/// It is not an entitlement to anybody's rows, and nothing downstream of it
+/// reads any. What it unlocks is one column — `organizations.
+/// subscription_seen_at`, a cache of what Firetower Cloud last said — and
+/// one network call back to Firetower Cloud to refill it. `billing::paywall`
+/// is the whole of what is behind it and holds the argument.
+///
+/// The `Org` exists because `Accounts::subscription_seen` takes one, as every
+/// read in this crate does. Minting it with [`Org::resolved`] inside a
+/// handler is the thing this module's header refuses, so the resolution is
+/// here instead, where the id is read back out of a row rather than taken
+/// from a request body.
+///
+/// ## It is an existence check and it is behind a credential
+///
+/// Unlike [`of_membership`], this *does* read `organizations`, so it can tell
+/// an organisation that exists from one that does not. That is an oracle, and
+/// it is tolerable only because the caller already holds the deployment's
+/// provisioning credential — which creates organisations outright, through
+/// `api::organizations`, and so is already believed about which exist. The
+/// handler answers the same status either way, so nothing about the
+/// difference reaches the wire.
+///
+/// ## Unguarded, which needs no opt-out
+///
+/// `organizations` is keyed by `id` and carries no `org_id` column, so the
+/// sweep in `20261206120000_row_level_security.sql` puts no `org_isolation`
+/// policy on it. There is nothing here for a guard to hide — and a guarded
+/// handle would in any case need the organisation this is in the business of
+/// resolving.
+pub async fn registered_here(pool: &Pool, id: &str) -> Result<Option<Org>> {
+    let found: Option<(String,)> = sqlx::query_as("SELECT id FROM organizations WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&pool.unguarded())
+        .await?;
+    // Bound back out of the row rather than taken from the argument, for
+    // `of_membership`'s reason one screen up: they are equal by the `WHERE`,
+    // and reading it is what makes the `Org` a thing that was found.
+    Ok(found.map(|(org,)| Org::resolved(org)))
+}
+
 /// Which organisation a component is acting in when there is no request in
 /// front of it.
 ///
