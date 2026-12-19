@@ -1963,14 +1963,20 @@ impl Worker {
                 );
             }
 
+            // **Not the script.** Its text used to be in here, which wrote a
+            // literal `export STRIPE_KEY=sk_live_…` — exactly what people
+            // paste into a setup script — into an event on every successful
+            // run. It is already stored on the repository, so this was a
+            // second copy in the one place that keeps everything forever.
+            //
+            // Nothing on a screen loses by it: the interface draws a finished
+            // step's detail `truncate`, one clipped line, so a script body was
+            // never readable there anyway. The repository and the duration are
+            // what fit, and they are what the other steps say.
             self.emit(
                 id,
                 EventKind::SetupFinished {
-                    detail: format!(
-                        "{} · {setup} · {:.1}s",
-                        repo.slug,
-                        started.elapsed().as_secs_f32()
-                    ),
+                    detail: format!("{} · {:.1}s", repo.slug, started.elapsed().as_secs_f32()),
                 },
                 out,
             )
@@ -6655,6 +6661,49 @@ mod tests {
         assert!(
             failure.contains("charge failed:") && failure.contains("exited 1"),
             "the rest of the line is what makes it debuggable: {failure}"
+        );
+
+        cleanup(&id).await;
+    }
+
+    /// **A credential written into the setup script itself.**
+    ///
+    /// `export STRIPE_KEY=sk_live_…` is what people paste into one, and the
+    /// script's whole text used to go into `SetupFinished` on every run that
+    /// worked. The happy path, so it fired far more often than the failure
+    /// above.
+    ///
+    /// Nothing in the environment holds this value, so redaction is not what
+    /// saves it: the only fix is not writing the script down.
+    #[tokio::test]
+    async fn a_setup_script_is_not_copied_into_the_event_saying_it_ran() {
+        const SECRET: &str = "sk_live_51QxR7mKv9ZtB3nWfA8";
+
+        let (_origin, remote) = origin().await;
+        let home = TempDir::new().unwrap();
+        let worker = std::sync::Arc::new(Worker::open(home.path()).await.unwrap());
+        let id = SessionId::new();
+
+        let script = format!("export STRIPE_KEY={SECRET}\ntrue\n");
+        exchange(&worker, vec![hello(), spec(&remote, &id, Some(&script))]).await;
+
+        let stored = stored_events(&worker).await;
+        for (label, payload) in &stored {
+            assert!(!payload.contains(SECRET), "{label} kept it: {payload}");
+        }
+
+        let (_, finished) = stored
+            .iter()
+            .find(|(label, _)| label == "Ran the setup script")
+            .expect("the script succeeded, so setup finished");
+
+        assert!(
+            !finished.contains("export"),
+            "no part of the script belongs in here: {finished}"
+        );
+        assert!(
+            finished.contains("acme/backend"),
+            "which repository's setup ran is the part worth keeping: {finished}"
         );
 
         cleanup(&id).await;
