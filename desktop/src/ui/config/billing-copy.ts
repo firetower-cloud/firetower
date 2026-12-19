@@ -37,8 +37,8 @@
 import { money } from "~/api/money";
 import {
   CLOUD_MACHINES,
-  FREE_UNLIMITED,
   MACHINES_YOU_OWN,
+  UNLIMITED,
   YOUR_PLAN,
   chargedToday,
   eachSeat,
@@ -419,8 +419,8 @@ export const ASK_FOR_A_SEAT = "Ask an administrator to add one.";
    consistency ask true by construction instead of by comparison. */
 export {
   CLOUD_MACHINES,
-  FREE_UNLIMITED,
   MACHINES_YOU_OWN,
+  UNLIMITED,
   YOUR_PLAN,
   chargedToday,
   eachSeat,

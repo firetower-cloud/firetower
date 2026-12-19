@@ -297,7 +297,7 @@ export function Billing() {
             <span className="tx">
               <b>{copy.MACHINES_YOU_OWN}</b>
             </span>
-            <span className="said text-bone">{copy.FREE_UNLIMITED}</span>
+            <span className="said text-bone">{copy.UNLIMITED}</span>
           </div>
           {/* **The cheapest shape the catalogue actually offers**, in the
               pricing card's own words and from the pricing card's own
