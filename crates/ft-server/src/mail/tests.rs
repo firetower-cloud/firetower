@@ -962,6 +962,88 @@ fn the_test_message_names_the_firetower_it_came_from() {
     assert_eq!(unnamed.subject, "Test message from Firetower");
 }
 
+/// **A Firetower whose organisation is called Firetower says it once.**
+///
+/// `{name} on Firetower` is two facts — which organisation, which product —
+/// right up until they are the same word. Firetower Cloud's organisation is
+/// named `Firetower`; `/bootstrap` on `cloud.usefiretower.com` answers it. So
+/// the first message every cloud customer ever received read *Set-up code for
+/// Firetower on Firetower*.
+///
+/// **Both halves are pinned, and the second half is the one that matters.**
+/// Collapsing the collision is one line, and the wrong one line flattens
+/// every organisation's name out of every subject on every self-hosted
+/// install — where the name is the only thing telling one Firetower from
+/// another. A test that checked only the collapse would go green on exactly
+/// that regression.
+#[test]
+fn an_organisation_named_for_the_product_is_named_once() {
+    let origin = Origin::parse("https://acme.firetower.cloud").unwrap();
+
+    /* The collision, on all three messages that carry the name. */
+    assert_eq!(
+        copy::first_signin_code(Some("Firetower"), "123456", 15).subject,
+        "Set-up code for Firetower"
+    );
+    assert_eq!(
+        copy::sign_in_code(Some("Firetower"), "123456", 15).subject,
+        "Sign-in code for Firetower: 123456"
+    );
+    assert_eq!(
+        copy::test_message(Some("Firetower"), &origin).subject,
+        "Test message from Firetower"
+    );
+
+    /* The body carries the same name and does not say it twice either. */
+    assert!(
+        copy::first_signin_code(Some("Firetower"), "123456", 15)
+            .body
+            .starts_with("Your code for Firetower:"),
+        "the body still says it twice"
+    );
+
+    /* Casing and surrounding space are the same collision, not a new one. */
+    assert_eq!(
+        copy::first_signin_code(Some(" firetower "), "123456", 15).subject,
+        "Set-up code for Firetower"
+    );
+
+    /* ── The half that must not move ─────────────────────────────────────
+    A self-hoster's organisation is not the product, and its name is what
+    tells their Firetower from anybody else's in a mailbox. */
+    assert_eq!(
+        copy::first_signin_code(Some("Acme"), "123456", 15).subject,
+        "Set-up code for Acme on Firetower"
+    );
+    assert_eq!(
+        copy::sign_in_code(Some("Acme"), "123456", 15).subject,
+        "Sign-in code for Acme on Firetower: 123456"
+    );
+    assert_eq!(
+        copy::test_message(Some("Acme"), &origin).subject,
+        "Test message from Acme on Firetower"
+    );
+    assert!(
+        copy::first_signin_code(Some("Acme"), "123456", 15)
+            .body
+            .starts_with("Your code for Acme on Firetower:"),
+        "a self-hoster's body lost the organisation's name"
+    );
+
+    /* An organisation that merely contains the word keeps all of it, which
+    is what tells this apart from a `contains` written in a hurry. */
+    assert_eq!(
+        copy::first_signin_code(Some("Firetower Fans"), "123456", 15).subject,
+        "Set-up code for Firetower Fans on Firetower"
+    );
+
+    /* And the installation nobody has named yet, unchanged. */
+    assert_eq!(
+        copy::first_signin_code(None, "123456", 15).subject,
+        "Set-up code for Firetower"
+    );
+}
+
 /* ── The acceptance test: a deployment that never configures mail ───────── */
 
 /// **A deployment that has never configured mail answers the question, on a
