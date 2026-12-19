@@ -855,9 +855,22 @@ impl Worker {
                 Tmux::for_session(session_id.as_str()).kill().await?;
                 // And the shell, which would otherwise sit in a directory that
                 // is about to stop existing.
-                Tmux::named(Pty::Shell.tmux_name(session_id.as_str()))
-                    .kill()
-                    .await?;
+                Tmux::pty(session_id.as_str(), Pty::Shell).kill().await?;
+
+                // And the server the two of them were on, which is this
+                // session's and nobody else's. Killing both sessions brings it
+                // down on its own — tmux exits with nothing left to hold — but
+                // only if both were there to kill. Saying it outright is what
+                // keeps a server per session from becoming a server leaked per
+                // session. See `tmux::reap`.
+                if let Err(e) = tmux::reap(session_id.as_str()).await {
+                    tracing::warn!(session = %session_id, "ending the tmux server: {e:#}");
+                }
+
+                // And anything this session left on the shared server, from
+                // before each had one of its own. Nothing is there on a worker
+                // that has only ever run this version.
+                tmux::kill_on_shared_server(session_id.as_str()).await;
 
                 // And whatever it started in Docker.
                 //
@@ -938,6 +951,21 @@ impl Worker {
                         .sessions_in_workspace(&session_id)
                         .await
                         .unwrap_or_else(|_| vec![session_id.clone()]);
+
+                    // Each of those had a tmux server of its own, and the
+                    // sweep below will not take one: it refuses to signal
+                    // anything whose executable is tmux, because a server is
+                    // the parent of live panes and SIGKILL is not how one is
+                    // asked to leave. So they are asked here, by name, before
+                    // the sweep runs and before the directory goes. A sibling
+                    // that ended without being torn down is exactly the case
+                    // this catches, and `alone` is what makes it safe.
+                    for session in &sessions {
+                        if let Err(e) = tmux::reap(session.as_str()).await {
+                            tracing::warn!(session = %session, "ending the tmux server: {e:#}");
+                        }
+                    }
+
                     crate::strays::kill(workspace, &sessions, &session_id).await;
 
                     // The accounting goes with the workspace it accounted for.
@@ -1077,7 +1105,7 @@ impl Worker {
                 // is looking now, so it goes — along with whatever it was
                 // running, which is the shape of "a shell per visit".
                 if pty == Pty::Shell {
-                    if let Err(e) = Tmux::named(pty.tmux_name(session_id.as_str())).kill().await {
+                    if let Err(e) = Tmux::pty(session_id.as_str(), pty).kill().await {
                         tracing::warn!(session = %session_id, "closing the shell: {e:#}");
                     }
                 }
@@ -2538,6 +2566,14 @@ You are in the directory that holds them, not inside one of them.              P
             }
         }
 
+        // Nothing of this session's may still be on the shared server, which
+        // is where it would be if it was started before each session got one
+        // of its own. Ahead of `standing` rather than beside it: this session
+        // looks `Fresh` to everything below — its own server is empty — so
+        // without this a relaunch would put a second agent into a worktree the
+        // first one is still writing to. See `tmux::kill_on_shared_server`.
+        tmux::kill_on_shared_server(id.as_str()).await;
+
         // A tmux session already under this name is one of two quite different
         // things, and refusing both was the bug.
         //
@@ -3527,7 +3563,7 @@ You are in the directory that holds them, not inside one of them.              P
         rows: u16,
         out: &Out,
     ) -> Result<()> {
-        let tmux = Tmux::named(pty.tmux_name(session_id.as_str()));
+        let tmux = Tmux::pty(session_id.as_str(), pty);
 
         match pty {
             // A shell is made when you ask for one, in the directory the agent
@@ -3575,7 +3611,7 @@ You are in the directory that holds them, not inside one of them.              P
         self.attached.lock().await.remove(&key);
 
         let attachment = attach::Attachment::open(
-            tmux.name(),
+            &tmux,
             session_id.clone(),
             pty,
             cols.max(20),
@@ -6131,8 +6167,16 @@ mod tests {
     }
 
     /// Kill whatever a test started, so a run never leaves agents behind.
+    /// Everything the session had on this machine, server included.
+    ///
+    /// Killing the agent is not enough on its own: a test that opened a Shell
+    /// tab leaves that session too, and while anything is on it the server
+    /// stays up. That used to be invisible — one shared server absorbed them,
+    /// and the one on the machine this was written on had 155 of them on it —
+    /// and a server per session turns each into a process. `reap` takes the
+    /// agent, the shell and the socket together.
     async fn cleanup(id: &SessionId) {
-        let _ = tmux::Tmux::for_session(id.as_str()).kill().await;
+        let _ = tmux::reap(id.as_str()).await;
     }
 
     /// A detached process in a workspace, of the kind teardown has to find

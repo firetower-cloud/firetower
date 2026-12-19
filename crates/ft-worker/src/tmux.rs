@@ -6,25 +6,48 @@
 //!
 //! It also means a worker that comes back can find what's still alive by asking
 //! tmux, rather than having to have remembered.
+//!
+//! ## A server per session, not a server per machine
+//!
+//! Every tmux session used to live on the **default** server, one per user, so
+//! every Firetower session on a host shared one. tmux offers no authorisation
+//! inside a server — anything that can reach the socket can address anything on
+//! it — so a session needed one documented command to read a sibling's entire
+//! environment:
+//!
+//! ```text
+//! tmux show-environment -t =firetower-<another-session-id>
+//! ```
+//!
+//! Same user, no exploit, no privilege escalation, and what came back was every
+//! variable that session carries: database URLs, API keys, git tokens, agent
+//! credentials. `respawn-pane` against a sibling was worse — it ran code inside
+//! the victim's own process tree.
+//!
+//! So each session now starts a server of its own, named by [`socket_name`],
+//! and nothing it can say reaches another session's. A session's agent and the
+//! shell beside it share one server deliberately: the Shell tab is opened with
+//! the agent's own environment, read back out of tmux, and that read has to
+//! keep working.
+//!
+//! **What this does not claim.** The unit of isolation on a host is still the
+//! machine — see `docs/host-execution.md`. A same-user process can read a
+//! sibling's `argv`, and the environment travels through `argv` (see
+//! [`Tmux::start`]), so this is not isolation between projects. What it closes
+//! is the trivial, documented, one-command read, which was the easiest
+//! exposure in the system by a wide margin.
 
 use anyhow::{bail, Context, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 /// One agent, running or not.
 #[derive(Debug, Clone)]
 pub struct Tmux {
     name: String,
-    /// Which tmux server this session lives on, when it is not the default.
-    ///
-    /// `None` everywhere in the product, and it must stay that way: the
-    /// default socket is where a worker's real agent sessions are, where
-    /// `tmux ls` on the host shows them, and where a worker that restarts
-    /// goes looking for what it left running.
-    ///
-    /// Tests set one. See [`tmux_on`] for what sharing a socket with a
-    /// running Firetower cost.
-    socket: Option<String>,
+    /// Which tmux server this session lives on. Never the default one — see
+    /// [`socket_name`], and this module's header for what sharing it cost.
+    socket: String,
 }
 
 /// A `tmux` invocation aimed at one server.
@@ -32,32 +55,86 @@ pub struct Tmux {
 /// `-L` names a socket in the per-user socket directory, and goes before the
 /// subcommand because tmux reads it as a client option.
 ///
-/// **Why this is parameterised at all, given production always passes
-/// `None`.** `tmux::tests::the_environment_reaches_the_agent` ran on the
-/// default socket, which on any machine that is also running Firetower is a
-/// server that has been up for days with other people's agents on it. It
-/// failed there, reliably, and cost four engineers in this programme an
-/// investigation each to prove it was not their change.
+/// Nothing in the worker talks to the default server any more, with one
+/// deliberate exception — [`kill_on_shared_server`], which is how a session
+/// started before this change is ended rather than left running where nobody
+/// can see it.
 ///
-/// The mechanism, since it is not the one anybody guessed: a tmux server
+/// **A fresh server also fixes a test that could not pass on a worker's own
+/// machine**, and the mechanism is worth keeping written down. A tmux server
 /// inherits the working directory of whichever client started it, and the
-/// long-lived server on a Firetower machine was started by a `tmux
-/// new-session` whose directory has since been deleted. `new-session -c
-/// <dir>` then does not take — panes start in the server's own stale
-/// directory instead — so a test that writes a file into the directory it
-/// asked for writes it somewhere unreadable. Measured on tmux 3.7c: the same
-/// command lands in `/tmp/…` on a fresh socket and in a deleted
-/// `/private/var/folders/…/.tmpXXXXXX` on the shared one.
-///
-/// A socket per test makes the server fresh, started by that test, in a
-/// directory that exists. It also means a test cannot see, kill or be
-/// confused by a session belonging to somebody's real work.
-fn tmux_on(socket: Option<&str>) -> Command {
+/// long-lived default server on a Firetower machine was started by a `tmux
+/// new-session` whose directory has since been deleted. `new-session -c <dir>`
+/// then does not take — panes start in the server's own stale directory
+/// instead — so a test that writes a file into the directory it asked for
+/// writes it somewhere unreadable. Measured on tmux 3.7c: the same command
+/// lands in `/tmp/…` on a fresh socket and in a deleted
+/// `/private/var/folders/…/.tmpXXXXXX` on the shared one. It cost four
+/// engineers in this programme an investigation each to prove it was not their
+/// change.
+fn tmux_on(socket: &str) -> Command {
     let mut command = Command::new("tmux");
-    if let Some(socket) = socket {
-        command.args(["-L", socket]);
-    }
+    command.args(["-L", socket]);
     command
+}
+
+/// What every one of this worker's sockets is called, before the session id.
+///
+/// Read back the other way by [`ours`], which is how a socket in the directory
+/// says which session it belongs to.
+const SOCKET_PREFIX: &str = "firetower-";
+
+/// The tmux server one session gets to itself.
+///
+/// Named after the session so that a human on the host can reach it —
+/// `tmux -L firetower-<id> ls` — and so that [`ours`] can read the id back off
+/// a socket without asking anything.
+///
+/// **Both of a session's tmux sessions land here**: the agent
+/// (`firetower-<id>`) and the shell beside it (`firetower-<id>-shell`). They
+/// have to share a server, because opening the Shell tab copies the agent's
+/// environment out of tmux and that is the only place those values live on the
+/// machine.
+///
+/// A session id is minted as `s_<ulid>` and never chosen by anybody, so the
+/// substitution below has nothing to do in practice. It is here because the
+/// one character that would matter is `/`: a label containing one is a path,
+/// and a path is how a socket name escapes its directory and names somebody
+/// else's server — which is the whole of what this change prevents.
+pub fn socket_name(session_id: &str) -> String {
+    let safe: String = session_id
+        .chars()
+        .map(
+            |c| match c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' {
+                true => c,
+                false => '_',
+            },
+        )
+        .collect();
+    format!("{SOCKET_PREFIX}{safe}")
+}
+
+/// Where tmux keeps the sockets `-L` names.
+///
+/// tmux builds this itself as `$TMUX_TMPDIR/tmux-<uid>`, falling back to
+/// `/tmp`, and offers no way to ask for it without a server already running.
+/// So it is rebuilt here, and `ours_finds_a_live_session` is what says the
+/// rebuild still matches: it starts a real server and then looks for it here,
+/// so a tmux that puts its sockets somewhere else turns that test red rather
+/// than quietly making every answer empty.
+fn socket_dir() -> PathBuf {
+    let base = match std::env::var("TMUX_TMPDIR") {
+        Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from("/tmp"),
+    };
+    // SAFETY: `getuid` takes nothing, touches no memory of ours and cannot
+    // fail. It is the only way to ask, and tmux asks the same way.
+    base.join(format!("tmux-{}", unsafe { libc::getuid() }))
+}
+
+/// The socket file behind one `-L` name.
+fn socket_path(socket: &str) -> PathBuf {
+    socket_dir().join(socket)
 }
 
 impl Tmux {
@@ -78,27 +155,44 @@ impl Tmux {
     ///
     /// [`Pty::tmux_name`]: ft_proto::Pty::tmux_name
     pub fn for_session(session_id: &str) -> Self {
-        Self::named(format!("firetower-{session_id}"))
+        Self {
+            name: format!("{SOCKET_PREFIX}{session_id}"),
+            socket: socket_name(session_id),
+        }
     }
 
-    /// A tmux session by name — the shell a session opens alongside its agent.
-    pub fn named(name: String) -> Self {
-        Self { name, socket: None }
-    }
-
-    /// The same session, on a tmux server of this test's own.
+    /// The terminal a session opens alongside its agent, on that session's own
+    /// server.
     ///
-    /// Test-only, so nothing in the product can take a worker's sessions off
-    /// the socket a restart will look for them on. See [`tmux_on`].
-    #[cfg(test)]
-    fn on_socket(mut self, socket: &str) -> Self {
-        self.socket = Some(socket.to_string());
-        self
+    /// The session id is taken rather than the finished name because the
+    /// socket is built from it too, and a shell that landed on a server of its
+    /// own could not be given the environment it exists to carry — see
+    /// [`socket_name`].
+    pub fn pty(session_id: &str, pty: ft_proto::Pty) -> Self {
+        Self {
+            name: pty.tmux_name(session_id),
+            socket: socket_name(session_id),
+        }
     }
 
     /// This session's server.
     fn tmux(&self) -> Command {
-        tmux_on(self.socket.as_deref())
+        tmux_on(&self.socket)
+    }
+
+    /// The arguments that attach a pty to this session.
+    ///
+    /// Here rather than in `attach`, because the socket is half of a tmux
+    /// address and a caller holding only the name would attach to the default
+    /// server — which is where nothing is. The program is always `tmux`.
+    pub fn attach_args(&self) -> Vec<String> {
+        vec![
+            "-L".into(),
+            self.socket.clone(),
+            "attach-session".into(),
+            "-t".into(),
+            self.target(),
+        ]
     }
 
     /// This session and no other, as tmux takes a target.
@@ -177,12 +271,35 @@ impl Tmux {
     /// export would be frozen in and a rotated token would never reach a new
     /// session.
     ///
-    /// The cost is that values pass through the tmux client's arguments, which
-    /// on Linux are world-readable for as long as that call takes. On a host
-    /// with untrusted users that is a real window, and closing it means putting
-    /// a small wrapper between tmux and the agent to hand the environment over
-    /// a socket — the same trick used for git credentials. Worth doing when
-    /// shared hosts matter; not yet.
+    /// **The cost is that these values pass through `argv`, and the window is
+    /// the life of the session rather than the length of this call.** Both
+    /// halves of that sentence were wrong here before, and both were measured
+    /// on tmux 3.7c before being written down again:
+    ///
+    /// - *Not Linux-only.* macOS does not hand another process's **environment**
+    ///   to a non-root reader — `KERN_PROCARGS2` withholds it, which is the
+    ///   hole `strays` works around — but it hands over `argv` quite happily.
+    ///   `ps -ww -o args=` prints every `-e` above to any process running as
+    ///   the same user, on every platform the worker supports.
+    /// - *Not transient.* A tmux server is forked from the client that starts
+    ///   it and keeps that client's `argv` for as long as it lives. So the
+    ///   **first** launch on a socket pins its environment in the server's
+    ///   `argv`; a later launch on a server that is already up is the only
+    ///   case that is over when the call is. Observed on a worker's own
+    ///   machine: the default server had been up 33 days carrying a live
+    ///   `CLAUDE_CODE_OAUTH_TOKEN` and `GH_TOKEN` from the first session ever
+    ///   started on it — a session that had long since ended.
+    ///
+    /// A server per session does not change this, and is not meant to: every
+    /// launch is now the first on its socket, so every session's environment
+    /// sits in its own server's `argv` for that session's life. What it does
+    /// change is that the exposure ends with the session, instead of outliving
+    /// it by weeks on a shared server.
+    ///
+    /// Closing it means putting a small wrapper between tmux and the agent to
+    /// hand the environment over a socket — the same trick used for git
+    /// credentials. That is its own piece of work, and the unit of isolation
+    /// on a host is the machine either way: see `docs/host-execution.md`.
     pub async fn start(&self, cwd: &Path, command: &str, env: &[(String, String)]) -> Result<()> {
         if self.exists().await {
             bail!("{} is already running", self.name);
@@ -346,30 +463,141 @@ impl Tmux {
 
     /// Which sessions are ours, for a worker picking up where it left off.
     ///
-    /// The default socket, because that is where a worker's agents are. A
-    /// test asks [`Tmux::ours_on`] about a server of its own.
+    /// **This stopped being a question for one server.** It used to be
+    /// `list-sessions` on the default socket, filtered by name — one server
+    /// that knew about everything. With a server per session there is no such
+    /// server to ask, and the question moved to the socket directory: a socket
+    /// called `firetower-<id>` *is* the statement that `<id>` has a server, so
+    /// the name carries the answer and tmux is asked only whether that server
+    /// is still alive.
+    ///
+    /// Two things fall out of the move, both improvements. A socket file
+    /// outlives the server that made it — tmux does not unlink it on exit, so
+    /// the directory is full of dead ones — which is why each is probed rather
+    /// than counted. And the shell beside an agent no longer appears: it
+    /// shares its session's socket, so it is the same answer rather than a
+    /// second one called `<id>-shell`.
     pub async fn ours() -> Result<Vec<String>> {
-        Self::ours_on(None).await
-    }
+        let dir = socket_dir();
+        let mut reading = match tokio::fs::read_dir(&dir).await {
+            Ok(reading) => reading,
+            // tmux has never run as this user. No sessions, not a failure.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
+        };
 
-    /// The same question, of one named server.
-    async fn ours_on(socket: Option<&str>) -> Result<Vec<String>> {
-        let output = tmux_on(socket)
-            .args(["list-sessions", "-F", "#{session_name}"])
-            .output()
+        let mut found = Vec::new();
+        while let Some(entry) = reading
+            .next_entry()
             .await
-            .context("listing tmux sessions")?;
-
-        // No server running means no sessions, which is not a failure.
-        if !output.status.success() {
-            return Ok(Vec::new());
+            .with_context(|| format!("reading {}", dir.display()))?
+        {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(id) = name.strip_prefix(SOCKET_PREFIX) else {
+                continue;
+            };
+            if answers(&name).await {
+                found.push(id.to_string());
+            }
         }
 
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|l| l.strip_prefix("firetower-"))
-            .map(str::to_string)
-            .collect())
+        // The directory hands them over in whatever order it likes, and a
+        // caller comparing two answers wants the same one twice.
+        found.sort();
+        Ok(found)
+    }
+}
+
+/// Whether a socket has a server behind it that still has something on it.
+///
+/// A dead socket is the ordinary case rather than the exception, so this is
+/// not an error: tmux leaves the file behind when the server exits, and on a
+/// worker that has run for a while most of what is in the directory is that.
+async fn answers(socket: &str) -> bool {
+    tmux_on(socket)
+        .args(["list-sessions", "-F", "#{session_name}"])
+        .output()
+        .await
+        .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+}
+
+/// End a session's tmux server, and take its socket with it.
+///
+/// **A server per session is a server to reap per session.** Killing both of a
+/// session's tmux sessions already brings the server down — tmux exits when it
+/// has nothing left — but only if both were found and both went. This says it
+/// outright, so a kill that failed, or a window somebody opened by hand inside
+/// the shell, cannot leave a process behind holding a worktree that is about
+/// to be deleted.
+///
+/// Absent is success, in both of the ways tmux words it: `kill-server` against
+/// a socket that was never made says it cannot connect, and against one whose
+/// server has gone says there is no server running. Neither is a problem, and
+/// a teardown that returned an error for either would be reporting the state
+/// it was asked to produce.
+///
+/// The socket file is unlinked afterwards because tmux does not — measured on
+/// 3.7c, where the file survives both `kill-session` of the last session and
+/// an explicit `kill-server`. Left alone it is one dead entry per session, for
+/// as long as the machine keeps `/tmp`.
+pub async fn reap(session_id: &str) -> Result<()> {
+    let socket = socket_name(session_id);
+    let output = tmux_on(&socket)
+        .arg("kill-server")
+        .output()
+        .await
+        .context("killing the tmux server")?;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    let already_gone = stderr.starts_with("no server running on ")
+        || stderr.starts_with("error connecting to ")
+        || stderr.contains("No such file or directory");
+    if !output.status.success() && !already_gone {
+        bail!("killing the tmux server for {session_id}: {stderr}");
+    }
+
+    if let Err(e) = tokio::fs::remove_file(socket_path(&socket)).await {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(session = %session_id, "removing the tmux socket: {e:#}");
+        }
+    }
+    Ok(())
+}
+
+/// End what a session left on the **shared** server, from before each got one
+/// of its own.
+///
+/// A worker that updates across this change cannot see those sessions any
+/// more: it looks on `firetower-<id>` and they are on the default socket. They
+/// are not carried over, and that is a decision rather than an oversight —
+/// adopting them would mean keeping the shared server addressable, which is
+/// the thing being removed.
+///
+/// So they are ended instead of left running where nothing can reach them. The
+/// alternative is worse than losing a run: a relaunch would start a second
+/// agent in a worktree the first one is still writing to, and a teardown would
+/// delete the directory out from under it.
+///
+/// Exact targets, and only this session's two names — it can reach nothing
+/// else on that server, and it reads nothing at all. Remove this once no
+/// worker in the fleet predates the change.
+pub async fn kill_on_shared_server(session_id: &str) {
+    for name in [
+        format!("{SOCKET_PREFIX}{session_id}"),
+        ft_proto::Pty::Shell.tmux_name(session_id),
+    ] {
+        let killed = Command::new("tmux")
+            .args(["kill-session", "-t", &format!("={name}")])
+            .output()
+            .await;
+        if killed.is_ok_and(|out| out.status.success()) {
+            tracing::warn!(
+                session = %session_id,
+                "ended {name}, which was running on the shared tmux server from before this \
+                 worker was updated"
+            );
+        }
     }
 }
 
@@ -508,26 +736,35 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    /// A tmux server of this test's own.
+    /// Unique per test, so a failure never leaves a name that breaks the next
+    /// run — and so a server of this test's own comes with it.
     ///
-    /// Per test rather than per run, so two tests cannot see each other's
-    /// sessions and a wedged server takes one test down rather than the
-    /// module. Per process as well, so two `cargo test` runs on one machine
-    /// do not share one either. See [`tmux_on`] for what the default socket
-    /// cost.
-    fn socket(tag: &str) -> String {
-        format!("ft-test-{tag}-{}", std::process::id())
-    }
-
-    /// Unique per test, so a failure never leaves a name that breaks the next run.
+    /// There is no `on_socket` any more, and that is the change: a session id
+    /// is what names a socket now, so a test that invents an id gets a fresh
+    /// server for free, the same way every session does. See [`socket_name`].
     fn unique(tag: &str) -> Tmux {
-        Tmux::for_session(&unique_id(tag)).on_socket(&socket(tag))
+        Tmux::for_session(&unique_id(tag))
     }
 
     /// The session id behind it, for a test that needs both an agent's name
     /// and the name of the shell that sits beside it.
+    ///
+    /// Per process as well as per test, so two `cargo test` runs on one
+    /// machine cannot meet on a socket.
     fn unique_id(tag: &str) -> String {
         format!("test-{tag}-{}", std::process::id())
+    }
+
+    /// Everything the test started, server included — named by the same tag
+    /// its session was, so `unique("x")` and `reaped("x")` are a pair.
+    ///
+    /// Tests are where a leaked tmux server would otherwise pile up fastest —
+    /// one per test per run — and the socket directory on the machine this was
+    /// written on already held 797 entries from before each test had one.
+    async fn reaped(tag: &str) {
+        reap(&unique_id(tag))
+            .await
+            .expect("the server goes with the test that started it");
     }
 
     /// An ordinary session is nowhere near the ceiling, and must not be told
@@ -676,11 +913,16 @@ mod tests {
     async fn a_sessions_shell_is_not_its_agent() {
         let dir = TempDir::new().unwrap();
         let id = unique_id("prefix");
-        // One socket for both: the trap is two sessions on one server, so
-        // putting them on two would test nothing.
-        let on = socket("prefix");
-        let agent = Tmux::for_session(&id).on_socket(&on);
-        let shell = Tmux::named(ft_proto::Pty::Shell.tmux_name(&id)).on_socket(&on);
+        // One server for both, which is no longer something the test arranges:
+        // a session's shell shares its session's socket by construction. The
+        // trap is two sessions on one server, so putting them on two would
+        // test nothing.
+        let agent = Tmux::for_session(&id);
+        let shell = Tmux::pty(&id, ft_proto::Pty::Shell);
+        assert_eq!(
+            agent.socket, shell.socket,
+            "the trap this is about needs both of them on one server"
+        );
         assert!(
             shell.name().starts_with(agent.name()),
             "the trap this is about is that one name is a prefix of the other"
@@ -696,7 +938,7 @@ mod tests {
         // kill of the shell standing next to it.
         let killing = agent.kill().await;
         let shell_survived = shell.exists().await;
-        let _ = shell.kill().await;
+        reaped("prefix").await;
 
         assert!(!loosely_there, "the shell is not the agent");
         assert!(
@@ -760,7 +1002,7 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        let _ = tmux.kill().await;
+        reaped("path").await;
 
         assert!(
             marker.exists(),
@@ -781,6 +1023,7 @@ mod tests {
 
         tmux.kill().await.unwrap();
         assert!(!tmux.exists().await);
+        reaped("detach").await;
     }
 
     #[tokio::test]
@@ -890,6 +1133,7 @@ mod tests {
             false => why_nothing_arrived(&tmux, &expected_at, waited).await,
         };
         tmux.kill().await.unwrap();
+        reaped("env").await;
 
         assert_eq!(
             seen.trim(),
@@ -916,26 +1160,226 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         tmux.kill().await.unwrap();
+        reaped("scroll").await;
 
         assert!(seen.contains("hello-from-the-agent"), "{seen:?}");
     }
 
+    /// A worker picking up where it left off finds a live session, and does
+    /// not find one that has ended.
+    ///
+    /// Both halves, because this is a question about a **directory** now
+    /// rather than about a server, and the directory keeps the socket of a
+    /// server that has gone. An answer built from the names alone would list
+    /// every session the machine has ever run; one that probes lists the ones
+    /// still up. The ended session is the bait that tells those apart.
+    ///
+    /// It is also what says [`socket_dir`] still points where tmux puts its
+    /// sockets: the live session was started by tmux itself, and if this
+    /// looked anywhere else it would be reported missing.
     #[tokio::test]
-    async fn a_worker_can_find_what_it_left_running() {
+    async fn ours_finds_a_live_session() {
         let dir = TempDir::new().unwrap();
-        let tmux = unique("adopt");
-        let id = tmux.name().strip_prefix("firetower-").unwrap().to_string();
+        let living = unique_id("adopt-live");
+        let ended = unique_id("adopt-ended");
 
-        tmux.start(dir.path(), "sleep 30", &[]).await.unwrap();
-        // This test's own server, so what comes back is this test's session
-        // and not seventy of somebody's real ones.
-        let found = Tmux::ours_on(Some(&socket("adopt"))).await.unwrap();
-        tmux.kill().await.unwrap();
+        Tmux::for_session(&living)
+            .start(dir.path(), "sleep 30", &[])
+            .await
+            .unwrap();
+        Tmux::for_session(&ended)
+            .start(dir.path(), "sleep 30", &[])
+            .await
+            .unwrap();
+        reap(&ended).await.unwrap();
 
+        let found = Tmux::ours().await.unwrap();
+        reaped("adopt-live").await;
+
+        assert!(
+            found.contains(&living),
+            "a worker asks what it left running and this is running: {found:?}"
+        );
+        assert!(
+            !found.contains(&ended),
+            "and this one ended, so its socket is not an answer: {found:?}"
+        );
+    }
+
+    /// **The one this change is for.**
+    ///
+    /// `tmux show-environment -t =firetower-<other-session>` was a session's
+    /// whole environment — tokens included — handed to any other session on
+    /// the machine, with no exploit and nothing to escalate. The two sessions
+    /// here are on servers of their own now, so the thief cannot name the
+    /// victim at all.
+    ///
+    /// The victim's own read is the bait. Without it an empty answer proves
+    /// nothing: a session that was never started, a variable that never
+    /// arrived and a session that is properly out of reach all look identical
+    /// from the thief's side.
+    #[tokio::test]
+    async fn one_session_cannot_read_anothers_environment() {
+        let dir = TempDir::new().unwrap();
+        let victim_id = unique_id("victim");
+        let thief_id = unique_id("thief");
+        let victim = Tmux::for_session(&victim_id);
+        let thief = Tmux::for_session(&thief_id);
+
+        victim
+            .start(
+                dir.path(),
+                "sleep 30",
+                &[("FIRETOWER_TEST_SECRET".into(), "s3cret-value".into())],
+            )
+            .await
+            .unwrap();
+        thief.start(dir.path(), "sleep 30", &[]).await.unwrap();
+
+        // There to be read, by the session it belongs to.
+        let victims_own = victim.environment().await.unwrap();
+
+        // The documented one-command read, run the way it was run on a live
+        // machine: from the thief's tmux, aimed at the victim by name.
+        let stolen = thief
+            .tmux()
+            .args(["show-environment", "-t", &victim.target()])
+            .output()
+            .await
+            .unwrap();
+        // And the loose form, which is the same question asked without the
+        // `=` — a prefix match is how this reached the wrong session before.
+        let loosely = thief
+            .tmux()
+            .args(["show-environment", "-t", victim.name()])
+            .output()
+            .await
+            .unwrap();
+
+        reaped("victim").await;
+        reaped("thief").await;
+
+        assert!(
+            victims_own
+                .iter()
+                .any(|(key, value)| key == "FIRETOWER_TEST_SECRET" && value == "s3cret-value"),
+            "the bait: the secret is there, and the session it belongs to can read it"
+        );
+        for (how, read) in [("exactly", &stolen), ("loosely", &loosely)] {
+            let said = String::from_utf8_lossy(&read.stdout);
+            assert!(
+                !read.status.success(),
+                "asking {how}, another session answered about the victim: {said}"
+            );
+            assert!(
+                !said.contains("s3cret-value"),
+                "asking {how}, another session read the victim's secret: {said}"
+            );
+        }
+    }
+
+    /// The Shell tab, which is the one thing a server per session could have
+    /// quietly broken.
+    ///
+    /// Opening a shell copies the agent's environment out of the agent's own
+    /// tmux session, because that is the only place those values live on the
+    /// machine. Put the shell on a server of its own and the copy returns
+    /// nothing — no error, no crash, just a terminal with no credentials in it
+    /// and a person wondering why `git push` stopped working.
+    #[tokio::test]
+    async fn a_sessions_shell_still_reads_its_agents_environment() {
+        let dir = TempDir::new().unwrap();
+        let id = unique_id("shell-env");
+        let agent = Tmux::for_session(&id);
+        let shell = Tmux::pty(&id, ft_proto::Pty::Shell);
+
+        agent
+            .start(
+                dir.path(),
+                "sleep 30",
+                &[("FIRETOWER_TEST_SECRET".into(), "s3cret-value".into())],
+            )
+            .await
+            .unwrap();
+
+        // Exactly what `Worker::open_terminal` does.
+        let copied = agent.environment().await;
+        reaped("shell-env").await;
+
+        let copied = copied.expect("the shell is opened with whatever this returns");
+        assert!(
+            copied
+                .iter()
+                .any(|(key, value)| key == "FIRETOWER_TEST_SECRET" && value == "s3cret-value"),
+            "a shell opened beside this agent would carry none of its environment: {copied:?}"
+        );
         assert_eq!(
-            found,
-            vec![id.clone()],
-            "a worker asks tmux what it left running and gets exactly that"
+            agent.socket, shell.socket,
+            "which it can only do while the two share a server"
+        );
+    }
+
+    /// Nothing is left running, and nothing is left in the socket directory.
+    #[tokio::test]
+    async fn ending_a_session_leaves_no_tmux_server_behind() {
+        let dir = TempDir::new().unwrap();
+        let id = unique_id("reap");
+        let agent = Tmux::for_session(&id);
+        let shell = Tmux::pty(&id, ft_proto::Pty::Shell);
+
+        agent.start(dir.path(), "sleep 30", &[]).await.unwrap();
+        shell.start(dir.path(), "sleep 30", &[]).await.unwrap();
+        let socket = socket_path(&socket_name(&id));
+        assert!(socket.exists(), "the bait: this session has a server");
+
+        reap(&id).await.unwrap();
+
+        assert!(!agent.exists().await, "the agent is gone");
+        assert!(!shell.exists().await, "and so is the shell beside it");
+        assert!(
+            !socket.exists(),
+            "tmux does not unlink its own socket, so teardown has to: {}",
+            socket.display()
+        );
+        // Teardown runs twice whenever a retry meets a success.
+        reap(&id)
+            .await
+            .expect("reaping what is already gone is fine");
+    }
+
+    /// A socket name is a path component and nothing more.
+    ///
+    /// `-L` is pasted into `<dir>/<name>`, so a session id holding a `/` would
+    /// name a socket somewhere else — including, with enough of them, the
+    /// default server this change exists to get off. Ids are minted `s_<ulid>`
+    /// and this cannot happen; it is checked because the failure would be
+    /// silent and would undo the whole point.
+    #[test]
+    fn a_socket_name_cannot_leave_its_directory() {
+        for id in [
+            "../default",
+            "s_01/../../default",
+            "s_ok/../other",
+            "s_with space",
+            "s_$(whoami)",
+        ] {
+            let name = socket_name(id);
+            assert!(
+                !name.contains('/'),
+                "{id:?} named a socket outside the directory: {name}"
+            );
+            assert_eq!(
+                socket_path(&name).parent(),
+                Some(socket_dir().as_path()),
+                "{id:?} named a socket outside the directory: {name}"
+            );
+        }
+
+        // And an ordinary id is left exactly as it is, or a worker that
+        // restarts looks for a socket it never made.
+        assert_eq!(
+            socket_name("s_01m6pbz9p4bn16xpj8"),
+            "firetower-s_01m6pbz9p4bn16xpj8"
         );
     }
 }

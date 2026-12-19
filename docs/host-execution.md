@@ -118,9 +118,19 @@ so nothing is published. Sessions can run Docker if the machine has it — it is
 the machine's daemon and the machine's port space.
 
 It does not install system packages, configure sudo, switch accounts or open a
-port. Ending a workspace removes its worktree and tmux session; it does not
+port. Ending a workspace removes its worktree and its tmux server; it does not
 undo what an agent installed on the machine. Removing a machine from Firetower
 forgets it and touches nothing on it.
+
+### Sessions on one machine
+
+Sessions on a machine run as the same account. Each session gets a tmux server
+of its own, so one session cannot read another's environment through tmux.
+
+This is not isolation between projects. A process running as that account can
+read another process's command line, and a session's environment is passed on
+one. Give a project a machine of its own when its credentials must not be
+readable by work on another.
 
 Workspace resource limits use cgroups and apply on Linux when the account can
 write `/sys/fs/cgroup`; a machine where it cannot says so and runs the session

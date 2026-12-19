@@ -70,20 +70,33 @@
 //! The cgroup on Linux has no equivalent hole — membership is not privileged,
 //! and holds whatever the workspace started.
 //!
-//! ## The tmux server carries a tag too, and must never be killed
+//! ## The tmux server carries a tag too, and is not this sweep's to kill
 //!
-//! The server is forked from the first `new-session` the worker ever ran, so
-//! it inherits that session's environment and keeps it for as long as it
-//! lives. On the machine this was written on that was a server eleven days
-//! old, tagged with a session whose workspace had been deleted a week before —
-//! and the parent of every pane of every other session on the box. A selector
-//! that trusted the tag alone would have killed it and taken down every
-//! workspace on the worker at once.
+//! A server is forked from the `new-session` that started it and inherits that
+//! client's environment — the tag included — for as long as it lives. It is
+//! therefore selected by the tag like anything else, and it is the parent of
+//! live panes, so a `SIGKILL` from here takes them with it without any of them
+//! being asked to stop.
 //!
-//! So it is excluded twice over, deliberately: by the pid tmux itself reports,
+//! **There used to be one such server per machine**, which made this the
+//! difference between a teardown and an outage: on the machine this was
+//! written on, the default server was eleven days old, tagged with a session
+//! whose workspace had been deleted a week before, and the parent of every
+//! pane of every other session on the box. Each session has a server of its
+//! own now (see `crate::tmux`), so the blast radius is one session rather than
+//! all of them — but it is still a live pane being killed out from under
+//! itself, and the exclusion stays.
+//!
+//! It is excluded twice over, deliberately: by the pid tmux itself reports,
 //! which is exact, and by refusing to kill anything whose executable is tmux,
 //! which still holds if the first answer could not be had. Neither is a
 //! heuristic worth softening.
+//!
+//! **Which means the servers have to be reaped somewhere else, and they are.**
+//! Teardown asks each of the workspace's sessions' servers to exit, by name
+//! and before this sweep runs — `tmux::reap`, called from the `Destroy` arm in
+//! `crate::lib`. A server per session would otherwise be a server leaked per
+//! session, which is a worse bug than the one it was introduced to fix.
 //!
 //! ## Nothing here is fatal
 //!
@@ -194,8 +207,9 @@ struct Stray {
 /// Every process tagged with one of these sessions, less the ones that are
 /// never ours to kill.
 ///
-/// `spare` is the tmux server, which carries a tag of its own and is the
-/// parent of every pane on the machine. See this module's header.
+/// `spare` is the default tmux server, which carries a tag of its own and is
+/// the parent of every pane a worker started before each session got a server
+/// of its own. See this module's header.
 #[cfg(target_os = "macos")]
 fn strays(tags: &[&str], spare: Option<i32>) -> Vec<Stray> {
     // The worker is not necessarily untagged: it can be started from inside a
@@ -237,7 +251,16 @@ fn strays(tags: &[&str], spare: Option<i32>) -> Vec<Stray> {
         .collect()
 }
 
-/// The pid of the tmux server, which tmux is the only thing that knows.
+/// The pid of the **default** tmux server, which tmux is the only thing that
+/// knows.
+///
+/// Nothing of Firetower's runs here any more — a session's agent and its shell
+/// are on a server named after the session — so on a host that has only ever
+/// run this version there is nothing to ask and this answers `None`. Two
+/// things still make it worth asking. A worker updated across that change has
+/// sessions on this server until they end, and a person's own tmux is on it on
+/// a machine somebody also works at; neither is a pid a workspace teardown may
+/// signal.
 ///
 /// `None` when there is no server to ask or it would not answer, which is not
 /// a reason to stop: the executable test in [`strays`] excludes it either way.
@@ -594,8 +617,9 @@ mod tests {
 
     /// **The one that matters.** A tmux server is forked from the first
     /// `new-session` a client ever ran and keeps that client's environment for
-    /// life, while being the parent of every pane of every other session on
-    /// the machine. Killing it takes the whole worker down with it.
+    /// life, while being the parent of every pane on it. Killing it takes
+    /// those panes down with no chance to stop — a whole worker's worth, back
+    /// when one server held every session on a machine.
     ///
     /// On a server of this test's own, on a socket of its own, because the
     /// alternative is a test that asks whatever server the machine happens to

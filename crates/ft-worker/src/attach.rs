@@ -7,6 +7,11 @@
 //! The pty runs `tmux attach`, not the agent itself. The agent already belongs
 //! to tmux, which is what lets it survive us: detaching, restarting, or losing
 //! the network never reaches the process doing the work.
+//!
+//! Which tmux is half the address: a session's server is its own, named by its
+//! session id, so what is attached to is a [`Tmux`] rather than a session name.
+//!
+//! [`Tmux`]: crate::tmux::Tmux
 
 use crate::Out;
 use anyhow::{Context, Result};
@@ -34,7 +39,7 @@ impl Attachment {
     /// terminal is a byte stream and an agent redrawing a spinner never sends a
     /// newline at all.
     pub fn open(
-        tmux_session: &str,
+        tmux: &crate::tmux::Tmux,
         session_id: SessionId,
         pty_kind: ft_proto::Pty,
         cols: u16,
@@ -51,7 +56,11 @@ impl Attachment {
             .context("opening a pty for the terminal")?;
 
         let mut command = CommandBuilder::new("tmux");
-        command.args(["attach-session", "-t", tmux_session]);
+        // The whole address, socket included. Each session has a tmux server
+        // of its own now, so `attach-session -t <name>` on its own reaches the
+        // default server — where there is nothing, and never will be. See
+        // `Tmux::attach_args`.
+        command.args(tmux.attach_args());
         // Without this tmux draws for whatever terminal it inherits, which in a
         // daemon is none, and the output arrives unusable.
         command.env("TERM", "xterm-256color");
@@ -59,7 +68,7 @@ impl Attachment {
         let child = pty
             .slave
             .spawn_command(command)
-            .with_context(|| format!("attaching to {tmux_session}"))?;
+            .with_context(|| format!("attaching to {}", tmux.name()))?;
         drop(pty.slave);
 
         let mut reader = pty.master.try_clone_reader()?;
