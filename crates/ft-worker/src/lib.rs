@@ -103,6 +103,7 @@ pub mod kimi;
 pub mod path;
 pub mod plugins;
 pub mod readiness;
+pub mod redact;
 pub mod runtime;
 pub mod skills;
 pub mod store;
@@ -1943,10 +1944,22 @@ impl Worker {
                 .context("running the setup script")?;
 
             if !output.status.success() {
+                // This becomes a stored `Failed` event, and the script ran
+                // with every variable the session carries — so a connection
+                // string inside a database error, a tool echoing its
+                // configuration on a bad credential, or `set -x` puts one in
+                // `worker.db`, which is append-only and never pruned.
+                //
+                // Kept rather than dropped, because this is the one thing
+                // anybody reads when setup breaks: the interface draws a
+                // failed step's detail `whitespace-pre-wrap`, in full. See
+                // `Steps.tsx`.
+                let printed = String::from_utf8_lossy(&output.stderr);
+                let said = redact::Secrets::carried_by(env).scrub(printed.trim());
                 anyhow::bail!(
                     "setup script exited {}: {}",
                     output.status.code().unwrap_or(-1),
-                    String::from_utf8_lossy(&output.stderr).trim()
+                    redact::tail(&said, redact::KEEP)
                 );
             }
 
@@ -6565,6 +6578,83 @@ mod tests {
         assert!(
             order[0] < order[1],
             "the Pong should not have waited for the build"
+        );
+
+        cleanup(&id).await;
+    }
+
+    /// Every event this worker wrote into its own database, by label and as
+    /// the JSON that was persisted.
+    ///
+    /// Read back rather than reasoned about. The claim these two tests make
+    /// is about bytes in `worker.db`, which is append-only and never pruned,
+    /// so asserting on what the worker *sent* would be asserting on the
+    /// wrong thing.
+    async fn stored_events(worker: &Worker) -> Vec<(String, String)> {
+        worker
+            .store
+            .events_since(0)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| {
+                (
+                    e.kind.label().to_string(),
+                    serde_json::to_string(&e.kind).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// **A secret the session carries, printed by a setup script that then
+    /// fails.**
+    ///
+    /// The script runs with the whole session environment, so anything it or
+    /// anything it starts writes to stderr can hold one: a connection string
+    /// inside a database error, `set -x`, a tool echoing its configuration
+    /// on a bad credential. That stderr is the message of a stored `Failed`
+    /// event.
+    #[tokio::test]
+    async fn a_secret_a_failing_setup_script_printed_is_not_in_the_stored_event() {
+        const SECRET: &str = "sk_live_51QxR7mKv9ZtB3nWfA8";
+
+        let (_origin, remote) = origin().await;
+        let home = TempDir::new().unwrap();
+        let worker = std::sync::Arc::new(Worker::open(home.path()).await.unwrap());
+        let id = SessionId::new();
+
+        let mut build = spec(&remote, &id, None);
+        if let ToWorker::CreateWorkspace(ref mut c) = build {
+            c.env = vec![("STRIPE_KEY".to_string(), SECRET.to_string())];
+            // The script never names the value, only the variable. The one
+            // route from the environment into an event is the leak this test
+            // is about.
+            c.repos[0].setup = Some(r#"echo "charge failed: $STRIPE_KEY" >&2; exit 1"#.into());
+        }
+
+        exchange(&worker, vec![hello(), build]).await;
+
+        let stored = stored_events(&worker).await;
+        assert!(!stored.is_empty(), "the session recorded nothing at all");
+        for (label, payload) in &stored {
+            assert!(!payload.contains(SECRET), "{label} kept it: {payload}");
+        }
+
+        let (_, failure) = stored
+            .iter()
+            .find(|(label, _)| label == "Failed")
+            .expect("a setup script that exits 1 fails the checkout");
+
+        // Still worth reading. A failure that says only that it failed sends
+        // somebody to the host with ssh, which is the thing these events
+        // exist to avoid.
+        assert!(
+            failure.contains("[redacted: STRIPE_KEY]"),
+            "the reader should see which variable stood there: {failure}"
+        );
+        assert!(
+            failure.contains("charge failed:") && failure.contains("exited 1"),
+            "the rest of the line is what makes it debuggable: {failure}"
         );
 
         cleanup(&id).await;
