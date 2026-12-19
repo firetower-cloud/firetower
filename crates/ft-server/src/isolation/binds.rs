@@ -95,6 +95,12 @@ const COMPUTED: &[(&str, &str)] = &[
          person, and `$1` is the person at every caller",
     ),
     (
+        "environments.rs",
+        "`columns`, `projects.rs`'s shape and for its reason: a function so \
+         the predicate counting the projects that point at an environment \
+         can have the person, and `$1` is the person at every caller",
+    ),
+    (
         "db/tx_overhead.rs",
         "`sessions_page_sql`, `hosts_for_sql` and the poll's, which build the \
          SQL the transaction-overhead benchmark times. The binds are all in \

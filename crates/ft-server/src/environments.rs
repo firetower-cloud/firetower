@@ -570,7 +570,8 @@ impl Environments {
         for repo in repos {
             if !seen.insert(repo.as_str()) {
                 return Err(no(
-                    "that list has the same repository in it twice — a workspace checks one out once",
+                    "That list has the same repository in it twice. A workspace checks one \
+                     out once.",
                 ));
             }
         }
@@ -623,7 +624,8 @@ impl Environments {
             .context("writing an environment's repositories")?;
             if done.rows_affected() != 1 {
                 return Err(no(
-                    "one of those repositories is not connected here any more. Reload and choose again.",
+                    "One of those repositories is not connected here any more. Reload and \
+                     choose again.",
                 ));
             }
         }
@@ -974,7 +976,7 @@ pub(crate) fn taken(whose: Option<&str>, name: &str) -> String {
 /// are not an administrator here" from "there is no such directory" would tell
 /// somebody which directories exist.
 fn unreachable_directory(name: &str) -> String {
-    format!("An environment in {name} is for an administrator of {name} to add.")
+    format!("Only an administrator of {name} can add an environment there.")
 }
 
 /// `u/kevin/acme_ci` → `u.kevin`. The first two labels and nothing else.
@@ -1653,7 +1655,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             refused.downcast_ref::<Refused>().unwrap().0,
-            "An environment in Backend is for an administrator of Backend to add.",
+            "Only an administrator of Backend can add an environment there.",
         );
 
         // Nothing was written — the refusal is before the insert, not a
@@ -1709,11 +1711,11 @@ mod tests {
         // The same shape of sentence, differing only in the name they typed.
         assert_eq!(
             refused.downcast_ref::<Refused>().unwrap().0,
-            "An environment in Backend is for an administrator of Backend to add.",
+            "Only an administrator of Backend can add an environment there.",
         );
         assert_eq!(
             not_there.downcast_ref::<Refused>().unwrap().0,
-            "An environment in Frontend is for an administrator of Frontend to add.",
+            "Only an administrator of Frontend can add an environment there.",
         );
     }
 

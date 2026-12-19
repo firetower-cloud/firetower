@@ -115,6 +115,7 @@ const KINDS: Record<FiledKind, string> = {
   role: "profile",
   agentTeam: "agent team",
   project: "project",
+  environment: "environment",
   // Here for completeness and never drawn: this sheet is how something is
   // filed into a directory, and a repository cannot be. The server refuses it
   // by name, and nothing opens the sheet for one.

@@ -1045,6 +1045,15 @@ const INSTALLATION_KEYED: &[(&str, usize, &str, &str)] = &[
          for a schema somebody else has already brought up to date",
     ),
     (
+        "environments.rs",
+        1,
+        "environments",
+        "Environments, Projects' shape: its reads are decided by path and \
+         its paths are built from slugs unique within an organisation, and \
+         it reaches across into `projects` and `environment_repos`, which \
+         have to be the same organisation's",
+    ),
+    (
         "limits.rs",
         1,
         "limits",

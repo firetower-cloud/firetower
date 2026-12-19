@@ -107,7 +107,7 @@ aspiration:
 
 | | |
 | --- | --- |
-| `(org_id, path)` | `skills` |
+| `(org_id, path)` | `skills`, `environments` |
 | still `(path)` | `workspaces`, `hosts`, `agent_accounts`, `secrets`, `roles`, `agent_teams`, `artifacts`, `projects` |
 
 Those eight are known rather than overlooked: each is listed with a judgement in
@@ -118,8 +118,9 @@ from here gets `(org_id, path)`.
 
 ### Attached — it has no path, and moves with its parent
 
-An agent account's own credential (`agent/<credential_key>`), a repository's
-variables (`env:<repo id>/…`), the installation's own secrets. These belong to
+An agent account's own credential (`agent/<credential_key>`), an environment's
+variables (`environment:<environment id>/…`), a repository's variables
+(`repo:<repo id>/…`), the installation's own secrets. These belong to
 something else. A path of their own would be a second answer that could
 disagree with the first — a subscription filed in one directory whose token
 still opens under the person who connected it.
@@ -321,8 +322,28 @@ alter table hosts          add column path ltree not null, created_by …;
 alter table agent_accounts add column path ltree not null;
 alter table secrets        add column path ltree,          created_by …;
 
-projects (id, org_id, name, description, path, extra_perms, created_by)
+projects (id, org_id, name, description, path, extra_perms, created_by,
+          environment_id → environments)
+environments (id, org_id, name, description, setup, env_file, path,
+              extra_perms, created_by)
+environment_repos (environment_id, position, repo_id, org_id)
 ```
+
+**An environment is what a session started in a project begins *with*** — its
+variables, its setup script, the repositories it brings — as against what the
+session is (a project) and who can reach it (a directory). It is Placed, many
+projects may point at one, and `on delete set null` releases them rather than
+destroying them. Two rules hang off it and neither is in the schema:
+
+* **D3 — a project may only point at an environment under its own permission
+  root.** `subpath(environment.path, 0, 2) = subpath(project.path, 0, 2)`,
+  enforced in the statement that writes the pointer, and cleared by
+  `Access::transfer` at *both* ends when either row's root changes. Without it
+  every session in a shared project runs a setup script nobody there can open;
+* **everything writable on one is `admin`**, including creating one inside a
+  directory. The worker runs setup under `sh -lc` and `ft_core::dotenv::check`
+  validates a variable name for syntax only, so a name is `BASH_ENV` or
+  `LD_PRELOAD` and is the same kind of thing as a grant.
 
 **A principal is never deleted.** Removing somebody deletes their `users` row —
 the cascades take their sessions and memberships — and sets `retired_at` on the
