@@ -24,18 +24,29 @@
 //! credentials. `respawn-pane` against a sibling was worse — it ran code inside
 //! the victim's own process tree.
 //!
-//! So each session now starts a server of its own, named by [`socket_name`],
-//! and nothing it can say reaches another session's. A session's agent and the
-//! shell beside it share one server deliberately: the Shell tab is opened with
-//! the agent's own environment, read back out of tmux, and that read has to
-//! keep working.
+//! So each session now starts a server of its own, named by [`socket_name`].
+//! A session's agent and the shell beside it share one server deliberately:
+//! the Shell tab is opened with the agent's own environment, read back out of
+//! tmux, and that read has to keep working.
 //!
-//! **What this does not claim.** The unit of isolation on a host is still the
-//! machine — see `docs/host-execution.md`. A same-user process can read a
-//! sibling's `argv`, and the environment travels through `argv` (see
-//! [`Tmux::start`]), so this is not isolation between projects. What it closes
-//! is the trivial, documented, one-command read, which was the easiest
-//! exposure in the system by a wide margin.
+//! **This does not isolate anything, and must not be described as if it did.**
+//! The socket sits in `/tmp/tmux-<uid>`, a directory the shared account owns,
+//! so a sibling lists it and names the socket itself:
+//!
+//! ```text
+//! tmux -L firetower-<victim> show-environment -t =firetower-<victim>
+//! ```
+//!
+//! Measured on 3.7c: that returns the victim's environment, and the same
+//! access gives `respawn-pane`. A server per session changes which socket the
+//! command has to name and nothing else. No arrangement of file modes or
+//! socket names can express "this user but not that process", because there is
+//! one user — see `docs/host-execution.md`.
+//!
+//! What it does buy is narrower and worth stating exactly: the environment in
+//! a server's `argv` dies with the session instead of sitting in a server that
+//! outlives it by weeks (see [`Tmux::start`]), and one session's tmux state is
+//! no longer the whole machine's to lose.
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -1206,25 +1217,30 @@ mod tests {
         );
     }
 
-    /// **The one this change is for.**
+    /// **Sessions on one machine are not isolated from each other.** This
+    /// records that, rather than claiming to have fixed it.
     ///
-    /// `tmux show-environment -t =firetower-<other-session>` was a session's
-    /// whole environment — tokens included — handed to any other session on
-    /// the machine, with no exploit and nothing to escalate. The two sessions
-    /// here are on servers of their own now, so the thief cannot name the
-    /// victim at all.
+    /// The version of this test that shipped in the first draft of this
+    /// change drove the thief through `thief.tmux()`, which pastes the
+    /// *thief's* `-L`. So it asked the thief's own server about a session
+    /// that was never on it, and passed for a reason unrelated to the
+    /// attack. It survived a mutation check for the same reason: it
+    /// faithfully tested the wrong thing. A green test asserting a security
+    /// property nobody has is worse than no test.
     ///
-    /// The victim's own read is the bait. Without it an empty answer proves
-    /// nothing: a session that was never started, a variable that never
-    /// arrived and a session that is properly out of reach all look identical
-    /// from the thief's side.
+    /// The real read names the victim's socket. `/tmp/tmux-<uid>` belongs to
+    /// the shared account and every session runs as that account, so a
+    /// sibling lists the directory and asks the victim's own server. A
+    /// server per session changes which socket has to be named and nothing
+    /// else.
+    ///
+    /// Asserted in the positive deliberately: if someone ever does close
+    /// this, the test goes red, and that is news worth being told.
     #[tokio::test]
-    async fn one_session_cannot_read_anothers_environment() {
+    async fn a_sibling_reads_the_victims_environment_by_naming_its_socket() {
         let dir = TempDir::new().unwrap();
         let victim_id = unique_id("victim");
-        let thief_id = unique_id("thief");
         let victim = Tmux::for_session(&victim_id);
-        let thief = Tmux::for_session(&thief_id);
 
         victim
             .start(
@@ -1234,48 +1250,37 @@ mod tests {
             )
             .await
             .unwrap();
-        thief.start(dir.path(), "sleep 30", &[]).await.unwrap();
 
-        // There to be read, by the session it belongs to.
-        let victims_own = victim.environment().await.unwrap();
+        // The sibling finds the socket the same way anything else would.
+        let listable = std::fs::read_dir(socket_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy() == socket_name(&victim_id));
 
-        // The documented one-command read, run the way it was run on a live
-        // machine: from the thief's tmux, aimed at the victim by name.
-        let stolen = thief
-            .tmux()
-            .args(["show-environment", "-t", &victim.target()])
-            .output()
-            .await
-            .unwrap();
-        // And the loose form, which is the same question asked without the
-        // `=` — a prefix match is how this reached the wrong session before.
-        let loosely = thief
-            .tmux()
-            .args(["show-environment", "-t", victim.name()])
+        // -L is the victim's, not the caller's. That is the whole attack.
+        let stolen = Command::new("tmux")
+            .args([
+                "-L",
+                &socket_name(&victim_id),
+                "show-environment",
+                "-t",
+                &victim.target(),
+            ])
             .output()
             .await
             .unwrap();
 
         reaped("victim").await;
-        reaped("thief").await;
 
         assert!(
-            victims_own
-                .iter()
-                .any(|(key, value)| key == "FIRETOWER_TEST_SECRET" && value == "s3cret-value"),
-            "the bait: the secret is there, and the session it belongs to can read it"
+            listable,
+            "the socket directory is the shared account's, so the name is there to be found"
         );
-        for (how, read) in [("exactly", &stolen), ("loosely", &loosely)] {
-            let said = String::from_utf8_lossy(&read.stdout);
-            assert!(
-                !read.status.success(),
-                "asking {how}, another session answered about the victim: {said}"
-            );
-            assert!(
-                !said.contains("s3cret-value"),
-                "asking {how}, another session read the victim's secret: {said}"
-            );
-        }
+        let said = String::from_utf8_lossy(&stolen.stdout);
+        assert!(
+            stolen.status.success() && said.contains("s3cret-value"),
+            "a per-session socket is not a boundary; if this failed, something changed: {said}"
+        );
     }
 
     /// The Shell tab, which is the one thing a server per session could have
