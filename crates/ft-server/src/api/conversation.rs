@@ -776,10 +776,13 @@ pub(super) async fn send_turn(
         ));
     }
     let who = owner(&principal)?.to_string();
-    // The owner's. A conversation is not the room it happens in.
+    // Writer on the workspace, which is now the whole of it. This read was
+    // `session_to_speak_in` — writer *and* the person who started it — and the
+    // comment here said "a conversation is not the room it happens in". It is
+    // the room's now: `docs/permissions.md` §6.
     let session = state
         .db
-        .session_to_speak_in(&who, &id)
+        .session_to_work_in(&who, &id)
         .await?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no such session"))?;
     super::accounts::ensure_not_switching(&state.db, &id).await?;
