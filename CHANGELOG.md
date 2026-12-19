@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.87.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.86.0...firetower-v0.87.0) (2026-12-19)
+
+
+### Features
+
+* **delegate:** a session a person started with no profile can spawn one ([13018ca](https://github.com/firetower-cloud/firetower/commit/13018ca1406aeee0c2f4c77f124cabe5aa195f24))
+* **delegate:** a session a person started with no profile can spawn one ([a38d4cf](https://github.com/firetower-cloud/firetower/commit/a38d4cf1c616c278ba65fda528ede1c02ed6c641))
+
+
+### Bug Fixes
+
+* **delegate:** the no-teams sentence states a fact one of its callers lacks ([58698f2](https://github.com/firetower-cloud/firetower/commit/58698f227e1e4049c14b5b7584a0d12ff10b8c45))
+* **mail:** a Firetower whose organisation is called Firetower says it once ([420cdf7](https://github.com/firetower-cloud/firetower/commit/420cdf7b685489a41848434aec26e7add7fac2c3))
+* **mail:** a Firetower whose organisation is called Firetower says it once ([f069601](https://github.com/firetower-cloud/firetower/commit/f069601cbcc575954dde0698d56252a4335a2c30))
+* **sessions:** a plain agent keeps what it was told across a restart ([587ffe1](https://github.com/firetower-cloud/firetower/commit/587ffe1a06c51d59dad4890fbeb70003eb106c49))
+
 ## [0.86.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.85.1...firetower-v0.86.0) (2026-12-19)
 
 
