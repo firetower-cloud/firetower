@@ -2701,11 +2701,18 @@ fn a_published_migration_is_never_edited() {
     // the tag that ships it — by whoever merges that release, which is the
     // arrangement the note above argues for.
     const UNPUBLISHED: &[(i64, &str)] = &[
-        // Environments, written against 0.87.0 and not yet carried by a
+        // Environments, written against 0.88.0 and not yet carried by a
         // release. It moves to `PUBLISHED` with its checksum and the tag that
         // ships it — by whoever merges that release, which is the arrangement
         // the note above argues for.
-        (20261220120000, "0.87.0"),
+        //
+        // **It was written against 0.87.0 and says 0.88.0**, which is the case
+        // the assertion below invites rather than a correction to it: the
+        // release that bumped `version.txt` went out while this branch was
+        // open, and this file landed after that release commit rather than
+        // before it. Nothing has applied it, so it is still editable and the
+        // version beside it is the one it will ship no earlier than.
+        (20261220120000, "0.88.0"),
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it

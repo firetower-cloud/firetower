@@ -180,8 +180,9 @@ create table environments (
     -- as a project's, for the same reason: this is something you describe.
     description text,
 
-    -- **The executable half, and why every write to this table is gated at
-    -- `admin` on the directory.**
+    -- **The executable half, and why every write to this table that goes
+    -- through `Environments` is gated at `admin` on the directory — and the
+    -- one write path that is not.**
     --
     -- The worker runs this under `sh -lc` — a login shell. A shared
     -- environment whose author can set it runs their command in a teammate's
@@ -215,6 +216,18 @@ create table environments (
     -- A few named people on one environment, on top of where it lives.
     -- `filed_where` reads it, and `set_exception` caps it at writer — so an
     -- exception can never reach the `admin` the executable half is written at.
+    --
+    -- **The gap, stated because the sentence above is otherwise read as a
+    -- guarantee.** `api::access::file_items` requires only `Level::Writer` on
+    -- the destination — `api/access.rs:996`, one line shared by every filable
+    -- kind — so a writer in a directory can create an environment in their own
+    -- space, where no directory check applies, and file it in. The `admin` in
+    -- `Environments::create` is therefore one door of two, and closing the
+    -- other needs a per-kind requirement in the shared filing path rather than
+    -- anything in this file. It is not reachable today: no endpoint creates an
+    -- environment and none returns an id. `crates/ft-server/src/environments.rs`
+    -- carries the full note, including the generic secrets endpoint, which
+    -- accepts an arbitrary scope string on `main` as well as here.
     -- That is the right answer rather than a gap: being named on one
     -- environment lets you see it and point a project of your own at it; it
     -- does not let you change what runs in everybody else's.

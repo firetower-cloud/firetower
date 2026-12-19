@@ -43,13 +43,51 @@
 //!   [`Environments::delete`], and [`Environments::select`], which is a
 //!   project's pointer at one;
 //! * **creating one inside a directory takes `Admin` there**, checked in
-//!   [`Environments::create`] rather than left to a handler, so there is no
-//!   version of this that is reachable by a writer.
+//!   [`Environments::create`] rather than left to a handler.
 //!
-//! `Writer` is deliberately not a level anything here uses. Values may one day
-//! be writable lower down — that is a separate route over the vault and a
-//! separate decision — but names may not, and a method that took `Writer`
-//! would be the window this rule exists to close.
+//! `Writer` is deliberately not a level any method *in this module* uses.
+//! Values may one day be writable lower down — that is a separate route over
+//! the vault and a separate decision — but names may not, and a method here
+//! that took `Writer` would be the window this rule exists to close.
+//!
+//! ## Two doors this module does not hold, and must not be read as holding
+//!
+//! An earlier version of the paragraph above claimed there was "no version of
+//! this that is reachable by a writer". **That is false**, and it is recorded
+//! here rather than deleted because the next person to build on this will
+//! otherwise assume the floor is solid.
+//!
+//! * **Filing takes `Writer`, not `Admin`.** `api::access::file_items` checks
+//!   `at_least(…, Level::Writer)` on the destination — one line, at
+//!   `api/access.rs:996`, shared by every filable kind — so a writer in
+//!   `backend` can make an environment in their own space, where no check
+//!   applies, and file it into `backend`. The `admin` in
+//!   [`Environments::create`] narrows one door of two. Closing the other
+//!   needs a **per-kind requirement in `file_items`**, which is a change to
+//!   the shared filing path and is deliberately not made here.
+//!
+//!   `Environment` is the **first kind in that list carrying anything
+//!   executable** — the setup script and the variable names above. Its
+//!   siblings are workspaces, machines, agent accounts, secrets, skills,
+//!   roles, teams and projects, and for those a writer-level file is a
+//!   question about disclosure. For this one the argument at the top of this
+//!   module says it is a question about code execution, which is why the
+//!   level matters more here than it did when the line was written.
+//!
+//! * **The generic secrets endpoint takes an arbitrary scope.**
+//!   `PUT /api/v1/secrets/{scope}/{name}` lands a row owned by the caller at
+//!   whatever scope string they send, so a viewer can plant a name at
+//!   `environment:<id>`, which [`crate::access::Access::transfer`] would then
+//!   re-seal as the holder's. This **reproduces on `main`** — `api/secrets.rs`
+//!   is unchanged by this branch — so it is a shipped issue that this table
+//!   gives a new thing to adopt rather than one introduced here.
+//!
+//! **Neither is reachable today.** No endpoint creates an environment, none
+//! returns an id, and nothing reads this scope into a session, so there is no
+//! caller for either door. They become real the moment the endpoints-and-
+//! resolver ticket lands, and that is where they should be closed, with tests
+//! that can actually exercise them. Until then these are false claims to
+//! avoid, not open doors to patch.
 //!
 //! **An exception cannot reach it either**, and that falls out rather than
 //! being arranged: `Access::set_exception` caps `extra_perms` at `writer`, so
