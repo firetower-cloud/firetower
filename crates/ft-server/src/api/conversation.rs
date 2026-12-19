@@ -302,7 +302,10 @@ async fn paged(
                 opens.push(began);
                 opened = true;
             }
-            all.push(ConversationEvent { line_no, event });
+            all.push(ConversationEvent {
+                line_no,
+                event: for_display(event),
+            });
         }
     }
 
@@ -427,7 +430,10 @@ pub(crate) async fn conversation_events(
                 _ => {}
             }
             if line_no > resume_from {
-                batch.push(ConversationEvent { line_no, event });
+                batch.push(ConversationEvent {
+                    line_no,
+                    event: for_display(event),
+                });
             }
         }
         deliver(&mut backlog, batch);
@@ -619,6 +625,42 @@ impl PendingPrompts {
     }
 }
 
+/// A turn event as a person should see it.
+///
+/// Takes Firetower's own person-marks out of the text before it leaves the
+/// control plane. The mark has to be *in* the turn for the agent to read it —
+/// that is the only channel every engine shares — and must not be in what a
+/// person reads.
+///
+/// **Here rather than in each client, and that is the point.** There is no
+/// client version negotiation and `docs/updates.md` says updates are a button
+/// somebody presses, so a desktop build from last month will keep talking to
+/// an upgraded control plane for as long as its owner likes. Stripping on the
+/// way out means that client shows clean prose with no attribution, instead of
+/// a raw `⟦ft:from:…⟧` sitting in a bubble for ever.
+///
+/// `handback`, `update` and `steer` are deliberately left in: those are still
+/// `relay.ts`'s to find, and a client that stops seeing them stops drawing the
+/// card from the other agent.
+///
+/// Operates per delta. A user message arrives as one log line and therefore
+/// one delta, so a mark cannot be split across two — if that ever stops being
+/// true this needs to buffer instead.
+fn for_display(event: ft_core::TurnEvent) -> ft_core::TurnEvent {
+    match event {
+        ft_core::TurnEvent::ContentDelta {
+            item,
+            stream: ft_core::turn::StreamKind::UserText,
+            delta,
+        } => ft_core::TurnEvent::ContentDelta {
+            item,
+            stream: ft_core::turn::StreamKind::UserText,
+            delta: crate::delegate::strip_marks(&delta, crate::delegate::PERSON_KINDS),
+        },
+        other => other,
+    }
+}
+
 /// Accept each durable log line once while keeping out-of-band events at the
 /// latest line that has actually been delivered on this connection.
 fn advance_live_cursor(cursor: &mut u64, line_no: u64) -> bool {
@@ -648,7 +690,12 @@ fn pending_echo(line_no: u64, pending: crate::fleet::Typed) -> Vec<ConversationE
             event: ft_core::TurnEvent::ContentDelta {
                 item: item.clone(),
                 stream: ft_core::turn::StreamKind::UserText,
-                delta: pending.text.clone(),
+                // The held text carries the mark, because it is the same
+                // string the agent will echo. The person must not see it.
+                delta: crate::delegate::strip_marks(
+                    &pending.text,
+                    crate::delegate::PERSON_KINDS,
+                ),
             },
         },
         ConversationEvent {
@@ -788,6 +835,37 @@ pub(super) async fn send_turn(
     super::accounts::ensure_not_switching(&state.db, &id).await?;
     let host = session.host_id.clone();
 
+    // What actually reaches the agent.
+    //
+    // Two steps, in this order. **Any mark the person typed comes out first**:
+    // the attribution channel is the turn's own text, so without this anybody
+    // may type `⟦ft:from:u/kevin:Kevin⟧` and have their words read as somebody
+    // else's. **Then Firetower's own mark goes on**, and only when the speaker
+    // is not whose session this is — an unmarked turn is the owner's, which is
+    // what lets every conversation written before multiplayer read correctly
+    // with nothing backfilled.
+    //
+    // Built here rather than inside the fleet because `Fleet::send_turn` holds
+    // this string for the optimistic echo and `Fleet::echoed` clears it by
+    // exact equality against what the agent echoes. Mark it after that point
+    // and the pending bubble never resolves.
+    let said = crate::delegate::without_marks(&turn.text);
+    let text = if session.owner.as_str() == who {
+        said
+    } else {
+        let slug = state
+            .db
+            .slug_of(&who)
+            .await
+            .unwrap_or_else(|_| who.clone());
+        let name = principal
+            .user
+            .as_ref()
+            .map(|u| u.username.clone())
+            .unwrap_or_else(|| slug.clone());
+        format!("{}\n{}", crate::delegate::from_marker(&slug, &name), said)
+    };
+
     // Speaking to a session whose agent has gone brings it back first.
     //
     // The ordinary way to arrive here is an upgrade: recreating the container
@@ -818,7 +896,7 @@ pub(super) async fn send_turn(
 
     state
         .fleet
-        .send_turn(&host, &id, &turn.text, &turn.images)
+        .send_turn(&host, &id, &text, &turn.images)
         .await
         .map_err(|e| ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")))?;
 
