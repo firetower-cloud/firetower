@@ -443,7 +443,10 @@ fn too_long(args: &[String], env: &[(String, String)]) -> Option<String> {
 }
 
 /// Bytes, as somebody reading an error wants them.
-fn size(bytes: usize) -> String {
+///
+/// Shared with `redact::tail`, which says how much of a build log it threw
+/// away and wants it in the same words this does.
+pub(crate) fn size(bytes: usize) -> String {
     match bytes < 1024 {
         true => format!("{bytes} B"),
         false => format!("{:.1} kB", bytes as f64 / 1024.0),
