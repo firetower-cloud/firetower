@@ -93,14 +93,40 @@ pub struct TestMessage {
     pub body: String,
 }
 
-pub fn test_message(organization: Option<&str>, origin: &Origin) -> TestMessage {
-    let whose = match organization {
+/// Whose Firetower a message came from, for the subject line and the sentence
+/// under it.
+///
+/// **`{name} on Firetower` is two facts** — which organisation, and which
+/// product — and somebody who belongs to several needs the first to tell this
+/// message from the others in the list.
+///
+/// **They stop being two facts when the organisation is itself called
+/// Firetower.** Firetower Cloud's is: `/bootstrap` on
+/// `cloud.usefiretower.com` answers `"Firetower"`, so every first code it has
+/// ever sent read *Set-up code for Firetower on Firetower* — the first
+/// sentence a cloud customer reads from this product, and a redundancy that
+/// reads like a bug because it is one.
+///
+/// **Collapsed where the two strings meet rather than by renaming the row.**
+/// Any installation whose organisation shares the product's name has this,
+/// so the copy layer is where it stays fixed; renaming one organisation fixes
+/// one deployment. The collapsed form is the string the unnamed branch below
+/// already sends, so nothing new is said here.
+///
+/// A self-hoster's *Acme on Firetower* is untouched, and is the common case.
+fn whose(organization: Option<&str>) -> String {
+    match organization {
+        Some(name) if name.trim().eq_ignore_ascii_case("Firetower") => "Firetower".to_string(),
         Some(name) => format!("{name} on Firetower"),
         // Before the setup wizard has been finished there is no name to use,
         // and inventing one would put a word in the subject line that appears
         // nowhere else in the product.
         None => "Firetower".to_string(),
-    };
+    }
+}
+
+pub fn test_message(organization: Option<&str>, origin: &Origin) -> TestMessage {
+    let whose = whose(organization);
     TestMessage {
         subject: format!("Test message from {whose}"),
         body: format!(
@@ -177,10 +203,7 @@ pub struct SignInCode {
 /// They are at a computer having just typed their address, which is the one
 /// moment in this product where that is a reasonable thing to ask.
 pub fn first_signin_code(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {
-    let whose = match organization {
-        Some(name) => format!("{name} on Firetower"),
-        None => "Firetower".to_string(),
-    };
+    let whose = whose(organization);
     SignInCode {
         subject: format!("Set-up code for {whose}"),
         body: format!(
@@ -194,13 +217,7 @@ pub fn first_signin_code(organization: Option<&str>, code: &str, minutes: u64) -
 }
 
 pub fn sign_in_code(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {
-    let whose = match organization {
-        Some(name) => format!("{name} on Firetower"),
-        // Before the setup wizard has been finished there is no name to use,
-        // and inventing one would put a word in the subject line that appears
-        // nowhere else in the product.
-        None => "Firetower".to_string(),
-    };
+    let whose = whose(organization);
     SignInCode {
         subject: format!("Sign-in code for {whose}: {code}"),
         body: format!(
