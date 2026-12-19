@@ -1343,6 +1343,26 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
     ),
     (
         "api/selling.rs",
+        "subscription_is_stale",
+        "**Firetower Cloud is the caller and there is nobody behind it**, so \
+         there is no principal to resolve an organisation from — the same \
+         shape as `api/organizations.rs`'s two, and authorized by the same \
+         provisioning credential rather than by a session. \
+         The organisation it names comes out of the request body, which is \
+         exactly what `Acting<AppState>` exists to stop a handler trusting, \
+         so it is not trusted: `org::registered_here` reads the id back out \
+         of a row before anything else sees it, and that is the only `Org` \
+         below this line. \
+         **What it can reach with it is one column.** \
+         `organizations.subscription_seen_at` is a cache of what Firetower \
+         Cloud last said, and `Paywall::ask_again` refills it from Firetower \
+         Cloud rather than from anything the caller sent. No other table is \
+         read or written, and nothing in the request decides the value — \
+         which is why an invalidation cannot be made to admit an \
+         organisation nobody is paying for",
+    ),
+    (
+        "api/selling.rs",
         "create_my_organisation",
         "**It creates the organisation**, so there is none to act in, which \
          is `api/organizations.rs`'s two entries whole. The difference is \

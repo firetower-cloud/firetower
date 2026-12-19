@@ -562,3 +562,261 @@ async fn an_unpaid_organisation_is_not_asked_about_on_every_request() {
         "five refused requests made more than one call to Firetower Cloud"
     );
 }
+
+// ── 7. Firetower Cloud saying "ask again" ──────────────────────────────────
+
+/// **An invalidation closes the gate on a confirmation that was in force.**
+///
+/// The ticket. Without this, a cancelled organisation goes on working for up
+/// to `CONFIRMED_FOR` — six hours — and the owner watched exactly that: his
+/// machines destroyed within five minutes and his organisation still fully
+/// usable.
+///
+/// **The first half is the part that makes this test worth anything.** An
+/// invalidation test is the easiest kind to write green by accident, because
+/// *a cache that was never populated* and *a cache that was correctly
+/// dropped* look identical at the end. So the confirmation is proved to be
+/// there **and in force** before anything is invalidated: the organisation is
+/// admitted, and the stub records that nothing was asked to admit it. A build
+/// where `ask_again` did nothing at all fails the second half while this one
+/// still passes, which is the mutation this is held to.
+#[tokio::test]
+async fn an_invalidation_closes_the_gate_on_a_cancelled_organisation() {
+    let fixture = fixture().await;
+    let stub = CloudStub::answering(CANCELLED).await;
+    let theirs = fixture.an_organisation("org_cancelled_push").await;
+    // Fresh, so every branch below would admit on it for another six hours.
+    fixture
+        .confirmed_ago(&theirs, chrono::Duration::minutes(1))
+        .await;
+
+    let paywall = fixture.paywall(Some(stub.selling.clone()));
+
+    // **The confirmation is there and it is doing the work.** Admitted, and
+    // admitted without asking anybody — which is what "in force" means here
+    // and is the thing the invalidation has to overcome.
+    assert_eq!(
+        paywall.admits(&theirs).await.expect("an answer"),
+        Admission::Allowed,
+        "the organisation was not admitted before the invalidation, so this \
+         test is about to prove nothing"
+    );
+    assert_eq!(
+        stub.asked_count(),
+        0,
+        "the fresh confirmation was not being used — Firetower Cloud was \
+         asked anyway — so what follows would be measuring the ordinary \
+         re-ask rather than the invalidation"
+    );
+    assert!(
+        fixture.confirmation(&theirs).await.is_some(),
+        "there is no confirmation to invalidate, so a cleared column \
+         afterwards would mean nothing"
+    );
+
+    paywall.ask_again(&theirs).await;
+
+    assert_eq!(
+        stub.asked_count(),
+        1,
+        "an invalidation asked Firetower Cloud nothing. The confirmation on \
+         record is six hours stale by construction and nothing else is going \
+         to go and look"
+    );
+    assert_eq!(
+        fixture.confirmation(&theirs).await,
+        None,
+        "Firetower Cloud said this subscription was cancelled and the \
+         confirmation is still on record. The organisation keeps working for \
+         the rest of the six hours, which is the bug"
+    );
+    assert_eq!(
+        paywall.admits(&theirs).await.expect("an answer"),
+        Admission::Unpaid,
+        "the confirmation was cleared and the next request was admitted \
+         anyway"
+    );
+}
+
+/// **An invalidation that cannot reach Firetower Cloud changes nothing**, and
+/// a paying customer notices neither.
+///
+/// The rule the module header states as a rule: this is a promptness
+/// optimisation, not a correctness mechanism. A dropped call, a Firetower
+/// Cloud mid-restart, or a self-hoster with nothing to be told by must all
+/// degrade to *exactly* today's behaviour — which is the confirmation
+/// standing until `CONFIRMED_FOR` expires it.
+///
+/// **The hazard this is really about** is the shape this feature is most
+/// likely to be written in: clearing the column first and asking afterwards.
+/// That version passes every test above, and then locks a paying customer out
+/// the first time Firetower Cloud is unreachable for a second — because a
+/// cleared column is the fail-*closed* side of the table in the module
+/// header. Here the far side is genuinely unreachable and the customer is
+/// still in.
+#[tokio::test]
+async fn an_invalidation_that_cannot_be_answered_leaves_a_paying_customer_alone() {
+    let fixture = fixture().await;
+    let theirs = fixture
+        .an_organisation("org_paying_through_an_outage")
+        .await;
+    fixture
+        .confirmed_ago(&theirs, chrono::Duration::minutes(1))
+        .await;
+    let before = fixture.confirmation(&theirs).await;
+
+    let paywall = fixture.paywall(Some(unreachable()));
+    paywall.ask_again(&theirs).await;
+
+    assert_eq!(
+        fixture.confirmation(&theirs).await,
+        before,
+        "an invalidation that could not be answered moved the confirmation. \
+         Whatever it wrote, it was not something Firetower Cloud said — and \
+         clearing it here is a paying customer locked out by a bad second on \
+         somebody else's network"
+    );
+    assert_eq!(
+        paywall.admits(&theirs).await.expect("an answer"),
+        Admission::Allowed,
+        "a customer who has paid was refused because an invalidation arrived \
+         during an outage. Nothing may become less correct because this \
+         endpoint exists"
+    );
+}
+
+/// **A self-hosted installation has nothing to invalidate and goes nowhere
+/// looking.**
+///
+/// The hardest standing constraint on this seam, asserted the way
+/// `a_deployment_that_sells_nothing_asks_nothing` asserts it: the database is
+/// a pool pointed at a closed port, so an `ask_again` that reached for one
+/// would fail rather than quietly do nothing.
+///
+/// There is no route to call this from on such a deployment either —
+/// `api::router_for` merges `selling::router()` only with a `Selling`, and
+/// `auth::require`'s exemption is conditioned on the same `Option` — and
+/// `api::selling::tests` holds both. This is the layer under them.
+#[tokio::test]
+async fn a_self_hosted_installation_has_nothing_to_ask_again() {
+    let org = Org::resolved("org_nobody_asked_about");
+
+    let raw = || {
+        sqlx::postgres::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/nothing")
+            .expect("a pool that connects to nothing until it is used")
+    };
+    let nowhere = || crate::db::Pool::over(raw(), crate::db::pool::Settings::chosen());
+    let no_database = || crate::db::Db::adopt(raw());
+
+    for (what, paywall) in [
+        ("nothing_is_sold", Paywall::nothing_is_sold()),
+        ("default", Paywall::default()),
+        (
+            "selling(None)",
+            Paywall::selling(None, Accounts::new(nowhere()), no_database()),
+        ),
+    ] {
+        // Nothing to assert but that it returns: a build that queried or
+        // called out would panic on the pool, and a build that panicked on
+        // the `None` would fail here too.
+        paywall.ask_again(&org).await;
+        assert!(
+            !paywall.sells_organisations(),
+            "{what} reports that it sells organisations"
+        );
+    }
+}
+
+/// **A cure is as prompt as a cancellation**, which is the half that stops
+/// this being a one-way door.
+///
+/// `invoice.payment_succeeded` invalidates for the same reason
+/// `customer.subscription.deleted` does. Without this test the feature could
+/// ship as *invalidate only when access should be taken away*, which is the
+/// version somebody writes when the ticket is called "a cancellation should
+/// take effect now" — and the customer it strands is one who has just paid
+/// and is still being refused.
+///
+/// The organisation starts in the refused state with **no confirmation at
+/// all**, which is where a cancelled organisation is left by the test above,
+/// and the invalidation is what lets it back in.
+#[tokio::test]
+async fn an_invalidation_lets_an_organisation_back_in_when_it_pays() {
+    let fixture = fixture().await;
+    let stub = CloudStub::answering(LIVE).await;
+    let theirs = fixture.an_organisation("org_paid_again").await;
+
+    let paywall = fixture.paywall(Some(stub.selling.clone()));
+    assert_eq!(
+        fixture.confirmation(&theirs).await,
+        None,
+        "the organisation has a confirmation before it has paid for anything"
+    );
+
+    paywall.ask_again(&theirs).await;
+
+    assert!(
+        fixture.confirmation(&theirs).await.is_some(),
+        "Firetower Cloud says this organisation holds a live subscription \
+         and the invalidation wrote nothing down. A door that only ever \
+         takes access away leaves somebody who has just paid outside it"
+    );
+    assert_eq!(
+        paywall.admits(&theirs).await.expect("an answer"),
+        Admission::Allowed,
+        "somebody who has paid is still refused after the invalidation that \
+         was supposed to be their way back in"
+    );
+}
+
+/// **A failed payment re-asks and the answer is still *live*.** Written down
+/// because it is the thing most likely to be misread as a bug.
+///
+/// `invoice.payment_failed` invalidates, so the question is asked again
+/// promptly — and `subscribed` answers `unpaid` the way
+/// `only_a_cancelled_subscription_reads_as_unsubscribed` says it does, so the
+/// organisation stays admitted and its confirmation is **refreshed**. The
+/// invalidation did not fail: the policy is that a payment that is failing is
+/// not a subscription that has ended, it has a retry window and a dispute
+/// behind it, and nobody has decided otherwise.
+///
+/// Invalidation makes the control plane ask again. What it hears is a
+/// different decision, in a different module, and this is where the two are
+/// written down together so that changing one is visibly not changing the
+/// other.
+#[tokio::test]
+async fn an_invalidation_on_a_failed_payment_re_asks_and_the_answer_is_still_live() {
+    const UNPAID: &str = r#"{"orgId":"o_x","stripeSubscriptionId":"sub_live","plan":"team",
+        "seats":3,"priceCentsPerSeat":2500,"monthlyCents":7500,"currency":"USD","status":"unpaid"}"#;
+
+    let fixture = fixture().await;
+    let stub = CloudStub::answering(UNPAID).await;
+    let theirs = fixture.an_organisation("org_card_expired").await;
+    fixture
+        .confirmed_ago(&theirs, chrono::Duration::hours(5))
+        .await;
+    let before = fixture.confirmation(&theirs).await.expect("a confirmation");
+
+    let paywall = fixture.paywall(Some(stub.selling.clone()));
+    paywall.ask_again(&theirs).await;
+
+    assert_eq!(
+        stub.asked_count(),
+        1,
+        "a failed payment asked Firetower Cloud nothing, so the day `unpaid` \
+         stops reading as live this would go on being six hours late"
+    );
+    let after = fixture.confirmation(&theirs).await.expect("a confirmation");
+    assert!(
+        after > before,
+        "the confirmation was not refreshed, so `unpaid` has somehow been \
+         read as an ending — which is #31's decision and not this one's"
+    );
+    assert_eq!(
+        paywall.admits(&theirs).await.expect("an answer"),
+        Admission::Allowed,
+        "a customer whose card failed one attempt was cut off. The provider \
+         is still retrying and there is a dispute window behind it; nobody \
+         has decided to end that here"
+    );
+}

@@ -860,9 +860,29 @@ pub async fn run(config: Config) -> Result<()> {
     // than finding out by calling the endpoint; and a deployment that has
     // one should be able to tell from its own log. It is deliberately not on
     // `/bootstrap`, which is unauthenticated — see `Provisioning::is_on`.
+    //
+    // **Two doors now**, and the second is worth its own clause rather than
+    // being folded into the first: a deployment that sells organisations and
+    // has not set this still works, it is only six hours slower to notice a
+    // cancellation, and that is exactly the kind of fault nothing else would
+    // ever report. The line says which doors are open so that *"is
+    // invalidation on here"* is answerable from the boot output rather than
+    // by reading Terraform.
     if provisioning.is_on() {
         tracing::info!(
-            "organisations: {} is set, so a request carrying it can create one",
+            "organisations: {} is set, so a request carrying it can create one \
+             and can tell this Firetower that a subscription confirmation is \
+             out of date",
+            provisioning::TOKEN_ENV
+        );
+    } else {
+        // `debug` and not `warn`. Unset is the correct and overwhelmingly
+        // common state — it is every self-hosted installation — and a warning
+        // telling somebody they are missing a feature they do not want is the
+        // thing `api::router_for` refuses to do for machines, one door along.
+        tracing::debug!(
+            "organisations: {} is unset, so this Firetower creates none and \
+             cannot be told that a subscription confirmation is out of date",
             provisioning::TOKEN_ENV
         );
     }

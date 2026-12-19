@@ -983,7 +983,7 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "org.rs",
-        3,
+        4,
         "of_installation, which reads the row that says which organisation this \
          is — it cannot go through a guard that refuses what it cannot resolve, \
          and `installation` carries no policy for the same reason; \
@@ -996,7 +996,15 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          on the default path it could only answer with the connection's own. \
          All three are the fourth shape, a question about a person filtered by \
          the id their session or their password proved, and \
-         accounts::memberships_of is where it is argued in full",
+         accounts::memberships_of is where it is argued in full; and \
+         registered_here, the fourth, added for the subscription-stale \
+         door Firetower Cloud knocks on — `organizations` is keyed by \
+         `id` and carries no `org_id`, so the sweep in \
+         20261206120000_row_level_security.sql puts no org_isolation \
+         policy on it and there is nothing here for a guard to hide. It \
+         reads one column back out of the row, behind the deployment's \
+         provisioning credential, which creates organisations outright \
+         and so is already believed about which exist",
     ),
     (
         "vault.rs",

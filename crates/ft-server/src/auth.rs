@@ -889,6 +889,40 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
         return next.run(request).await;
     }
 
+    // **The twelfth hole, and the only conditional one.**
+    //
+    // `api::selling::subscription_is_stale` is Firetower Cloud saying that
+    // what this installation was last told about an organisation's
+    // subscription is out of date. It carries no session — there is nobody
+    // behind it — and it is authorized the way `organizations` above is, by
+    // this deployment's provisioning credential through
+    // `api::organizations::permitted`.
+    //
+    // **The condition is not what keeps it off a self-hoster**, and saying
+    // so is worth more than the line it justifies. This middleware is a
+    // `layer` on the API router, so it runs only for paths that router
+    // *matched*; a self-hoster never merges `selling::router()`, so this path
+    // is not matched there and nothing here is consulted about it either way.
+    // A plain extra arm on the `matches!` above would have been equally
+    // invisible to one. The first version of this comment claimed otherwise —
+    // that an unconditional arm would turn a self-hoster's 401 into a 404 —
+    // and `tests::the_invalidation_hole_is_only_on_a_deployment_that_sells`
+    // was written to that claim and failed on it.
+    //
+    // What the condition buys is that the hole and the route are governed by
+    // **one** `Option` rather than two lines that have to be kept in step.
+    // `Paywall::sells_organisations` is `AppState::selling.is_some()`, which
+    // is the very value `api::router_for` mounts on. The day somebody moves
+    // this route into the unconditional `router()` — one registration, and
+    // the kind of change that reads as tidying — the exemption does not
+    // silently travel with it, because it is still asking whether this
+    // deployment sells anything.
+    if gate.paywall.sells_organisations()
+        && request.uri().path() == crate::api::selling::STALE_CONFIRMATION_PATH
+    {
+        return next.run(request).await;
+    }
+
     let query = request.uri().query().map(str::to_owned);
 
     let principal = match admit(&gate, request.headers(), query.as_deref(), address).await {
