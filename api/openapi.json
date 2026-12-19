@@ -22224,7 +22224,7 @@
               "string",
               "null"
             ],
-            "description": "Which position of that team it occupies.\n\n**This is what decides who it may hand work to.** The children of this\nposition are the profiles `spawn` will resolve a name against, and a\nsession with no position cannot delegate at all — which is what\nreplaced a profile carrying its own reach. A child inherits the\nposition it was spawned into, which is how a team gets depth."
+            "description": "Which position of that team it occupies.\n\n**This is what decides who it may hand work to.** The children of this\nposition are the profiles `spawn` will resolve a name against, which\nis what replaced a profile carrying its own reach. A child inherits\nthe position it was spawned into, which is how a team gets depth. The\none session with no position that still hands work out is \"Just an\nagent\" — no profile either, and started by a person — which reaches\nevery profile its owner can see."
           },
           "profileId": {
             "type": [

@@ -88,15 +88,18 @@ Three refusals are their own sentences rather than "no subagent called that":
 * **Naming your own lead** — it is who you report to, not somebody you can hand
   work to.
 * **Naming yourself** — a position cannot hand work to itself.
-* **A session with no position** — `role` reaches nobody, and the refusal
-  names the teams its owner can see, each with its lead, and points at `team`
-  as the way to hand the whole task to one. That last part matters: this is
-  the sentence a bare "Just an agent" session reads at the moment it wants to
-  delegate, so a refusal that sent it to the person instead would make `team`
-  invisible exactly where it is needed. With no teams to name it says where to
-  make one. A team whose lead sits on a profile that owner cannot see is
-  listed by name alone rather than left out: a gap would under-report what
-  they have.
+* **A session with no position** — a child standing nowhere is refused and
+  told to say so in its hand-back; a bare profile is told a profile carries no
+  reach. The third case has a reach: a session a person started with no
+  profile at all reaches every profile its owner can see, so a name that
+  misses is listed against those, and then against the teams. The teams are
+  named with their leads and point at `team` as the way to hand the whole task
+  to one. That last part matters: a sentence that sent the session to the
+  person instead would make `team` invisible exactly where it is needed. With
+  no teams to name it says how to draw one, and names `create_team` rather
+  than a screen, because the agent reading it has the tool. A team whose lead
+  sits on a profile that owner cannot see is listed by name alone rather than
+  left out: a gap would under-report what they have.
 
 ## Starting one
 

@@ -1273,6 +1273,39 @@ If the call fails or says the workspace is already named, carry on with what
 you were asked to do. Don't mention it, and don't try again.
 ";
 
+/// What a session with no profile and no lead is told about starting agents.
+///
+/// **The one session nothing else tells.** A profile's persona carries
+/// [`DELEGATION_GUIDANCE`] and a position's carries its reports, so an agent
+/// in a team reads what it can do before its first turn. A session a person
+/// started as "Just an agent" composed no system prompt at all, and found out
+/// delegation existed by trying it and reading the refusal.
+///
+/// **Gated, like [`NAME_GUIDANCE`], and for a narrower reason.** Only a
+/// session with no parent may use either of these, and only a session with no
+/// profile needs this one. It needs no sentence gating itself the way
+/// `NAME_GUIDANCE` does: this rides the persona, which is written per session
+/// rather than into the one `AGENTS.md` a child placed `here` shares with its
+/// lead.
+///
+/// Short, for the reason the other two are short: it is in context on every
+/// turn of every plain session, including the ones that will never start
+/// anything. The rules of a spawn are on the `spawn` tool itself, which this
+/// session already has and reads unfiltered; what is here is only the two
+/// things it cannot find out any other way. A line about `placement` was cut
+/// for exactly that reason — `SPAWN_DESCRIPTION` and the `placement`
+/// parameter both carry it, so a third copy was three in one context window.
+pub const SOLO_DELEGATION_GUIDANCE: &str = "\
+## Starting other agents
+
+To hand out part of this task, call `spawn` with `role: \"<name>\"`. It starts
+one agent on that saved profile. `list_profiles` names them.
+
+To hand out the whole task, call `spawn` with `team: \"<name>\"`. It starts that
+team's lead, which can hand work on to everybody in the team. `list_teams`
+names them. A person is asked before any team starts.
+";
+
 /// What a Manager is told about handing work off.
 ///
 /// Composed into a Manager profile's persona — only a Manager gets it, because

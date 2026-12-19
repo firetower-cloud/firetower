@@ -629,10 +629,24 @@ pub(crate) async fn create_session_as(
     // **The persona this run was approved to carry**, where a caller has
     // one, rather than one composed from the profile as it stands now. See
     // [`Launch::persona`].
-    let persona = match (&approved_persona, &profile) {
-        (Some(approved), _) => Some(approved.clone()),
-        (None, Some(p)) => Some(persona_for(&state, &owner, p, standing.as_ref()).await?),
-        (None, None) => None,
+    let persona = match &approved_persona {
+        Some(approved) => Some(approved.clone()),
+        // Composed by [`persona_of`], which is where the three sites that
+        // start an agent agree about what a session with no profile carries.
+        None => {
+            let composed = persona_of(
+                &state,
+                &owner,
+                profile.as_ref(),
+                standing.as_ref(),
+                lineage.is_some(),
+            )
+            .await?;
+            match composed.is_empty() {
+                true => None,
+                false => Some(composed),
+            }
+        }
     };
 
     // What was actually asked for, if anything. A workspace may be created
@@ -1848,6 +1862,46 @@ async fn standing_for(
     Ok(Some((team, lead)))
 }
 
+/// The system prompt a session carries: its profile's, or — for a session a
+/// person started as no profile at all — what that session is told it can do.
+///
+/// **One answer, asked in three places.** [`create_session_as`],
+/// [`start_another_agent`] and [`relaunch`] each compose a persona, and each
+/// has to give the same answer for the session with no profile. Three copies
+/// of that condition is a fourth site waiting to disagree, and the third
+/// already did: `relaunch` composed one only from a stored profile, so a
+/// plain agent came back from a restart with an empty persona — which
+/// `ft_worker::write_persona` reads as *delete the file*. The guidance lasted
+/// until the first restart, and recreating the container to upgrade Firetower
+/// restarts every session.
+///
+/// **Keyed on the profile that resolves now**, which is the same question
+/// `delegate::spawn` asks before it reads a reach: a profile id that no
+/// longer resolves leaves the session standing on no profile there too, so
+/// the prompt says what the session can actually do. A read that *failed* is
+/// not an answer and is not this function's to invent — see `relaunch`, which
+/// leaves the persona alone in that case.
+///
+/// `has_a_lead` gates the guidance and nothing else — see
+/// [`ft_core::SOLO_DELEGATION_GUIDANCE`]. A child standing nowhere is refused
+/// by `delegate::reach_of`, so telling it would cost it a turn.
+///
+/// Empty means *this session carries nothing*, and only that, because that is
+/// what the worker acts on.
+pub(super) async fn persona_of(
+    state: &AppState,
+    owner: &str,
+    profile: Option<&crate::roles::Role>,
+    standing: Option<&(crate::agent_teams::AgentTeam, crate::agent_teams::Position)>,
+    has_a_lead: bool,
+) -> ApiResult<String> {
+    match (profile, has_a_lead) {
+        (Some(profile), _) => persona_for(state, owner, profile, standing).await,
+        (None, true) => Ok(String::new()),
+        (None, false) => Ok(ft_core::SOLO_DELEGATION_GUIDANCE.to_string()),
+    }
+}
+
 pub(super) async fn persona_for(
     state: &AppState,
     owner: &str,
@@ -2141,25 +2195,46 @@ pub(crate) async fn relaunch(
     )
     .await;
     carry_naming(&mut env, session.parent_id.is_none());
-    // Re-composed from the stored profile, so a session that resumes after a
-    // restart comes back as the profile it was started as. Best effort: a
-    // persona that cannot be read is a plain restart, not a refusal to restart.
-    let mut persona = String::new();
-    if let Some(pid) = &session.profile_id {
-        if let Ok(Some(profile)) = state
-            .roles
-            .one(owner, pid, crate::access::Level::Viewer)
-            .await
-        {
-            let standing = match session.position_id.as_deref() {
-                Some(id) => state.agent_teams.at_position(id).await.ok().flatten(),
-                None => None,
-            };
-            if let Ok(composed) = persona_for(state, owner, &profile, standing.as_ref()).await {
-                persona = composed;
-            }
+    /* Re-composed, so a session that resumes after a restart comes back as
+    the profile it was started as — and so a session with no profile comes
+    back with what [`persona_of`] gives that one. This site used to compose
+    from a stored profile and nothing else, which left a plain agent with an
+    empty persona; the worker deletes the persona file for an empty one, so
+    the guidance this session is started with lasted until its first restart.
+
+    **A read that did not answer is not an answer.** `Ok(None)` is a profile
+    that is gone or no longer this owner's to see, which is what
+    `delegate::spawn` resolves too — the session stands on no profile and is
+    told what that session is told. `Err` is the database: leave the persona
+    alone, which is a plain restart rather than a refusal to restart, and do
+    not compose a different one from a failed read. */
+    let read = match &session.profile_id {
+        Some(pid) => {
+            state
+                .roles
+                .one(owner, pid, crate::access::Level::Viewer)
+                .await
         }
-    }
+        None => Ok(None),
+    };
+    let persona = match read {
+        Ok(profile) => {
+            let standing = match (&profile, session.position_id.as_deref()) {
+                (Some(_), Some(id)) => state.agent_teams.at_position(id).await.ok().flatten(),
+                _ => None,
+            };
+            persona_of(
+                state,
+                owner,
+                profile.as_ref(),
+                standing.as_ref(),
+                session.parent_id.is_some(),
+            )
+            .await
+            .unwrap_or_default()
+        }
+        Err(_) => String::new(),
+    };
     // Re-composed means possibly different: the profile may have been edited
     // since this run started. What is stored is what the agent is working
     // from, so it is written again here rather than left describing the run
@@ -2465,10 +2540,17 @@ async fn start_another_agent(
         lineage.is_some(),
     )
     .await?;
-    let persona = match &profile {
-        Some(p) => persona_for(&state, &owner, p, standing.as_ref()).await?,
-        None => String::new(),
-    };
+    // A second agent somebody added to a workspace with no profile to take
+    // stands nowhere and has the same reach as one a person started on its
+    // own, so [`persona_of`] tells it the same thing.
+    let persona = persona_of(
+        &state,
+        &owner,
+        profile.as_ref(),
+        standing.as_ref(),
+        lineage.is_some(),
+    )
+    .await?;
 
     // What it is, recorded once the row exists — the same shape as the lineage
     // above, and for the same reason.

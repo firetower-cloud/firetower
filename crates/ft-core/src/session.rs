@@ -323,10 +323,12 @@ pub struct Session {
     /// Which position of that team it occupies.
     ///
     /// **This is what decides who it may hand work to.** The children of this
-    /// position are the profiles `spawn` will resolve a name against, and a
-    /// session with no position cannot delegate at all — which is what
-    /// replaced a profile carrying its own reach. A child inherits the
-    /// position it was spawned into, which is how a team gets depth.
+    /// position are the profiles `spawn` will resolve a name against, which
+    /// is what replaced a profile carrying its own reach. A child inherits
+    /// the position it was spawned into, which is how a team gets depth. The
+    /// one session with no position that still hands work out is "Just an
+    /// agent" — no profile either, and started by a person — which reaches
+    /// every profile its owner can see.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position_id: Option<String>,
     /// What the lead said this child was for, in its own words.
