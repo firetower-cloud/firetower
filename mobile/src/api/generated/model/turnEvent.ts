@@ -41,6 +41,13 @@ export type TurnEvent = {
   tools: string[];
   type: 'SessionConfigured';
 } | {
+  item: ItemId;
+  /** What to draw, and what initials come from. */
+  name: string;
+  /** The `dennis` in `u/dennis`. Stable; the name is not. */
+  slug: string;
+  type: 'SpokenBy';
+} | {
   turn: TurnId;
   type: 'TurnStarted';
 } | {

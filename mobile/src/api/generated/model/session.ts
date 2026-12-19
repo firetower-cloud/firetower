@@ -57,17 +57,20 @@ export interface Session {
   /**
      * Whether whoever asked may speak *in this conversation*.
      *
-     * `may_write` is about the place: it says you can work in this workspace
-     * — add an agent of your own, open a terminal, attach a repository.
-     * This is about the conversation, and it is true only for the person who
-     * started it.
+     * Writer on the workspace this session is in — the same answer
+     * `may_write` gives, asked about the conversation rather than the place.
+     * It was once narrower: true only for the person who started the session,
+     * so a colleague with writer could open a terminal in the workspace and
+     * not type into the agent sitting in it. Two people on one conversation
+     * is what that cost, and `docs/multiplayer.md` is why it was paid.
      *
-     * They are separate because what they protect is separate. A workspace is
-     * a directory and can be shared, moved, handed to a team. A conversation
-     * is a running agent authenticated with one person's subscription, and
-     * its turns push with that person's git token under that person's name.
-     * Sharing the room was never meant to hand over the account, and for a
-     * while it did.
+     * **Still two fields, because they are still two questions.** A viewer
+     * may read a conversation and may not speak in it, so neither field is
+     * derivable from the other for every reader — and an older client reads
+     * an absent field as `true`, which would put a composer in front of a
+     * viewer the day this one went away.
+     *
+     * `true` by default, for the same reason `may_write` is.
      */
   maySpeak?: boolean;
   /**

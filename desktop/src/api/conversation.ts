@@ -84,6 +84,15 @@ export type Item = {
   input?: unknown;
   /** Pictures sent with a message, when there were any. */
   images?: Attached[];
+  /**
+   * Who sent this, when it was not the session's owner.
+   *
+   * Absent on the owner's own turns and on every conversation written before
+   * multiplayer, which is the same thing said twice: an unmarked turn is the
+   * owner's. So absence means "draw it the way it has always been drawn",
+   * never "author unknown".
+   */
+  by?: { slug: string; name: string };
 };
 
 /** What the account's limits allow, as far as the agent has said. */
@@ -465,6 +474,15 @@ export function apply(state: Conversation, event: ConversationEvent): Conversati
             ? item // arrives as JSON fragments; the parsed copy comes via ItemUpdated
             : { ...item, text: item.text + event.delta },
       );
+
+    /* Written by the control plane rather than read out of the agent's log,
+       and sent just before the text it describes — so the author is on the
+       item by the time there is anything to draw beside. */
+    case "SpokenBy":
+      return change(event.item, (item) => ({
+        ...item,
+        by: { slug: event.slug, name: event.name },
+      }));
 
     case "PlanUpdated":
       return { ...state, plan: event.steps, lastLine };

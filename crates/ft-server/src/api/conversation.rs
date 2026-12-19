@@ -302,10 +302,7 @@ async fn paged(
                 opens.push(began);
                 opened = true;
             }
-            all.push(ConversationEvent {
-                line_no,
-                event: for_display(event),
-            });
+            all.extend(displayed(line_no, event));
         }
     }
 
@@ -430,10 +427,7 @@ pub(crate) async fn conversation_events(
                 _ => {}
             }
             if line_no > resume_from {
-                batch.push(ConversationEvent {
-                    line_no,
-                    event: for_display(event),
-                });
+                batch.extend(displayed(line_no, event));
             }
         }
         deliver(&mut backlog, batch);
@@ -625,7 +619,7 @@ impl PendingPrompts {
     }
 }
 
-/// A turn event as a person should see it.
+/// A turn event as a person should see it, and who sent it.
 ///
 /// Takes Firetower's own person-marks out of the text before it leaves the
 /// control plane. The mark has to be *in* the turn for the agent to read it —
@@ -646,19 +640,45 @@ impl PendingPrompts {
 /// Operates per delta. A user message arrives as one log line and therefore
 /// one delta, so a mark cannot be split across two — if that ever stops being
 /// true this needs to buffer instead.
-fn for_display(event: ft_core::TurnEvent) -> ft_core::TurnEvent {
-    match event {
-        ft_core::TurnEvent::ContentDelta {
-            item,
-            stream: ft_core::turn::StreamKind::UserText,
-            delta,
-        } => ft_core::TurnEvent::ContentDelta {
-            item,
-            stream: ft_core::turn::StreamKind::UserText,
-            delta: crate::delegate::strip_marks(&delta, crate::delegate::PERSON_KINDS),
-        },
-        other => other,
+///
+/// Returns a list because one event in can be two out: the attribution, then
+/// the text without it.
+fn displayed(line_no: u64, event: ft_core::TurnEvent) -> Vec<ConversationEvent> {
+    let ft_core::TurnEvent::ContentDelta {
+        item,
+        stream: ft_core::turn::StreamKind::UserText,
+        delta,
+    } = event
+    else {
+        return vec![ConversationEvent { line_no, event }];
+    };
+
+    // Who, before the mark naming them is taken out.
+    let who = crate::delegate::speaker_in(&delta);
+    let said = crate::delegate::strip_marks(&delta, crate::delegate::PERSON_KINDS);
+
+    let mut out = Vec::with_capacity(2);
+    // Before the text, so a client folding events in order has the author on
+    // the item by the time there is anything in it to draw beside.
+    if let Some((slug, name)) = who {
+        out.push(ConversationEvent {
+            line_no,
+            event: ft_core::TurnEvent::SpokenBy {
+                item: item.clone(),
+                slug,
+                name,
+            },
+        });
     }
+    out.push(ConversationEvent {
+        line_no,
+        event: ft_core::TurnEvent::ContentDelta {
+            item,
+            stream: ft_core::turn::StreamKind::UserText,
+            delta: said,
+        },
+    });
+    out
 }
 
 /// Accept each durable log line once while keeping out-of-band events at the
@@ -675,8 +695,18 @@ fn advance_live_cursor(cursor: &mut u64, line_no: u64) -> bool {
 /// of the next real line, which can be the ACP prompt opening a turn.
 fn pending_echo(line_no: u64, pending: crate::fleet::Typed) -> Vec<ConversationEvent> {
     let item = ft_core::turn::ItemId::new(format!("pending-{}", pending.at.timestamp_millis()));
-    vec![
-        ConversationEvent {
+    // The held text carries the mark, so a message still in flight is drawn
+    // with its author rather than gaining one when the agent echoes it back.
+    let spoken_by = crate::delegate::speaker_in(&pending.text).map(|(slug, name)| ConversationEvent {
+        line_no,
+        event: ft_core::TurnEvent::SpokenBy {
+            item: item.clone(),
+            slug,
+            name,
+        },
+    });
+    [
+        Some(ConversationEvent {
             line_no,
             event: ft_core::TurnEvent::ItemStarted {
                 item: item.clone(),
@@ -684,28 +714,32 @@ fn pending_echo(line_no: u64, pending: crate::fleet::Typed) -> Vec<ConversationE
                 title: None,
                 task: None,
             },
-        },
+        }),
+        spoken_by,
+        Some(
         ConversationEvent {
             line_no,
             event: ft_core::TurnEvent::ContentDelta {
                 item: item.clone(),
                 stream: ft_core::turn::StreamKind::UserText,
-                // The held text carries the mark, because it is the same
-                // string the agent will echo. The person must not see it.
+                // The mark is for the agent, not for the person who sent it.
                 delta: crate::delegate::strip_marks(
                     &pending.text,
                     crate::delegate::PERSON_KINDS,
                 ),
             },
-        },
-        ConversationEvent {
+        }),
+        Some(ConversationEvent {
             line_no,
             event: ft_core::TurnEvent::ItemCompleted {
                 item,
                 status: ft_core::turn::ItemStatus::Completed,
             },
-        },
+        }),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Add a line's events to the backlog, keeping one batch per line number.

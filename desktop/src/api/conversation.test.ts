@@ -383,3 +383,59 @@ describe("a question that was already answered", () => {
     expect(settled.settled).toEqual(["toolu_first"]);
   });
 });
+
+describe("a turn from somebody who is not the session's owner", () => {
+  it("carries their name onto the message it describes", () => {
+    const started = apply(nothing, event(1, "ItemStarted", { item: "m1", kind: "UserMessage" }));
+    const attributed = apply(
+      started,
+      event(1, "SpokenBy", { item: "m1", slug: "dennis", name: "Dennis Hu" }),
+    );
+    const said = apply(
+      attributed,
+      event(1, "ContentDelta", { item: "m1", stream: "UserText", delta: "look at TaxRate::apply" }),
+    );
+
+    expect(said.items[0]).toEqual(
+      expect.objectContaining({
+        id: "m1",
+        by: { slug: "dennis", name: "Dennis Hu" },
+        text: "look at TaxRate::apply",
+      }),
+    );
+  });
+
+  /* The other half, and the one that keeps every conversation written before
+     multiplayer readable: no mark means the owner, never "author unknown". A
+     test asserting only that the name arrives would pass against a fold that
+     attributed every turn to somebody. */
+  it("leaves an unattributed turn alone, which is how the owner's own read", () => {
+    const started = apply(nothing, event(1, "ItemStarted", { item: "m1", kind: "UserMessage" }));
+    const said = apply(
+      started,
+      event(1, "ContentDelta", { item: "m1", stream: "UserText", delta: "find where it goes" }),
+    );
+
+    expect(said.items[0].by).toBeUndefined();
+    expect(said.items[0].text).toBe("find where it goes");
+  });
+
+  /* The control plane sends the attribution before the text, so that ordering
+     is the one that must work; this pins the other, because a stream that
+     reconnects mid-item can deliver them the other way round. */
+  it("arrives whichever order the two events come in", () => {
+    const started = apply(nothing, event(1, "ItemStarted", { item: "m1", kind: "UserMessage" }));
+    const said = apply(
+      started,
+      event(1, "ContentDelta", { item: "m1", stream: "UserText", delta: "look here" }),
+    );
+    const attributed = apply(
+      said,
+      event(1, "SpokenBy", { item: "m1", slug: "sarah", name: "Sarah Okonjo" }),
+    );
+
+    expect(attributed.items[0]).toEqual(
+      expect.objectContaining({ by: { slug: "sarah", name: "Sarah Okonjo" }, text: "look here" }),
+    );
+  });
+});
