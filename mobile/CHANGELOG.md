@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.36.0...mobile-v0.37.0) (2026-12-19)
+
+
+### Features
+
+* **selling:** deleting an organisation is refused while it still has things running ([f14d978](https://github.com/firetower-cloud/firetower/commit/f14d978df3a4ffc13d1ceec26412b02879a1e317))
+
 ## [0.36.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.35.0...mobile-v0.36.0) (2026-12-17)
 
 
