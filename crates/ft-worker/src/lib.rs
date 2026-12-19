@@ -7232,6 +7232,8 @@ mod tests {
             Some(0),
             "nothing committed yet, counted from nothing rather than refused"
         );
+
+        cleanup(&id).await;
     }
 
     /// The defect this guards: a machine whose account was made with a plain
