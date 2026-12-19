@@ -272,17 +272,6 @@ export const YOUR_PLAN = "Your plan";
 export const MACHINES_YOU_OWN = "Machines you own";
 
 /**
- * Two words in the slot a price lives in: the price, and the ceiling, which
- * is none.
- *
- * **A boundary rather than an adjective.** Nothing counts these machines and
- * nothing refuses the next one — `plans.max_machines` is advertised and
- * enforced by nothing, and a test pins that down — so the word is the
- * behaviour rather than a claim about it.
- */
-export const FREE_UNLIMITED = "Free, unlimited";
-
-/**
  * Two facts in one row, because the answer is the same word twice.
  *
  * Two rows both reading *Unlimited* is a list padded to look generous; one

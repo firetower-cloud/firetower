@@ -306,7 +306,13 @@ describe("the metered section", () => {
     expect(html).toContain('data-testid="plan-team"');
     expect(html).toContain(copy.eachSeat(copy.perMonth("$15")));
     expect(html).toContain('data-testid="plan-machines-own"');
-    expect(html).toContain(copy.FREE_UNLIMITED);
+    expect(html).toContain(copy.UNLIMITED);
+    /* **And the old wording is pinned as an absence too.** Asserting the new
+       string alone would still hold with *Free, unlimited* back beside it,
+       which is the shape of a test that passes while the thing it checks is
+       broken. Written out rather than taken from a constant, because the
+       constant is what went. */
+    expect(html).not.toContain("Free, unlimited");
   });
 
   /**
