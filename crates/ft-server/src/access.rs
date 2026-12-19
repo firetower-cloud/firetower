@@ -2953,6 +2953,7 @@ fn what_it_holds(directory: &Directory) -> String {
         (directory.secrets, "secret", "secrets"),
         (directory.skills, "skill", "skills"),
         (directory.projects, "project", "projects"),
+        (directory.environments, "environment", "environments"),
     ] {
         if n > 0 {
             parts.push(format!("{n} {}", if n == 1 { one } else { many }));

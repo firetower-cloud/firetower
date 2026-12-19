@@ -1804,6 +1804,157 @@ projects {
     }
 }
 
+/// `environments` — what a session started in a project begins with.
+///
+/// **Three reads and three writes, and the writes are the point.** Everything
+/// writable on an environment is executed in somebody else's session — the
+/// worker runs the setup script under `sh -lc` — so each of the three below
+/// is a statement whose only narrowing is `org_id` plus `access::filed_where`.
+/// `Environments::delete` is the sharpest: a `DELETE … WHERE {admin}` that
+/// also forgets the environment's variables out of the vault, so a missing
+/// filter is another organisation's credentials gone rather than read.
+///
+/// **The organisation next door is given something this one has not got** —
+/// an environment holding a repository, with its own project pointing at it —
+/// so a build with the filter removed returns it every time rather than when
+/// the planner feels like it.
+environments {
+    plants(w) {
+        for (tenant, id, name, slug) in [
+            (&w.a, "env_here", "Staging", "staging"),
+            (&w.b, NEXT_DOOR_ENVIRONMENT, NEXT_DOOR_ENV, "next_door_env"),
+        ] {
+            sqlx::query(
+                "INSERT INTO environments (id, org_id, path, name, setup, created_by)
+                 SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $6, p.id
+                   FROM principals p
+                  WHERE p.org_id = $2 AND p.slug = $4",
+            )
+            .bind(id)
+            .bind(tenant.org.as_str())
+            .bind(name)
+            .bind(ADMIN)
+            .bind(slug)
+            // A setup script, because a reader that leaks the row leaks this
+            // with it, and "a shell command belonging to the organisation
+            // next door" is the sentence a failure here should produce.
+            .bind(format!("echo {name}"))
+            .execute(tenant.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("planting {id}: {e}"));
+        }
+        w.a.plant("environment", "env_here");
+        w.b.plant("environment", NEXT_DOOR_ENVIRONMENT);
+
+        // One repository, next door only. `environment_repos` has no surface
+        // of its own and needs none: nothing reads it except through the
+        // environment it hangs off, and this is what makes that claim
+        // falsifiable rather than merely stated.
+        sqlx::query(
+            "INSERT INTO environment_repos (environment_id, position, repo_id, org_id)
+             VALUES ($1, 0, $2, $3)",
+        )
+        .bind(NEXT_DOOR_ENVIRONMENT)
+        .bind(w.b.id("repo"))
+        .bind(w.b.org.as_str())
+        .execute(w.b.db.pool())
+        .await
+        .unwrap_or_else(|e| panic!("planting the repository next door's environment brings: {e}"));
+
+        // And next door's project points at it, so the `projects` count on
+        // the row has something to leak and `deselect` has something to
+        // clear. Written by hand because `Environments::select` would
+        // rightly refuse: this is the organisation next door's own act, done
+        // where no request can do it, which is what the rest of this fixture
+        // does too.
+        sqlx::query("UPDATE projects SET environment_id = $1 WHERE id = $2")
+            .bind(NEXT_DOOR_ENVIRONMENT)
+            .bind(w.b.id("project"))
+            .execute(&w.a.db.pool().unguarded())
+            .await
+            .expect("next door's project points at next door's environment");
+    }
+
+    rows { "environments" => 1, "environment_repos" => 1 }
+
+    refuses(w) {
+        w.none_of_theirs(
+            "environments::visible — the list behind the Environments screen",
+            w.environments
+                .visible(w.a.id("admin"))
+                .await
+                .map(|all| all.into_iter().map(|e| e.id.to_string()).collect::<Vec<_>>()),
+            &[w.b.id("environment")],
+        );
+        w.nothing(
+            "environments::one — one environment by id",
+            w.environments.one(w.a.id("admin"), w.b.id("environment")).await,
+        );
+        w.nothing(
+            "environments::one_to_change — the read every write takes",
+            w.environments
+                .one_to_change(w.a.id("admin"), w.b.id("environment"))
+                .await,
+        );
+        w.denied(
+            "environments::set_repos — replacing what another organisation's environment brings",
+            w.environments
+                .set_repos(w.a.id("admin"), w.b.id("environment"), &[])
+                .await,
+        );
+        w.denied(
+            "environments::select — pointing another organisation's project at its environment",
+            w.environments
+                .select(w.a.id("admin"), w.b.id("project"), w.b.id("environment"))
+                .await,
+        );
+        w.denied(
+            "environments::deselect — taking another organisation's project off its environment",
+            w.environments.deselect(w.a.id("admin"), w.b.id("project")).await,
+        );
+        w.denied(
+            "environments::delete — a DELETE the predicate was the whole of",
+            w.environments
+                .delete(&w.vault, w.a.id("admin"), w.b.id("environment"))
+                .await,
+        );
+        // Refused is not the same as ineffective: the row is still there, and
+        // so is the repository hanging off it.
+        w.denied(
+            "environments::delete — the environment next door still exists",
+            sqlx::query_scalar::<_, bool>(
+                "SELECT NOT EXISTS (SELECT 1 FROM environments WHERE id = $1)",
+            )
+            .bind(w.b.id("environment"))
+            .fetch_one(&w.a.db.pool().unguarded())
+            .await
+            .map_err(anyhow::Error::from),
+        );
+        w.denied(
+            "environments::set_repos — the repository next door's environment brings is still there",
+            sqlx::query_scalar::<_, bool>(
+                "SELECT NOT EXISTS (SELECT 1 FROM environment_repos WHERE environment_id = $1)",
+            )
+            .bind(w.b.id("environment"))
+            .fetch_one(&w.a.db.pool().unguarded())
+            .await
+            .map_err(anyhow::Error::from),
+        );
+        // And the pointer. `deselect` names no environment, so a missing
+        // filter on it is a project next door quietly starting with nothing.
+        w.denied(
+            "environments::deselect — next door's project still points at its environment",
+            sqlx::query_scalar::<_, bool>(
+                "SELECT environment_id IS NULL FROM projects WHERE id = $1",
+            )
+            .bind(w.b.id("project"))
+            .fetch_one(&w.a.db.pool().unguarded())
+            .await
+            .map_err(anyhow::Error::from),
+        );
+    }
+}
+
 /// `artifacts` — a page an agent published, and the two writes against one.
 artifacts {
     plants(w) {
@@ -2280,6 +2431,7 @@ pub(super) const NEXT_DOOR_SKILL: &str = "Next door's own";
 pub(super) const NEXT_DOOR_PROFILE: &str = "Next door's reviewer";
 pub(super) const NEXT_DOOR_TEAM: &str = "Next door's delivery";
 pub(super) const NEXT_DOOR_PROJECT: &str = "Next door's ledger";
+pub(super) const NEXT_DOOR_ENV: &str = "Next door's staging";
 pub(super) const NEXT_DOOR_PAGE: &str = "Next door's pricing";
 /// The address both organisations have a connector at, so that the key a
 /// credential is filed under collides. See the `connectors` block.
@@ -2303,6 +2455,7 @@ pub(super) const NEXT_DOOR_ACCOUNT: &str = "aa_next_door";
 /// `limit_selections` block is about.
 pub(super) const NEXT_DOOR_SELECTION: &str = "sel_next_door";
 pub(super) const NEXT_DOOR_ARTIFACT: &str = "ar_next_door";
+pub(super) const NEXT_DOOR_ENVIRONMENT: &str = "env_next_door";
 /// A key belonging to the deployment rather than to anybody in it.
 pub(super) const DEPLOYMENT_KEY: &str = "telemetry-enabled";
 /// Long enough to pass `check_password`, so that what refuses the write is
