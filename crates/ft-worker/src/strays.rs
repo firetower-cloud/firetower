@@ -72,13 +72,13 @@
 //!
 //! ## The tmux server carries a tag too, and must never be killed
 //!
-//! The server is forked from the first `new-session` the worker ever ran, so
-//! it inherits that session's environment and keeps it for as long as it
-//! lives. On the machine this was written on that was a server eleven days
-//! old, tagged with a session whose workspace had been deleted a week before —
-//! and the parent of every pane of every other session on the box. A selector
-//! that trusted the tag alone would have killed it and taken down every
-//! workspace on the worker at once.
+//! A server is forked from the `new-session` that started it — not
+//! necessarily one of the worker's — and inherits that client's environment,
+//! the tag included, for as long as it lives. On the machine this was written
+//! on that was a server eleven days old, tagged with a session whose
+//! workspace had been deleted a week before — and the parent of every pane of
+//! every other session on the box. A selector that trusted the tag alone
+//! would have killed it and taken down every workspace on the worker at once.
 //!
 //! So it is excluded twice over, deliberately: by the pid tmux itself reports,
 //! which is exact, and by refusing to kill anything whose executable is tmux,
@@ -592,8 +592,8 @@ mod tests {
         );
     }
 
-    /// **The one that matters.** A tmux server is forked from the first
-    /// `new-session` a client ever ran and keeps that client's environment for
+    /// **The one that matters.** A tmux server is forked from the
+    /// `new-session` that started it and keeps that client's environment for
     /// life, while being the parent of every pane of every other session on
     /// the machine. Killing it takes the whole worker down with it.
     ///
