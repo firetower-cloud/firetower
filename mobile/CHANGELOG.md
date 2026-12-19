@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.38.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.37.0...mobile-v0.38.0) (2026-12-19)
+
+
+### Features
+
+* **delegate:** a session a person started with no profile can spawn one ([13018ca](https://github.com/firetower-cloud/firetower/commit/13018ca1406aeee0c2f4c77f124cabe5aa195f24))
+* **delegate:** a session a person started with no profile can spawn one ([a38d4cf](https://github.com/firetower-cloud/firetower/commit/a38d4cf1c616c278ba65fda528ede1c02ed6c641))
+
+
+### Bug Fixes
+
+* **billing:** the plan pane says Unlimited, the word the card already says ([2f97027](https://github.com/firetower-cloud/firetower/commit/2f97027ed0c29dc4ba0700d9a18da29a671a691e))
+* **billing:** the plan pane says Unlimited, the word the card already says ([cfc522e](https://github.com/firetower-cloud/firetower/commit/cfc522eaeefd885f558c34e22fb84ba11277016d))
+
 ## [0.37.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.36.0...mobile-v0.37.0) (2026-12-19)
 
 
