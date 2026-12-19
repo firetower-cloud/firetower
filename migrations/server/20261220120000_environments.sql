@@ -218,16 +218,15 @@ create table environments (
     -- exception can never reach the `admin` the executable half is written at.
     --
     -- **The gap, stated because the sentence above is otherwise read as a
-    -- guarantee.** `api::access::file_items` requires only `Level::Writer` on
-    -- the destination — `api/access.rs:996`, one line shared by every filable
-    -- kind — so a writer in a directory can create an environment in their own
-    -- space, where no directory check applies, and file it in. The `admin` in
-    -- `Environments::create` is therefore one door of two, and closing the
-    -- other needs a per-kind requirement in the shared filing path rather than
-    -- anything in this file. It is not reachable today: no endpoint creates an
-    -- environment and none returns an id. `crates/ft-server/src/environments.rs`
-    -- carries the full note, including the generic secrets endpoint, which
-    -- accepts an arbitrary scope string on `main` as well as here.
+    -- guarantee.** Filing is checked at a lower level than the methods on
+    -- `Environments`, on a path shared by every filable kind, so the `admin`
+    -- in `Environments::create` is one door of two. Closing the other needs a
+    -- per-kind requirement on that shared path rather than anything in this
+    -- file. Not reachable today — no endpoint creates an environment and none
+    -- returns an id — and owned by the endpoints-and-resolver ticket, which is
+    -- what makes it reachable. `crates/ft-server/src/environments.rs` carries
+    -- the reasoning, including why this kind is the one where that shared
+    -- level starts to cost something.
     -- That is the right answer rather than a gap: being named on one
     -- environment lets you see it and point a project of your own at it; it
     -- does not let you change what runs in everybody else's.

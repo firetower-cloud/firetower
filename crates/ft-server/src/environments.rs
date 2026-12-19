@@ -50,44 +50,48 @@
 //! the vault and a separate decision — but names may not, and a method here
 //! that took `Writer` would be the window this rule exists to close.
 //!
-//! ## Two doors this module does not hold, and must not be read as holding
+//! ## The limit of that gate, and what it does not cover
 //!
-//! An earlier version of the paragraph above claimed there was "no version of
-//! this that is reachable by a writer". **That is false**, and it is recorded
-//! here rather than deleted because the next person to build on this will
-//! otherwise assume the floor is solid.
+//! **Everything above is about this module's own methods.** An earlier
+//! version of this doc went further and claimed there was "no version of this
+//! that is reachable by a writer". **That is false**, and the correction is
+//! recorded rather than quietly removed, because somebody who reads only the
+//! list above will otherwise build on a floor that is not there.
 //!
-//! * **Filing takes `Writer`, not `Admin`.** `api::access::file_items` checks
-//!   `at_least(…, Level::Writer)` on the destination — one line, at
-//!   `api/access.rs:996`, shared by every filable kind — so a writer in
-//!   `backend` can make an environment in their own space, where no check
-//!   applies, and file it into `backend`. The `admin` in
-//!   [`Environments::create`] narrows one door of two. Closing the other
-//!   needs a **per-kind requirement in `file_items`**, which is a change to
-//!   the shared filing path and is deliberately not made here.
+//! Two paths reach this table or its vault scope without passing through any
+//! method in this module:
 //!
-//!   `Environment` is the **first kind in that list carrying anything
-//!   executable** — the setup script and the variable names above. Its
-//!   siblings are workspaces, machines, agent accounts, secrets, skills,
-//!   roles, teams and projects, and for those a writer-level file is a
-//!   question about disclosure. For this one the argument at the top of this
-//!   module says it is a question about code execution, which is why the
-//!   level matters more here than it did when the line was written.
+//! * **filing is checked at a lower level than the methods above**, on a path
+//!   shared by every filable kind. So the `admin` in [`Environments::create`]
+//!   narrows one door of two, and what would close the other is a **per-kind
+//!   requirement on that shared path** — a change to code serving nine kinds,
+//!   deliberately not made from this ticket;
+//! * **the generic credential-writing route is not scope-aware**, so the
+//!   `environment:` scope is not private to this module the way its table is.
+//!   This is a property of existing shared code rather than anything this
+//!   branch introduces.
 //!
-//! * **The generic secrets endpoint takes an arbitrary scope.**
-//!   `PUT /api/v1/secrets/{scope}/{name}` lands a row owned by the caller at
-//!   whatever scope string they send, so a viewer can plant a name at
-//!   `environment:<id>`, which [`crate::access::Access::transfer`] would then
-//!   re-seal as the holder's. This **reproduces on `main`** — `api/secrets.rs`
-//!   is unchanged by this branch — so it is a shipped issue that this table
-//!   gives a new thing to adopt rather than one introduced here.
+//! **Why the first matters more here than for its siblings.** `Environment` is
+//! the **first filable kind carrying anything executable** — the setup script
+//! and the variable names argued about above. The other kinds on that list are
+//! workspaces, machines, agent accounts, secrets, skills, roles, teams and
+//! projects, and for those a lower filing level is a question about
+//! disclosure. For this one the argument at the top of this module makes it a
+//! question about code execution. The shared line was defensible when it was
+//! written; it is this kind that changes what it costs.
 //!
-//! **Neither is reachable today.** No endpoint creates an environment, none
-//! returns an id, and nothing reads this scope into a session, so there is no
-//! caller for either door. They become real the moment the endpoints-and-
-//! resolver ticket lands, and that is where they should be closed, with tests
-//! that can actually exercise them. Until then these are false claims to
-//! avoid, not open doors to patch.
+//! **Neither is reachable today, and that is verified rather than assumed.**
+//! No endpoint creates an environment and none returns an id, so there is no
+//! caller for either. The execution chain in particular stops for a concrete
+//! reason: the only readers of the `environment:` scope anywhere in the tree
+//! are [`crate::access::Access::transfer`]'s re-seal, the vault's
+//! attached-scope rule, and [`Environments::delete`]. **`ft-worker` does not
+//! reference the scope at all**, so nothing puts such a variable into a shell.
+//!
+//! **The endpoints-and-resolver ticket owns both, as prerequisites rather
+//! than follow-ups.** It is the ticket that supplies the missing reader, which
+//! is the step that turns both of these from recorded limits into live ones.
+//! Details are tracked privately rather than here.
 //!
 //! **An exception cannot reach it either**, and that falls out rather than
 //! being arranged: `Access::set_exception` caps `extra_perms` at `writer`, so
