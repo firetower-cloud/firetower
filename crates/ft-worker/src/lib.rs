@@ -1774,6 +1774,7 @@ impl Worker {
     ///
     /// Failure belongs to this checkout, not to the session — the caller
     /// decides what to say about it and carries on with the rest.
+    #[allow(clippy::too_many_arguments)]
     async fn prepare_checkout(
         &self,
         id: &SessionId,
@@ -1781,6 +1782,10 @@ impl Worker {
         position: i64,
         repo: &ft_proto::RepoSpec,
         env: &[(String, String)],
+        // The variables in `env` whose values this worker put there and knows
+        // to be filesystem paths. Named by whoever pushed them; see
+        // `redact::Secrets::carried_by` for why it is by name and not by shape.
+        paths: &[&str],
         out: &Out,
     ) -> Result<PathBuf> {
         self.emit(id, EventKind::StepStarted { step: Step::Fetch }, out)
@@ -1955,7 +1960,7 @@ impl Worker {
                 // failed step's detail `whitespace-pre-wrap`, in full. See
                 // `Steps.tsx`.
                 let printed = String::from_utf8_lossy(&output.stderr);
-                let said = redact::Secrets::carried_by(env).scrub(printed.trim());
+                let said = redact::Secrets::carried_by(env, paths).scrub(printed.trim());
                 anyhow::bail!(
                     "setup script exited {}: {}",
                     output.status.code().unwrap_or(-1),
@@ -2829,15 +2834,32 @@ You are in the directory that holds them, not inside one of them.              P
             ));
         }
 
-        prepare_agent_home(
-            &path,
-            &id,
-            spec.agent,
-            &spec.agent_home,
-            &mut env,
-            !spec.skills.is_empty(),
-        )
-        .await?;
+        // **Which of the above are filesystem paths, declared where they are
+        // pushed.** `redact` exempts these from replacement by name: the worker
+        // root is a prefix of every path a setup script prints, so replacing it
+        // would rewrite every line of every failing build. By name and not by
+        // shape — a secret can begin with `/` too, and one in sixty-four does.
+        //
+        // A path variable pushed above and not named here is replaced in build
+        // output, which is noise rather than a leak. The declaration sits here,
+        // in the middle of the pushes, so that the two cannot drift apart.
+        let mut paths = vec![
+            "PATH",
+            ft_core::WORKER_ROOT_ENV,
+            crate::cgroup::CGROUP_PARENT_ENV,
+        ];
+
+        paths.extend(
+            prepare_agent_home(
+                &path,
+                &id,
+                spec.agent,
+                &spec.agent_home,
+                &mut env,
+                !spec.skills.is_empty(),
+            )
+            .await?,
+        );
 
         // **A run approved to read a set of skills does not start without
         // them.** Best effort otherwise, which is right for a session
@@ -2871,7 +2893,7 @@ You are in the directory that holds them, not inside one of them.              P
         let mut ready = 0usize;
         for (position, repo) in spec.repos.iter().enumerate() {
             match self
-                .prepare_checkout(&id, &path, position as i64, repo, &env, out)
+                .prepare_checkout(&id, &path, position as i64, repo, &env, &paths, out)
                 .await
             {
                 Ok(_) => ready += 1,
@@ -3414,7 +3436,13 @@ You are in the directory that holds them, not inside one of them.              P
                     crate::docker::project(session_id),
                 ));
 
-                self.prepare_checkout(session_id, &workspace, position, &repo, &env, out)
+                // The only path among the three — and the one that matters, for
+                // the reason bring-up names. Neither `PATH` nor the agent's home
+                // is pushed on this route, and a name that is not here is not
+                // exempt.
+                let paths = [ft_core::WORKER_ROOT_ENV];
+
+                self.prepare_checkout(session_id, &workspace, position, &repo, &env, &paths, out)
                     .await?;
                 self.write_workspace_guide(session_id, &workspace).await;
 
@@ -4390,6 +4418,11 @@ fn showable(workspace: &Path, path: &Path) -> String {
 /// would write a credential somewhere nothing cleans up.
 /// Separate mutable authentication and thread storage for each run. Copy the old
 /// workspace home once on upgrade so native Codex thread resume remains possible.
+///
+/// Returns the variables it pointed at a directory — the caller hands them to
+/// [`redact::Secrets::carried_by`], which exempts a path variable the worker
+/// injected by name. Returned rather than named at the call site so that an
+/// agent given another directory here is covered without anybody remembering.
 async fn prepare_agent_home(
     path: &std::path::Path,
     id: &SessionId,
@@ -4398,9 +4431,9 @@ async fn prepare_agent_home(
     env: &mut Vec<(String, String)>,
     // Whether this session has skills to put in the same directory.
     wanted: bool,
-) -> Result<()> {
+) -> Result<Vec<&'static str>> {
     let Some(variable) = agent.home_var() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let has_key = agent
         .api_key_var()
@@ -4410,7 +4443,7 @@ async fn prepare_agent_home(
     // API key — no credential *file* at all — still needs it made and still
     // needs the variable pointing at it.
     if files.is_empty() && !has_key && !wanted {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let home = agentd::dir_for(path).join(format!("agent-home-{}", id.as_str()));
     if !home.exists() {
@@ -4458,20 +4491,20 @@ async fn prepare_agent_home(
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string())),
     );
+    let mut paths = vec![variable];
     if agent == ft_core::Agent::CursorAgent {
-        env.extend([
-            (
-                "CURSOR_CONFIG_DIR".into(),
-                home.join("config").display().to_string(),
-            ),
-            (
-                "CURSOR_DATA_DIR".into(),
-                home.join("data").display().to_string(),
-            ),
-            ("XDG_CONFIG_HOME".into(), home.display().to_string()),
-        ]);
+        // Each name recorded beside the push that sets it, because the list
+        // this returns is what keeps these out of `redact`.
+        for (name, directory) in [
+            ("CURSOR_CONFIG_DIR", home.join("config")),
+            ("CURSOR_DATA_DIR", home.join("data")),
+            ("XDG_CONFIG_HOME", home.clone()),
+        ] {
+            env.push((name.to_string(), directory.display().to_string()));
+            paths.push(name);
+        }
     }
-    Ok(())
+    Ok(paths)
 }
 
 /// Put this session's persona where its supervisor will look for it.
@@ -7434,5 +7467,53 @@ mod account_home_tests {
                 .unwrap(),
             "old-token"
         );
+    }
+
+    /// **What the list of names gives up, guarded where it can be.** `redact`
+    /// exempts a worker-injected path variable by name, and a name list does
+    /// not cover a variable added later the way the shape test it replaced
+    /// did. This is the half of the declaration that is a function, so it is
+    /// checked both ways: every directory this sets is declared, and every
+    /// name it declares is set.
+    ///
+    /// Shape is the wrong question to ask of a *secret* and the right one to
+    /// ask here — these values are directories this function has just built,
+    /// so anything absolute among them is one. Adding a fifth directory and
+    /// forgetting to declare it is what turns this red.
+    #[tokio::test]
+    async fn every_directory_the_agent_home_sets_is_one_it_declares() {
+        for agent in ft_core::Agent::all()
+            .into_iter()
+            .chain([ft_core::Agent::Shell])
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let id = SessionId::new();
+            let mut env = Vec::new();
+            let declared = prepare_agent_home(
+                dir.path(),
+                &id,
+                agent,
+                &[("auth.json".into(), "token".into())],
+                &mut env,
+                true,
+            )
+            .await
+            .unwrap();
+
+            for (name, value) in &env {
+                assert!(
+                    !Path::new(value).is_absolute() || declared.contains(&name.as_str()),
+                    "{} sets {name} to a directory and does not declare it",
+                    agent.label()
+                );
+            }
+            for name in &declared {
+                assert!(
+                    env.iter().any(|(k, _)| k == name),
+                    "{} declares {name} and does not set it",
+                    agent.label()
+                );
+            }
+        }
     }
 }

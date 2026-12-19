@@ -76,10 +76,37 @@ impl Secrets {
     /// By value, never by name: a worker has no list of which variables are
     /// credentials, every such list is one somebody forgets to add to, and
     /// the repository that names a key `TOKEN` is not the one that leaks.
-    pub fn carried_by(env: &[(String, String)]) -> Self {
+    ///
+    /// `paths` is the one exception, and it runs the other way round — the
+    /// names the caller has *just pushed itself*, whose values are therefore
+    /// known to be filesystem paths. A worker pushes `PATH`, the worker root,
+    /// the agent's home and the cgroup parent into every session's
+    /// environment, and the worker root is a *prefix* of every path a setup
+    /// script will ever print, so without the exemption one failing build
+    /// renders as `[redacted: FIRETOWER_WORKER_ROOT]/worktrees/...` on every
+    /// line.
+    ///
+    /// **Exempt by provenance, not by shape.** What this replaced asked
+    /// whether the value *looked* like a path — every `:`-separated part
+    /// empty or starting with `/` or `~/` — which decided on the first
+    /// character and tested nothing else, so any secret beginning with one
+    /// was stored whole. The base64 alphabet contains `/`, so roughly one
+    /// base64 secret in sixty-four opens with it while the same value
+    /// redacted correctly the other sixty-three times: a leak that could not
+    /// be observed from its output. See
+    /// `a_secret_that_opens_like_a_path_is_still_a_secret`.
+    ///
+    /// Two things are given up for it, and both are deliberate. A path
+    /// variable pushed later is covered only if it is named here too, which
+    /// is why the list is declared beside the pushes rather than in this
+    /// module. And a session variable that happens to carry one of these
+    /// names is exempt alongside the worker's own — the worker pushes last
+    /// and a process environment takes the last, so what a script can print
+    /// is the worker's value, not the session's.
+    pub fn carried_by(env: &[(String, String)], paths: &[&str]) -> Self {
         let mut values: Vec<(String, String)> = env
             .iter()
-            .filter(|(_, value)| worth_hiding(value))
+            .filter(|(name, value)| !paths.contains(&name.as_str()) && worth_hiding(value))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
 
@@ -141,26 +168,12 @@ pub fn tail(text: &str, limit: usize) -> Cow<'_, str> {
 }
 
 /// Whether replacing this value would protect more than it destroys.
+///
+/// Nothing here asks what the value looks like beyond how long and how varied
+/// it is. Which variables are exempt is [`Secrets::carried_by`]'s question,
+/// and it answers it from where they came from.
 fn worth_hiding(value: &str) -> bool {
-    value.len() >= SHORTEST && !looks_like_a_path(value) && entropy(value) >= LEAST_ENTROPY
-}
-
-/// A filesystem path, or a `:`-separated list of them.
-///
-/// This is the one shape that has to be exempt by construction rather than by
-/// a list of names. A worker pushes `PATH`, the worker root, the agent's home
-/// and the cgroup parent into every session's environment, and the worker
-/// root is a *prefix* of every path a setup script will ever print — so
-/// without this, one failing build renders as
-/// `[redacted: FIRETOWER_WORKER_ROOT]/worktrees/...` on every line. Pushing a
-/// new path variable later is covered too, which naming them would not be.
-///
-/// A secret that is literally a path is therefore not hidden. A key's
-/// *location* is not the key.
-fn looks_like_a_path(value: &str) -> bool {
-    value
-        .split(':')
-        .all(|part| part.is_empty() || part.starts_with('/') || part.starts_with("~/"))
+    value.len() >= SHORTEST && entropy(value) >= LEAST_ENTROPY
 }
 
 /// Shannon entropy of the value's own characters, in bits per character.
@@ -203,7 +216,8 @@ mod tests {
     /// else in this module is worth anything.
     #[test]
     fn a_token_is_replaced_by_the_name_of_the_variable_holding_it() {
-        let secrets = Secrets::carried_by(&env(&[("STRIPE_KEY", "sk_live_51QxR7mKv9ZtB3nWfA8")]));
+        let secrets =
+            Secrets::carried_by(&env(&[("STRIPE_KEY", "sk_live_51QxR7mKv9ZtB3nWfA8")]), &[]);
         let said = secrets.scrub("Error: no such key sk_live_51QxR7mKv9ZtB3nWfA8 on this account");
 
         assert_eq!(
@@ -227,7 +241,7 @@ mod tests {
         ]);
 
         assert!(
-            Secrets::carried_by(&ordinary).is_empty(),
+            Secrets::carried_by(&ordinary, &[]).is_empty(),
             "nothing here is worth hiding"
         );
     }
@@ -244,10 +258,10 @@ mod tests {
     /// stood there.
     #[test]
     fn a_long_ordinary_value_is_replaced_too() {
-        let secrets = Secrets::carried_by(&env(&[(
-            "COMPOSE_PROJECT_NAME",
-            "ft-s_01ma7gbs6w227s0efv3zv43btp",
-        )]));
+        let secrets = Secrets::carried_by(
+            &env(&[("COMPOSE_PROJECT_NAME", "ft-s_01ma7gbs6w227s0efv3zv43btp")]),
+            &[],
+        );
 
         assert_eq!(
             secrets.scrub("network ft-s_01ma7gbs6w227s0efv3zv43btp_default not found"),
@@ -259,15 +273,89 @@ mod tests {
     /// A worker puts its own root into every session's environment, and it is
     /// the prefix of every path a setup script will print. Replacing it
     /// rewrites every line of a build log for no gain at all.
+    ///
+    /// All four of the names the worker declares, because each is a separate
+    /// push at the injection site and a list is only as good as its entries.
+    /// What exempts them is the declaration and not the shape of their values:
+    /// the test below carries values of exactly this shape that nothing
+    /// declared, and every one of those is replaced.
     #[test]
     fn a_path_the_worker_injected_does_not_rewrite_the_whole_log() {
-        let secrets = Secrets::carried_by(&env(&[
-            ("PATH", "/usr/local/bin:/usr/bin:/bin"),
-            ("FIRETOWER_WORKER_ROOT", "/Users/t/.firetower/worker"),
-        ]));
+        let secrets = Secrets::carried_by(
+            &env(&[
+                ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                ("FIRETOWER_WORKER_ROOT", "/Users/t/.firetower/worker"),
+                ("FIRETOWER_CGROUP_PARENT", "/firetower-9f3c2a1b8d4e5f60"),
+                (
+                    "CODEX_HOME",
+                    "/Users/t/.firetower/worker/worktrees/s_01/.agentd/agent-home-s_01",
+                ),
+            ]),
+            &[
+                "PATH",
+                "FIRETOWER_WORKER_ROOT",
+                "FIRETOWER_CGROUP_PARENT",
+                "CODEX_HOME",
+            ],
+        );
 
         let line = "/Users/t/.firetower/worker/worktrees/s_01/acme/package.json: not found";
         assert_eq!(secrets.scrub(line), line);
+        assert!(
+            secrets.is_empty(),
+            "a declared path is not in the secret set at all"
+        );
+    }
+
+    /// **The leak this exemption used to be.** The shape it tested — every
+    /// `:`-separated part empty or starting with `/` or `~/` — decided on the
+    /// first character and tested nothing else, so a credential that merely
+    /// began with one was stored in `worker.db` verbatim.
+    ///
+    /// The base64 alphabet contains `/`, so roughly one base64 secret in
+    /// sixty-four opens with it: AWS secret access keys, `openssl rand -base64
+    /// 32`, Rails `secret_key_base`, many JWT signing keys. The second row is
+    /// what made it unobservable — the same key without the slash was replaced
+    /// — so one generator's output redacted correctly sixty-three times in
+    /// sixty-four and nobody ever met the run that did not.
+    ///
+    /// The Slack webhook is not a near miss at all: there the path *is* the
+    /// credential, which "a key's location is not the key" never covered.
+    #[test]
+    fn a_secret_that_opens_like_a_path_is_still_a_secret() {
+        for (name, value) in [
+            // An AWS secret access key whose first character is a slash.
+            (
+                "AWS_SECRET_ACCESS_KEY",
+                "/JalrXUtnFEMI7K8MDENGbPxRfiCYEXAMPLEKEY",
+            ),
+            // The same key without it, which was replaced all along. The pair
+            // is the point: one character decided the whole question.
+            (
+                "AWS_SECRET_ACCESS_KEY",
+                "JalrXUtnFEMI7K8MDENGbPxRfiCYEXAMPLEKEY",
+            ),
+            // `openssl rand -base64 32`, on the one run in sixty-four.
+            (
+                "SECRET_KEY_BASE",
+                "/8kQnT2pVx9LmZaWd3Ry7Fg5HjKsEuN1bCvXo4P6tA=",
+            ),
+            // A Slack webhook, where the path is the credential.
+            (
+                "SLACK_WEBHOOK_PATH",
+                "/services/T024BE7LD/B01UBEXAMPLE/aBcDeFgHiJkLmNoPqRsTuVwX",
+            ),
+            // And `~/`, which the shape accepted for the same reason.
+            ("SIGNING_KEY", "~/8kQnT2pVx9LmZaWd3Ry7Fg5HjKsEuN1bCvXo4P"),
+        ] {
+            let secrets = Secrets::carried_by(&env(&[(name, value)]), &[]);
+
+            assert_eq!(
+                secrets.scrub(&format!("error: rejected {value} (401)")),
+                format!("error: rejected [redacted: {name}] (401)"),
+                "{value} reached the database"
+            );
+        }
     }
 
     /// A password and the connection string built around it are both
@@ -276,13 +364,16 @@ mod tests {
     /// that reads as safe and is not.
     #[test]
     fn the_longest_value_is_replaced_while_it_is_still_whole() {
-        let secrets = Secrets::carried_by(&env(&[
-            ("DB_PASSWORD", "7hQ2vLp9XeRt"),
-            (
-                "DATABASE_URL",
-                "postgres://app:7hQ2vLp9XeRt@db.internal:5432/billing",
-            ),
-        ]));
+        let secrets = Secrets::carried_by(
+            &env(&[
+                ("DB_PASSWORD", "7hQ2vLp9XeRt"),
+                (
+                    "DATABASE_URL",
+                    "postgres://app:7hQ2vLp9XeRt@db.internal:5432/billing",
+                ),
+            ]),
+            &[],
+        );
 
         assert_eq!(
             secrets
@@ -299,7 +390,7 @@ mod tests {
     /// become "substring".
     #[test]
     fn a_fragment_of_a_secret_is_not_an_answer() {
-        let secrets = Secrets::carried_by(&env(&[("TOKEN", "sk_live_51QxR7mKv9ZtB3nWfA8")]));
+        let secrets = Secrets::carried_by(&env(&[("TOKEN", "sk_live_51QxR7mKv9ZtB3nWfA8")]), &[]);
 
         for guess in ["sk_live_51QxR7mKv9Z", "51QxR7mKv9ZtB3nWfA8", "sk_live_"] {
             assert_eq!(
@@ -319,7 +410,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            Secrets::carried_by(&both).scrub("key sk_live_51QxR7mKv9ZtB3nWfA8"),
+            Secrets::carried_by(&both, &[]).scrub("key sk_live_51QxR7mKv9ZtB3nWfA8"),
             "key [redacted: A_TOKEN]"
         );
     }
@@ -328,7 +419,7 @@ mod tests {
     /// is what makes this cheap enough to put on a per-line path.
     #[test]
     fn text_holding_no_secret_is_not_copied() {
-        let secrets = Secrets::carried_by(&env(&[("TOKEN", "sk_live_51QxR7mKv9ZtB3nWfA8")]));
+        let secrets = Secrets::carried_by(&env(&[("TOKEN", "sk_live_51QxR7mKv9ZtB3nWfA8")]), &[]);
 
         assert!(matches!(
             secrets.scrub("npm ERR! code ELIFECYCLE"),
