@@ -380,10 +380,14 @@ export function OverviewTab({
                     member={r.session}
                     active={r.session.id === session.id}
                     under={r.under}
-                    // A child in the manager's own workspace shares its name,
-                    // so that name says nothing — use its session title, which
-                    // the control plane sets to the child's own name.
-                    shared={!!manager.workspaceId && r.session.workspaceId === manager.workspaceId}
+                    // An agent in the workspace of the one that started it
+                    // shares that workspace's name, so the name says nothing —
+                    // its own is the session title. Resolved by the walk, per
+                    // member: this was a comparison written here against the
+                    // top manager's workspace, which is right for the
+                    // manager's own children and wrong for every agent under a
+                    // child that cut a workspace of its own. See `Member`.
+                    shared={r.shared}
                   />
                 </div>
               ))}

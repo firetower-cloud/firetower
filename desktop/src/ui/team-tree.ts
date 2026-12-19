@@ -46,6 +46,7 @@
  * So they are off the roster, and {@link tornDown} is the whole of the test.
  */
 import type { Session } from "~/api/generated/model";
+import { workspaceOf } from "~/api/limit-policy";
 
 /** Working first, then what needs somebody, then the rest as they finish.
  *  `Ended` keeps a rank because a forgotten agent keeps its row — see
@@ -107,6 +108,22 @@ export type Member = {
   /** What started it, where that is not the manager. For the rows past the
    *  cap, which say so rather than showing it. */
   under: string | null;
+  /**
+   * Whether it sits in the workspace of the agent that started it — in which
+   * case its `name` is that *workspace's* name and its own name is its
+   * `title`. The row has to know which of the two to draw.
+   *
+   * **Answered here because here is the only place the parent is in hand.**
+   * The panel used to ask it of the top manager's workspace — one comparison
+   * for every row, at every depth — which is right for the manager's own
+   * children and wrong for everybody under a child that cut a workspace of
+   * its own. A lead that started a sub-team into a new workspace drew all
+   * three of its grandchildren as that workspace's name, four identical rows
+   * with nothing to tell them apart, while the same team read correctly from
+   * inside the workspace itself. Sharing is a fact about an agent and the one
+   * that started it, so it is settled per member, against that one.
+   */
+  shared: boolean;
 };
 
 /** Everything one agent started, under the id that started it. */
@@ -140,7 +157,18 @@ export function teamUnder(sessions: Session[], managerId: string): Member[] {
 
   const out: Member[] = [];
   const seen = new Set<string>([managerId]);
-  const walk = (parentId: string, depth: number, parentName: string | null) => {
+  /* The manager as a session and not just an id, because {@link Member.shared}
+     is a comparison against the workspace of whatever started the row. Absent
+     only if the manager is not in the list it is being asked about, which is
+     not a state the panel reaches — `Workbench` reads both from the same live
+     sessions — so it costs one `?? null` rather than a decision. */
+  const top = sessions.find((s) => s.id === managerId) ?? null;
+  const walk = (
+    parent: Session | null,
+    parentId: string,
+    depth: number,
+    parentName: string | null,
+  ) => {
     for (const s of byParent.get(parentId) ?? []) {
       if (seen.has(s.id)) continue;
       seen.add(s.id);
@@ -150,14 +178,24 @@ export function teamUnder(sessions: Session[], managerId: string): Member[] {
            may want to open. So the walk carries on through it, at this level
            rather than one in: a survivor is drawn where its manager was,
            instead of indented under a row that is not there. */
-        walk(s.id, depth, parentName);
+        /* `s` stays the parent even so. The depth and the `under` label are
+           about what is *drawn*, and move up a level; which name a survivor
+           carries is about what *started* it, and a teardown does not rewrite
+           that. The child of a removed agent that shared its workspace still
+           has that workspace's name and its own in `title`. */
+        walk(s, s.id, depth, parentName);
         continue;
       }
-      out.push({ session: s, depth, under: depth > CAP ? parentName : null });
-      walk(s.id, depth + 1, s.name);
+      out.push({
+        session: s,
+        depth,
+        under: depth > CAP ? parentName : null,
+        shared: !!parent && workspaceOf(s) === workspaceOf(parent),
+      });
+      walk(s, s.id, depth + 1, s.name);
     }
   };
-  walk(managerId, 1, null);
+  walk(top, managerId, 1, null);
   return out;
 }
 

@@ -296,6 +296,126 @@ describe("the team under a manager", () => {
     expect([...familyOf(run(), "designer")]).toEqual(["designer"]);
   });
 
+  /**
+   * **The sub-team that drew as four copies of one name.**
+   *
+   * A lead started a child `placement: "new"`, so that child cut a workspace
+   * called "multiplayer" and took its name from it; the child then started
+   * three agents *into* that workspace, which is where a second agent's
+   * `name` is the workspace's and its own name is its `title`. The lead's
+   * Team panel asked whether each row shared *the lead's* workspace, got
+   * `false` for all three grandchildren, and drew every one of them as
+   * "multiplayer" — four identical rows, nothing to tell them apart. Clicking
+   * into the workspace showed the same team named correctly, so only the
+   * lead's view of it was wrong.
+   */
+  const subTeam = (): Session[] => [
+    at({ id: "lead", name: "Multiplayer sessions: scoreboard", workspaceId: "lead" }),
+    // Its own workspace: a workspace takes its first session's id, so these
+    // two strings are the same one.
+    at({
+      id: "multi",
+      name: "Multiplayer sessions: scoreboard / multiplayer",
+      parentId: "lead",
+      workspaceId: "multi",
+    }),
+    // And the three it started beside itself, in that workspace.
+    ...["engineer-a", "designer", "scout"].map((own, i) =>
+      at({
+        id: ["eng", "des", "scout"][i]!,
+        // The workspace's name, which is what made three agents one row.
+        name: "multiplayer",
+        title: own,
+        parentId: "multi",
+        workspaceId: "multi",
+      }),
+    ),
+  ];
+
+  /** What `MemberRow` draws: the title when the workspace name is shared, the
+   *  name otherwise, with any `"<lead> / "` prefix off. */
+  const drawn = (m: { session: Session; shared: boolean }) => {
+    const label = m.shared ? m.session.title : m.session.name;
+    const cut = label.lastIndexOf(" / ");
+    return cut >= 0 ? label.slice(cut + 3) : label;
+  };
+
+  it("names every agent in a sub-team that has a workspace of its own", () => {
+    const team = teamUnder(subTeam(), "lead");
+    /* Four rows, four names. All three grandchildren were "multiplayer".
+
+       They come back in the order they were given, because the sibling sort
+       is on `name` and theirs is the one string — which is a smaller face of
+       the same fact and is left alone here: the panel's order is not what
+       was reported, and `name` is the right key for every other team. */
+    expect(team.map(drawn)).toEqual(["multiplayer", "engineer-a", "designer", "scout"]);
+  });
+
+  it("asks about sharing per agent, against whatever started it", () => {
+    const team = teamUnder(subTeam(), "lead");
+    const of = (id: string) => team.find((m) => m.session.id === id)!;
+    // A workspace of its own, so its `name` is its own and `shared` is false
+    // even though it is a child.
+    expect(of("multi").shared).toBe(false);
+    // In their manager's workspace — which is not the lead's, and that is the
+    // comparison that used to be made.
+    expect(of("eng").shared).toBe(true);
+    expect(of("des").shared).toBe(true);
+    expect(of("scout").shared).toBe(true);
+  });
+
+  it("keeps the manager's own children in its workspace sharing, as before", () => {
+    /* The common case and the one that was already right: a lead and the
+       agents it started beside itself. Their `name` is the lead's workspace
+       name, so the row has to read the title. */
+    const sessions = [
+      at({ id: "lead", name: "Scoreboard", workspaceId: "lead" }),
+      at({
+        id: "a",
+        name: "Scoreboard",
+        title: "reviewer",
+        parentId: "lead",
+        workspaceId: "lead",
+      }),
+      at({ id: "b", name: "Scoreboard / off", title: "off", parentId: "lead", workspaceId: "b" }),
+    ];
+    const team = teamUnder(sessions, "lead");
+    expect(team.map(drawn)).toEqual(["reviewer", "off"]);
+    expect(team.find((m) => m.session.id === "a")!.shared).toBe(true);
+    expect(team.find((m) => m.session.id === "b")!.shared).toBe(false);
+  });
+
+  it("still names a survivor of a teardown by what started it, not by where it is drawn", () => {
+    /* The walk carries on *through* a torn-down agent and draws what it
+       started one level up — but a teardown does not rename anybody. The
+       survivor shared the removed agent's workspace, so its own name is still
+       its title, and reading the comparison off the row it is now drawn
+       beside would have given the lead's workspace instead. */
+    const sessions = [
+      at({ id: "lead", name: "Lead", workspaceId: "lead" }),
+      at({
+        id: "removed",
+        name: "Lead / sub",
+        parentId: "lead",
+        status: "Ended",
+        workspaceId: "removed",
+      }),
+      at({
+        id: "orphan",
+        name: "sub",
+        title: "scout",
+        parentId: "removed",
+        status: "Working",
+        workspaceId: "removed",
+      }),
+    ];
+    const team = teamUnder(sessions, "lead");
+    expect(team.map((m) => m.session.id)).toEqual(["orphan"]);
+    expect(team[0]!.depth).toBe(1);
+    expect(team[0]!.shared).toBe(true);
+    expect(drawn(team[0]!)).toBe("scout");
+  });
+
   it("cannot loop on a parent that points back into the tree", () => {
     // Not reachable — a parent is set once, at spawn, to something that
     // already exists — but a render loop is a frozen window.
