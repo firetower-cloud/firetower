@@ -185,8 +185,12 @@ export function ManagerRow({ manager, active }: { manager: Session; active: bool
 }
 
 /** One agent on the team. The active one — the session you're reading — is a
- *  plain highlighted row; the rest are links to open them. */
-function MemberRow({
+ *  plain highlighted row; the rest are links to open them.
+ *
+ *  Exported for `overview-names.test.tsx`, which pins the name it draws: the
+ *  choice between `name` and `title` is only half made here, and the half
+ *  that was wrong put one workspace's name on every agent in it. */
+export function MemberRow({
   member,
   active,
   shared,
