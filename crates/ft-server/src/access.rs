@@ -338,7 +338,8 @@ fn directory_columns(org: usize) -> String {
      (SELECT count(*) FROM agent_accounts x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS agent_accounts, \
      (SELECT count(*) FROM secrets        x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS secrets, \
      (SELECT count(*) FROM skills         x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS skills, \
-     (SELECT count(*) FROM projects       x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS projects"
+     (SELECT count(*) FROM projects       x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS projects, \
+     (SELECT count(*) FROM environments   x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS environments"
     )
 }
 
@@ -381,6 +382,13 @@ pub struct Directory {
     /// the slug with `d.backend.acme` still on it, and the next `Backend`
     /// would inherit somebody else's project along with whatever is in it.
     pub projects: i64,
+    /// **Counted so a directory holding one cannot be deleted**, for exactly
+    /// the reason a project is: a directory slug is reusable, and that
+    /// exemption rests entirely on `delete_directory` requiring emptiness. An
+    /// environment left at `d.backend.acme_ci` after the directory died would
+    /// be handed to the next `Backend` somebody made — along with a setup
+    /// script and a set of variables nobody there chose.
+    pub environments: i64,
 }
 
 impl Directory {
@@ -392,6 +400,7 @@ impl Directory {
             + self.secrets
             + self.skills
             + self.projects
+            + self.environments
             > 0
     }
 }
@@ -533,6 +542,19 @@ pub enum FiledKind {
     /// directory still grants them and the path is still the only answer to
     /// "who may reach this". See the arm in [`Access::transfer_in`].
     Project,
+    /// What a session started in a project begins with: variables, a setup
+    /// script and the repositories it brings.
+    ///
+    /// Placed, like a project, and here for the same reason — filing one is
+    /// what gives a team an environment. It differs from a project in what
+    /// goes with it: a project carries its workspaces, and an environment
+    /// carries its **variables**, which are Attached vault rows at
+    /// `environment:<id>` with no path of their own. SQL cascades a delete
+    /// and cannot cascade a move, so [`Access::transfer_in`] is the only
+    /// thing that takes them, and leaving them behind would be a team's
+    /// credentials sealed in the name of whoever happened to make the
+    /// environment.
+    Environment,
     /// The one kind that is never in a directory.
     ///
     /// It is in this enum because the screens that list what somebody owns,
@@ -554,6 +576,7 @@ impl FiledKind {
             "role" => FiledKind::Role,
             "agentTeam" => FiledKind::AgentTeam,
             "project" => FiledKind::Project,
+            "environment" => FiledKind::Environment,
             "repository" => FiledKind::Repository,
             other => bail!("{other} is not something a directory holds"),
         })
@@ -571,6 +594,7 @@ impl FiledKind {
             FiledKind::Role => "role",
             FiledKind::AgentTeam => "agent team",
             FiledKind::Project => "project",
+            FiledKind::Environment => "environment",
             FiledKind::Repository => "repository",
         }
     }
@@ -1209,6 +1233,7 @@ impl Access {
             skills: 0,
             secrets: 0,
             projects: 0,
+            environments: 0,
         })
     }
 
@@ -1276,6 +1301,7 @@ impl Access {
             FiledKind::Role => "roles",
             FiledKind::AgentTeam => "agent_teams",
             FiledKind::Project => "projects",
+            FiledKind::Environment => "environments",
             // Never reached by a move: `is_filable` refuses before this, and
             // `may_share` would refuse again on the personal path. Named
             // anyway, because the one place a kind becomes a table name should
@@ -2157,7 +2183,27 @@ impl Access {
                     );
                 }
 
-                let done = sqlx::query("UPDATE projects SET path = $1::ltree WHERE id = $2")
+                // **And a project leaving its root leaves its environment
+                // behind**, which is D3's other half said the way D4 is said
+                // for a workspace's project. An environment lives under one
+                // root and a project may only point at one under its own, so
+                // a move that changes the root is a move away from the
+                // environment whether or not anybody says so — and leaving
+                // the pointer would be every session in a directory running a
+                // setup script from a root nobody there can reach.
+                //
+                // In the same statement rather than beside it: `path` on the
+                // right-hand side of a `SET` is the row's value *before* this
+                // update, so one statement compares where it was with where it
+                // is going. Nothing to roll back and no code path that can
+                // forget.
+                let done = sqlx::query(
+                    "UPDATE projects SET path = $1::ltree, \
+                            environment_id = CASE \
+                                WHEN subpath(path, 0, 2) = subpath($1::ltree, 0, 2) \
+                                THEN environment_id ELSE NULL END \
+                      WHERE id = $2",
+                )
                     .bind(to.to_ltree())
                     .bind(id)
                     .execute(&mut **tx)
@@ -2222,6 +2268,124 @@ impl Access {
                 tracing::info!(
                     project = %name, from = %was, to = %to, by = %by,
                     workspaces = moved.rows_affected(), "project filed, with what it holds",
+                );
+            }
+            FiledKind::Environment => {
+                // **The environment and every variable it holds, or
+                // neither.**
+                //
+                // An environment's variables are *Attached*: vault rows at
+                // `environment:<id>` with `path IS NULL`, sealed against the
+                // holder — the person whose root it is, or the directory it
+                // is filed in. The owner is in the associated data of both
+                // crypto layers, so moving the environment without re-sealing
+                // them leaves a team's variables opening in the name of
+                // whoever happened to make it, where no later move can find
+                // them. SQL cascades a delete and cannot cascade a move, so
+                // this is the only thing that does it.
+                //
+                // **`hand_over_in` and not `hand_over`**, which is where this
+                // arm differs from the two above it. Those re-seal one
+                // credential on the vault's own connection; this one may
+                // re-seal twenty, and a failure on the seventh would leave six
+                // moved with nothing to say which — the gap `hand_over_in`'s
+                // own doc comment describes for offboarding, arriving here for
+                // the same reason. Filing an environment is one decision, so
+                // it is one transaction: the path, the projects it releases
+                // and every variable commit together or not at all.
+                let held: (String, String) = sqlx::query_as(
+                    "SELECT name, path::text FROM environments \
+                      WHERE id = $1 AND org_id = $2 FOR UPDATE",
+                )
+                .bind(id)
+                .bind(scoped.org_id())
+                .fetch_optional(&mut **tx)
+                .await?
+                .context("no environment here to file")?;
+                let (name, was) = held;
+
+                // Names are unique per permission root, so the destination may
+                // already have one of this name. Asked before the write so the
+                // refusal names the environment already there rather than a
+                // path nobody typed; the index is still what decides.
+                let root = to.to_ltree();
+                let root = root.split('.').take(2).collect::<Vec<_>>().join(".");
+                if crate::environments::named_in(&mut **tx, &root, &name, Some(id)).await? {
+                    bail!(
+                        "{}",
+                        crate::environments::taken(
+                            whose_root(&mut **tx, to).await?.as_deref(),
+                            &name
+                        )
+                    );
+                }
+
+                let done = sqlx::query(
+                    "UPDATE environments SET path = $1::ltree WHERE id = $2 AND org_id = $3",
+                )
+                .bind(to.to_ltree())
+                .bind(id)
+                .bind(scoped.org_id())
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| anyhow::anyhow!("there is already something filed at {to}"))?;
+                anyhow::ensure!(done.rows_affected() == 1, "no environment here to file");
+
+                // **D3, from the other end.** A project may only point at an
+                // environment under its own permission root. Moving the
+                // environment is what breaks that for the projects it leaves
+                // behind, so they are released here — in the same transaction,
+                // by the same rule, rather than left as a pointer across two
+                // roots for somebody to find later. A project that is going to
+                // the same root keeps it, which is the ordinary case when a
+                // whole directory of work is being filed.
+                let released = sqlx::query(
+                    "UPDATE projects SET environment_id = NULL \
+                      WHERE environment_id = $1 AND org_id = $2 \
+                        AND subpath(path, 0, 2) <> subpath($3::ltree, 0, 2)",
+                )
+                .bind(id)
+                .bind(scoped.org_id())
+                .bind(to.to_ltree())
+                .execute(&mut **tx)
+                .await
+                .context("releasing the projects an environment is leaving")?;
+
+                // The variables. Read by scope inside this transaction, so the
+                // set that moves is the set that was there — and `owner` is
+                // read back off each row rather than assumed to be the
+                // creator, which is the third mistake in §8 of the ADR.
+                let scope = crate::environments::env_scope_of(id);
+                let variables: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT name, owner FROM secrets WHERE org_id = $1 AND scope = $2 \
+                      ORDER BY name",
+                )
+                .bind(scoped.org_id())
+                .bind(&scope)
+                .fetch_all(&mut **tx)
+                .await
+                .context("reading the variables an environment holds")?;
+
+                let mut resealed = 0usize;
+                for (variable, owner) in &variables {
+                    if owner == &holder {
+                        continue;
+                    }
+                    vault
+                        .hand_over_in(
+                            tx,
+                            crate::vault::Key::of(scoped.org(), &scope, variable, owner),
+                            &holder,
+                            &format!("its environment was filed at {to} by {by}"),
+                        )
+                        .await?;
+                    resealed += 1;
+                }
+
+                tracing::info!(
+                    environment = %name, from = %was, to = %to, by = %by,
+                    variables = resealed, projects_released = released.rows_affected(),
+                    "environment filed, with what it holds",
                 );
             }
             other => {
@@ -2477,7 +2641,23 @@ impl Access {
         org: &OrgId,
         key: &str,
     ) -> Result<()> {
-        for table in ["workspaces", "hosts", "agent_accounts", "secrets", "skills"] {
+        // **`environments` is in this list and `projects` is not**, which is
+        // a gap in the older entry rather than a distinction being drawn
+        // here: an exception left on any Placed row outlives the person it
+        // names. It matters more on this one. `{"u/ana": "writer"}` on an
+        // environment is somebody who can read a team's setup script and
+        // point their own project at it, and a slug is never reissued only
+        // because `principals` keeps the retired row — sweeping the entry is
+        // the hygiene that stops the list of who can reach it reading as a
+        // name with nobody behind it.
+        for table in [
+            "workspaces",
+            "hosts",
+            "agent_accounts",
+            "secrets",
+            "skills",
+            "environments",
+        ] {
             sqlx::query(&format!(
                 "UPDATE {table} SET extra_perms = extra_perms - $1::text
                   WHERE org_id = $2 AND extra_perms ? $1"
@@ -2738,6 +2918,7 @@ fn directory_from_row(r: sqlx::postgres::PgRow) -> Result<Directory> {
         secrets: r.get("secrets"),
         skills: r.get("skills"),
         projects: r.get("projects"),
+        environments: r.get("environments"),
     })
 }
 

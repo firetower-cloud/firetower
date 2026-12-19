@@ -117,6 +117,12 @@ pub struct ProjectEdit {
 /// Carries the slug, not the id: a slug is what appears in a path and what the
 /// unique index is per. The caller resolves the directory and checks they may
 /// put something in it; this only builds the path.
+///
+/// **[`crate::environments`] builds its paths from this one too**, rather than
+/// declaring a second enum with the same two arms. That is the paragraph above
+/// taken at its word: a third file writing `u.<slug>` by hand is how two
+/// spellings of one thing start disagreeing, and an environment's root is the
+/// same root as a project's.
 #[derive(Debug, Clone)]
 pub enum Root {
     /// `u.<their slug>` — needs no grant, and nobody else is there.
@@ -135,7 +141,7 @@ impl Root {
     }
 
     /// This root, with a leaf on the end.
-    fn with(&self, leaf: &str) -> ft_core::ResourcePath {
+    pub(crate) fn with(&self, leaf: &str) -> ft_core::ResourcePath {
         match self {
             Root::Personal(slug) => ft_core::ResourcePath::personal(slug, leaf),
             Root::Directory { slug, .. } => ft_core::ResourcePath::in_directory(slug, leaf),
@@ -149,7 +155,10 @@ impl Root {
     /// directory to create in, so it is theirs to be told about. A personal
     /// root here is always the asker's, because that is the only one this
     /// endpoint will build.
-    fn whose(&self) -> Option<&str> {
+    ///
+    /// `pub(crate)`, with [`Root::with`], so [`crate::environments`] can reach
+    /// them. See the note on [`Root`].
+    pub(crate) fn whose(&self) -> Option<&str> {
         match self {
             Root::Personal(_) => None,
             Root::Directory { name, .. } => Some(name),
