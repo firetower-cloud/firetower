@@ -2084,3 +2084,120 @@ async fn an_organisation_that_is_not_here_is_answered_the_same_way() {
          nothing for anybody"
     );
 }
+
+// ── a refusal from Firetower Cloud is not an outage ────────────────────────
+
+/// **The sentence a refused seat change reaches the screen with.**
+///
+/// The owner added a seat on a cancelled organisation and read *"We could not
+/// reach our payment provider. The seat count has not changed. Try again."*
+/// The first suspicion was this side: that
+/// [`crate::billing::cloud::Selling::send`] was failing to read Firetower
+/// Cloud's error envelope and falling through to
+/// [`CloudError::Unavailable`], whose sentence is
+/// [`copy::PROVIDER_SILENT`] — its own comment anticipates that, *"what it
+/// most often means is something in front of Firetower Cloud answering
+/// instead of it"*.
+///
+/// **It was not this side.** The envelope was read correctly and the far
+/// side's sentence was passed through verbatim; what was wrong was which
+/// sentence Firetower Cloud sent, and that is fixed in `ft-cloud-api`'s
+/// `organisation_subscriptions::subscribed`. This test is the guard that
+/// keeps the reading correct, because the whole chain is only as good as it:
+/// a reader that collapsed a refusal into an outage would put
+/// `PROVIDER_SILENT` in front of somebody again no matter what the far side
+/// said.
+///
+/// **Through a socket, with the bytes `ft-cloud-api` actually answers** —
+/// `{"error":{"code":…,"message":…,"field":null}}`, including the `field`
+/// this side does not read, because a reader written against a two-field
+/// envelope and fed a three-field one is exactly the failure being ruled
+/// out. `CloudStub`'s own note has the argument for why a mocked `Selling`
+/// would prove nothing.
+#[tokio::test]
+async fn a_refusal_from_firetower_cloud_keeps_its_own_sentence() {
+    const REFUSED: &str = "That organisation has no subscription to change. Subscribe it first.";
+
+    let stub = CloudStub::answering(
+        "HTTP/1.1 409 Conflict",
+        r#"{"error":{"code":"not_subscribed","message":"That organisation has no subscription to change. Subscribe it first.","field":null}}"#,
+    )
+    .await;
+    let fixture = fixture(Some(stub.selling.clone())).await;
+
+    let org = fixture.an_organisation("Acme", "owner@acme.example").await;
+    // The gate is not what this is about: the owner's session had already
+    // been confirmed, which is how he reached the sheet at all.
+    fixture.paid_for(&org).await;
+    let token = fixture.session_in("owner@acme.example", &org).await;
+
+    let (status, body) = fixture
+        .call(
+            "POST",
+            &format!("/api/v1/organizations/{org}/subscription/seats"),
+            Some(&token),
+            Some(json!({ "seats": 5, "confirm": false })),
+        )
+        .await;
+
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a refusal was not answered as one: {body}"
+    );
+    assert_eq!(
+        body["message"], REFUSED,
+        "Firetower Cloud's own sentence did not reach the screen: {body}"
+    );
+    assert_ne!(
+        body["message"],
+        copy::PROVIDER_SILENT,
+        "a refusal was read as a provider that did not answer, so somebody \
+         whose subscription had ended was told to try again: {body}"
+    );
+    assert!(
+        stub.requests()
+            .iter()
+            .any(|r| r.starts_with("POST /v1/organisations")),
+        "nothing reached Firetower Cloud, so this test is about a refusal \
+         that was never read: {:?}",
+        stub.requests()
+    );
+}
+
+/// **And the control: a Firetower Cloud that genuinely does not answer still
+/// says so.**
+///
+/// The other half of the same branch, and the reason the test above is not
+/// enough on its own: a reader rewritten to call *everything* a refusal would
+/// pass it and would leave a real outage carrying a sentence with no remedy
+/// on it. [`configured`] points at a port nothing is listening on, which is
+/// an outage all the way down at the socket.
+#[tokio::test]
+async fn a_firetower_cloud_that_does_not_answer_is_still_an_outage() {
+    let fixture = fixture(Some(configured())).await;
+
+    let org = fixture.an_organisation("Acme", "owner@acme.example").await;
+    fixture.paid_for(&org).await;
+    let token = fixture.session_in("owner@acme.example", &org).await;
+
+    let (status, body) = fixture
+        .call(
+            "POST",
+            &format!("/api/v1/organizations/{org}/subscription/seats"),
+            Some(&token),
+            Some(json!({ "seats": 5, "confirm": false })),
+        )
+        .await;
+
+    assert_eq!(
+        status,
+        StatusCode::BAD_GATEWAY,
+        "an unreachable Firetower Cloud was not reported as one: {body}"
+    );
+    assert_eq!(
+        body["message"],
+        copy::PROVIDER_SILENT,
+        "an outage lost the one sentence that has a remedy on it: {body}"
+    );
+}
