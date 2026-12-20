@@ -7,29 +7,34 @@
  */
 import { COPY } from "~/ui/config/environments/copy";
 
+/** A variable and what it is set to, on the way in. */
+export type Pasted = { name: string; value: string };
+
 /**
- * The names a pasted `.env` would add, for the preview.
+ * Read a pasted `.env`.
  *
- * **Names only, and deliberately.** `NewEnv.dotenv` exists so the file is
- * parsed on the server — *"quoting is where this goes wrong, and there should
- * be one implementation of it"* — so nothing here reads a value. What the
- * panel needs before somebody commits is which names will land and which of
- * them replace one already here, and that is answerable from the left of each
- * `=`.
+ * ## This should not exist, and `rules.test.ts` is why it is survivable
  *
- * It follows `ft_core::dotenv::parse` line for line: a blank line and a `#`
- * line are skipped, `export ` is stripped, a line with no `=` is skipped, and
- * a name that is not one a shell would accept is skipped — the rule
- * `ft_core::dotenv::check` states.
+ * A repository's variables go up as **text** — `NewEnv.dotenv`, whose own words
+ * are *"parsed here rather than in a browser: quoting is where this goes wrong,
+ * and there should be one implementation of it."* An environment's do not:
+ * `PUT /environments/{id}/variables/{name}` takes one `{ value }` and there is
+ * no bulk route, so the only place a pasted file can be read is here. That is a
+ * second implementation of exactly the thing that comment argues against, and
+ * it is a finding on this branch rather than a decision anybody made.
  *
- * **First occurrence, because this is a set.** `parse` keeps the *last*
- * definition of a repeated name, which is what the shell does and what decides
- * the value; the preview is a list of names and the two agree on that list
- * however the duplicate is resolved. Nothing here may be read as deciding the
- * value, because nothing here sees one.
+ * So it is not written from the description — it mirrors
+ * `ft_core::dotenv::parse` line for line, and `rules.test.ts` runs it over that
+ * module's **own test fixture** and asserts **its own expected values**, lifted
+ * out of the Rust. A drift on either side goes red.
+ *
+ * The rules, all of them `parse`'s: a blank line and a `#` line are skipped,
+ * `export ` is stripped, the first `=` separates, a line with no `=` is
+ * skipped, and a name a shell would refuse is skipped. **Later definitions
+ * win** — what the shell does — while the position is the first one's.
  */
-export function pastedNames(text: string): string[] {
-  const out: string[] = [];
+export function parseDotenv(text: string): Pasted[] {
+  const out: Pasted[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
@@ -38,9 +43,52 @@ export function pastedNames(text: string): string[] {
     if (at < 0) continue;
     const name = bare.slice(0, at).trim();
     if (!isVariableName(name)) continue;
-    if (!out.includes(name)) out.push(name);
+    const value = unquote(bare.slice(at + 1).trim());
+    const already = out.find((v) => v.name === name);
+    if (already) already.value = value;
+    else out.push({ name, value });
   }
   return out;
+}
+
+/**
+ * Strip the quotes a file was written with, if it was written with any.
+ *
+ * `ft_core::dotenv::unquote`, including the parts that look like oversights and
+ * are not this client's to correct: inside double quotes `\n` is a newline
+ * because that is the only way a multi-line value survives a one-line format;
+ * inside single quotes nothing is; and an **unquoted** value ends at ` #`,
+ * because `KEY=value # why` is not a value ending in "# why".
+ *
+ * The three unescapes run in the server's order. A different order is a
+ * different answer for a value holding a backslash, and the server's answer is
+ * the one that is stored.
+ */
+function unquote(value: string): string {
+  const first = value[0];
+  const last = value[value.length - 1];
+  if (value.length >= 2 && first === "'" && last === "'") return value.slice(1, -1);
+  if (value.length >= 2 && first === '"' && last === '"') {
+    return value
+      .slice(1, -1)
+      .replaceAll("\\n", "\n")
+      .replaceAll('\\"', '"')
+      .replaceAll("\\\\", "\\");
+  }
+  const comment = value.indexOf(" #");
+  return comment === -1 ? value : value.slice(0, comment).trimEnd();
+}
+
+/**
+ * The names a pasted `.env` would add, for the preview.
+ *
+ * The same parse, with the values dropped — **one parser, not two**, so the
+ * chips cannot say one thing and the write do another. The panel needs to know
+ * which names will land and which of them replace one already here, and that is
+ * all it draws.
+ */
+export function pastedNames(text: string): string[] {
+  return parseDotenv(text).map((v) => v.name);
 }
 
 /**
