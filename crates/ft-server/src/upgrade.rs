@@ -2667,7 +2667,13 @@ fn a_published_migration_is_never_edited() {
     // carried by a release. It moves to `PUBLISHED` with its checksum and
     // the tag that ships it — by whoever merges that release, which is the
     // arrangement the note above argues for.
-    const UNPUBLISHED: &[(i64, &str)] = &[];
+    const UNPUBLISHED: &[(i64, &str)] = &[
+        // Written against this version and not yet shipped, so still
+        // editable. The release that publishes it moves it to
+        // PUBLISHED with its `shasum -a 384`, and from that moment
+        // nothing may touch the file.
+        (20261220120000, "0.87.0"),
+    ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
     // is the released version — `0.76.0` beside the tag `firetower-v0.76.0`.
