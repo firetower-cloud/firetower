@@ -146,7 +146,12 @@ function OneEnvironment({ id }: { id: string }) {
   const said = (e: unknown) => setTrouble(why(e));
 
   return (
+    /* **Keyed by the environment**, because the editor holds the script and the
+       file path in its own state and React would otherwise keep one instance
+       across a move from this environment to the next — handing somebody the
+       previous one's setup script under the new one's name. */
     <Editor
+      key={one.data.id}
       environment={one.data}
       repos={repos.data}
       busy={writes.edit.isPending}

@@ -22,7 +22,7 @@ import { Icon } from "~/components/ui";
 import { Group } from "~/ui/config/bits";
 import { COPY } from "~/ui/config/environments/copy";
 import {
-  fileFault,
+  fileFaultFor,
   isVariableName,
   landsIn,
   overriddenBy,
@@ -198,6 +198,16 @@ function Row({
   onRemove: () => void;
 }) {
   const [value, setValue] = useState("");
+  /**
+   * **Cleared on the way out, not left in the component.** The field is a
+   * password field and the row stays mounted when it closes, so a value typed
+   * and then cancelled would still be sitting there the next time somebody
+   * pressed *replace* — a secret kept in a form nobody asked to keep it in.
+   */
+  const done = (next: string | null) => {
+    setValue("");
+    onDone(next);
+  };
 
   return (
     <div className="r">
@@ -240,8 +250,8 @@ function Row({
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") onDone(value || null);
-              if (e.key === "Escape") onDone(null);
+              if (e.key === "Enter") done(value || null);
+              if (e.key === "Escape") done(null);
             }}
             placeholder={COPY.variables.newValuePlaceholder}
             aria-label={COPY.variables.newValuePlaceholder}
@@ -249,13 +259,13 @@ function Row({
           />
           <button
             disabled={!value}
-            onClick={() => onDone(value || null)}
+            onClick={() => done(value || null)}
             className="h-6 shrink-0 rounded-md px-2 text-meta text-dim hover:bg-overlay hover:text-text disabled:opacity-50"
           >
             {COPY.variables.saveValue}
           </button>
           <button
-            onClick={() => onDone(null)}
+            onClick={() => done(null)}
             className="h-6 shrink-0 rounded-md px-2 text-meta text-dim hover:bg-overlay hover:text-text"
           >
             {COPY.variables.cancelValue}
@@ -377,7 +387,10 @@ function File({
 }) {
   const nowhere = repos.length === 0;
   const on = file !== null && !nowhere;
-  const fault = on ? fileFault(file ?? "") : "";
+  /* The same call the editor's Save is disabled by — see `fileFaultFor`. Two
+     statements of this would let Save go live over a path the field is
+     refusing. */
+  const fault = fileFaultFor(file, repos.length);
 
   return (
     <>
@@ -388,7 +401,7 @@ function File({
           aria-checked={on}
           aria-label={COPY.variables.file}
           disabled={nowhere}
-          onClick={() => onFile(on ? null : COPY.variables.filePlaceholder)}
+          onClick={() => onFile(on ? null : COPY.variables.fileDefault)}
           className="tog"
           data-testid="environment-file-toggle"
         >
