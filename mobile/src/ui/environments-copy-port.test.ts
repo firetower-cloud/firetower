@@ -219,12 +219,39 @@ describe("and against the desk, which drew them first", () => {
     expect(desk.text.get("title")).toBe("Environment");
   });
 
+  /**
+   * **Where both surfaces say it, they say the same words.**
+   *
+   * The filter is *does the desk declare this*, and it used to be *is this the
+   * prototype's* — which conflated two questions that only looked like one
+   * while the two files happened to declare the same set. `ELSEWHERE` says
+   * which authority answers for a member **against the prototype**; it has
+   * nothing to say about whether the desk has one. Reusing it here excused
+   * `picker.unreadable` from this comparison for the only reason it ever
+   * needed making: both clients draw that sentence, and nothing was holding
+   * them to the same one.
+   */
   it.each(
-    EVERY.filter((s) => s.path.startsWith("picker.") && !ELSEWHERE[s.path]).map(
-      (s) => [s.path.slice("picker.".length), s.text] as const,
-    ),
+    EVERY.filter(
+      (s) => s.path.startsWith("picker.") && desk.text.has(s.path.slice("picker.".length)),
+    ).map((s) => [s.path.slice("picker.".length), s.text] as const),
   )("picker.%s says what the desk says", (name, text) => {
-    expect(desk.text.get(name), `the desk has no picker.${name}`).toBe(text);
+    expect(desk.text.get(name), `picker.${name} differs between the two clients`).toBe(text);
+  });
+
+  /**
+   * The floor under the comparison above.
+   *
+   * An intersection that had gone empty — a renamed section, a reader that
+   * stopped matching — would make every case of it pass over two files that
+   * agree about nothing, and `it.each` over an empty list reports no cases at
+   * all rather than a failure.
+   */
+  it("compares a set of them rather than none", () => {
+    const shared = EVERY.filter(
+      (s) => s.path.startsWith("picker.") && desk.text.has(s.path.slice("picker.".length)),
+    );
+    expect(shared.length).toBeGreaterThan(5);
   });
 
   /**
@@ -246,13 +273,10 @@ describe("and against the desk, which drew them first", () => {
   });
 
   it("excuses nothing the desk no longer has", () => {
-    expect(DESK_ONLY.filter((name) => !desk.names.has(name))).toEqual([]);
-  });
-
-  /* `unreadable` is the phone's, and a desk that grew one of its own would be
-     two sentences for one fact — which is the thing its note argues against. */
-  it("and declares one the desk has not got", () => {
-    expect(desk.names.has("unreadable")).toBe(false);
+    expect(
+      DESK_ONLY.filter((name) => !desk.names.has(name)),
+      "the desk dropped these; take them out of DESK_ONLY in this file",
+    ).toEqual([]);
   });
 });
 

@@ -27,9 +27,12 @@
  * behind is named in the port test's `DESK_ONLY`, with the reason for each,
  * so taking one is a decision somebody writes down.
  *
- * ## The one member the desk has not got
+ * ## The member neither client invented
  *
- * `unreadable`, and **the server owns it**. See its note.
+ * `unreadable`, and **the server owns it**. The desk declares it too now —
+ * `EnvironmentSection` drew `None` over an unreadable pointer until #761 — so
+ * both surfaces say one sentence and `environments-copy-port.test.ts` holds
+ * them to it. See its note.
  */
 export const COPY = {
   /**
@@ -77,14 +80,14 @@ export const COPY = {
      * `api::sessions` refuses the launch rather than starting it quietly, and
      * this is the sentence it refuses with.
      *
-     * So the read says what the launch would say. A phone that drew *None*
-     * here — which is what the desk's picker does, because `find` on a list
-     * that cannot contain the row returns nothing — would be telling somebody
-     * their sessions start bare when they will in fact be refused, and the
-     * only surface that can fix it is not this one. Taken whole rather than
-     * reworded because two sentences for one fact is how a person comes to
-     * distrust both; `environments-copy-port.test.ts` reads the Rust to keep
-     * the pair from drifting.
+     * So the read says what the launch would say. Drawing *None* here would
+     * tell somebody their sessions start bare when they will in fact be
+     * refused — which is what the desk's own section did, from a bare `find`
+     * on a list that cannot contain the row, until #761 fixed it. Both
+     * surfaces now take the sentence whole rather than rewording it, because
+     * two sentences for one fact is how a person comes to distrust both;
+     * `environments-copy-port.test.ts` reads the Rust for the words and holds
+     * the two clients to each other wherever they both say them.
      */
     unreadable:
       "This project starts its sessions with an environment you can't read. Ask whoever administers it for access.",
