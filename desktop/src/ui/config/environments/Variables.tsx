@@ -26,7 +26,7 @@ import {
   isVariableName,
   landsIn,
   overriddenBy,
-  parseDotenv,
+  pastedNames,
 } from "~/ui/config/environments/rules";
 
 /** The dots a covered value is drawn as. */
@@ -61,14 +61,14 @@ export function Variables({
   onFile: (next: string | null) => void;
   onAdd: (name: string, value: string) => void;
   /**
-   * The variables a pasted file holds, parsed.
+   * A whole `.env`, as text. The server parses it — one implementation of the
+   * quoting, and it is not this one.
    *
-   * **Not the text.** A repository's paste goes up whole and the server reads
-   * it; an environment's route takes one value at a time, so the file is read
-   * here and written one at a time. `parseDotenv` is the parser and
-   * `rules.test.ts` holds it to `ft_core::dotenv`'s own answers.
+   * Answers the refusal to put in the panel, or nothing when it worked. The
+   * panel is what holds the file somebody has to fix, so it is where the
+   * sentence naming a line in that file belongs.
    */
-  onPaste: (variables: { name: string; value: string }[]) => void;
+  onPaste: (text: string) => Promise<string | null>;
   onReplace: (name: string, value: string) => void;
   onRemove: (name: string) => void;
 }) {
@@ -158,14 +158,7 @@ export function Variables({
           )}
 
           {pasting && (
-            <Paste
-              here={here}
-              onCancel={() => setPasting(false)}
-              onAdd={(variables) => {
-                onPaste(variables);
-                setPasting(false);
-              }}
-            />
+            <Paste here={here} onPaste={onPaste} onCancel={() => setPasting(false)} onDone={() => setPasting(false)} />
           )}
 
           <File
@@ -314,24 +307,42 @@ function Row({
  */
 function Paste({
   here,
-  onAdd,
+  onPaste,
+  onDone,
   onCancel,
 }: {
   here: (name: string) => boolean;
-  onAdd: (variables: { name: string; value: string }[]) => void;
+  onPaste: (text: string) => Promise<string | null>;
+  onDone: () => void;
   onCancel: () => void;
 }) {
   const [text, setText] = useState("");
-  /* The same parse the write uses, so the chips cannot promise a name the
-     write does not send. */
-  const found = parseDotenv(text);
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  const found = pastedNames(text);
+
+  const add = async () => {
+    setBusy(true);
+    setRefused(null);
+    const said = await onPaste(text);
+    setBusy(false);
+    /* **Open on a refusal, closed on a write.** The sentence names a line in
+       the file, and the file is in this box — closing the panel would take the
+       thing somebody has to fix off the screen along with the complaint about
+       it. */
+    if (said) setRefused(said);
+    else onDone();
+  };
 
   return (
     <div className="mt-3 overflow-hidden rounded-xl border border-line bg-ground">
       <textarea
         autoFocus
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          setRefused(null);
+        }}
         spellCheck={false}
         aria-label={COPY.variables.paste}
         placeholder={COPY.variables.pastePlaceholder}
@@ -340,7 +351,7 @@ function Paste({
       {found.length > 0 && (
         <div className="border-t border-line-soft px-3.5 py-2.5">
           <div className="flex flex-wrap gap-1.5" data-testid="environment-paste-names">
-            {found.map(({ name }) => (
+            {found.map((name) => (
               <span
                 key={name}
                 className="inline-flex h-6.5 items-center gap-2 rounded-full bg-raise px-2.5 font-mono text-micro text-text"
@@ -356,6 +367,15 @@ function Paste({
           </div>
         </div>
       )}
+      {/* **The set is refused together**, so the first line says so and the
+          server's says which line and why. Two lines because the server's
+          begins with its own `line 4:`. */}
+      {refused && (
+        <div className="border-t border-line-soft px-3.5 py-2.5" data-testid="environment-paste-refused">
+          <p className="text-ui text-brick">{COPY.variables.noneAdded}</p>
+          <p className="mt-1 font-mono text-code text-brick">{refused}</p>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 border-t border-line-soft py-2.5 pr-3 pl-3.5">
         <span className="text-meta text-dim">
           {found.length === 0 && text.trim() ? COPY.variables.nothingToAdd : ""}
@@ -365,8 +385,8 @@ function Paste({
             {COPY.variables.pasteCancel}
           </button>
           <button
-            disabled={found.length === 0}
-            onClick={() => onAdd(found)}
+            disabled={found.length === 0 || busy}
+            onClick={() => void add()}
             className="btn plain control"
           >
             {COPY.variables.pasteAdd}

@@ -219,7 +219,7 @@ function editor(p: Partial<Environment> = {}) {
       onSave={() => {}}
       onSetRepos={() => {}}
       onAddVariable={() => {}}
-      onPasteVariables={() => {}}
+      onPasteVariables={async () => null}
       onRemoveVariable={() => {}}
       onRemove={() => {}}
     />,
@@ -281,7 +281,7 @@ describe("the editor", () => {
         onSave={() => {}}
         onSetRepos={() => {}}
         onAddVariable={() => {}}
-        onPasteVariables={() => {}}
+        onPasteVariables={async () => null}
         onRemoveVariable={() => {}}
         onRemove={() => {}}
       />,

@@ -133,6 +133,22 @@ export const COPY = {
     replaces: "replaces",
     /** Something was pasted and none of it is an assignment. */
     nothingToAdd: "Nothing to add.",
+    /**
+     * A refused paste stored nothing.
+     *
+     * **Not the prototype's, and the server does not say it either.** The
+     * refusal names the line and the reason — `line 4: ...` — and somebody who
+     * pasted twenty variables and reads a line-numbered complaint about one of
+     * them will reasonably assume the other nineteen landed. They did not:
+     * `put_all` is one transaction, so the whole set is refused together.
+     *
+     * Through `human-ui-copy`. The verb is the panel's own — the button is
+     * `Add` and `nothingToAdd` is directly beside it — and it sits above the
+     * server's sentence rather than joining it, because the server's begins
+     * with its own `line 4:` and two colons in one line read as one message
+     * that has gone wrong.
+     */
+    noneAdded: "Nothing was added.",
     pasteCancel: "Cancel",
     pasteAdd: "Add",
 

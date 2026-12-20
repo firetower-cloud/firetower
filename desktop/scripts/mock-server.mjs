@@ -1054,8 +1054,48 @@ const server = createServer(async (req, res) => {
     return json(res, it);
   }
 
-  /* `PUT .../variables/{name}` with `{ value }` — the name is the path, and
-     there is no bulk route, so a pasted file arrives one line at a time. */
+  /**
+   * `PUT .../variables` — the set, typed or pasted, in one write.
+   *
+   * **All-or-nothing**, so a refusal stores nothing: the refusals are
+   * collected, joined, and returned, and only a clean set is kept. The names
+   * are read the way `ft_core::dotenv::parse` reads them — this is the mock's
+   * approximation of it, enough to drive the screen, and the names are all the
+   * screen ever sees. It answers the updated environment.
+   */
+  const env_vars = /^\/api\/v1\/environments\/([^/]+)\/variables$/.exec(path);
+  if (env_vars && req.method === "PUT") {
+    const it = ENVIRONMENTS.find((e) => e.id === env_vars[1]);
+    if (!it) return json(res, { code: "NotFound", message: "no such environment" }, 404);
+    const body = await read(req);
+    const keeping = [];
+    const refused = [];
+    for (const v of body.variables ?? []) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name)) keeping.push(v.name);
+      else refused.push(`\`${v.name}\` can't contain that — names are letters, digits and \`_\``);
+    }
+    String(body.dotenv ?? "")
+      .split(/\r?\n/)
+      .forEach((raw, at) => {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) return;
+        const bare = line.startsWith("export ") ? line.slice(7).trimStart() : line;
+        const eq = bare.indexOf("=");
+        if (eq < 0) return refused.push(`line ${at + 1}: no \`=\` in \`${bare}\``);
+        const name = bare.slice(0, eq).trim();
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) keeping.push(name);
+        else refused.push(`line ${at + 1}: \`${name}\` is not a name a shell would take`);
+      });
+    if (refused.length) {
+      return json(res, { code: "InvalidRequest", message: refused.join("; ") }, 400);
+    }
+    if (!keeping.length) return json(res, { code: "InvalidRequest", message: "nothing to store" }, 400);
+    for (const name of keeping) if (!it.variables.includes(name)) it.variables.push(name);
+    return json(res, it);
+  }
+
+  /* `PUT .../variables/{name}` with `{ value }` — one at a time, and the one
+     that refuses an empty value. */
   const env_var = /^\/api\/v1\/environments\/([^/]+)\/variables\/([^/]+)$/.exec(path);
   if (env_var) {
     const it = ENVIRONMENTS.find((e) => e.id === env_var[1]);
