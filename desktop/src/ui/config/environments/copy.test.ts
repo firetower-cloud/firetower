@@ -135,6 +135,9 @@ const ELSEWHERE: Record<string, "server" | "app" | "written"> = {
   "repoPicker.nothingImported": "written",
   "repoPicker.allAlreadyHere": "written",
   "remove.bodyNone": "written",
+  /* The prototype's paste never fails, and the server's refusal names the line
+     without saying what became of the rest. See the member's own note. */
+  "variables.noneAdded": "written",
 };
 
 /** Every string `COPY` can put on screen, by the name it is reached through. */
@@ -228,6 +231,29 @@ describe("the ones the server says as well", () => {
     const parts = fixed(text);
     expect(parts.length).toBeGreaterThan(0);
     for (const part of parts) expect(SERVER).toContain(part);
+  });
+});
+
+describe("the ones that answer a refusal", () => {
+  /**
+   * **`noneAdded` exists because the server's sentence does not say it.**
+   *
+   * `set_environment_variables` joins its refusals and returns them; a person
+   * reading `line 4: …` after pasting twenty variables has no way to know the
+   * other nineteen were refused with it. The guard is on the *absence*: if the
+   * server's message ever grows that fact, this line is a duplicate and should
+   * go rather than be read twice.
+   */
+  it("says what the server leaves out", () => {
+    const api = readFileSync(
+      new URL("../../../../../crates/ft-server/src/api/environments.rs", import.meta.url),
+      "utf8",
+    );
+    expect(api, "the bulk route is what this is about").toContain("fn set_environment_variables(");
+    /* One transaction, so the set is refused together — which is the fact the
+       line states. */
+    expect(api).toContain("put_all");
+    expect(api).not.toContain(COPY.variables.noneAdded);
   });
 });
 

@@ -52,8 +52,8 @@ export function Editor({
   onSave: (draft: { setup: string | null; envFile: string | null }) => void;
   onSetRepos: (ids: string[]) => void;
   onAddVariable: (name: string, value: string) => void;
-  /** A parsed file. One write each — there is no bulk route. See `parseDotenv`. */
-  onPasteVariables: (variables: { name: string; value: string }[]) => void;
+  /** A whole `.env`, as text. Answers the refusal, or nothing when it worked. */
+  onPasteVariables: (text: string) => Promise<string | null>;
   onRemoveVariable: (name: string) => void;
   onRemove: () => void;
 }) {

@@ -22,7 +22,6 @@ import {
   isVariableName,
   landsIn,
   overriddenBy,
-  parseDotenv,
   permissionRoot,
   pastedNames,
   reachableFrom,
@@ -38,20 +37,19 @@ const ENVIRONMENTS = readFileSync(
   "utf8",
 );
 
+/** The HTTP surface, which is where the two variable routes differ. */
+const ENVIRONMENTS_API = readFileSync(
+  new URL("../../../../../crates/ft-server/src/api/environments.rs", import.meta.url),
+  "utf8",
+);
+
 /**
- * The `r#"…"#` literal, the names `ft_core` says come out of it, and **the
- * values it asserts for them**.
+ * The `r#"…"#` literal and the names `ft_core` says come out of it.
  *
- * The values matter now in a way they did not before. A repository's paste goes
- * up as text and the server reads it; an environment's cannot — there is no
- * bulk route and `PUT .../variables/{name}` takes one `{ value }` — so this
- * client parses the file, which is a second implementation of the one thing
- * `NewEnv.dotenv` exists to prevent. What makes that survivable is that the
- * second implementation is checked against the first's own fixture and the
- * first's own answers, rather than against a transcription of either.
- *
- * `assert_eq!(parsed.variables[N].value, "…")` is the shape lifted; `N` is the
- * index, so the pairs line up with `names` by position.
+ * **The values are no longer lifted**, and that is the point: the bulk route
+ * takes the text and `ft_core::dotenv::parse` reads it, so there is one
+ * implementation of the quoting and it is not this one. What this client still
+ * decides is which names the preview shows, and that is what is compared.
  */
 function fixtureOf(
   test: string,
@@ -96,32 +94,6 @@ describe("the names a pasted .env would add", () => {
   });
 
   /**
-   * **The values too, which is the half that can silently corrupt a secret.**
-   *
-   * `a_real_file_survives_being_pasted` is the awkward file on purpose — a
-   * double-quoted value, a single-quoted one holding a `#`, an unquoted one
-   * with a trailing comment, and an empty one — and it asserts what each comes
-   * out as. Those assertions are lifted and run against this parser.
-   *
-   * Without this the client could quote-strip differently from the server and
-   * store a password with its quotes still on, or truncated at a `#`, and
-   * nothing anywhere would notice: the name would be right, the row would draw
-   * dots, and the session would get the wrong value.
-   */
-  it("reads the same values out of it that the server does", () => {
-    const got = parseDotenv(real?.text ?? "");
-    const want = real?.values ?? {};
-    /* The fixture has to actually assert some, or this passes on an empty
-       object — and it has to assert the awkward ones rather than one plain
-       string. */
-    expect(Object.keys(want).length).toBeGreaterThan(3);
-    expect(Object.values(want)).toContain("single quoted # not a comment");
-    for (const [at, value] of Object.entries(want)) {
-      expect(got[Number(at)], `variable ${at} (${got[Number(at)]?.name})`).toMatchObject({ value });
-    }
-  });
-
-  /**
    * **The bait.** A healthy fixture and a broken reader both look fine if the
    * fixture has nothing in it to get wrong, so this is the file the broken
    * version returns the wrong answer for: a name a shell refuses, a line that
@@ -144,24 +116,28 @@ describe("the names a pasted .env would add", () => {
   });
 
   /**
-   * A repeated name is one variable, and **the later definition decides it** —
-   * what the shell does, and what `the_last_definition_wins` asserts. The
-   * position is the first one's, which is what keeps the chips in the order
-   * somebody wrote them.
+   * A repeated name is one chip, in the first one's place.
+   *
+   * **Which definition decides the value is not this client's business.**
+   * `the_last_definition_wins` settles it on the server; what matters here is
+   * that the preview does not show the name twice.
    */
-  it("lets the last definition win, in the first one's place", () => {
-    expect(DOTENV).toContain("fn the_last_definition_wins()");
+  it("names a repeated variable once", () => {
     expect(pastedNames("A=1\nA=2")).toEqual(["A"]);
-    expect(parseDotenv("A=1\nA=2")).toEqual([{ name: "A", value: "2" }]);
-    expect(parseDotenv("A=1\nB=x\nA=2")).toEqual([
-      { name: "A", value: "2" },
-      { name: "B", value: "x" },
-    ]);
+    expect(pastedNames("A=1\nB=x\nA=2")).toEqual(["A", "B"]);
   });
 
-  /** A value with an `=` in it is the common case for a URL or a base64 key. */
-  it("keeps everything after the first = as the value", () => {
-    expect(parseDotenv("TOKEN=abc=def==")).toEqual([{ name: "TOKEN", value: "abc=def==" }]);
+  /**
+   * **An empty value is a variable, not a fault.**
+   *
+   * `FOO=` is what the `.env` grammar means by an empty one and the bulk route
+   * stores it; the typed-in form refuses an empty value, because a blank field
+   * is a mistake and a blank assignment in a file is not. The two disagree on
+   * purpose, and this is the half that must not mark it.
+   */
+  it("shows an empty value as an ordinary variable", () => {
+    expect(ENVIRONMENTS_API).toContain("paste the value, or remove this variable instead");
+    expect(pastedNames("EMPTY=")).toEqual(["EMPTY"]);
   });
 
   it("has nothing to add for a file of comments", () => {

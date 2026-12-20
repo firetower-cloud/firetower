@@ -7,34 +7,36 @@
  */
 import { COPY } from "~/ui/config/environments/copy";
 
-/** A variable and what it is set to, on the way in. */
-export type Pasted = { name: string; value: string };
-
 /**
- * Read a pasted `.env`.
+ * The names a pasted `.env` would add, for the preview.
  *
- * ## This should not exist, and `rules.test.ts` is why it is survivable
+ * **Names only, and that is the whole of it now.** The text goes up as text —
+ * `EnvironmentVariables.dotenv`, parsed by `ft_core::dotenv::parse` on the
+ * server, *"because quoting is where this goes wrong and there should be one
+ * implementation of it"*. This client briefly had a second one, while the
+ * route took a value at a time; it does not any more, and nothing here reads a
+ * value.
  *
- * A repository's variables go up as **text** — `NewEnv.dotenv`, whose own words
- * are *"parsed here rather than in a browser: quoting is where this goes wrong,
- * and there should be one implementation of it."* An environment's do not:
- * `PUT /environments/{id}/variables/{name}` takes one `{ value }` and there is
- * no bulk route, so the only place a pasted file can be read is here. That is a
- * second implementation of exactly the thing that comment argues against, and
- * it is a finding on this branch rather than a decision anybody made.
+ * What the panel still has to answer before somebody commits is which names
+ * will land and which of them replace one already here, and that is answerable
+ * from the left of each `=` without opening anything.
  *
- * So it is not written from the description — it mirrors
- * `ft_core::dotenv::parse` line for line, and `rules.test.ts` runs it over that
- * module's **own test fixture** and asserts **its own expected values**, lifted
- * out of the Rust. A drift on either side goes red.
+ * It follows `parse` for the lines it keeps: a blank line and a `#` line are
+ * skipped, `export ` is stripped, the first `=` separates, a line with no `=`
+ * is skipped, and a name a shell would refuse is skipped — the rule
+ * `ft_core::dotenv::check` states. `rules.test.ts` runs it over that module's
+ * own fixture and asserts the names it asserts.
  *
- * The rules, all of them `parse`'s: a blank line and a `#` line are skipped,
- * `export ` is stripped, the first `=` separates, a line with no `=` is
- * skipped, and a name a shell would refuse is skipped. **Later definitions
- * win** — what the shell does — while the position is the first one's.
+ * **A repeated name is one chip**, in the first one's place. Which definition
+ * decides the value is the server's business and does not change this list.
+ *
+ * **An empty value is not a problem and is not marked as one.** `FOO=` is what
+ * the `.env` grammar means by an empty variable and the bulk route stores it;
+ * only the typed-in form refuses one, because a blank field is a mistake and a
+ * blank assignment in a file is not.
  */
-export function parseDotenv(text: string): Pasted[] {
-  const out: Pasted[] = [];
+export function pastedNames(text: string): string[] {
+  const out: string[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
@@ -43,52 +45,9 @@ export function parseDotenv(text: string): Pasted[] {
     if (at < 0) continue;
     const name = bare.slice(0, at).trim();
     if (!isVariableName(name)) continue;
-    const value = unquote(bare.slice(at + 1).trim());
-    const already = out.find((v) => v.name === name);
-    if (already) already.value = value;
-    else out.push({ name, value });
+    if (!out.includes(name)) out.push(name);
   }
   return out;
-}
-
-/**
- * Strip the quotes a file was written with, if it was written with any.
- *
- * `ft_core::dotenv::unquote`, including the parts that look like oversights and
- * are not this client's to correct: inside double quotes `\n` is a newline
- * because that is the only way a multi-line value survives a one-line format;
- * inside single quotes nothing is; and an **unquoted** value ends at ` #`,
- * because `KEY=value # why` is not a value ending in "# why".
- *
- * The three unescapes run in the server's order. A different order is a
- * different answer for a value holding a backslash, and the server's answer is
- * the one that is stored.
- */
-function unquote(value: string): string {
-  const first = value[0];
-  const last = value[value.length - 1];
-  if (value.length >= 2 && first === "'" && last === "'") return value.slice(1, -1);
-  if (value.length >= 2 && first === '"' && last === '"') {
-    return value
-      .slice(1, -1)
-      .replaceAll("\\n", "\n")
-      .replaceAll('\\"', '"')
-      .replaceAll("\\\\", "\\");
-  }
-  const comment = value.indexOf(" #");
-  return comment === -1 ? value : value.slice(0, comment).trimEnd();
-}
-
-/**
- * The names a pasted `.env` would add, for the preview.
- *
- * The same parse, with the values dropped — **one parser, not two**, so the
- * chips cannot say one thing and the write do another. The panel needs to know
- * which names will land and which of them replace one already here, and that is
- * all it draws.
- */
-export function pastedNames(text: string): string[] {
-  return parseDotenv(text).map((v) => v.name);
 }
 
 /**

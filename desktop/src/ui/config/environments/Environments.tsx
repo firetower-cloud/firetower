@@ -22,6 +22,7 @@
  * change to `bits.tsx`'s `Row` rather than to this feature.
  */
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Layers, Plus } from "lucide-react";
 import { Icon } from "~/components/ui";
 import { useMe } from "~/api/generated/auth/auth";
@@ -30,18 +31,21 @@ import { navigate } from "~/shims/next-navigation";
 import { pathSlug, where } from "~/filing";
 import { Blank, Rows, Section } from "~/ui/config/bits";
 import {
+  getOneEnvironmentQueryKey,
   useChangeEnvironment,
   useCreateEnvironment,
   useDeleteEnvironment,
   useRemoveEnvironmentVariable,
   useSetEnvironmentRepos,
   useSetEnvironmentVariable,
+  useSetEnvironmentVariables,
 } from "~/api/generated/environments/environments";
 import type { Environment } from "~/api/generated/model";
 import { COPY } from "~/ui/config/environments/copy";
 import { permissionRoot } from "~/ui/config/environments/rules";
 import { Editor } from "~/ui/config/environments/Editor";
 import { useEnvironment, useEnvironments, useRefreshEnvironments } from "~/ui/config/environments/feed";
+import { getListEnvironmentsQueryKey } from "~/api/generated/environments/environments";
 
 const HOME = "/configuration/environments";
 
@@ -119,9 +123,11 @@ function OneEnvironment({ id }: { id: string }) {
   const one = useEnvironment(id);
   const repos = useRepos();
   const refresh = useRefreshEnvironments(id);
+  const cache = useQueryClient();
   const change = useChangeEnvironment();
   const setRepos = useSetEnvironmentRepos();
   const setVariable = useSetEnvironmentVariable();
+  const setVariables = useSetEnvironmentVariables();
   const dropVariable = useRemoveEnvironmentVariable();
   const remove = useDeleteEnvironment();
   const [trouble, setTrouble] = useState<string | null>(null);
@@ -158,24 +164,26 @@ function OneEnvironment({ id }: { id: string }) {
   const after = { onSuccess: () => void refresh(), onError: said };
 
   /**
-   * A pasted file, **one request per variable**.
+   * A pasted file, **in one write**.
    *
-   * `PUT /environments/{id}/variables/{name}` takes one value and there is no
-   * bulk route, so a sixteen-line paste is sixteen writes. Sequential rather
-   * than together: sixteen concurrent writes into one vault scope is a worse
-   * idea than sixteen in a row, and it makes a failure legible — what had
-   * landed before it stays, the refusal is said, and the list refreshes
-   * showing exactly which names arrived.
+   * `PUT .../variables` takes the text and `ft_core::dotenv::parse` reads it,
+   * which is the one implementation of the quoting. It is one `put_all`
+   * transaction, so a refused set stores nothing — there is no partial state to
+   * describe and nothing to reconcile.
+   *
+   * It answers the **updated environment**, so the names come straight back and
+   * the page does not have to ask again; only the list's row, which carries the
+   * count, is invalidated. The refusal is handed to the panel rather than the
+   * page, because it names a line in the file the panel is holding.
    */
-  const paste = async (variables: { name: string; value: string }[]) => {
+  const paste = async (text: string): Promise<string | null> => {
     try {
-      for (const { name, value } of variables) {
-        await setVariable.mutateAsync({ id, name, data: { value } });
-      }
+      const after = await setVariables.mutateAsync({ id, data: { dotenv: text } });
+      cache.setQueryData(getOneEnvironmentQueryKey(id), after);
+      await cache.invalidateQueries({ queryKey: getListEnvironmentsQueryKey() });
+      return null;
     } catch (e) {
-      said(e);
-    } finally {
-      await refresh();
+      return why(e);
     }
   };
 
@@ -208,9 +216,9 @@ function OneEnvironment({ id }: { id: string }) {
         setTrouble(null);
         setVariable.mutate({ id, name, data: { value } }, after);
       }}
-      onPasteVariables={(variables) => {
+      onPasteVariables={(text) => {
         setTrouble(null);
-        void paste(variables);
+        return paste(text);
       }}
       onRemoveVariable={(name) => {
         setTrouble(null);
