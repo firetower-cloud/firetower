@@ -7422,6 +7422,266 @@ mod tests {
         cleanup(&id).await;
     }
 
+    /// A frame carrying a repository's setup script and the workspace's own.
+    ///
+    /// The workspace's is what a project's environment brings; `name` is what
+    /// the events about it call it, and is the environment's.
+    fn with_workspace_setup(
+        remote: &str,
+        id: &SessionId,
+        repo_setup: Option<&str>,
+        script: &str,
+    ) -> ToWorker {
+        let mut frame = spec(remote, id, repo_setup);
+        if let ToWorker::CreateWorkspace(ref mut c) = frame {
+            c.setup = Some(ft_proto::WorkspaceSetup {
+                script: script.to_string(),
+                name: "Platform".into(),
+            });
+        }
+        frame
+    }
+
+    /// **An environment's setup script runs, and runs last.**
+    ///
+    /// The thing this whole path exists for, asserted by its effect on the
+    /// disk rather than by the worker having meant to: `environments.setup`
+    /// was editable and stored and nothing executed it.
+    ///
+    /// Two claims, and no single mutation reddens both. Where it ran is the
+    /// first — the workspace, not the one checkout that happens to be in it.
+    /// When it ran is the second, and the script reports that itself rather
+    /// than failing on it, so moving the call earlier leaves a workspace with
+    /// both files in it and one of them wrong.
+    #[tokio::test]
+    async fn an_environments_setup_script_runs_in_the_assembled_workspace() {
+        let (_origin, remote) = origin().await;
+        let home = TempDir::new().unwrap();
+        let worker = std::sync::Arc::new(Worker::open(home.path()).await.unwrap());
+        let id = SessionId::new();
+
+        let out = exchange(
+            &worker,
+            vec![
+                hello(),
+                with_workspace_setup(
+                    &remote,
+                    &id,
+                    // The checkout's own, which runs inside `backend/`.
+                    Some("echo installed > installed.txt"),
+                    "pwd > where-it-ran.txt\n\
+                     if [ -f backend/installed.txt ]; then \
+                       cat backend/installed.txt > after.txt; \
+                     else echo 'no checkout yet' > after.txt; fi\n",
+                ),
+            ],
+        )
+        .await;
+
+        let path = worker.store().workspace_path(&id).await.unwrap().unwrap();
+        let workspace = std::path::Path::new(&path);
+
+        // **Where.** In the directory that holds the checkouts, which is where
+        // the agent starts too — not inside whichever checkout came first.
+        assert_eq!(
+            tokio::fs::read_to_string(workspace.join("where-it-ran.txt"))
+                .await
+                .expect("the environment's script never ran")
+                .trim(),
+            tokio::fs::canonicalize(workspace)
+                .await
+                .unwrap()
+                .to_string_lossy(),
+        );
+        assert!(
+            !workspace.join("backend").join("where-it-ran.txt").exists(),
+            "it ran inside a checkout rather than in the workspace"
+        );
+
+        // **When.** After every checkout and after each one's own script, so a
+        // workspace script can see what they produced.
+        assert_eq!(
+            tokio::fs::read_to_string(workspace.join("after.txt"))
+                .await
+                .unwrap()
+                .trim(),
+            "installed",
+            "it ran before the checkouts it is supposed to compose"
+        );
+
+        // And it says which script it was. A session can run three of these
+        // and they tick off one step, so the detail is the whole of how
+        // somebody tells them apart.
+        let details: Vec<String> = out
+            .iter()
+            .filter_map(|f| match f {
+                ToServer::Event {
+                    kind: EventKind::SetupFinished { detail },
+                    ..
+                } => Some(detail.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|d| d.starts_with("Platform environment")),
+            "nothing said the environment's script ran: {details:?}"
+        );
+        assert!(
+            details.iter().any(|d| d.starts_with("acme/backend")),
+            "the repository's own script stopped being reported: {details:?}"
+        );
+
+        cleanup(&id).await;
+    }
+
+    /// **A failing environment script fails the session instead of starting
+    /// it.**
+    ///
+    /// The checkout succeeded, so there is a workspace an agent could have
+    /// been launched in — which is the failure mode worth a test. A session
+    /// that comes up without the script its project says every session begins
+    /// with is not a smaller version of what somebody asked for.
+    #[tokio::test]
+    async fn a_failing_environment_setup_script_is_reported_rather_than_swallowed() {
+        let (_origin, remote) = origin().await;
+        let home = TempDir::new().unwrap();
+        let worker = std::sync::Arc::new(Worker::open(home.path()).await.unwrap());
+        let id = SessionId::new();
+
+        let out = exchange(
+            &worker,
+            vec![
+                hello(),
+                with_workspace_setup(
+                    &remote,
+                    &id,
+                    None,
+                    "echo 'migrations need a database' >&2; exit 3",
+                ),
+            ],
+        )
+        .await;
+
+        let kinds: Vec<&EventKind> = out
+            .iter()
+            .filter_map(|f| match f {
+                ToServer::Event { kind, .. } => Some(kind),
+                _ => None,
+            })
+            .collect();
+
+        // The checkout is there, so nothing else explains the failure.
+        assert!(
+            kinds
+                .iter()
+                .any(|k| matches!(k, EventKind::WorktreeAdded { .. })),
+            "the checkout failed, so this proves nothing about setup"
+        );
+
+        let failure = kinds
+            .iter()
+            .find_map(|k| match k {
+                EventKind::Failed { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .expect("a failing environment script is an event, not a silent stop");
+        assert!(
+            failure.contains("Platform environment"),
+            "somebody debugging this cannot tell which script failed: {failure}"
+        );
+        assert!(
+            failure.contains("exited 3") && failure.contains("migrations need a database"),
+            "the reason is the part anybody reads: {failure}"
+        );
+
+        // **And no agent.** A session that started anyway is the thing this is
+        // for: the workspace is sound, the checkout is cut, and the script
+        // that was supposed to prepare it did not finish.
+        assert!(
+            !kinds
+                .iter()
+                .any(|k| matches!(k, EventKind::AgentLaunched { .. })),
+            "the agent was started in a workspace whose setup had failed"
+        );
+        assert_eq!(
+            worker.store().status_of(&id).await.unwrap(),
+            Some(SessionStatus::Failed)
+        );
+
+        cleanup(&id).await;
+    }
+
+    /// **The same secrets a repository's script could print, from the one that
+    /// runs in the workspace.**
+    ///
+    /// `Failed` is stored append-only and never pruned, so this is the
+    /// standing known-positive for the new route rather than a repetition of
+    /// the repository one. Two values, by the two ways a session carries one:
+    ///
+    /// * `STRIPE_KEY` is in the environment, which is the obvious half;
+    /// * `DATABASE_URL` is in **no process environment at all** — it reaches
+    ///   this session only as a line in a checkout's `.env`, which is the set
+    ///   `Secrets::carried_by`'s third argument is for. It is the bait: with
+    ///   `written` left out of this call, the environment holds nothing to
+    ///   match it against and it is stored whole.
+    ///
+    /// The workspace's script is also the one that can read *every* checkout's
+    /// file, because it runs after the last of them is written.
+    #[tokio::test]
+    async fn a_secret_a_failing_environment_setup_script_printed_is_not_in_the_stored_event() {
+        const IN_THE_ENVIRONMENT: &str = "sk_live_51QxR7mKv9ZtB3nWfA8";
+        const IN_A_FILE_ONLY: &str = "postgres://app:Qm4vT8xLe2Rd@db:5432/web";
+
+        let (_origin, remote) = origin().await;
+        let home = TempDir::new().unwrap();
+        let worker = std::sync::Arc::new(Worker::open(home.path()).await.unwrap());
+        let id = SessionId::new();
+
+        // The script names neither value, only the variable and the file —
+        // which is how a real one meets them: `set -x`, a tool echoing its
+        // configuration, a migration failing against a URL it was given.
+        let mut frame = with_workspace_setup(
+            &remote,
+            &id,
+            None,
+            "echo \"charge failed: $STRIPE_KEY\" >&2\n\
+             cat backend/.env >&2\n\
+             exit 1\n",
+        );
+        if let ToWorker::CreateWorkspace(ref mut c) = frame {
+            c.env = vec![("STRIPE_KEY".to_string(), IN_THE_ENVIRONMENT.to_string())];
+            c.repos[0].env_file = Some(ft_proto::EnvFile {
+                path: ".env".into(),
+                variables: vec![("DATABASE_URL".to_string(), IN_A_FILE_ONLY.to_string())],
+            });
+        }
+
+        exchange(&worker, vec![hello(), frame]).await;
+
+        let stored = stored_events(&worker).await;
+        assert!(!stored.is_empty(), "the session recorded nothing at all");
+        for (label, payload) in &stored {
+            for secret in [IN_THE_ENVIRONMENT, IN_A_FILE_ONLY] {
+                assert!(!payload.contains(secret), "{label} kept it: {payload}");
+            }
+        }
+
+        let (_, failure) = stored
+            .iter()
+            .find(|(label, _)| label == "Failed")
+            .expect("a workspace script that exits 1 fails the session");
+        for name in ["[redacted: STRIPE_KEY]", "[redacted: DATABASE_URL]"] {
+            assert!(
+                failure.contains(name),
+                "the reader should see which variable stood there: {failure}"
+            );
+        }
+
+        cleanup(&id).await;
+    }
+
     #[tokio::test]
     async fn resume_replays_what_a_sleeping_laptop_missed() {
         let (_origin, remote) = origin().await;
