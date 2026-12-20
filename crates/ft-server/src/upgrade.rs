@@ -73,7 +73,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 47] = [
+const THE_PROGRAMME: [i64; 48] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -814,6 +814,21 @@ const THE_PROGRAMME: [i64; 47] = [
     // **May it share a transaction?** With itself, and it is two statements
     // against one table. Nothing else is in the file.
     20261219120000, // an_organisation_was_paid_for  the paywall's cache
+    //
+    // **Can it refuse?** No. It creates a table nothing references yet, two
+    // indexes on it, and a policy on it. A `CREATE TABLE` cannot collide with
+    // data that does not exist, and the unique index is built on an empty
+    // table, so there is no row that could already violate it.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `session_acts`, which it
+    // has just created and which nothing else can be holding. It takes a
+    // `ROW EXCLUSIVE`-grade reference on `sessions`, `organizations` and
+    // `users` for the foreign keys — a catalogue write against each, not a
+    // scan, because the referencing table is empty.
+    //
+    // **May it share a transaction?** With itself, and it is four statements
+    // against one new table. Nothing else is in the file.
+    20261220120000, // who_did_this  who approved what, for shared sessions
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane

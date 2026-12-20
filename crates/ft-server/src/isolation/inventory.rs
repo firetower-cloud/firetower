@@ -247,6 +247,25 @@ pub(super) const EXCUSED: &[Excused] = &[
                  invisible.",
     },
     Excused {
+        table: "session_acts",
+        why: Why::Unproven,
+        reason: "Who did what in a session — which person answered which \
+                 permission prompt, and what they decided. Both statements \
+                 carry the organisation: `Db::who_answered` filters on it \
+                 beside the session, and `Db::record_act` takes it off the \
+                 session row inside a `WHERE` that names it, so a row cannot \
+                 be written into another tenant's conversation by id. The \
+                 table is also under `org_isolation`. What is missing is an \
+                 assertion that any of that is true — `who_answered_a_prompt_\
+                 is_recorded_and_reads_back_by_request` proves the read works, \
+                 not that it is scoped, and a filter nothing tests is a filter \
+                 somebody can delete. It is named here rather than claimed as \
+                 covered, because this table is the audit trail for a \
+                 colleague acting under somebody else's identity and reading \
+                 one organisation's into another would be precisely the kind \
+                 of leak it exists to prevent.",
+    },
+    Excused {
         table: "session_controls",
         why: Why::Elsewhere,
         reason: "The model, thinking level and permission mode a session is \
