@@ -6,17 +6,24 @@
 //! `worker.db` is append-only and never pruned, so a secret that reaches it is
 //! there for the life of the machine.
 //!
-//! **The environment is not all of it.** A repository's variables also go into
-//! a `.env` file inside its checkout, and two configurations put a value in
-//! that file that never reaches the environment this is built from — so it is
-//! in no secret set and is replaced nowhere. Both are in
-//! `ft_server::api::sessions`, where the launch environment is assembled: two
-//! repositories setting the same variable keep one value between them and the
-//! loser is still written to its own file, and a repository that sets the
-//! agent's own key variable has it taken out of the environment entirely and
-//! written to its file all the same. A setup script whose tooling reads that
-//! file — which is what the file is for — can print either into a failure.
-//! Known, measured and not closed here.
+//! **The environment is not all of it, so it is not all this is built from.**
+//! A session's variables also go into `.env` files inside its checkouts, and
+//! three configurations put a value in one of those that never reaches the
+//! environment. All three are in `ft_server::api::sessions`, where the launch
+//! environment is assembled: two repositories setting the same variable keep
+//! one value between them and the loser is still written to its own file; a
+//! repository that sets the agent's own key variable has it taken out of the
+//! environment entirely and written to its file all the same; and a project's
+//! environment sets a variable that a repository then overrides, which leaves
+//! the environment's value in every *other* checkout's file and in no process
+//! at all. A setup script whose tooling reads that file — which is what the
+//! file is for — can print any of them into a failure, and a failure is a
+//! stored event.
+//!
+//! So [`Secrets::carried_by`] is given the files as well as the environment.
+//! The first two were measured and recorded here while they were open; the
+//! third would have joined them, and
+//! `a_value_written_into_a_file_is_hidden_too` is what holds all three shut.
 //!
 //! **This replaces whole values and nothing else.** Not a prefix, not a
 //! substring, not a pattern that looks like a key. That is a deliberate
@@ -115,10 +122,24 @@ impl Secrets {
     /// names is exempt alongside the worker's own — the worker pushes last
     /// and a process environment takes the last, so what a script can print
     /// is the worker's value, not the session's.
-    pub fn carried_by(env: &[(String, String)], paths: &[&str]) -> Self {
+    ///
+    /// `written` is everything this session was handed in a **file** rather
+    /// than in its environment, which the module header explains is not the
+    /// same set. **The `paths` exemption does not reach it**, and that is the
+    /// point of it being a second argument rather than more of the first: the
+    /// exemption is by provenance — the names this worker pushed itself — and
+    /// nothing in a `.env` was pushed by this worker. A repository whose file
+    /// sets `PATH` has that value replaced in its build output, which is
+    /// noise rather than a leak, and is the right way round.
+    pub fn carried_by(
+        env: &[(String, String)],
+        paths: &[&str],
+        written: &[(String, String)],
+    ) -> Self {
         let mut values: Vec<(String, String)> = env
             .iter()
             .filter(|(name, value)| !paths.contains(&name.as_str()) && worth_hiding(value))
+            .chain(written.iter().filter(|(_, value)| worth_hiding(value)))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
 
@@ -228,8 +249,11 @@ mod tests {
     /// else in this module is worth anything.
     #[test]
     fn a_token_is_replaced_by_the_name_of_the_variable_holding_it() {
-        let secrets =
-            Secrets::carried_by(&env(&[("STRIPE_KEY", "sk_live_51QxR7mKv9ZtB3nWfA8")]), &[]);
+        let secrets = Secrets::carried_by(
+            &env(&[("STRIPE_KEY", "sk_live_51QxR7mKv9ZtB3nWfA8")]),
+            &[],
+            &[],
+        );
         let said = secrets.scrub("Error: no such key sk_live_51QxR7mKv9ZtB3nWfA8 on this account");
 
         assert_eq!(
@@ -253,7 +277,7 @@ mod tests {
         ]);
 
         assert!(
-            Secrets::carried_by(&ordinary, &[]).is_empty(),
+            Secrets::carried_by(&ordinary, &[], &[]).is_empty(),
             "nothing here is worth hiding"
         );
     }
@@ -272,6 +296,7 @@ mod tests {
     fn a_long_ordinary_value_is_replaced_too() {
         let secrets = Secrets::carried_by(
             &env(&[("COMPOSE_PROJECT_NAME", "ft-s_01ma7gbs6w227s0efv3zv43btp")]),
+            &[],
             &[],
         );
 
@@ -309,6 +334,7 @@ mod tests {
                 "FIRETOWER_CGROUP_PARENT",
                 "CODEX_HOME",
             ],
+            &[],
         );
 
         let line = "/Users/t/.firetower/worker/worktrees/s_01/acme/package.json: not found";
@@ -360,7 +386,7 @@ mod tests {
             // And `~/`, which the shape accepted for the same reason.
             ("SIGNING_KEY", "~/8kQnT2pVx9LmZaWd3Ry7Fg5HjKsEuN1bCvXo4P"),
         ] {
-            let secrets = Secrets::carried_by(&env(&[(name, value)]), &[]);
+            let secrets = Secrets::carried_by(&env(&[(name, value)]), &[], &[]);
 
             assert_eq!(
                 secrets.scrub(&format!("error: rejected {value} (401)")),
@@ -368,6 +394,61 @@ mod tests {
                 "{value} reached the database"
             );
         }
+    }
+
+    /// **The gap this module used to record and not close.** A value can be
+    /// written into a `.env` inside a checkout without ever reaching the
+    /// session's environment, and a setup script reading that file — which is
+    /// what the file is for — prints it into a failure that is stored forever.
+    ///
+    /// Three configurations do it, and each is one row here. The bait is that
+    /// the environment holds *nothing*: with the files left out, every one of
+    /// these came back unchanged.
+    #[test]
+    fn a_value_written_into_a_file_is_hidden_too() {
+        for (name, value) in [
+            // Two repositories set the same variable. One value reaches the
+            // environment; the loser is still written to its own file.
+            ("DATABASE_URL", "postgres://app:Qm4vT8xLe2Rd@db:5432/web"),
+            // A repository sets the agent's own key variable, which is taken
+            // out of the environment entirely and written to the file anyway.
+            ("ANTHROPIC_API_KEY", "sk-ant-api03-7hQ2vLp9XeRtK4mZ"),
+            // A project's environment sets a variable a repository overrides,
+            // which leaves the environment's value in every other checkout's
+            // file and in no process at all.
+            ("STRIPE_KEY", "sk_live_51QxR7mKv9ZtB3nWfA8"),
+        ] {
+            let secrets = Secrets::carried_by(&[], &[], &env(&[(name, value)]));
+
+            assert_eq!(
+                secrets.scrub(&format!("error: rejected {value} (401)")),
+                format!("error: rejected [redacted: {name}] (401)"),
+                "{value} reached the database"
+            );
+        }
+    }
+
+    /// The `paths` exemption is about what this worker pushed, so it stops at
+    /// the environment. A repository's file setting one of those names is
+    /// somebody's configuration and is replaced like anything else — noisy,
+    /// and the safe direction.
+    #[test]
+    fn a_declared_path_name_in_a_file_is_not_exempt() {
+        let secrets = Secrets::carried_by(
+            &env(&[("PATH", "/usr/local/bin:/usr/bin:/bin")]),
+            &["PATH"],
+            &env(&[("PATH", "/opt/Qm4vT8xLe2Rd/bin")]),
+        );
+
+        assert_eq!(
+            secrets.scrub("sh: /opt/Qm4vT8xLe2Rd/bin/node: not found"),
+            "sh: [redacted: PATH]/node: not found"
+        );
+        assert_eq!(
+            secrets.scrub("sh: /usr/local/bin/node: not found"),
+            "sh: /usr/local/bin/node: not found",
+            "the worker's own push is still exempt"
+        );
     }
 
     /// A password and the connection string built around it are both
@@ -384,6 +465,7 @@ mod tests {
                     "postgres://app:7hQ2vLp9XeRt@db.internal:5432/billing",
                 ),
             ]),
+            &[],
             &[],
         );
 
@@ -402,7 +484,8 @@ mod tests {
     /// become "substring".
     #[test]
     fn a_fragment_of_a_secret_is_not_an_answer() {
-        let secrets = Secrets::carried_by(&env(&[("TOKEN", "sk_live_51QxR7mKv9ZtB3nWfA8")]), &[]);
+        let secrets =
+            Secrets::carried_by(&env(&[("TOKEN", "sk_live_51QxR7mKv9ZtB3nWfA8")]), &[], &[]);
 
         for guess in ["sk_live_51QxR7mKv9Z", "51QxR7mKv9ZtB3nWfA8", "sk_live_"] {
             assert_eq!(
@@ -422,7 +505,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            Secrets::carried_by(&both, &[]).scrub("key sk_live_51QxR7mKv9ZtB3nWfA8"),
+            Secrets::carried_by(&both, &[], &[]).scrub("key sk_live_51QxR7mKv9ZtB3nWfA8"),
             "key [redacted: A_TOKEN]"
         );
     }
@@ -431,7 +514,8 @@ mod tests {
     /// is what makes this cheap enough to put on a per-line path.
     #[test]
     fn text_holding_no_secret_is_not_copied() {
-        let secrets = Secrets::carried_by(&env(&[("TOKEN", "sk_live_51QxR7mKv9ZtB3nWfA8")]), &[]);
+        let secrets =
+            Secrets::carried_by(&env(&[("TOKEN", "sk_live_51QxR7mKv9ZtB3nWfA8")]), &[], &[]);
 
         assert!(matches!(
             secrets.scrub("npm ERR! code ELIFECYCLE"),
