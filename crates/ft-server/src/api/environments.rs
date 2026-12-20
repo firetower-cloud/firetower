@@ -54,6 +54,12 @@ use crate::environments::{
     env_scope_of, Environment, EnvironmentEdit, NewEnvironment, Refused, Root,
 };
 use crate::projects::Project;
+// **The repositories screen's type, not a second one of the same shape.**
+// utoipa registers a schema by its short name, so a second `EnvVariable` would
+// silently become whichever of the two the generator reached last — the hazard
+// `api::access::FiledRef` is named for. One name and one value on the wire is
+// one type.
+use super::repos::EnvVariable;
 use crate::vault::Key;
 use crate::AppState;
 use axum::{extract::Path, http::StatusCode, Extension, Json};
@@ -73,6 +79,10 @@ use utoipa::ToSchema;
 /// noun: a write with an empty value looks like a removal somebody typed in
 /// the wrong place, and doing it quietly would leave the old value standing.
 const EMPTY_VALUE: &str = "paste the value, or remove this variable instead";
+
+/// A set with nothing usable in it. `api::repos`' sentence for the same
+/// answer.
+const NOTHING_TO_STORE: &str = "nothing to store";
 
 /// A refusal somebody can act on, rather than a 500 with a backtrace in it.
 ///
@@ -108,6 +118,30 @@ pub struct EnvironmentRepos {
 pub struct NewVariable {
     /// What to store from now on. The previous value is not recoverable.
     pub value: String,
+}
+
+/// A set of variables to hold, typed one at a time or pasted as a whole
+/// `.env`.
+///
+/// **The same route for both, because they are the same thing arriving in two
+/// shapes** — `api::repos::NewEnv`'s shape, and the file is the shape people
+/// already have. The pasted text is parsed by `ft_core::dotenv::parse` on this
+/// side rather than in a browser: quoting is where this goes wrong, and there
+/// should be one implementation of it.
+///
+/// **Additive.** A name not mentioned is left alone, so a paste adds to what is
+/// there rather than replacing the set. Removing one is
+/// [`remove_environment_variable`], by name, which is the act somebody means
+/// when they mean it.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentVariables {
+    /// Typed, one name and one value at a time.
+    #[serde(default)]
+    pub variables: Vec<EnvVariable>,
+    /// A pasted `.env`, as text.
+    #[serde(default)]
+    pub dotenv: Option<String>,
 }
 
 /// Which environment a project should start with.
@@ -377,6 +411,113 @@ pub(super) async fn set_environment_variable(
         .await?;
     tracing::info!(by = %me.username, environment = %environment.name, variable = %name, "environment variable set");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Hold a set of variables for this environment, typed or pasted.
+///
+/// **`Admin`, and the holder, exactly as the single-variable route has them.**
+/// A bulk route is a new door into the same room: it goes through
+/// [`administered`] and [`sealed_against`] rather than restating either, so
+/// there is one answer to who may write a variable name and one answer to who
+/// it is sealed against.
+///
+/// **One transaction, so a paste is all or nothing.** Sixteen requests leave
+/// whatever landed when the seventh fails, and a half-applied `.env` is a
+/// session that starts with a configuration nobody wrote.
+/// [`crate::vault::Vault::put_all`] is the one write.
+///
+/// **A name this refuses stops the whole set, and the answer says which.**
+/// That is the deliberate difference from `api::repos::put_repo_env`, which
+/// skips a bad line and reports it: there, a partial store is the ordinary
+/// outcome of pasting a file with a stray line in it. Here all-or-nothing is
+/// the point, and `ft_core::dotenv::check` is about to carry a denylist of
+/// names that change how a shell starts — a name refused for *that* reason
+/// must not be quietly dropped out of a set that otherwise succeeded. Both
+/// routes read the same `check`, through `parse` for the pasted half, so
+/// neither can disagree with it about which names are allowed.
+#[utoipa::path(
+    put, path = "/api/v1/environments/{id}/variables", tag = "environments",
+    params(("id" = String, Path, description = "Environment id")),
+    request_body = EnvironmentVariables,
+    responses((status = 200, body = Environment), (status = 400, body = ApiError), (status = 404, body = ApiError)),
+)]
+pub(super) async fn set_environment_variables(
+    Acting(state): Acting<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(req): Json<EnvironmentVariables>,
+) -> ApiResult<Json<Environment>> {
+    let me = whoever(&principal)?;
+    let environment = administered(&state, me.id.as_str(), &id).await?;
+
+    let mut keeping: Vec<ft_core::dotenv::Variable> = Vec::new();
+    let mut refused: Vec<String> = Vec::new();
+
+    for typed in &req.variables {
+        let name = typed.name.trim().to_string();
+        match ft_core::dotenv::check(&name) {
+            Ok(()) => keeping.push(ft_core::dotenv::Variable {
+                name,
+                // As it arrived. See the single-variable route.
+                value: typed.value.clone(),
+            }),
+            Err(reason) => refused.push(reason),
+        }
+    }
+
+    if let Some(text) = req.dotenv.as_deref() {
+        let parsed = ft_core::dotenv::parse(text);
+        keeping.extend(parsed.variables);
+        // The line, because a paste of twenty is read by somebody looking for
+        // which one of them this is about.
+        refused.extend(
+            parsed
+                .rejected
+                .into_iter()
+                .map(|r| format!("line {}: {}", r.line, r.reason)),
+        );
+    }
+
+    if !refused.is_empty() {
+        return Err(ApiError::new(ErrorCode::InvalidRequest, refused.join("; ")));
+    }
+    if keeping.is_empty() {
+        return Err(ApiError::new(ErrorCode::InvalidRequest, NOTHING_TO_STORE));
+    }
+
+    // Later wins, across the two halves as well as within the pasted one —
+    // `parse` settles it for the text and this settles it for the whole
+    // request, so one name is one write and the answer does not depend on
+    // which field it arrived in.
+    let mut settled: Vec<ft_core::dotenv::Variable> = Vec::with_capacity(keeping.len());
+    for variable in keeping {
+        match settled.iter_mut().find(|v| v.name == variable.name) {
+            Some(existing) => existing.value = variable.value,
+            None => settled.push(variable),
+        }
+    }
+
+    let holder = sealed_against(&state, &id).await?;
+    let values: Vec<(&str, &str)> = settled
+        .iter()
+        .map(|v| (v.name.as_str(), v.value.as_str()))
+        .collect();
+    state
+        .vault
+        .put_all(
+            acting_in(&principal)?,
+            &env_scope_of(&id),
+            &holder,
+            &values,
+            &format!("set on the environment {}", environment.name),
+        )
+        .await?;
+    tracing::info!(
+        by = %me.username, environment = %environment.name,
+        variables = values.len(), "environment variables set",
+    );
+
+    one_environment(Acting(state), Extension(principal), Path(id)).await
 }
 
 /// Stop holding a variable for this environment.
@@ -955,6 +1096,239 @@ mod tests {
             StatusCode::NO_CONTENT,
             "absent is success",
         );
+    }
+
+    /// A pasted `.env` is parsed **here**, with the quoting, the `export `
+    /// prefix, the comments and the blank lines that a real file has.
+    ///
+    /// The fixture is a file somebody would actually paste. What it asserts is
+    /// that the names arrive, which is all a read can say — the values are
+    /// `ft_core::dotenv`'s own tested business, and asserting them here would
+    /// need a route that hands one back.
+    #[tokio::test]
+    async fn a_pasted_dotenv_is_parsed_on_this_side_and_stored_in_one_write() {
+        let (state, me) = fixture().await;
+        let one = made(&state, &me, "Acme CI").await;
+        let id = one.id.as_str().to_string();
+
+        let Json(seen) = set_environment_variables(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path(id.clone()),
+            Json(EnvironmentVariables {
+                variables: vec![EnvVariable {
+                    name: "  TYPED_ONE  ".into(),
+                    value: "from the form".into(),
+                }],
+                dotenv: Some(
+                    "# what CI needs\n\
+                     export DATABASE_URL=\"postgres://here/db\"\n\
+                     \n\
+                     API_KEY='sk-live'\n\
+                     EMPTY=\n\
+                     DATABASE_URL=postgres://later/wins\n"
+                        .into(),
+                ),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let mut names = seen.variables.clone();
+        names.sort();
+        assert_eq!(
+            names,
+            ["API_KEY", "DATABASE_URL", "EMPTY", "TYPED_ONE"],
+            "the comment and the blank line are not variables, and a name set \
+             twice is one",
+        );
+
+        // The value the repeated name settled on is the later one, which is
+        // what the shell does. Read back through the vault, because no route
+        // hands a value back.
+        let org = crate::api::access::acting_in(&me).unwrap().clone();
+        let holder = sealed_against(&state, &id).await.unwrap();
+        let scope = env_scope_of(&id);
+        for (name, want) in [
+            ("DATABASE_URL", "postgres://later/wins"),
+            ("API_KEY", "sk-live"),
+            ("TYPED_ONE", "from the form"),
+            ("EMPTY", ""),
+        ] {
+            assert_eq!(
+                state
+                    .vault
+                    .get(
+                        crate::vault::Key::of(&org, &scope, name, &holder),
+                        "checking what the paste stored",
+                    )
+                    .await
+                    .unwrap()
+                    .as_deref()
+                    .map(String::as_str),
+                Some(want),
+                "{name}",
+            );
+        }
+
+        // Additive: a second paste leaves the first alone.
+        let Json(seen) = set_environment_variables(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path(id.clone()),
+            Json(EnvironmentVariables {
+                variables: vec![],
+                dotenv: Some("ADDED_LATER=yes\n".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        let mut names = seen.variables.clone();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "ADDED_LATER",
+                "API_KEY",
+                "DATABASE_URL",
+                "EMPTY",
+                "TYPED_ONE"
+            ],
+        );
+    }
+
+    /// **A refused name stops the whole set, and the answer says which.**
+    ///
+    /// The difference from `api::repos::put_repo_env`, which skips and
+    /// reports: a paste here is all or nothing, so a name the rules refuse
+    /// must not be quietly dropped out of a set that otherwise succeeded.
+    /// `ft_core::dotenv::check` is the one place those rules live and both of
+    /// this module's variable routes read it, so neither can disagree with it.
+    #[tokio::test]
+    async fn one_refused_name_stops_the_whole_set_and_says_which() {
+        let (state, me) = fixture().await;
+        let one = made(&state, &me, "Acme CI").await;
+        let id = one.id.as_str().to_string();
+
+        // Something already held, so the assertion below is about the set
+        // being refused rather than about an environment holding nothing.
+        set_environment_variable(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path((id.clone(), "DATABASE_URL".into())),
+            Json(NewVariable {
+                value: "postgres://here".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let no = set_environment_variables(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path(id.clone()),
+            Json(EnvironmentVariables {
+                variables: vec![],
+                dotenv: Some("GOOD_ONE=yes\nmy-var=no\n".into()),
+            }),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(no.code, ErrorCode::InvalidRequest);
+        assert!(why(&no).contains("line 2"), "{}", why(&no));
+        assert!(why(&no).contains("my-var"), "{}", why(&no));
+
+        // And the good one in the same paste did not land, which is what
+        // all-or-nothing means.
+        let Json(seen) = one_environment(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path(id.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seen.variables,
+            ["DATABASE_URL"],
+            "the set was refused whole, and what was already held stayed",
+        );
+
+        // A typed name is held to the same rules, and so is a set with
+        // nothing usable in it.
+        let no = set_environment_variables(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path(id.clone()),
+            Json(EnvironmentVariables {
+                variables: vec![EnvVariable {
+                    name: "9lives".into(),
+                    value: "x".into(),
+                }],
+                dotenv: None,
+            }),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert!(why(&no).contains("9lives"), "{}", why(&no));
+
+        let no = set_environment_variables(
+            Acting(state),
+            Extension(me),
+            Path(id),
+            Json(EnvironmentVariables {
+                variables: vec![],
+                dotenv: Some("# only a comment\n".into()),
+            }),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(why(&no), NOTHING_TO_STORE);
+    }
+
+    /// The bulk route is a new door into the same room, so it is the same
+    /// level: a writer in the directory cannot paste a `.env` into a shared
+    /// environment either.
+    #[tokio::test]
+    async fn pasting_into_a_shared_environment_takes_admin_like_every_other_write() {
+        let (state, me) = fixture().await;
+        let ana = colleague(&state, "ana").await;
+        let directory = a_directory(&state, &me, "Backend").await;
+        granted(&state, &directory, &me, &ana, Level::Writer).await;
+
+        let (_, Json(shared)) = create_environment(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Json(NewEnvironment {
+                name: "Shared CI".into(),
+                description: None,
+                directory_id: Some(ft_core::DirectoryId::from_stored(directory)),
+            }),
+        )
+        .await
+        .unwrap();
+        let id = shared.id.as_str().to_string();
+
+        let no = set_environment_variables(
+            Acting(state.clone()),
+            Extension(ana.clone()),
+            Path(id.clone()),
+            Json(EnvironmentVariables {
+                variables: vec![],
+                dotenv: Some("BASH_ENV=/tmp/hers\n".into()),
+            }),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(no.code, ErrorCode::NotFound, "absent, not refused");
+
+        let Json(after) = one_environment(Acting(state), Extension(me), Path(id))
+            .await
+            .unwrap();
+        assert!(after.variables.is_empty(), "nothing was written");
     }
 
     /// A name a shell would not accept is refused where it is typed, and a

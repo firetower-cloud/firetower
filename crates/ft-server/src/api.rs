@@ -863,6 +863,7 @@ async fn credential_on(
         crate::environments::NewEnvironment,
         crate::environments::EnvironmentEdit,
         environments::EnvironmentRepos,
+        environments::EnvironmentVariables,
         environments::NewVariable,
         environments::ChosenEnvironment,
         crate::roles::import::ProfileDrop,
@@ -1174,6 +1175,7 @@ pub fn router() -> OpenApiRouter<AppState> {
             environments::delete_environment
         ))
         .routes(routes!(environments::set_environment_repos))
+        .routes(routes!(environments::set_environment_variables))
         .routes(routes!(
             environments::set_environment_variable,
             environments::remove_environment_variable

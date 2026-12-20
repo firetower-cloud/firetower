@@ -421,6 +421,39 @@ impl Vault {
         Ok(())
     }
 
+    /// Store many values at one scope, for one owner, in **one transaction**.
+    ///
+    /// A pasted `.env` is one decision, so it is one write. With a transaction
+    /// per variable a failure on the seventh leaves six stored and nothing to
+    /// say which — the gap [`Self::hand_over_in`] describes, arriving here for
+    /// the same reason, and the whole of why this exists beside [`Self::put`].
+    ///
+    /// One owner and one scope for every value, because the caller is a
+    /// resource writing its own: an environment's variables are all sealed
+    /// against the environment's holder. A caller wanting two owners wants two
+    /// calls, and should think about why.
+    ///
+    /// A name appearing twice is written twice, later winning, which is what
+    /// the shell and `ft_core::dotenv::parse` both do. Nothing here dedupes:
+    /// the grammar decided that before this was called.
+    pub async fn put_all(
+        &self,
+        org: &Org,
+        scope: &str,
+        owner: &str,
+        values: &[(&str, &str)],
+        reason: &str,
+    ) -> Result<()> {
+        let here = self.keyed(org.as_str());
+        let mut tx = here.begin().await?;
+        for (name, value) in values {
+            self.put_in(tx.tx(), Key::of(org, scope, name, owner), value, reason)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Publish a credential and its connection metadata in one transaction.
     pub(crate) async fn put_in(
         &self,

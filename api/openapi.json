@@ -3000,6 +3000,69 @@
         }
       }
     },
+    "/api/v1/environments/{id}/variables": {
+      "put": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Hold a set of variables for this environment, typed or pasted.",
+        "description": "**`Admin`, and the holder, exactly as the single-variable route has them.**\nA bulk route is a new door into the same room: it goes through\n[`administered`] and [`sealed_against`] rather than restating either, so\nthere is one answer to who may write a variable name and one answer to who\nit is sealed against.\n\n**One transaction, so a paste is all or nothing.** Sixteen requests leave\nwhatever landed when the seventh fails, and a half-applied `.env` is a\nsession that starts with a configuration nobody wrote.\n[`crate::vault::Vault::put_all`] is the one write.\n\n**A name this refuses stops the whole set, and the answer says which.**\nThat is the deliberate difference from `api::repos::put_repo_env`, which\nskips a bad line and reports it: there, a partial store is the ordinary\noutcome of pasting a file with a stray line in it. Here all-or-nothing is\nthe point, and `ft_core::dotenv::check` is about to carry a denylist of\nnames that change how a shell starts — a name refused for *that* reason\nmust not be quietly dropped out of a set that otherwise succeeded. Both\nroutes read the same `check`, through `parse` for the pasted half, so\nneither can disagree with it about which names are allowed.",
+        "operationId": "set_environment_variables",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvironmentVariables"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/environments/{id}/variables/{name}": {
       "put": {
         "tags": [
@@ -16070,6 +16133,26 @@
             "items": {
               "$ref": "#/components/schemas/RepoId"
             }
+          }
+        }
+      },
+      "EnvironmentVariables": {
+        "type": "object",
+        "description": "A set of variables to hold, typed one at a time or pasted as a whole\n`.env`.\n\n**The same route for both, because they are the same thing arriving in two\nshapes** — `api::repos::NewEnv`'s shape, and the file is the shape people\nalready have. The pasted text is parsed by `ft_core::dotenv::parse` on this\nside rather than in a browser: quoting is where this goes wrong, and there\nshould be one implementation of it.\n\n**Additive.** A name not mentioned is left alone, so a paste adds to what is\nthere rather than replacing the set. Removing one is\n[`remove_environment_variable`], by name, which is the act somebody means\nwhen they mean it.",
+        "properties": {
+          "dotenv": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A pasted `.env`, as text."
+          },
+          "variables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnvVariable"
+            },
+            "description": "Typed, one name and one value at a time."
           }
         }
       },

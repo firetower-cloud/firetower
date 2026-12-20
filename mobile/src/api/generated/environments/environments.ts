@@ -31,6 +31,7 @@ import type {
   Environment,
   EnvironmentEdit,
   EnvironmentRepos,
+  EnvironmentVariables,
   NewEnvironment,
   NewVariable,
   Project
@@ -633,6 +634,114 @@ export const useSetEnvironmentRepos = <TError = ApiError,
         TContext
       > => {
       return useMutation(getSetEnvironmentReposMutationOptions(options), queryClient);
+    }
+    export const getSetEnvironmentVariablesUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/environments/${id}/variables`
+}
+
+/**
+ * **`Admin`, and the holder, exactly as the single-variable route has them.**
+ * A bulk route is a new door into the same room: it goes through
+ * [`administered`] and [`sealed_against`] rather than restating either, so
+ * there is one answer to who may write a variable name and one answer to who
+ * it is sealed against.
+ *
+ * **One transaction, so a paste is all or nothing.** Sixteen requests leave
+ * whatever landed when the seventh fails, and a half-applied `.env` is a
+ * session that starts with a configuration nobody wrote.
+ * [`crate::vault::Vault::put_all`] is the one write.
+ *
+ * **A name this refuses stops the whole set, and the answer says which.**
+ * That is the deliberate difference from `api::repos::put_repo_env`, which
+ * skips a bad line and reports it: there, a partial store is the ordinary
+ * outcome of pasting a file with a stray line in it. Here all-or-nothing is
+ * the point, and `ft_core::dotenv::check` is about to carry a denylist of
+ * names that change how a shell starts — a name refused for *that* reason
+ * must not be quietly dropped out of a set that otherwise succeeded. Both
+ * routes read the same `check`, through `parse` for the pasted half, so
+ * neither can disagree with it about which names are allowed.
+ * @summary Hold a set of variables for this environment, typed or pasted.
+ */
+export const setEnvironmentVariables = async (id: string,
+    environmentVariables: EnvironmentVariables, options?: Parameters<typeof http>[1]): Promise<Environment> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<Environment>(getSetEnvironmentVariablesUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(environmentVariables)
+  }
+);}
+
+
+
+
+
+export const getSetEnvironmentVariablesMutationKey = () => ['setEnvironmentVariables'] as const;
+
+export const getSetEnvironmentVariablesMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setEnvironmentVariables>>, TError,SetEnvironmentVariablesMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof setEnvironmentVariables>>, TError,SetEnvironmentVariablesMutationVariables, TContext> => {
+
+const mutationKey = getSetEnvironmentVariablesMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setEnvironmentVariables>>, SetEnvironmentVariablesMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  setEnvironmentVariables(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SetEnvironmentVariablesMutationResult = NonNullable<Awaited<ReturnType<typeof setEnvironmentVariables>>>
+    export type SetEnvironmentVariablesMutationBody = EnvironmentVariables
+    export type SetEnvironmentVariablesMutationError = ApiError
+    export type SetEnvironmentVariablesMutationVariables = {id: string;data: EnvironmentVariables}
+
+    /**
+ * @summary Hold a set of variables for this environment, typed or pasted.
+ */
+export const useSetEnvironmentVariables = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setEnvironmentVariables>>, TError,SetEnvironmentVariablesMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof setEnvironmentVariables>>,
+        TError,
+        SetEnvironmentVariablesMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSetEnvironmentVariablesMutationOptions(options), queryClient);
     }
     export const getSetEnvironmentVariableUrl = (id: string,
     name: string,) => {

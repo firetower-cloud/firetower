@@ -122,6 +122,7 @@ export * from './environment';
 export * from './environmentEdit';
 export * from './environmentId';
 export * from './environmentRepos';
+export * from './environmentVariables';
 export * from './envVariable';
 export * from './errorCode';
 export * from './event';

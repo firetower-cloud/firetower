@@ -153,6 +153,56 @@ export const SetEnvironmentReposResponse = zod.object({
 }).describe('An environment, as the list reads it.')
 
 /**
+ * **`Admin`, and the holder, exactly as the single-variable route has them.**
+ * A bulk route is a new door into the same room: it goes through
+ * [`administered`] and [`sealed_against`] rather than restating either, so
+ * there is one answer to who may write a variable name and one answer to who
+ * it is sealed against.
+ *
+ * **One transaction, so a paste is all or nothing.** Sixteen requests leave
+ * whatever landed when the seventh fails, and a half-applied `.env` is a
+ * session that starts with a configuration nobody wrote.
+ * [`crate::vault::Vault::put_all`] is the one write.
+ *
+ * **A name this refuses stops the whole set, and the answer says which.**
+ * That is the deliberate difference from `api::repos::put_repo_env`, which
+ * skips a bad line and reports it: there, a partial store is the ordinary
+ * outcome of pasting a file with a stray line in it. Here all-or-nothing is
+ * the point, and `ft_core::dotenv::check` is about to carry a denylist of
+ * names that change how a shell starts — a name refused for *that* reason
+ * must not be quietly dropped out of a set that otherwise succeeded. Both
+ * routes read the same `check`, through `parse` for the pasted half, so
+ * neither can disagree with it about which names are allowed.
+ * @summary Hold a set of variables for this environment, typed or pasted.
+ */
+export const SetEnvironmentVariablesParams = zod.object({
+  "id": zod.string().describe('Environment id')
+})
+
+export const SetEnvironmentVariablesBody = zod.object({
+  "dotenv": zod.string().nullish().describe('A pasted `.env`, as text.'),
+  "variables": zod.array(zod.object({
+  "name": zod.string(),
+  "value": zod.string()
+})).optional().describe('Typed, one name and one value at a time.')
+}).describe('A set of variables to hold, typed one at a time or pasted as a whole\n`.env`.\n\n**The same route for both, because they are the same thing arriving in two\nshapes** — `api::repos::NewEnv`\'s shape, and the file is the shape people\nalready have. The pasted text is parsed by `ft_core::dotenv::parse` on this\nside rather than in a browser: quoting is where this goes wrong, and there\nshould be one implementation of it.\n\n**Additive.** A name not mentioned is left alone, so a paste adds to what is\nthere rather than replacing the set. Removing one is\n[`remove_environment_variable`], by name, which is the act somebody means\nwhen they mean it.')
+
+export const SetEnvironmentVariablesResponse = zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "description": zod.string().nullish(),
+  "envFile": zod.string().nullish().describe('Where the variables are written inside the workspace, or nothing.'),
+  "id": zod.string().describe('Identifies an environment — what a session starts with, as against what it is and who can reach it.'),
+  "mayAdminister": zod.boolean().describe('Whether the person asking may change any of it: the script, the\nvariables, the repositories, the name.\n\n**Not `may_write`.** Everything writable on an environment is\nexecutable in somebody else\'s session, so the level is `admin` rather\nthan `writer`, and a field called `mayWrite` beside a project\'s\n`mayWrite` would read as the same question answered at the same level.'),
+  "name": zod.string(),
+  "path": zod.string().describe('Slashes on the wire, dots in the database — `ft_core::ResourcePath` is\nthe only place either spelling is written by hand.'),
+  "projects": zod.int().describe('How many projects point at it. Zero is an ordinary answer: an empty\nenvironment is one you made before you pointed anything at it.\n\n**Counted through [`filed_where`], like every other read.** An\nexception is written on one row, so an environment and the projects\npointing at it do not have the same audience — a bare `count(*)` would\ntell somebody named on the environment alone how many projects they\ncannot open. They are told zero, which is how many of them they could.'),
+  "repos": zod.array(zod.string().describe('Identifies a connected repository.')).describe('The repositories it brings, in the order they are checked out.'),
+  "setup": zod.string().nullish().describe('What runs before the agent does, or nothing.\n\nReturned to a reader at `Viewer`, which is deliberate: a shared setup\nscript runs on your machine in your name, and somebody who can be\nhanded it is somebody who should be able to read it first. It is the\n*writing* of it that is `admin`.'),
+  "updatedAt": zod.iso.datetime({"offset":true}),
+  "variables": zod.array(zod.string()).describe('The names of the variables it holds, **never the values**.\n\nDerived per request from the vault rather than stored, exactly as\n`ft_core::Repo::env` is: a screen that says what a session will bring\nhas no business opening any of them, and one route in the whole\nproduct hands a value back. How many an environment holds is the\nlength of this, so there is no count beside it to disagree with it.')
+}).describe('An environment, as the list reads it.')
+
+/**
  * **A name is the same kind of thing as a grant here**, which is why this is
  * `Admin` and not `Writer`. The worker runs setup under `sh -lc` and
  * `ft_core::dotenv::check` validates a name for syntax only, with no denylist

@@ -122,6 +122,7 @@ export * from './environment.ts';
 export * from './environmentEdit.ts';
 export * from './environmentId.ts';
 export * from './environmentRepos.ts';
+export * from './environmentVariables.ts';
 export * from './envVariable.ts';
 export * from './errorCode.ts';
 export * from './event.ts';
