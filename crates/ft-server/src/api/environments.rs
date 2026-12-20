@@ -799,6 +799,40 @@ mod tests {
         }
     }
 
+    /// A variable name two tests here use **incidentally**, checked against
+    /// the list that would stop it being usable.
+    ///
+    /// Neither of those tests is about `ft_core::dotenv`'s denylist. One is
+    /// about which *route* may bring a name into `environment:<id>`, and its
+    /// second half needs the environment's own route to accept a name; the
+    /// other is about the *level* a writer is refused at, and `check` runs
+    /// before the grant is read, so a refused name is answered by the list
+    /// instead of by the authorization under test. A name on that list
+    /// therefore does not weaken either test — it replaces the question each
+    /// one asks.
+    ///
+    /// **This is why `main` went red.** The branch that wrote these two tests
+    /// named `BASH_ENV`, the branch that added the denylist refused exactly
+    /// that name, and each was green where it was written. The premise is
+    /// asserted here rather than left implicit, so the next entry on that list
+    /// fails with a sentence saying what to do about it instead of an `unwrap`
+    /// a hundred lines down.
+    ///
+    /// A credential name is a deliberate choice of category: the list is about
+    /// names that change how a shell or a program *starts* — what it sources,
+    /// what it loads, what it is told to run — and what a key opens is not one
+    /// of those. The tests that *are* about the list name their own.
+    fn an_incidental_name() -> &'static str {
+        const NAME: &str = "STRIPE_KEY";
+        assert!(
+            ft_core::dotenv::check(NAME).is_ok(),
+            "`{NAME}` is on `ft_core::dotenv`'s refused list now, so it cannot be the \
+             incidental name here. Pick another ordinary one rather than changing what \
+             these tests assert — neither of them is about that list."
+        );
+        NAME
+    }
+
     async fn made(state: &AppState, who: &Principal, name: &str) -> Environment {
         let (status, Json(one)) = create_environment(
             Acting(state.clone()),
@@ -1571,12 +1605,18 @@ mod tests {
             .await
             .map(|_| ())
             .unwrap_err(),
+            // **An incidental name, because this test is about the level.**
+            // See [`an_incidental_name`]: `ft_core::dotenv::check` runs before
+            // the grant is read, so a denylisted name would be answered by
+            // that list rather than by the authorization below — and the
+            // assertion under this loop is that every one of them is
+            // `NotFound`.
             set_environment_variable(
                 Acting(state.clone()),
                 Extension(ana.clone()),
-                Path((id.clone(), "BASH_ENV".into())),
+                Path((id.clone(), an_incidental_name().into())),
                 Json(NewVariable {
-                    value: "/tmp/hers".into(),
+                    value: "sk_live_hers".into(),
                 }),
             )
             .await
@@ -1769,13 +1809,19 @@ mod tests {
         let one = made(&state, &me, "Acme CI").await;
         let scope = crate::environments::env_scope(&one.id);
 
+        // **An incidental name throughout** — see [`an_incidental_name`].
+        // This is about which *route* may bring a name into this scope, and
+        // the second half of it needs the environment's own route to accept
+        // one, so a name `ft_core::dotenv::check` refuses would answer the
+        // whole test before either rule was reached.
+        let name = an_incidental_name();
         for who in [&ana, &me] {
             let no = crate::api::secrets::replace_secret(
                 Acting(state.clone()),
                 Extension(who.clone()),
-                Path((scope.clone(), "BASH_ENV".to_string())),
+                Path((scope.clone(), name.to_string())),
                 Json(crate::api::secrets::ReplaceSecret {
-                    value: "/tmp/theirs".into(),
+                    value: "sk_live_theirs".into(),
                 }),
             )
             .await
@@ -1804,9 +1850,9 @@ mod tests {
         set_environment_variable(
             Acting(state.clone()),
             Extension(me.clone()),
-            Path((one.id.as_str().to_string(), "BASH_ENV".to_string())),
+            Path((one.id.as_str().to_string(), name.to_string())),
             Json(NewVariable {
-                value: "/tmp/ours".into(),
+                value: "sk_live_ours".into(),
             }),
         )
         .await
@@ -1818,7 +1864,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(seen.variables, ["BASH_ENV"]);
+        assert_eq!(seen.variables, [name]);
 
         // And now that the row exists, the Vault screen can still replace its
         // value. `which_to_store` found it, so this is not a name arriving.
@@ -1826,9 +1872,9 @@ mod tests {
             crate::api::secrets::replace_secret(
                 Acting(state.clone()),
                 Extension(me.clone()),
-                Path((scope.clone(), "BASH_ENV".to_string())),
+                Path((scope.clone(), name.to_string())),
                 Json(crate::api::secrets::ReplaceSecret {
-                    value: "/tmp/replaced".into(),
+                    value: "sk_live_replaced".into(),
                 }),
             )
             .await
@@ -1842,6 +1888,6 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(seen.variables, ["BASH_ENV"], "still one name, one row");
+        assert_eq!(seen.variables, [name], "still one name, one row");
     }
 }
