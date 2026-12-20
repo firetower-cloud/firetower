@@ -60,6 +60,17 @@ const SERVER_API = unwrapped(
   new URL("../../../../../crates/ft-server/src/api/environments.rs", import.meta.url),
 );
 
+/**
+ * Where a launch is refused, which is the other half of `picker.unreadable`.
+ *
+ * Read through `unwrapped` like the rest: that sentence is a `\`-continued
+ * literal in the Rust and asserting it raw would pin this to where the line
+ * happens to break.
+ */
+const SESSIONS = unwrapped(
+  new URL("../../../../../crates/ft-server/src/api/sessions.rs", import.meta.url),
+);
+
 /** What each function member is called with. */
 const ARGS: Record<string, unknown[][]> = {
   "page.holds": [
@@ -133,6 +144,8 @@ const ELSEWHERE: Record<string, "server" | "app" | "written"> = {
   "form.duplicate": "server",
   "form.duplicateIn": "server",
   "picker.refused": "server",
+  /* `api::sessions` refuses the launch with it; the section says it first. */
+  "picker.unreadable": "server",
   /* The app's own word for a write in flight, at every other call site that
      has one. Checked against them below rather than taken on trust. */
   "one.saving": "app",
@@ -238,6 +251,21 @@ describe("the ones the server says as well", () => {
     const parts = fixed(text);
     expect(parts.length).toBeGreaterThan(0);
     for (const part of parts) expect(SERVER).toContain(part);
+  });
+
+  /**
+   * **Word for word, because it is the same fact on two surfaces.** The
+   * section says it before somebody presses the composer and `api::sessions`
+   * says it when they do; two wordings of one refusal read as two problems.
+   *
+   * Whole rather than in fragments — it has no placeholders, so there is
+   * nothing to split on and nothing to lose by comparing all of it.
+   */
+  it("picker.unreadable says what sessions.rs says", () => {
+    expect(SESSIONS, "the refusal is what this is paired with").toContain(
+      "Starts::Unreadable",
+    );
+    expect(SESSIONS).toContain(COPY.picker.unreadable);
   });
 });
 
