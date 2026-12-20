@@ -1574,7 +1574,7 @@ mod tests {
             set_environment_variable(
                 Acting(state.clone()),
                 Extension(ana.clone()),
-                Path((id.clone(), "BASH_ENV".into())),
+                Path((id.clone(), "API_TOKEN".into())),
                 Json(NewVariable {
                     value: "/tmp/hers".into(),
                 }),
@@ -1773,7 +1773,7 @@ mod tests {
             let no = crate::api::secrets::replace_secret(
                 Acting(state.clone()),
                 Extension(who.clone()),
-                Path((scope.clone(), "BASH_ENV".to_string())),
+                Path((scope.clone(), "API_TOKEN".to_string())),
                 Json(crate::api::secrets::ReplaceSecret {
                     value: "/tmp/theirs".into(),
                 }),
@@ -1804,7 +1804,7 @@ mod tests {
         set_environment_variable(
             Acting(state.clone()),
             Extension(me.clone()),
-            Path((one.id.as_str().to_string(), "BASH_ENV".to_string())),
+            Path((one.id.as_str().to_string(), "API_TOKEN".to_string())),
             Json(NewVariable {
                 value: "/tmp/ours".into(),
             }),
@@ -1818,7 +1818,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(seen.variables, ["BASH_ENV"]);
+        assert_eq!(seen.variables, ["API_TOKEN"]);
 
         // And now that the row exists, the Vault screen can still replace its
         // value. `which_to_store` found it, so this is not a name arriving.
@@ -1826,7 +1826,7 @@ mod tests {
             crate::api::secrets::replace_secret(
                 Acting(state.clone()),
                 Extension(me.clone()),
-                Path((scope.clone(), "BASH_ENV".to_string())),
+                Path((scope.clone(), "API_TOKEN".to_string())),
                 Json(crate::api::secrets::ReplaceSecret {
                     value: "/tmp/replaced".into(),
                 }),
@@ -1842,6 +1842,6 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(seen.variables, ["BASH_ENV"], "still one name, one row");
+        assert_eq!(seen.variables, ["API_TOKEN"], "still one name, one row");
     }
 }
