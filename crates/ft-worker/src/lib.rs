@@ -332,6 +332,26 @@ struct Launch<'a> {
     persona: &'a str,
 }
 
+/// One setup script, and where it runs.
+///
+/// A struct for [`Launch`]'s reason: a session has two kinds of setup script
+/// and one way of running them, so what differs between them travels together
+/// and is labelled. See [`Worker::run_setup`].
+struct Setup<'a> {
+    /// What to run, under `sh -lc`.
+    script: &'a str,
+    /// The working directory. A repository's own checkout, or the workspace
+    /// that holds all of them.
+    at: &'a std::path::Path,
+    /// Which script this is, as the step and any failure name it: a
+    /// repository's slug, or `<name> environment`.
+    ///
+    /// A session can run three of these — two repositories and its project's
+    /// environment — and they all tick off one step, so a failure that did not
+    /// say which sends somebody to the host with ssh.
+    whose: &'a str,
+}
+
 impl Worker {
     /// Open (or create) the worker's state under `root`.
     pub async fn open(root: impl Into<PathBuf>) -> Result<Self> {
@@ -1938,64 +1958,102 @@ impl Worker {
             Self::exclude_from_git(&path, &file.path).await;
         }
 
-        if let Some(setup) = repo.setup.as_deref().filter(|s| !s.trim().is_empty()) {
-            self.emit(id, EventKind::StepStarted { step: Step::Setup }, out)
-                .await?;
-            let started = std::time::Instant::now();
-            let output = tokio::process::Command::new("sh")
-                .arg("-lc")
-                .arg(setup)
-                // In its own checkout, which is where its package file is.
-                .current_dir(&path)
-                // The same environment the agent gets. A setup script that
-                // installs dependencies and migrates a database needs the
-                // repository's variables as much as the agent does.
-                .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-                .output()
-                .await
-                .context("running the setup script")?;
-
-            if !output.status.success() {
-                // This becomes a stored `Failed` event, and the script ran
-                // with every variable the session carries — so a connection
-                // string inside a database error, a tool echoing its
-                // configuration on a bad credential, or `set -x` puts one in
-                // `worker.db`, which is append-only and never pruned.
-                //
-                // Kept rather than dropped, because this is the one thing
-                // anybody reads when setup breaks: the interface draws a
-                // failed step's detail `whitespace-pre-wrap`, in full. See
-                // `Steps.tsx`.
-                let printed = String::from_utf8_lossy(&output.stderr);
-                let said = redact::Secrets::carried_by(env, paths, written).scrub(printed.trim());
-                anyhow::bail!(
-                    "setup script exited {}: {}",
-                    output.status.code().unwrap_or(-1),
-                    redact::tail(&said, redact::KEEP)
-                );
-            }
-
-            // **Not the script.** Its text used to be in here, which wrote a
-            // literal `export STRIPE_KEY=sk_live_…` — exactly what people
-            // paste into a setup script — into an event on every successful
-            // run. It is already stored on the repository, so this was a
-            // second copy in the one place that keeps everything forever.
-            //
-            // Nothing on a screen loses by it: the interface draws a finished
-            // step's detail `truncate`, one clipped line, so a script body was
-            // never readable there anyway. The repository and the duration are
-            // what fit, and they are what the other steps say.
-            self.emit(
+        if let Some(script) = repo.setup.as_deref().filter(|s| !s.trim().is_empty()) {
+            self.run_setup(
                 id,
-                EventKind::SetupFinished {
-                    detail: format!("{} · {:.1}s", repo.slug, started.elapsed().as_secs_f32()),
+                Setup {
+                    script,
+                    // In its own checkout, which is where its package file is.
+                    at: &path,
+                    whose: &repo.slug,
                 },
+                env,
+                paths,
+                written,
                 out,
             )
             .await?;
         }
 
         Ok(path)
+    }
+
+    /// Run one setup script, and say that it ran.
+    ///
+    /// **Two kinds of script, one way of running them.** A repository's runs in
+    /// its own checkout; an environment's runs in the workspace, once every
+    /// checkout is in it. Everything else about them is the same thing — the
+    /// shell, the environment handed to it, which end of a failure's output is
+    /// kept, and the rule that none of it reaches the database unredacted — so
+    /// it is one function rather than two that have to be kept in step. A
+    /// second copy of the redaction below is a second copy somebody fixes one
+    /// of.
+    async fn run_setup(
+        &self,
+        id: &SessionId,
+        setup: Setup<'_>,
+        env: &[(String, String)],
+        // As `prepare_checkout` takes them, and for the same reasons: the
+        // worker's own path variables, and every value this session was handed
+        // in a file rather than in its environment.
+        paths: &[&str],
+        written: &[(String, String)],
+        out: &Out,
+    ) -> Result<()> {
+        self.emit(id, EventKind::StepStarted { step: Step::Setup }, out)
+            .await?;
+        let started = std::time::Instant::now();
+        let output = tokio::process::Command::new("sh")
+            .arg("-lc")
+            .arg(setup.script)
+            .current_dir(setup.at)
+            // The same environment the agent gets. A setup script that installs
+            // dependencies and migrates a database needs the session's
+            // variables as much as the agent does.
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .output()
+            .await
+            .context("running the setup script")?;
+
+        if !output.status.success() {
+            // This becomes a stored `Failed` event, and the script ran with
+            // every variable the session carries — so a connection string
+            // inside a database error, a tool echoing its configuration on a
+            // bad credential, or `set -x` puts one in `worker.db`, which is
+            // append-only and never pruned.
+            //
+            // Kept rather than dropped, because this is the one thing anybody
+            // reads when setup breaks: the interface draws a failed step's
+            // detail `whitespace-pre-wrap`, in full. See `Steps.tsx`.
+            let printed = String::from_utf8_lossy(&output.stderr);
+            let said = redact::Secrets::carried_by(env, paths, written).scrub(printed.trim());
+            anyhow::bail!(
+                "setup script exited {}: {}",
+                output.status.code().unwrap_or(-1),
+                redact::tail(&said, redact::KEEP)
+            );
+        }
+
+        // **Not the script.** Its text used to be in here, which wrote a
+        // literal `export STRIPE_KEY=sk_live_…` — exactly what people paste
+        // into a setup script — into an event on every successful run. It is
+        // already stored on the repository, so this was a second copy in the
+        // one place that keeps everything forever.
+        //
+        // Nothing on a screen loses by it: the interface draws a finished
+        // step's detail `truncate`, one clipped line, so a script body was
+        // never readable there anyway. Which script and how long it took are
+        // what fit, and they are what the other steps say.
+        self.emit(
+            id,
+            EventKind::SetupFinished {
+                detail: format!("{} · {:.1}s", setup.whose, started.elapsed().as_secs_f32()),
+            },
+            out,
+        )
+        .await?;
+
+        Ok(())
     }
 
     /// What the workspace guide says about Docker.
@@ -2948,6 +3006,67 @@ You are in the directory that holds them, not inside one of them.              P
         // has always been.
         if ready == 0 && !spec.repos.is_empty() {
             anyhow::bail!("none of this session's repositories could be checked out");
+        }
+
+        /* ── the workspace's own setup script ───────────────────────────
+        The one an environment carries, as against each checkout's own. Four
+        decisions, and each of them is visible from here.
+
+        **Here, which is after every checkout and before the agent.** That is
+        what the field has promised since it became editable — *Runs after
+        checkout, before the agent* — and it is the only order that gives a
+        workspace script the thing a repository's cannot have: the whole
+        workspace. A session's checkouts are what distinguishes it from a
+        repository, so a script that brings up a stack spanning two of them, or
+        seeds the database the second one's tests read, needs both of them
+        already on disk. The cost is stated rather than hidden: a toolchain
+        that each repository's *own* script needs cannot come from here, and
+        belongs in the image or in those scripts.
+
+        **In the workspace directory.** There is no checkout to choose — a
+        session has several — and choosing the first would silently change
+        which one when a run names a different repository first. The workspace
+        is also where the agent starts, so `./backend` means the same thing in
+        this script as it does in the conversation.
+
+        **A failure stops the session.** The same answer the checkout loop
+        above gives when nothing came up: a session whose environment did not
+        apply is not a smaller version of the one somebody asked for, and
+        starting it quietly is the failure this is here to prevent. The error
+        goes up to `CreateWorkspace`'s handler, which stores it as `Failed` and
+        marks the session failed — so nothing new decides what happens, and the
+        agent is never launched.
+
+        **Once per workspace, which is what this frame is.** A second agent
+        joined to this workspace and a relaunched one both arrive over
+        `StartAgent`, which creates no workspace and runs no script; a
+        repository added later runs its own and not this one. All three are
+        already true of a repository's setup, and this does not make a fourth
+        rule.
+
+        The redaction set is `prepare_checkout`'s, unchanged, because the reach
+        is: the same environment, the same workspace, and the same `.env` files
+        — every one of them, which is why `written` is collected across all the
+        checkouts rather than per checkout. This script runs after the last of
+        those files is written, so it is the one that can read all of them. */
+        if let Some(setup) = &spec.setup {
+            let whose = format!("{} environment", setup.name);
+            self.run_setup(
+                &id,
+                Setup {
+                    script: &setup.script,
+                    at: &path,
+                    whose: &whose,
+                },
+                &env,
+                &paths,
+                &written,
+                out,
+            )
+            .await
+            // Named here rather than inside, so that the checkout loop above
+            // keeps naming its own repository once and this names itself once.
+            .with_context(|| whose.clone())?;
         }
 
         // Whether this workspace's agent is the one that names it. Dropped
@@ -6451,6 +6570,7 @@ mod tests {
             skills: vec![],
             skills_required: false,
             persona: String::new(),
+            setup: None,
         }))
     }
 
@@ -6811,6 +6931,7 @@ mod tests {
                     skills: vec![],
                     skills_required: false,
                     persona: String::new(),
+                    setup: None,
                 })),
             ],
         )
@@ -6869,6 +6990,7 @@ mod tests {
                     skills: vec![],
                     skills_required: false,
                     persona: String::new(),
+                    setup: None,
                 })),
             ],
         )
@@ -6972,6 +7094,7 @@ mod tests {
                     skills: vec![],
                     skills_required: false,
                     persona: String::new(),
+                    setup: None,
                 })),
             ],
         )

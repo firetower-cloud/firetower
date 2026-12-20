@@ -98,7 +98,17 @@ use serde::{Deserialize, Serialize};
 ///      manifest is not read and the connector inside it is never dialled —
 ///      a plugin that silently delivers nothing, which is the failure mode
 ///      worth a version rather than a shrug.
-pub const PROTOCOL_VERSION: u32 = 24;
+/// 25 — a workspace has a setup script of its own
+///      (`CreateWorkspace.setup`), which is the one an environment carries and
+///      the first that is not a checkout's. An older worker reads the field as
+///      nothing and starts the session anyway: the script a project's
+///      environment says every session begins with would not have run, no step
+///      would say so, and the agent would come up in a workspace whose
+///      database was never migrated and whose dependencies were never
+///      installed. That is the same shape as 24 — silently delivering nothing
+///      — and the reason the number moves rather than the field being read
+///      optimistically.
+pub const PROTOCOL_VERSION: u32 = 25;
 
 mod codec;
 pub use codec::{Codec, CodecError, FrameReader, FrameWriter};
@@ -756,6 +766,18 @@ pub struct CreateWorkspace {
     /// with `command too long`. See `Tmux::start`.
     #[serde(default)]
     pub persona: String,
+    /// The workspace's own setup script, from the environment this session's
+    /// project starts every session with. Absent when the project points at
+    /// none, which is most sessions.
+    ///
+    /// `#[serde(default)]` for the shape of the type rather than as a
+    /// fallback: a worker old enough to lack this is refused at the handshake,
+    /// so no frame carrying it is ever read by one. See [`PROTOCOL_VERSION`],
+    /// which moved for this — a worker that read the field as nothing would
+    /// start the session regardless, with the script somebody configured never
+    /// having run and no step on screen saying so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<WorkspaceSetup>,
 }
 
 /// One file of a skill, on its way to a worker.
@@ -1048,6 +1070,32 @@ pub struct EnvFile {
     /// Relative to the workspace. `.env` for most.
     pub path: String,
     pub variables: Vec<(String, String)>,
+}
+
+/// A setup script that belongs to the **workspace** rather than to a checkout.
+///
+/// A session has one of these at most — the environment its project starts
+/// every session with. A repository's own script is [`RepoSpec::setup`], and
+/// the two are different things: a repository's is about making that checkout
+/// usable, and this is about the workspace all of them sit in. So it runs in
+/// the workspace directory, after every checkout is in it, and before the
+/// agent starts. See `Worker::create_workspace`, which is where the order is
+/// argued.
+///
+/// **Not just a string**, because the event saying which script ran has to
+/// name it: a failure that says only *setup script exited 1* in a session with
+/// two repositories and an environment sends somebody to the host with ssh.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSetup {
+    /// What to run, under `sh -lc`, exactly as a repository's is.
+    pub script: String,
+    /// What it belongs to, as the events name it — the environment's name.
+    ///
+    /// A label and nothing else: nothing on the worker looks it up, resolves
+    /// it or stores it anywhere but the two events. The worker has no
+    /// environments, which is why this travels rather than being asked for.
+    pub name: String,
 }
 
 /// What to check out, when there is something to check out.

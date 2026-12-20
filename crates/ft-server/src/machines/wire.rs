@@ -371,7 +371,7 @@ mod tests {
     fn this_wire_is_not_the_worker_protocol() {
         assert_eq!(
             ft_proto::PROTOCOL_VERSION,
-            24,
+            25,
             "the worker protocol is not this module's to move"
         );
         assert_eq!(MACHINES_WIRE_VERSION, 1);

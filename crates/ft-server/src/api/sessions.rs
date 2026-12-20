@@ -1273,11 +1273,18 @@ pub(crate) async fn create_session_as(
 
     // Decided here, before the worker has been asked to do any of it, so the
     // session page has the whole shape of the work the moment it loads.
+    //
+    // **The environment's script counts as setup too.** One step covers every
+    // script a session runs — see `ft_core::Step::Setup` — so a session whose
+    // project brings one and whose repositories bring none still shows it.
+    // Without this the step ticked off by `SetupFinished` is one the plan
+    // never listed, which the checklist draws as an event with no row.
     let steps = ft_core::Step::plan(
         !checkouts.is_empty(),
         repos
             .iter()
-            .any(|(r, _)| r.setup.as_deref().is_some_and(|s| !s.trim().is_empty())),
+            .any(|(r, _)| r.setup.as_deref().is_some_and(|s| !s.trim().is_empty()))
+            || starting.as_ref().is_some_and(|s| s.setup.is_some()),
     );
 
     state
@@ -1872,6 +1879,22 @@ pub(crate) async fn create_session_as(
                 // are best effort with nobody present, and both are open.
                 skills_required: approved_versions.is_some(),
                 persona: persona.clone().unwrap_or_default(),
+                // **What the project's environment says runs before the agent
+                // does.** The workspace's own script, as against each
+                // checkout's `RepoSpec::setup` above — the worker runs it in
+                // the workspace directory once every checkout is in it, which
+                // is the order the field has promised since it was first
+                // editable: *Runs after checkout, before the agent*.
+                //
+                // The name travels with it because the events naming which
+                // script ran are the worker's, and a worker has no
+                // environments to look one up in.
+                setup: starting.as_ref().and_then(|s| {
+                    s.setup.clone().map(|script| ft_proto::WorkspaceSetup {
+                        script,
+                        name: s.name.clone(),
+                    })
+                }),
             })),
         )
         .await?;
