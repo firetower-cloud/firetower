@@ -40,6 +40,13 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
     group: "Code",
     items: [
       { at: "repositories", label: "Repositories" },
+      /* **Between the two, and under Code rather than Credentials.** An
+         environment is default repositories, a setup script and variables — a
+         repository's settings one level up — so it belongs beside them. It
+         holds secrets, which is the argument for putting it with the vault, and
+         that argument proves too much: a repository holds them too and is here.
+         What the group names is what a thing *is*. */
+      { at: "environments", label: "Environments" },
       { at: "git-hosts", label: "Git hosts" },
     ],
   },

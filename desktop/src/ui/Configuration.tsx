@@ -26,6 +26,7 @@ import { askedFor } from "~/ui/opened";
 import { paneAt } from "~/ui/config/panes";
 import { Machines } from "~/ui/config/Machines";
 import { Repos } from "~/ui/config/Repos";
+import { Environments } from "~/ui/config/environments/Environments";
 import { GitHosts } from "~/ui/config/GitHosts";
 import { Trackers } from "~/ui/config/Trackers";
 import { Agents } from "~/ui/config/Agents";
@@ -140,6 +141,8 @@ function Pane({ at, open }: { at: string; open: string | null }) {
   switch (refused ? opensOn() : at) {
     case "repositories":
       return <Repos live open={open} />;
+    case "environments":
+      return <Environments open={open} />;
     case "git-hosts":
       return <GitHosts live />;
     case "trackers":
