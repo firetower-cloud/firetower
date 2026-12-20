@@ -29,10 +29,9 @@ pub mod turn;
 
 pub use grants::{Level, SubjectKind};
 pub use ids::{
-    ActId, AgentTeamId, ArtifactId, ArtifactVersionId, DeliveryId, DirectoryId, HostId,
-    InvitationId,
-    MarketId, OrgId, PositionId, ProjectId, RepoId, RoleId, ScheduleId, ScheduleRunId, SessionId,
-    SkillId, SkillVersionId, TeamId, TriggerId, UserId, WorkspaceId,
+    ActId, AgentTeamId, ArtifactId, ArtifactVersionId, DeliveryId, DirectoryId, EnvironmentId,
+    HostId, InvitationId, MarketId, OrgId, PositionId, ProjectId, RepoId, RoleId, ScheduleId,
+    ScheduleRunId, SessionId, SkillId, SkillVersionId, TeamId, TriggerId, UserId, WorkspaceId,
 };
 pub use lease::{ImageManifest, Lease, LeaseRef, LeaseState, ShapeKind};
 pub use path::{slug, ResourcePath};

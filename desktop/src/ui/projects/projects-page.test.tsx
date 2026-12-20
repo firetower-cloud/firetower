@@ -46,6 +46,7 @@ const backend: Directory = {
   projects: 0,
   secrets: 0,
   skills: 0,
+  environments: 0,
 };
 
 const project = (over: Partial<Project> = {}): Project => ({

@@ -46,6 +46,7 @@ import type {
   OrganizationName,
   Reach,
   SeatsChanged,
+  StaleConfirmation,
   Subscribed,
   Subscription,
   TemporaryPassword,
@@ -1283,6 +1284,116 @@ export const useChangeSeats = <TError = ApiError,
         TContext
       > => {
       return useMutation(getChangeSeatsMutationOptions(options), queryClient);
+    }
+    export const getSubscriptionIsStaleUrl = () => {
+
+
+
+
+  return `/api/v1/subscription-confirmations/stale`
+}
+
+/**
+ * **The push half of `billing::paywall::CONFIRMED_FOR`**, and the whole of
+ * what this installation does with an invalidation. The module there carries
+ * the argument. What is worth having in front of the handler:
+ *
+ * **It carries no verdict and this handler reaches no decision.** The body
+ * names an organisation and nothing else. What happens is
+ * `Paywall::ask_again`, which is the same call a request that found a stale
+ * confirmation makes, answered by the same `subscribed` over the same
+ * `Subscription`.
+ *
+ * **Nothing is load-bearing on it arriving.** A caller that never calls, or
+ * is dropped, or finds this control plane mid-restart, leaves the
+ * installation exactly as it is without this endpoint: holding a
+ * confirmation that `CONFIRMED_FOR` expires on its own schedule. That is why
+ * the answer says nothing about what was found and why there is nothing here
+ * to retry.
+ *
+ * **Cloud-only.** It is in [`router`], so it exists only where
+ * `FIRETOWER_CLOUD_URL` and `FIRETOWER_TO_CLOUD_TOKEN` are both set. A
+ * self-hosted Firetower serves no such path, has no paywall for it to be
+ * prompt about, and `auth::require`'s exemption for it is conditional on the
+ * same `Option` — so there is no route, no requirement and no new way for a
+ * request to fail there.
+ * @summary Ask Firetower Cloud again about one organisation, now.
+ */
+export const subscriptionIsStale = async (staleConfirmation: StaleConfirmation, options?: Parameters<typeof http>[1]): Promise<void> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<void>(getSubscriptionIsStaleUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(staleConfirmation)
+  }
+);}
+
+
+
+
+
+export const getSubscriptionIsStaleMutationKey = () => ['subscriptionIsStale'] as const;
+
+export const getSubscriptionIsStaleMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof subscriptionIsStale>>, TError,SubscriptionIsStaleMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof subscriptionIsStale>>, TError,SubscriptionIsStaleMutationVariables, TContext> => {
+
+const mutationKey = getSubscriptionIsStaleMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof subscriptionIsStale>>, SubscriptionIsStaleMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  subscriptionIsStale(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SubscriptionIsStaleMutationResult = NonNullable<Awaited<ReturnType<typeof subscriptionIsStale>>>
+    export type SubscriptionIsStaleMutationBody = StaleConfirmation
+    export type SubscriptionIsStaleMutationError = ApiError
+    export type SubscriptionIsStaleMutationVariables = {data: StaleConfirmation}
+
+    /**
+ * @summary Ask Firetower Cloud again about one organisation, now.
+ */
+export const useSubscriptionIsStale = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof subscriptionIsStale>>, TError,SubscriptionIsStaleMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof subscriptionIsStale>>,
+        TError,
+        SubscriptionIsStaleMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSubscriptionIsStaleMutationOptions(options), queryClient);
     }
     export const getListUsersUrl = () => {
 

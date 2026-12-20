@@ -1849,6 +1849,7 @@ mod tests {
             roles: crate::roles::Roles::new(db.pool().clone()),
             agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
             projects: crate::projects::Projects::new(db.pool().clone()),
+            environments: crate::environments::Environments::new(db.pool().clone()),
             limits: crate::limits::Limits::new(db.pool().clone()),
             connections: crate::providers::Connections::opened(db.pool().clone())
                 .await

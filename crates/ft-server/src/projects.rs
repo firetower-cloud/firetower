@@ -65,6 +65,20 @@ pub struct Project {
     pub workspaces: i64,
     /// Whether the person asking may rename, describe or delete it.
     pub may_write: bool,
+    /// Which environment every session started here begins with, if any.
+    ///
+    /// An id rather than the environment itself: a project's list draws a
+    /// dozen rows and would otherwise carry a dozen setup scripts, and the
+    /// environment is a request of its own with its own access check.
+    ///
+    /// **Read with no second predicate, and that is safe rather than
+    /// overlooked.** D3 holds a project and the environment it points at
+    /// under one permission root — `crate::environments::select` enforces it
+    /// on the way in and `Access::transfer_in` releases the projects a move
+    /// leaves behind — so anybody who can see this project can see that
+    /// environment. The day D3 is relaxed this needs a predicate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<ft_core::EnvironmentId>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -117,6 +131,12 @@ pub struct ProjectEdit {
 /// Carries the slug, not the id: a slug is what appears in a path and what the
 /// unique index is per. The caller resolves the directory and checks they may
 /// put something in it; this only builds the path.
+///
+/// **[`crate::environments`] builds its paths from this one too**, rather than
+/// declaring a second enum with the same two arms. That is the paragraph above
+/// taken at its word: a third file writing `u.<slug>` by hand is how two
+/// spellings of one thing start disagreeing, and an environment's root is the
+/// same root as a project's.
 #[derive(Debug, Clone)]
 pub enum Root {
     /// `u.<their slug>` — needs no grant, and nobody else is there.
@@ -135,7 +155,7 @@ impl Root {
     }
 
     /// This root, with a leaf on the end.
-    fn with(&self, leaf: &str) -> ft_core::ResourcePath {
+    pub(crate) fn with(&self, leaf: &str) -> ft_core::ResourcePath {
         match self {
             Root::Personal(slug) => ft_core::ResourcePath::personal(slug, leaf),
             Root::Directory { slug, .. } => ft_core::ResourcePath::in_directory(slug, leaf),
@@ -149,7 +169,10 @@ impl Root {
     /// directory to create in, so it is theirs to be told about. A personal
     /// root here is always the asker's, because that is the only one this
     /// endpoint will build.
-    fn whose(&self) -> Option<&str> {
+    ///
+    /// `pub(crate)`, with [`Root::with`], so [`crate::environments`] can reach
+    /// them. See the note on [`Root`].
+    pub(crate) fn whose(&self) -> Option<&str> {
         match self {
             Root::Personal(_) => None,
             Root::Directory { name, .. } => Some(name),
@@ -229,7 +252,7 @@ fn check_description(description: Option<&str>) -> Result<Option<String>> {
 /// module already binds by.
 fn columns(person: usize, org: usize) -> String {
     format!(
-        "p.id, p.path::text AS path, p.name, p.description, \
+        "p.id, p.path::text AS path, p.name, p.description, p.environment_id, \
          p.created_at, p.updated_at, \
          (SELECT count(*) FROM workspaces w \
            WHERE w.project_id = p.id AND w.org_id = ${org} AND {visible}) AS workspaces",
@@ -796,6 +819,9 @@ fn read(r: sqlx::postgres::PgRow) -> Result<Project> {
         description: r.get("description"),
         workspaces: r.get("workspaces"),
         may_write: r.get("may_write"),
+        environment_id: r
+            .get::<Option<String>, _>("environment_id")
+            .map(ft_core::EnvironmentId::from_stored),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
     })

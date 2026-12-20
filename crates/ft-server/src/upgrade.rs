@@ -73,7 +73,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 48] = [
+const THE_PROGRAMME: [i64; 49] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -815,6 +815,53 @@ const THE_PROGRAMME: [i64; 48] = [
     // against one table. Nothing else is in the file.
     20261219120000, // an_organisation_was_paid_for  the paywall's cache
     //
+    // `environments` is on this list for `host_lease`'s reason — every
+    // migration at or after `PROGRAMME_STARTS_AT` joins the audit, whether or
+    // not it is about organisations — and it is the first since
+    // `20261206120000_row_level_security.sql` to **create a table carrying
+    // `org_id`**, which is the one thing on that list worth reading twice.
+    //
+    // **Can it refuse?** Three ways, all of them structural rather than
+    // anybody's data.
+    //
+    //   * the two `create table`s, if `organizations`, `principals` or `repos`
+    //     were not there. Every one of them predates this by months;
+    //   * the `create policy org_isolation` statements, if a policy of that
+    //     name already existed on either table. Neither table exists before
+    //     this file, so neither can;
+    //   * `alter table projects add column environment_id`, if `projects` were
+    //     gone. `20261130120000_projects.sql` creates it and nothing drops it.
+    //
+    // There is no gate, no count, no backfill, and no constraint validated
+    // against existing rows. The foreign keys it adds are on tables with no
+    // rows in them, except `projects.environment_id`, which is nullable with
+    // no default — PostgreSQL does not validate a foreign key against a column
+    // that is entirely null, and there is nothing in `environments` for it to
+    // find.
+    //
+    // **The policies are written out rather than inherited, and that is the
+    // part a reader should check.** `20261206120000` enables RLS and writes
+    // `org_isolation` on every table carrying an `org_id`, chosen by asking
+    // the catalogue — but that loop ran at *that* version. A table created
+    // after it is silently outside the perimeter unless its own migration says
+    // so. Both tables here do, in `20261214120000_invitations.sql`'s shape.
+    // `isolation::rls::every_org_bearing_table_has_a_policy` is what would
+    // have caught the omission, and `isolation::inventory` is what requires
+    // each of them to be planted in a surface or excused with a reason.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on the two new tables, which
+    // are empty and which nothing else can be holding, and on `projects` for
+    // the `ADD COLUMN` — nullable with no default, so a row in `pg_attribute`
+    // and no table rewrite. `SHARE ROW EXCLUSIVE` on `organizations`,
+    // `principals`, `repos` and `environments` for the moment each foreign key
+    // is written, with no validation because the referring tables are empty.
+    // `projects` holds one row per project — tens on a large installation —
+    // and `events` and `agent_lines` are untouched.
+    //
+    // **May it share a transaction?** With itself, and it must: every index,
+    // policy and comment names a table two statements above it, and
+    // `projects.environment_id` names a table created in the same file.
+    20261220120000, // environments                  what a session starts with
     // **Can it refuse?** No. It creates a table nothing references yet, two
     // indexes on it, and a policy on it. A `CREATE TABLE` cannot collide with
     // data that does not exist, and the unique index is built on an empty
@@ -828,7 +875,7 @@ const THE_PROGRAMME: [i64; 48] = [
     //
     // **May it share a transaction?** With itself, and it is four statements
     // against one new table. Nothing else is in the file.
-    20261220120000, // who_did_this  who approved what, for shared sessions
+    20261220130000, // who_did_this  who approved what, for shared sessions
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2668,11 +2715,24 @@ fn a_published_migration_is_never_edited() {
     // the tag that ships it — by whoever merges that release, which is the
     // arrangement the note above argues for.
     const UNPUBLISHED: &[(i64, &str)] = &[
-        // Written against this version and not yet shipped, so still
-        // editable. The release that publishes it moves it to
-        // PUBLISHED with its `shasum -a 384`, and from that moment
-        // nothing may touch the file.
-        (20261220120000, "0.87.0"),
+        // Environments, written against 0.88.0 and not yet carried by a
+        // release. It moves to `PUBLISHED` with its checksum and the tag that
+        // ships it — by whoever merges that release, which is the arrangement
+        // the note above argues for.
+        //
+        // **It was written against 0.87.0 and says 0.88.0**, which is the case
+        // the assertion below invites rather than a correction to it: the
+        // release that bumped `version.txt` went out while this branch was
+        // open, and this file landed after that release commit rather than
+        // before it. Nothing has applied it, so it is still editable and the
+        // version beside it is the one it will ship no earlier than.
+        (20261220120000, "0.88.0"),
+        // `who_did_this`, renumbered to 20261220130000 on the merge: main
+        // took 20261220120000 for `environments` while this branch was open,
+        // and two migrations cannot share a version. Nothing has applied this
+        // one, so renumbering it is free — which is exactly what being on
+        // this list means.
+        (20261220130000, "0.88.0"),
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
@@ -4932,6 +4992,7 @@ async fn app_over(
         roles: crate::roles::Roles::new(db.pool().clone()),
         agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
         projects: crate::projects::Projects::new(db.pool().clone()),
+        environments: crate::environments::Environments::new(db.pool().clone()),
         limits: crate::limits::Limits::new(db.pool().clone()),
         updates: crate::updates::Updates::new(db.pool().clone()),
         connections: crate::providers::Connections::opened(db.pool().clone())

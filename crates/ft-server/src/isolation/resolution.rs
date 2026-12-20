@@ -234,6 +234,7 @@ impl Standing {
             roles: crate::roles::Roles::new(db.pool().clone()),
             agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
             projects: crate::projects::Projects::new(db.pool().clone()),
+            environments: crate::environments::Environments::new(db.pool().clone()),
             limits: crate::limits::Limits::new(db.pool().clone()),
             connections: crate::providers::Connections::opened(db.pool().clone())
                 .await
@@ -1044,6 +1045,15 @@ const INSTALLATION_KEYED: &[(&str, usize, &str, &str)] = &[
          for a schema somebody else has already brought up to date",
     ),
     (
+        "environments.rs",
+        1,
+        "environments",
+        "Environments, Projects' shape: its reads are decided by path and \
+         its paths are built from slugs unique within an organisation, and \
+         it reaches across into `projects` and `environment_repos`, which \
+         have to be the same organisation's",
+    ),
+    (
         "limits.rs",
         1,
         "limits",
@@ -1340,6 +1350,26 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
          every read is refused. `WHERE current_org_id IS NULL` is what keeps \
          that from being a way to move a session anybody is using, and it \
          names no organisation but the one minted here",
+    ),
+    (
+        "api/selling.rs",
+        "subscription_is_stale",
+        "**Firetower Cloud is the caller and there is nobody behind it**, so \
+         there is no principal to resolve an organisation from — the same \
+         shape as `api/organizations.rs`'s two, and authorized by the same \
+         provisioning credential rather than by a session. \
+         The organisation it names comes out of the request body, which is \
+         exactly what `Acting<AppState>` exists to stop a handler trusting, \
+         so it is not trusted: `org::registered_here` reads the id back out \
+         of a row before anything else sees it, and that is the only `Org` \
+         below this line. \
+         **What it can reach with it is one column.** \
+         `organizations.subscription_seen_at` is a cache of what Firetower \
+         Cloud last said, and `Paywall::ask_again` refills it from Firetower \
+         Cloud rather than from anything the caller sent. No other table is \
+         read or written, and nothing in the request decides the value — \
+         which is why an invalidation cannot be made to admit an \
+         organisation nobody is paying for",
     ),
     (
         "api/selling.rs",

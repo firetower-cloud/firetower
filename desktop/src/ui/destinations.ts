@@ -185,6 +185,9 @@ const PANE_HOME: Record<string, DestinationId> = {
   "agent-teams": "customize",
   agents: "customize",
   repositories: "repos",
+  /* The same destination as the repositories it brings, which is where its
+     index row is drawn. See `RailPanel`'s `Repositories`. */
+  environments: "repos",
   "git-hosts": "repos",
   machines: "machines",
   trackers: "tasks",

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.58.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.57.0...desktop-v0.58.0) (2026-12-19)
+
+
+### Features
+
+* **paywall:** let Firetower Cloud say a subscription confirmation is stale ([7781f68](https://github.com/firetower-cloud/firetower/commit/7781f6855dc027b4463b1fc995b38480108e1f9f))
+* **paywall:** let Firetower Cloud say a subscription confirmation is stale ([c98edf9](https://github.com/firetower-cloud/firetower/commit/c98edf9102c7220e8c4fcc084ebb29fe2cb89100))
+
 ## [0.57.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.56.0...desktop-v0.57.0) (2026-12-19)
 
 

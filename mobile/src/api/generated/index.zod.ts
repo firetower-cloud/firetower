@@ -7,6 +7,7 @@ export * from './auth/auth.zod';
 export * from './connectors/connectors.zod';
 export * from './consumption/consumption.zod';
 export * from './conversation/conversation.zod';
+export * from './environments/environments.zod';
 export * from './events/events.zod';
 export * from './hosts/hosts.zod';
 export * from './library/library.zod';

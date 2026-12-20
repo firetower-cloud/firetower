@@ -35,6 +35,76 @@ const REPOS = [
   { id: "r_jobs", slug: "acme/jobs", remote: "git@github.com:acme/jobs.git", defaultBranch: "main", env: [] },
 ];
 
+/**
+ * Environments — the shared answer to what a session starts with.
+ *
+ * Three, because the picker's two halves and the empty file both need one:
+ * two in `d/backend` so a project filed there has something to choose, and one
+ * in a personal root so the picker's `Not in d/backend` legend is reachable.
+ *
+ * `variables` is **names**, which is the whole of what a read returns. There is
+ * no route here that hands back a value and there is not meant to be.
+ *
+ * `acme/web` and `acme/api` set `NODE_ENV` and `DATABASE_URL` of their own —
+ * see `REPO_ENV` — which is what puts a struck line under two of these rows.
+ */
+const ENVIRONMENTS = [
+  {
+    id: "env_prod",
+    path: "d/backend/acme_production",
+    name: "Acme production",
+    setup: "pnpm install --frozen-lockfile",
+    envFile: ".env",
+    repos: ["r_web", "r_api"],
+    variables: ["NODE_ENV", "DATABASE_URL", "REDIS_HOST", "OTEL_EXPORTER_OTLP_ENDPOINT"],
+    projects: 2,
+    mayAdminister: true,
+    createdAt: "2026-12-01T09:00:00Z",
+    updatedAt: "2026-12-18T16:20:00Z",
+  },
+  {
+    id: "env_stage",
+    path: "d/backend/acme_staging",
+    name: "Acme staging",
+    setup: "pnpm install",
+    envFile: ".env",
+    repos: ["r_web", "r_api"],
+    variables: ["NODE_ENV", "DATABASE_URL", "REDIS_HOST"],
+    projects: 3,
+    mayAdminister: true,
+    createdAt: "2026-12-02T09:00:00Z",
+    updatedAt: "2026-12-17T11:00:00Z",
+  },
+  {
+    /* In a personal root, so the project picker has something to list under
+       `Not in d/backend` — and writing no file, so the absent `File` row is
+       reachable. */
+    id: "env_sandbox",
+    path: "u/kevin/ledger_sandbox",
+    name: "Ledger sandbox",
+    setup: "pnpm install",
+    envFile: null,
+    repos: ["r_api"],
+    variables: ["NODE_ENV", "DATABASE_URL"],
+    projects: 1,
+    mayAdminister: true,
+    createdAt: "2026-12-03T09:00:00Z",
+    updatedAt: "2026-12-16T08:30:00Z",
+  },
+];
+
+/**
+ * What each repository sets for itself.
+ *
+ * The other half of the strike-through. A repository's own variables are on a
+ * deprecation path; until they are gone, an environment that sets the same
+ * name overrides them and says so.
+ */
+const REPO_ENV = {
+  r_web: ["NODE_ENV", "DATABASE_URL"],
+  r_api: ["DATABASE_URL"],
+};
+
 const BRANCH = "agent/auth-refactor";
 
 /** An ISO timestamp this many minutes ago, so ages read as ages. */
@@ -872,6 +942,19 @@ const bigDiff = (namesOnly = false) => {
   return out;
 };
 
+/**
+ * The JSON a write arrived with.
+ *
+ * Eight call sites in here inline this same promise; this is the one the
+ * environment routes use rather than a ninth copy.
+ */
+const read = (req) =>
+  new Promise((done) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => done(raw ? JSON.parse(raw) : {}));
+  });
+
 const json = (res, body, status = 200) => {
   res.writeHead(status, {
     "content-type": "application/json",
@@ -912,6 +995,10 @@ const server = createServer(async (req, res) => {
    * Empty is a scene on the route itself; dark is simply an address nothing
    * answers on; these are the other three.
    */
+  if (path === "/api/v1/environments" && scene === "environments-error") {
+    return json(res, { code: "ActionFailed", message: "the control plane refused: upstream timed out" }, 500);
+  }
+
   if (path === "/api/v1/repos") {
     if (scene === "slow-repos") await new Promise((r) => setTimeout(r, 30_000));
     if (scene === "repos-error") {
@@ -929,6 +1016,144 @@ const server = createServer(async (req, res) => {
      the right path answering with the wrong shape. */
   if (path === "/api/v1/skills" && scene === "skills-error") {
     return json(res, { code: "ActionFailed", message: "the control plane refused: upstream timed out" }, 500);
+  }
+
+  /**
+   * The environment writes, held in memory so a screen driven here changes.
+   *
+   * Everything the editor does, because a Save that answers 404 draws a
+   * refusal over a screen somebody is trying to photograph. The paste takes
+   * `dotenv` as text and reads the names out of it the way the server does —
+   * **names only**, which is the whole of what a read gives back.
+   */
+  const env_one = /^\/api\/v1\/environments\/([^/]+)$/.exec(path);
+  if (env_one) {
+    const it = ENVIRONMENTS.find((e) => e.id === env_one[1]);
+    if (!it) return json(res, { code: "NotFound", message: "no such environment" }, 404);
+    if (req.method === "PATCH") {
+      const body = await read(req);
+      Object.assign(it, {
+        name: body.name ?? it.name,
+        setup: body.setup ?? null,
+        envFile: body.envFile ?? null,
+      });
+      return json(res, it);
+    }
+    if (req.method === "DELETE") {
+      ENVIRONMENTS.splice(ENVIRONMENTS.indexOf(it), 1);
+      res.writeHead(204, { "access-control-allow-origin": "*" });
+      return res.end();
+    }
+  }
+
+  const env_repos = /^\/api\/v1\/environments\/([^/]+)\/repos$/.exec(path);
+  if (env_repos && req.method === "PUT") {
+    const it = ENVIRONMENTS.find((e) => e.id === env_repos[1]);
+    if (!it) return json(res, { code: "NotFound", message: "no such environment" }, 404);
+    it.repos = (await read(req)).repos ?? [];
+    return json(res, it);
+  }
+
+  /**
+   * `PUT .../variables` — the set, typed or pasted, in one write.
+   *
+   * **All-or-nothing**, so a refusal stores nothing: the refusals are
+   * collected, joined, and returned, and only a clean set is kept. The names
+   * are read the way `ft_core::dotenv::parse` reads them — this is the mock's
+   * approximation of it, enough to drive the screen, and the names are all the
+   * screen ever sees. It answers the updated environment.
+   */
+  const env_vars = /^\/api\/v1\/environments\/([^/]+)\/variables$/.exec(path);
+  if (env_vars && req.method === "PUT") {
+    const it = ENVIRONMENTS.find((e) => e.id === env_vars[1]);
+    if (!it) return json(res, { code: "NotFound", message: "no such environment" }, 404);
+    const body = await read(req);
+    const keeping = [];
+    const refused = [];
+    for (const v of body.variables ?? []) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name)) keeping.push(v.name);
+      else refused.push(`\`${v.name}\` can't contain that — names are letters, digits and \`_\``);
+    }
+    String(body.dotenv ?? "")
+      .split(/\r?\n/)
+      .forEach((raw, at) => {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) return;
+        const bare = line.startsWith("export ") ? line.slice(7).trimStart() : line;
+        const eq = bare.indexOf("=");
+        if (eq < 0) return refused.push(`line ${at + 1}: no \`=\` in \`${bare}\``);
+        const name = bare.slice(0, eq).trim();
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) keeping.push(name);
+        else refused.push(`line ${at + 1}: \`${name}\` is not a name a shell would take`);
+      });
+    if (refused.length) {
+      return json(res, { code: "InvalidRequest", message: refused.join("; ") }, 400);
+    }
+    if (!keeping.length) return json(res, { code: "InvalidRequest", message: "nothing to store" }, 400);
+    for (const name of keeping) if (!it.variables.includes(name)) it.variables.push(name);
+    return json(res, it);
+  }
+
+  /* `PUT .../variables/{name}` with `{ value }` — one at a time, and the one
+     that refuses an empty value. */
+  const env_var = /^\/api\/v1\/environments\/([^/]+)\/variables\/([^/]+)$/.exec(path);
+  if (env_var) {
+    const it = ENVIRONMENTS.find((e) => e.id === env_var[1]);
+    if (!it) return json(res, { code: "NotFound", message: "no such environment" }, 404);
+    const name = decodeURIComponent(env_var[2]);
+    if (req.method === "PUT") {
+      await read(req);
+      if (!it.variables.includes(name)) it.variables.push(name);
+      res.writeHead(204, { "access-control-allow-origin": "*" });
+      return res.end();
+    }
+    if (req.method === "DELETE") {
+      it.variables = it.variables.filter((n) => n !== name);
+      res.writeHead(204, { "access-control-allow-origin": "*" });
+      return res.end();
+    }
+  }
+
+  const project_env = /^\/api\/v1\/projects\/([^/]+)\/environment$/.exec(path);
+  if (project_env && (req.method === "PUT" || req.method === "DELETE")) {
+    /* No projects fixture here yet, so this answers the shape rather than
+       holding one: a `Project` back from the select, nothing from the
+       deselect. Enough for the screen that reads it; the project page itself
+       cannot be driven against this mock at all. */
+    if (req.method === "DELETE") {
+      res.writeHead(204, { "access-control-allow-origin": "*" });
+      return res.end();
+    }
+    const body = await read(req);
+    return json(res, {
+      id: project_env[1],
+      name: "Ledger rounding",
+      path: "d/backend/ledger_rounding",
+      workspaces: 4,
+      mayWrite: true,
+      environmentId: body.environmentId,
+      createdAt: "2026-12-01T09:00:00Z",
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  if (req.method === "POST" && path === "/api/v1/environments") {
+    const body = await read(req);
+    const made = {
+      id: `env_${ENVIRONMENTS.length + 1}`,
+      path: `${body.directoryId ? "d/backend" : "u/kevin"}/${String(body.name).toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+      name: body.name,
+      setup: null,
+      envFile: null,
+      repos: [],
+      variables: [],
+      projects: 0,
+      mayAdminister: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    ENVIRONMENTS.push(made);
+    return json(res, made);
   }
 
   if (req.method === "POST" && path === "/api/v1/updates/plan") return json(res, PLAN);
@@ -1444,6 +1669,13 @@ const server = createServer(async (req, res) => {
       id: r.id, slug: r.slug, remote: r.remote, defaultBranch: r.defaultBranch, private: false,
     })),
     "/api/v1/repos": ["no-repos", "no-hosts", "fresh-install", "host-needs-app"].includes(scene) ? [] : REPOS,
+    /* The environments list, and each one by id. `no-environments` is the
+       empty state — `Blank` in row shape — and `environments-error` is the
+       refusal, which is a different sentence from the absence. */
+    "/api/v1/environments": scene === "no-environments" ? [] : ENVIRONMENTS,
+    ...Object.fromEntries(ENVIRONMENTS.map((e) => [`/api/v1/environments/${e.id}`, e])),
+    /* A repository's own variables, by name. What the strike reads from. */
+    ...Object.fromEntries(REPOS.map((r) => [`/api/v1/repos/${r.id}/env`, REPO_ENV[r.id] ?? []])),
     "/api/v1/hosts":
       scene === "no-machines" || scene === "rents-empty" || scene === "rents-nothing"
         ? []

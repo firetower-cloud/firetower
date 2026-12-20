@@ -332,6 +332,42 @@ export const ChangeSeatsResponse = zod.object({
 }).describe('What a seat change did, and what it would have cost.')
 
 /**
+ * **The push half of `billing::paywall::CONFIRMED_FOR`**, and the whole of
+ * what this installation does with an invalidation. The module there carries
+ * the argument. What is worth having in front of the handler:
+ *
+ * **It carries no verdict and this handler reaches no decision.** The body
+ * names an organisation and nothing else. What happens is
+ * `Paywall::ask_again`, which is the same call a request that found a stale
+ * confirmation makes, answered by the same `subscribed` over the same
+ * `Subscription`.
+ *
+ * **Nothing is load-bearing on it arriving.** A caller that never calls, or
+ * is dropped, or finds this control plane mid-restart, leaves the
+ * installation exactly as it is without this endpoint: holding a
+ * confirmation that `CONFIRMED_FOR` expires on its own schedule. That is why
+ * the answer says nothing about what was found and why there is nothing here
+ * to retry.
+ *
+ * **Cloud-only.** It is in [`router`], so it exists only where
+ * `FIRETOWER_CLOUD_URL` and `FIRETOWER_TO_CLOUD_TOKEN` are both set. A
+ * self-hosted Firetower serves no such path, has no paywall for it to be
+ * prompt about, and `auth::require`'s exemption for it is conditional on the
+ * same `Option` — so there is no route, no requirement and no new way for a
+ * request to fail there.
+ * @summary Ask Firetower Cloud again about one organisation, now.
+ */
+export const SubscriptionIsStaleHeader = zod.object({
+  "X-Firetower-Provisioning": zod.string().describe('This deployment\'s provisioning credential, from FIRETOWER_PROVISIONING_TOKEN. The same credential POST /api/v1/organizations takes.')
+})
+
+export const SubscriptionIsStaleBody = zod.object({
+  "orgId": zod.string().describe('The organisation whose subscription should be asked about again.\n\n**The whole of the message.** There is deliberately no status, no\nevent kind, no `subscribed` flag and no reason: what arrives is *this\nis out of date*, and what it is replaced with is whatever Firetower\nCloud answers when asked. A field here saying what the answer should\nbe would put `billing::paywall`\'s policy in two repositories.')
+}).describe('The organisation Firetower Cloud has something new to say about.')
+
+export const SubscriptionIsStaleResponse = zod.void()
+
+/**
  * @summary Everyone in the organisation.
  */
 export const ListUsersResponseItem = zod.object({
@@ -415,7 +451,7 @@ export const OffboardUserParams = zod.object({
 export const OffboardUserBody = zod.object({
   "destroy": zod.array(zod.object({
   "id": zod.string(),
-  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'repository'])
+  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'environment', 'repository'])
 }).describe('One thing to move, named the way `Filed` names it.\n\n**Not `Placed`.** That is already a schema in this contract — where an\nattached file landed in a workspace — and utoipa registers a type by its\nshort name, so a second `Placed` silently becomes whichever of the two the\ngenerator reached last. The clients then typecheck against a shape the\nserver never sends.')).optional().describe('Read back and compared with what is actually theirs, so that agreeing to\na list means agreeing to *that* list. It can change between the screen\ndrawing it and somebody pressing the button.'),
   "successors": zod.array(zod.object({
   "directory": zod.string(),
@@ -464,7 +500,7 @@ export const UserReachResponse = zod.object({
   "created": zod.array(zod.object({
   "detail": zod.string().nullish().describe('The second line: the repository, the agent, the scope.'),
   "id": zod.string().describe('What identifies it. A secret has no id of its own — it is keyed by\nscope, name and owner — so for one of those this is `scope/name/owner`,\nand\nthe owner is whoever is asking. See `Access::place`.'),
-  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'repository']),
+  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'environment', 'repository']),
   "name": zod.string(),
   "ownerName": zod.string().nullish().describe('Whose it is. Absent for a machine, which is the organisation\'s.'),
   "path": zod.string().describe('Where it is filed — and so who can reach it.')
@@ -485,7 +521,7 @@ export const UserReachResponse = zod.object({
 })).describe('Directories they can work in, and how they came by each.'),
   "exceptions": zod.array(zod.object({
   "id": zod.string(),
-  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'repository']),
+  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'environment', 'repository']),
   "level": zod.enum(['viewer', 'writer', 'admin']).describe('How much somebody may do in a directory.\n\nOrdered, and the order is the point — every check is "at least this much".\n`Ord` comes from the declaration order, so `Viewer < Writer < Admin` without\na comparison written anywhere.'),
   "name": zod.string(),
   "through": zod.union([zod.object({
@@ -500,7 +536,7 @@ export const UserReachResponse = zod.object({
   "owns": zod.array(zod.object({
   "detail": zod.string().nullish().describe('The second line: the repository, the agent, the scope.'),
   "id": zod.string().describe('What identifies it. A secret has no id of its own — it is keyed by\nscope, name and owner — so for one of those this is `scope/name/owner`,\nand\nthe owner is whoever is asking. See `Access::place`.'),
-  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'repository']),
+  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'environment', 'repository']),
   "name": zod.string(),
   "ownerName": zod.string().nullish().describe('Whose it is. Absent for a machine, which is the organisation\'s.'),
   "path": zod.string().describe('Where it is filed — and so who can reach it.')

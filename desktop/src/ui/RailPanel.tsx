@@ -1065,6 +1065,9 @@ function Repositories() {
   return (
     <>
       <Row label="All repositories" icon={FolderGit2} on={pane(path) === "repositories"} to="/configuration/repositories" />
+      {/* **A pane is reachable when a panel draws a row for it**, not when it
+          appears in `PANES` — see `config/panes.ts`. This is that row. */}
+      <Row label="Environments" icon={Layers} on={pane(path) === "environments"} to="/configuration/environments" />
       <Row label="Git hosts" icon={GitBranch} on={pane(path) === "git-hosts"} to="/configuration/git-hosts" />
       {repos.data.length > 0 && (
         <>

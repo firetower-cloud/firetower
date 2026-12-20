@@ -61,6 +61,7 @@ import { overlay } from "~/ui/overlay";
 import { PickPeople, Face, type Pickable } from "~/ui/PickPeople";
 import { useConfirm } from "~/ui/Confirm";
 import { COPY } from "~/ui/projects/copy";
+import { COPY as ENVIRONMENTS } from "~/ui/config/environments/copy";
 
 /** What a level is called on screen. `writer` is the wire's word for Editor. */
 const LEVELS: { value: Level; label: string }[] = [
@@ -115,6 +116,7 @@ const KINDS: Record<FiledKind, string> = {
   role: "profile",
   agentTeam: "agent team",
   project: "project",
+  environment: "environment",
   // Here for completeness and never drawn: this sheet is how something is
   // filed into a directory, and a repository cannot be. The server refuses it
   // by name, and nothing opens the sheet for one.
@@ -147,6 +149,7 @@ export function WhoCanAccess({
   label,
   leaving,
   holds,
+  breaks,
 }: {
   kind: FiledKind;
   id: string;
@@ -156,6 +159,13 @@ export function WhoCanAccess({
   leaving?: string | null;
   /** How many workspaces are in it, for a project. See `Sharing`. */
   holds?: number | null;
+  /** How many projects point at it, for an environment. See `Sharing`. */
+  breaks?: number | null;
+  /* **No `at` here**, though `Sharing` takes one. This control's own words are
+     *Who can access it*, so it opens on the step it names; a caller that wants
+     a different step wants a different control and should mount `Sharing`
+     itself — which is what the environment picker's *Move…* row does. A prop
+     passed through to nowhere is a prop that reads as supported. */
   look: "toolbar" | "chip";
   /* **A glyph among glyphs, a word among words.** The dense toolbars put this
      beside other icon buttons where a label would be noise; the skill header
@@ -174,7 +184,14 @@ export function WhoCanAccess({
   if (look === "chip" && !path) return null;
 
   const sheet = open && (
-    <Sharing kind={kind} id={id} leaving={leaving} holds={holds} onClose={() => setOpen(false)} />
+    <Sharing
+      kind={kind}
+      id={id}
+      leaving={leaving}
+      holds={holds}
+      breaks={breaks}
+      onClose={() => setOpen(false)}
+    />
   );
 
   if (look === "chip") {
@@ -250,11 +267,39 @@ export function carriedBy(holds: number | null | undefined, to?: string) {
   );
 }
 
+/**
+ * What breaks when what is moving is an environment.
+ *
+ * **D3 binds both ends** — a project may only point at an environment under its
+ * own permission root — so moving one out of a directory drops it from every
+ * project in that directory. Losing the environment and the environment leaving
+ * are the same thing to those projects, so it is the same sentence `Remove`
+ * says, and it belongs in the sentence that describes the move rather than in a
+ * box beside it. That is the argument `carriedBy` above already makes.
+ *
+ * `where_` is where it is **now**, because those are the projects that lose it:
+ * a directory by name, or your own space.
+ *
+ * Nothing at zero. An environment nothing points at is an environment moving
+ * and nothing else.
+ */
+export function breaksProjects(breaks: number | null | undefined, where_: string) {
+  if (!breaks || breaks <= 0) return null;
+  return (
+    <span data-testid="directory-move-environment-breaks">
+      {" "}
+      {ENVIRONMENTS.filing.breaks(breaks, where_)}
+    </span>
+  );
+}
+
 export function Sharing({
   kind,
   id,
   leaving,
   holds,
+  breaks,
+  at,
   onClose,
 }: {
   kind: FiledKind;
@@ -283,6 +328,27 @@ export function Sharing({
    * here — nothing extra happens — so nothing is drawn for either.
    */
   holds?: number | null;
+  /**
+   * How many projects point at this environment, when it is one.
+   *
+   * **Moving an environment out of a directory breaks the projects in it**, and
+   * the dialog has to say so before it happens. Passed in rather than looked
+   * up, like `leaving` and `holds` beside it: this sheet files ten kinds of
+   * thing and one of them is pointed at by projects, so the caller that knows
+   * is the one that says. Absent and zero are the same answer — nothing extra
+   * happens — so nothing is drawn for either.
+   */
+  breaks?: number | null;
+  /**
+   * The step to open on. `main` unless somebody asked for the other one.
+   *
+   * **For a control whose own words are *Move…*.** The project's environment
+   * picker lists what it cannot offer, dimmed, with that row on it; opening the
+   * sheet at *Who can access it* would make somebody press *Move somewhere
+   * else…* to arrive where they said they were going. The step somebody is
+   * being sent to is the one they asked for.
+   */
+  at?: "main" | "places";
   onClose: () => void;
 }) {
   const cache = useQueryClient();
@@ -293,7 +359,7 @@ export function Sharing({
   const { data: directories } = useDirectories();
   const me = useMe();
 
-  const [step, setStep] = useState<"main" | "places" | "new">("main");
+  const [step, setStep] = useState<"main" | "places" | "new">(at ?? "main");
   const [busy, setBusy] = useState(false);
   const [trouble, setTrouble] = useState<string | null>(null);
 
@@ -419,6 +485,11 @@ export function Sharing({
    */
   const handingOver = (p: Place) => {
     const carrying = (where_?: string) => carriedBy(holds, where_);
+    /* **Where it is now, in all three branches**, because those are the
+       projects that lose it: D3 scopes a project to an environment under its
+       own root, so what breaks is what is in the root being left — whichever
+       root it is going to. */
+    const breaking = () => breaksProjects(breaks, here?.name ?? ENVIRONMENTS.filing.yourSpace);
 
     const now = here ? (
       <>
@@ -437,6 +508,7 @@ export function Sharing({
             <b className="text-bone">{here?.name}</b> — {counted(fromDirectory)} — will not.
             Nothing else in {here?.name} changes.
             {carrying()}
+            {breaking()}
           </>
         ),
         action: "Take it back",
@@ -453,6 +525,7 @@ export function Sharing({
             <b className="text-bone">{newName.trim()}</b>, which you administer — so you keep it
             and decide who else sees it.
             {carrying(newName.trim())}
+            {breaking()}
             {leaving && (
               <span data-testid="directory-move-project">
                 {" "}
@@ -485,6 +558,7 @@ export function Sharing({
             </>
           )}
           {to?.name && carrying(to.name)}
+          {breaking()}
           {/* **Not drawn as a warning.** The project is lost as a consequence
               of the move, and this is the last thing read before it happens,
               so it belongs in the sentence rather than in a box beside it. */}

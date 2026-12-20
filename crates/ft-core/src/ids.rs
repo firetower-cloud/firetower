@@ -109,6 +109,11 @@ id_type!(
     "Identifies a project — what a workspace belongs with, as against who can reach it."
 );
 id_type!(
+    EnvironmentId,
+    "env",
+    "Identifies an environment — what a session starts with, as against what it is and who can reach it."
+);
+id_type!(
     SkillId,
     "sk",
     "Identifies a skill — a folder of instructions an agent loads when it needs one."

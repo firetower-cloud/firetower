@@ -177,12 +177,32 @@ impl Tmux {
     /// export would be frozen in and a rotated token would never reach a new
     /// session.
     ///
-    /// The cost is that values pass through the tmux client's arguments, which
-    /// on Linux are world-readable for as long as that call takes. On a host
-    /// with untrusted users that is a real window, and closing it means putting
-    /// a small wrapper between tmux and the agent to hand the environment over
-    /// a socket — the same trick used for git credentials. Worth doing when
-    /// shared hosts matter; not yet.
+    /// **The cost is that these values pass through `argv`, and the window is
+    /// the life of the tmux server rather than the length of this call.** Both
+    /// halves of that sentence were wrong here before, and both were measured
+    /// on tmux 3.7c before being written down again:
+    ///
+    /// - *Not Linux-only.* macOS does not hand another process's
+    ///   **environment** to a non-root reader — `KERN_PROCARGS2` withholds it,
+    ///   which is the hole `strays` works around — but it hands over `argv`
+    ///   quite happily. `ps -ww -o args=` prints every `-e` below to anything
+    ///   running as the same user, on every platform the worker supports.
+    /// - *Not transient.* A server is forked from the client that starts it
+    ///   and keeps that client's `argv` for as long as it lives, so the first
+    ///   `new-session -e …` on a socket pins its environment there for the
+    ///   server's life; a launch onto a server that is already up is the only
+    ///   case that is over when the call is. Observed on a worker's own
+    ///   machine: the default server had been up 33 days still carrying a live
+    ///   `CLAUDE_CODE_OAUTH_TOKEN`, a live `GH_TOKEN` and a
+    ///   `FIRETOWER_SESSION` for a session that was no longer on it.
+    ///
+    /// Closing it means putting a small wrapper between tmux and the agent to
+    /// hand the environment over a socket — the same trick used for git
+    /// credentials. That is its own piece of work, and it is worth being exact
+    /// about what it would buy: one documented command becomes debugging
+    /// another process. It is hardening, not a boundary. Sessions on a machine
+    /// share an OS account and that account is the whole boundary — see
+    /// `docs/host-execution.md`.
     pub async fn start(&self, cwd: &Path, command: &str, env: &[(String, String)]) -> Result<()> {
         if self.exists().await {
             bail!("{} is already running", self.name);
@@ -423,7 +443,10 @@ fn too_long(args: &[String], env: &[(String, String)]) -> Option<String> {
 }
 
 /// Bytes, as somebody reading an error wants them.
-fn size(bytes: usize) -> String {
+///
+/// Shared with `redact::tail`, which says how much of a build log it threw
+/// away and wants it in the same words this does.
+pub(crate) fn size(bytes: usize) -> String {
     match bytes < 1024 {
         true => format!("{bytes} B"),
         false => format!("{:.1} kB", bytes as f64 / 1024.0),

@@ -19,6 +19,7 @@ export const AccessOfQueryParams = zod.object({
 export const AccessOfResponse = zod.object({
   "directory": zod.union([zod.null(),zod.object({
   "agentAccounts": zod.int(),
+  "environments": zod.int().describe('**Counted so a directory holding one cannot be deleted**, for exactly\nthe reason a project is: a directory slug is reusable, and that\nexemption rests entirely on `delete_directory` requiring emptiness. An\nenvironment left at `d.backend.acme_ci` after the directory died would\nbe handed to the next `Backend` somebody made — along with a setup\nscript and a set of variables nobody there chose.'),
   "hosts": zod.int(),
   "id": zod.string().describe('Identifies a directory — the things a grant is held over.'),
   "level": zod.union([zod.null(),zod.enum(['viewer', 'writer', 'admin']).describe('What the person asking may do here. Absent when nothing was asked for.')]).optional(),
@@ -50,7 +51,7 @@ export const AccessOfResponse = zod.object({
 export const SetExceptionBody = zod.object({
   "item": zod.object({
   "id": zod.string(),
-  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'repository'])
+  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'environment', 'repository'])
 }).describe('One thing to move, named the way `Filed` names it.\n\n**Not `Placed`.** That is already a schema in this contract — where an\nattached file landed in a workspace — and utoipa registers a type by its\nshort name, so a second `Placed` silently becomes whichever of the two the\ngenerator reached last. The clients then typecheck against a shape the\nserver never sends.'),
   "level": zod.enum(['viewer', 'writer', 'admin']).describe('How much somebody may do in a directory.\n\nOrdered, and the order is the point — every check is "at least this much".\n`Ord` comes from the declaration order, so `Viewer < Writer < Admin` without\na comparison written anywhere.'),
   "subjectId": zod.string()
@@ -61,7 +62,7 @@ export const SetExceptionResponse = zod.void()
 export const DropExceptionBody = zod.object({
   "item": zod.object({
   "id": zod.string(),
-  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'repository'])
+  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'environment', 'repository'])
 }).describe('One thing to move, named the way `Filed` names it.\n\n**Not `Placed`.** That is already a schema in this contract — where an\nattached file landed in a workspace — and utoipa registers a type by its\nshort name, so a second `Placed` silently becomes whichever of the two the\ngenerator reached last. The clients then typecheck against a shape the\nserver never sends.'),
   "subjectId": zod.string()
 })
@@ -86,6 +87,7 @@ export const ListColleaguesResponse = zod.array(ListColleaguesResponseItem)
  */
 export const ListDirectoriesResponseItem = zod.object({
   "agentAccounts": zod.int(),
+  "environments": zod.int().describe('**Counted so a directory holding one cannot be deleted**, for exactly\nthe reason a project is: a directory slug is reusable, and that\nexemption rests entirely on `delete_directory` requiring emptiness. An\nenvironment left at `d.backend.acme_ci` after the directory died would\nbe handed to the next `Backend` somebody made — along with a setup\nscript and a set of variables nobody there chose.'),
   "hosts": zod.int(),
   "id": zod.string().describe('Identifies a directory — the things a grant is held over.'),
   "level": zod.union([zod.null(),zod.enum(['viewer', 'writer', 'admin']).describe('What the person asking may do here. Absent when nothing was asked for.')]).optional(),
@@ -106,13 +108,14 @@ export const CreateDirectoryBody = zod.object({
 }).describe('Somebody to put in a directory, and how much they may do there.\n\nLives here rather than in `api::access` because the access layer is what\nconsumes it — `create_directory` takes a list of these — and a type that\ncrosses the boundary should belong to the side that acts on it.')).optional().describe('Who else is in it, set once at creation. Whoever creates it is always an\nadministrator of it and is not in this list.'),
   "move": zod.union([zod.null(),zod.object({
   "id": zod.string(),
-  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'repository'])
+  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'environment', 'repository'])
 }).describe('Something to put in it straight away.\n\n**The reason this endpoint takes all three jobs.** Creating the\ndirectory, granting the people and moving the thing are one intention,\nand three requests can fail between any two — leaving a directory with\nnobody in it, or people with nothing to look at, and no screen that shows\neither. One call, one transaction, or none of it.')]).optional(),
   "name": zod.string()
 })
 
 export const CreateDirectoryResponse = zod.object({
   "agentAccounts": zod.int(),
+  "environments": zod.int().describe('**Counted so a directory holding one cannot be deleted**, for exactly\nthe reason a project is: a directory slug is reusable, and that\nexemption rests entirely on `delete_directory` requiring emptiness. An\nenvironment left at `d.backend.acme_ci` after the directory died would\nbe handed to the next `Backend` somebody made — along with a setup\nscript and a set of variables nobody there chose.'),
   "hosts": zod.int(),
   "id": zod.string().describe('Identifies a directory — the things a grant is held over.'),
   "level": zod.union([zod.null(),zod.enum(['viewer', 'writer', 'admin']).describe('What the person asking may do here. Absent when nothing was asked for.')]).optional(),
@@ -192,7 +195,7 @@ export const ListItemsParams = zod.object({
 export const ListItemsResponseItem = zod.object({
   "detail": zod.string().nullish().describe('The second line: the repository, the agent, the scope.'),
   "id": zod.string().describe('What identifies it. A secret has no id of its own — it is keyed by\nscope, name and owner — so for one of those this is `scope/name/owner`,\nand\nthe owner is whoever is asking. See `Access::place`.'),
-  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'repository']),
+  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'environment', 'repository']),
   "name": zod.string(),
   "ownerName": zod.string().nullish().describe('Whose it is. Absent for a machine, which is the organisation\'s.'),
   "path": zod.string().describe('Where it is filed — and so who can reach it.')
@@ -210,6 +213,15 @@ export const ListItemsResponse = zod.array(ListItemsResponseItem)
  * access on the directory it is going to — filing your own work somewhere you
  * may only look would put it out of your own reach.
  *
+ * **How much access the destination needs is a question about the kind**, and
+ * [`FiledKind::filing_level`] is where the answer is written. `Writer` is the
+ * floor and it is what every kind but one asks for. An `Environment` asks for
+ * `Admin`, because what it brings to a session is executable: filing one
+ * requires admin on the destination, matching every other write that goes
+ * through `crate::environments`, whose own methods are all written at that
+ * level. The floor alone would have made this route the one place that asked
+ * for less than they do.
+ *
  * A refusal stops the run. The ones already filed stay filed, and the sentence
  * says which one failed, rather than one verdict over a list half applied.
  * @summary File these things in this directory.
@@ -221,7 +233,7 @@ export const FileItemsParams = zod.object({
 export const FileItemsBody = zod.object({
   "items": zod.array(zod.object({
   "id": zod.string(),
-  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'repository'])
+  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'environment', 'repository'])
 }).describe('One thing to move, named the way `Filed` names it.\n\n**Not `Placed`.** That is already a schema in this contract — where an\nattached file landed in a workspace — and utoipa registers a type by its\nshort name, so a second `Placed` silently becomes whichever of the two the\ngenerator reached last. The clients then typecheck against a shape the\nserver never sends.'))
 })
 
@@ -240,7 +252,7 @@ export const UnfileItemsParams = zod.object({
 export const UnfileItemsBody = zod.object({
   "items": zod.array(zod.object({
   "id": zod.string(),
-  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'repository'])
+  "kind": zod.enum(['workspace', 'machine', 'agentAccount', 'secret', 'skill', 'artifact', 'role', 'agentTeam', 'project', 'environment', 'repository'])
 }).describe('One thing to move, named the way `Filed` names it.\n\n**Not `Placed`.** That is already a schema in this contract — where an\nattached file landed in a workspace — and utoipa registers a type by its\nshort name, so a second `Placed` silently becomes whichever of the two the\ngenerator reached last. The clients then typecheck against a shape the\nserver never sends.'))
 })
 

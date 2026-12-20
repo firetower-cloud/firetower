@@ -25,6 +25,27 @@
 //! unchanged. Restating them here would be two sets of words for one refusal
 //! and only one of them would ever get corrected.
 
+/// Firetower Cloud asked for a subscription to be re-checked without this
+/// deployment's provisioning credential.
+///
+/// **The sibling of [`crate::provisioning::copy::NEEDS_THE_CREDENTIAL`], and
+/// held to its two decisions rather than to this module's.** Not configured,
+/// absent, empty, wrong, or the header twice: one status, one sentence. A
+/// refusal that told *"this deployment has no credential"* apart from *"that
+/// is not it"* would be an oracle, and naming the variable would hand a
+/// stranger the instructions for the one door here that needs no account.
+///
+/// **Not the organisation-creation sentence reused**, because it says
+/// *creating an organisation* and this call creates nothing. One sentence
+/// covering two doors would be a sentence that is wrong at one of them, and
+/// the operator reading it in a log is the person who has to act on it.
+///
+/// The reader is an operator rather than a customer: no screen reaches this,
+/// and nobody who could see it has a session. `api::organizations::Door` is
+/// what pairs it with the endpoint.
+pub const NEEDS_THE_CREDENTIAL_TO_RE_CHECK: &str =
+    "Re-checking a subscription needs this Firetower's provisioning credential.";
+
 /// The card was refused.
 ///
 /// The artifact's, verbatim. Four words, and the remedy is the button beside

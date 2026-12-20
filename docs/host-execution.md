@@ -122,6 +122,26 @@ port. Ending a workspace removes its worktree and tmux session; it does not
 undo what an agent installed on the machine. Removing a machine from Firetower
 forgets it and touches nothing on it.
 
+### Sessions on one machine are not isolated from each other
+
+They run as the same account, and that account is the whole boundary. One
+session can read another's environment, read and write its files, run commands
+in its terminal, and kill it.
+
+This is not a gap waiting to be closed. It is what a shared OS account means,
+and no arrangement of file modes, socket names or directory permissions
+changes it, because every one of those describes one user. A session's
+environment also reaches it on a command line, which `ps` shows to anything
+else on the machine, and Firetower's own credentials for the session are in
+there: the agent account token and a git token.
+
+An account, container or VM per session would be a real boundary. Firetower
+does not do that: it needs sudo on every machine, which would make the fleet's
+ssh key root on all of them.
+
+Treat a machine as one trust domain. Give a project a machine of its own when
+its credentials must not be readable by work on another project.
+
 Workspace resource limits use cgroups and apply on Linux when the account can
 write `/sys/fs/cgroup`; a machine where it cannot says so and runs the session
 without them. macOS has no equivalent.
