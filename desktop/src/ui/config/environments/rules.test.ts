@@ -13,8 +13,8 @@
  * "found no fixture", which is the correct outcome: the citation is stale and
  * nobody should be told the rules still agree.
  */
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { raw, unwrapped } from "~/ui/config/environments/rust";
 import { COPY } from "~/ui/config/environments/copy";
 import {
   fileFault,
@@ -27,20 +27,20 @@ import {
   reachableFrom,
 } from "~/ui/config/environments/rules";
 
-const DOTENV = readFileSync(
-  new URL("../../../../../crates/ft-core/src/dotenv.rs", import.meta.url),
-  "utf8",
-);
+/**
+ * **Raw**, because `fixtureOf` slices a `.env` out of it and that file's
+ * newlines are the thing under test. Nothing here searches it for a sentence.
+ */
+const DOTENV = raw(new URL("../../../../../crates/ft-core/src/dotenv.rs", import.meta.url));
 
-const ENVIRONMENTS = readFileSync(
+/** Searched for rules, so read with the wrapping taken out. See `rust.ts`. */
+const ENVIRONMENTS = unwrapped(
   new URL("../../../../../crates/ft-server/src/environments.rs", import.meta.url),
-  "utf8",
 );
 
 /** The HTTP surface, which is where the two variable routes differ. */
-const ENVIRONMENTS_API = readFileSync(
+const ENVIRONMENTS_API = unwrapped(
   new URL("../../../../../crates/ft-server/src/api/environments.rs", import.meta.url),
-  "utf8",
 );
 
 /**
@@ -237,15 +237,20 @@ describe("D3 — which environments a project may point at", () => {
   /**
    * **The comparison the server makes, read off the server.**
    *
-   * `Environments::select` writes `subpath(e.path, 0, 2) = subpath(p.path, 0, 2)`
-   * into the statement that does the update, and refuses with a sentence naming
-   * both sides when it does not hold. A picker that offered a different set
-   * would offer a choice the server refuses, which reads as a broken button
-   * rather than as a rule.
+   * `Environments::select` writes this into the statement that does the update.
+   * A picker that offered a different set would offer a choice the server
+   * refuses, which reads as a broken button rather than as a rule — and
+   * `reachableFrom` is this expression, in TypeScript.
+   *
+   * **The refusal's sentence was asserted here too and is not any more.** It is
+   * `copy.test.ts`'s, under "the ones the server says as well", which holds
+   * `picker.refused` to the same source. Two assertions no single mutation can
+   * tell apart are one assertion written twice — and this was the copy that
+   * broke, because it was pinned to the exact point at which a `format!`
+   * literal was wrapped rather than to anything about the rule.
    */
   it("compares what select compares", () => {
     expect(ENVIRONMENTS).toContain("subpath(e.path, 0, 2) = subpath(p.path, 0, 2)");
-    expect(ENVIRONMENTS).toContain("A project can only start with an \\\n");
   });
 
   it("offers what shares the project's root", () => {

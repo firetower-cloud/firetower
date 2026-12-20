@@ -35,6 +35,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { COPY } from "~/ui/config/environments/copy";
+import { unwrapped } from "~/ui/config/environments/rust";
 
 const PROTOTYPE = readFileSync(
   new URL("../../../../../docs/prototypes/environments/index.html", import.meta.url),
@@ -44,14 +45,20 @@ const PROTOTYPE = readFileSync(
 /**
  * The server's half of the strings it owns.
  *
- * Rust wraps long literals with a trailing `\` that eats the newline and the
- * indent after it, so the source does not hold the sentence contiguously. Put
- * back together, it does.
+ * Read through `unwrapped`, which puts back together a literal Rust broke with
+ * a trailing `\` — and, since a doc comment gets rewrapped for reasons that
+ * have nothing to do with a sentence, takes every other line break out too. A
+ * guard pinned to where a line happens to end is a guard that goes red on a
+ * reformat, and the one in `rules.test.ts` did exactly that.
  */
-const SERVER = readFileSync(
+const SERVER = unwrapped(
   new URL("../../../../../crates/ft-server/src/environments.rs", import.meta.url),
-  "utf8",
-).replace(/\\\r?\n\s*/g, "");
+);
+
+/** The HTTP surface, for the one string that exists because it is *not* here. */
+const SERVER_API = unwrapped(
+  new URL("../../../../../crates/ft-server/src/api/environments.rs", import.meta.url),
+);
 
 /** What each function member is called with. */
 const ARGS: Record<string, unknown[][]> = {
@@ -245,15 +252,13 @@ describe("the ones that answer a refusal", () => {
    * go rather than be read twice.
    */
   it("says what the server leaves out", () => {
-    const api = readFileSync(
-      new URL("../../../../../crates/ft-server/src/api/environments.rs", import.meta.url),
-      "utf8",
+    expect(SERVER_API, "the bulk route is what this is about").toContain(
+      "fn set_environment_variables(",
     );
-    expect(api, "the bulk route is what this is about").toContain("fn set_environment_variables(");
     /* One transaction, so the set is refused together — which is the fact the
        line states. */
-    expect(api).toContain("put_all");
-    expect(api).not.toContain(COPY.variables.noneAdded);
+    expect(SERVER_API).toContain("put_all");
+    expect(SERVER_API).not.toContain(COPY.variables.noneAdded);
   });
 });
 
