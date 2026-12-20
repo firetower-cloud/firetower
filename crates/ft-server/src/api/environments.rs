@@ -1279,4 +1279,98 @@ mod tests {
         .unwrap();
         assert_eq!(ours.path, "d/backend/shared_ci");
     }
+
+    /// **Filing one takes admin on the destination too**, which is the other
+    /// door into a directory and the one that is not on any method in
+    /// `crate::environments`.
+    ///
+    /// A writer may file their own project there, and that is unchanged: for
+    /// every other kind the question is about disclosure. An environment is
+    /// executable in everybody else's session, so it is the one kind that
+    /// takes more. `FiledKind::filing_level` is where the two answers are
+    /// written and `api::access::file_items` is what asks.
+    #[tokio::test]
+    async fn filing_an_environment_takes_admin_where_filing_a_project_takes_writer() {
+        let (state, me) = fixture().await;
+        let ana = colleague(&state, "ana").await;
+        let directory = a_directory(&state, &me, "Backend").await;
+        granted(&state, &directory, &me, &ana, Level::Writer).await;
+
+        let hers = made(&state, &ana, "Her CI").await;
+        let her_project = a_project(&state, &ana, "Her Ledger").await;
+
+        let filing = |who: Principal, kind: FiledKind, id: String| {
+            let state = state.clone();
+            let directory = directory.clone();
+            async move {
+                crate::api::access::file_items(
+                    Acting(state),
+                    Extension(who),
+                    Path(directory),
+                    Json(crate::api::access::Placement {
+                        items: vec![crate::api::access::FiledRef { kind, id }],
+                    }),
+                )
+                .await
+            }
+        };
+
+        // Her own project goes in at writer, as it always has.
+        assert_eq!(
+            filing(ana.clone(), FiledKind::Project, her_project.id.clone())
+                .await
+                .unwrap(),
+            StatusCode::NO_CONTENT,
+        );
+
+        // Her environment does not.
+        let no = filing(
+            ana.clone(),
+            FiledKind::Environment,
+            hers.id.as_str().to_string(),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(no.code, ErrorCode::Forbidden, "{}", why(&no));
+        let still: String = sqlx::query_scalar("SELECT path::text FROM environments WHERE id = $1")
+            .bind(hers.id.as_str())
+            .fetch_one(state.db.pool())
+            .await
+            .unwrap();
+        assert_eq!(still, "u.ana.her_ci", "it did not move");
+
+        // Nobody in the directory was handed it.
+        assert_eq!(
+            one_environment(
+                Acting(state.clone()),
+                Extension(me.clone()),
+                Path(hers.id.as_str().to_string()),
+            )
+            .await
+            .unwrap_err()
+            .code,
+            ErrorCode::NotFound,
+        );
+
+        // An administrator of the directory may file one of their own there,
+        // which is what makes the refusal a level rather than a closed route.
+        let mine = made(&state, &me, "Our CI").await;
+        assert_eq!(
+            filing(
+                me.clone(),
+                FiledKind::Environment,
+                mine.id.as_str().to_string()
+            )
+            .await
+            .unwrap(),
+            StatusCode::NO_CONTENT,
+        );
+        let moved: String = sqlx::query_scalar("SELECT path::text FROM environments WHERE id = $1")
+            .bind(mine.id.as_str())
+            .fetch_one(state.db.pool())
+            .await
+            .unwrap();
+        assert_eq!(moved, "d.backend.our_ci");
+    }
 }

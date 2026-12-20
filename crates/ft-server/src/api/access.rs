@@ -973,6 +973,15 @@ pub struct DropException {
 /// access on the directory it is going to — filing your own work somewhere you
 /// may only look would put it out of your own reach.
 ///
+/// **How much access the destination needs is a question about the kind**, and
+/// [`FiledKind::filing_level`] is where the answer is written. `Writer` is the
+/// floor and it is what every kind but one asks for. An `Environment` asks for
+/// `Admin`, because what it brings to a session is executable: filing one
+/// requires admin on the destination, matching every other write that goes
+/// through `crate::environments`, whose own methods are all written at that
+/// level. The floor alone would have made this route the one place that asked
+/// for less than they do.
+///
 /// A refusal stops the run. The ones already filed stay filed, and the sentence
 /// says which one failed, rather than one verdict over a list half applied.
 #[utoipa::path(
@@ -993,12 +1002,17 @@ pub(super) async fn file_items(
         .directory(&id)
         .await?
         .ok_or_else(|| ApiError::not_found("directory"))?;
+    // The floor, asked once, so that filing nothing at all still takes working
+    // access to the directory.
     at_least(&state, me, &id, Level::Writer).await?;
 
     // Every item is checked before any moves, so a refusal on the seventh
     // does not leave the first six filed and the rest not.
     let mut checked = Vec::with_capacity(request.items.len());
     for item in &request.items {
+        // Per kind, and before `may_share`, so the refusal is about the
+        // destination rather than about the thing.
+        at_least(&state, me, &id, item.kind.filing_level()).await?;
         checked.push((
             item,
             may_share(&state, me, acting_in(&principal)?, item.kind, &item.id).await?,

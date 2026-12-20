@@ -609,6 +609,48 @@ impl FiledKind {
     pub fn is_filable(self) -> bool {
         !matches!(self, FiledKind::Repository)
     }
+
+    /// What a directory has to grant before one of these may be filed into it.
+    ///
+    /// **Per kind, because the kinds are not alike.** Filing is otherwise one
+    /// line shared by all of them, and for most of them a lower level is the
+    /// right answer: putting your own work somewhere you may work is ordinary,
+    /// and `Writer` is what `api::access::file_items` asks. What filing one of
+    /// those changes is who can *see* it.
+    ///
+    /// `Environment` is the exception, and it is the first filable kind that
+    /// carries anything **executable**. It holds a setup script the worker runs
+    /// under `sh -lc`, and a set of variable *names* — `BASH_ENV`,
+    /// `LD_PRELOAD`, `GIT_SSH_COMMAND` — each of which executes somebody's code
+    /// in a teammate's session with no setup script involved at all. So filing
+    /// one into a directory is handing every member of that directory a shell
+    /// command, which is an administrator's decision rather than a writer's.
+    /// `crate::environments` writes every method it has at `Admin` for the same
+    /// reason, and this is the level that makes the shared route agree with
+    /// them: filing an environment now requires admin on the destination,
+    /// matching every other write that goes through `Environments`.
+    ///
+    /// This is deliberately not a change for the other kinds. Raising theirs
+    /// would turn an ordinary act into an administrator's, and the question
+    /// they raise is about disclosure rather than about code running.
+    pub fn filing_level(self) -> Level {
+        match self {
+            FiledKind::Environment => Level::Admin,
+            FiledKind::Workspace
+            | FiledKind::Machine
+            | FiledKind::AgentAccount
+            | FiledKind::Secret
+            | FiledKind::Skill
+            | FiledKind::Artifact
+            | FiledKind::Role
+            | FiledKind::AgentTeam
+            | FiledKind::Project
+            // Never filed at all — `is_filable` refuses first. Named rather
+            // than swept up by a `_` so that a kind added later has to say
+            // which of the two it is.
+            | FiledKind::Repository => Level::Writer,
+        }
+    }
 }
 
 /// Somebody named on one resource, over and above where it is filed.
