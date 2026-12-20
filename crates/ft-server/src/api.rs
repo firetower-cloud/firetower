@@ -20,6 +20,7 @@ mod auth;
 mod connectors;
 mod consumption;
 mod conversation;
+mod environments;
 mod events;
 mod forwards;
 pub(crate) mod hosts;
@@ -858,6 +859,12 @@ async fn credential_on(
         crate::projects::Project,
         crate::projects::NewProject,
         crate::projects::ProjectEdit,
+        crate::environments::Environment,
+        crate::environments::NewEnvironment,
+        crate::environments::EnvironmentEdit,
+        environments::EnvironmentRepos,
+        environments::NewVariable,
+        environments::ChosenEnvironment,
         crate::roles::import::ProfileDrop,
         crate::roles::import::ImportPlan,
         crate::auth::Way,
@@ -1156,6 +1163,24 @@ pub fn router() -> OpenApiRouter<AppState> {
             projects::one_project,
             projects::change_project,
             projects::delete_project
+        ))
+        .routes(routes!(
+            environments::list_environments,
+            environments::create_environment
+        ))
+        .routes(routes!(
+            environments::one_environment,
+            environments::change_environment,
+            environments::delete_environment
+        ))
+        .routes(routes!(environments::set_environment_repos))
+        .routes(routes!(
+            environments::set_environment_variable,
+            environments::remove_environment_variable
+        ))
+        .routes(routes!(
+            environments::select_environment,
+            environments::deselect_environment
         ))
         .routes(routes!(roles::list_roles, roles::create_role))
         .routes(routes!(roles::update_role, roles::delete_role))

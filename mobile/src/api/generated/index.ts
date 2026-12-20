@@ -7,6 +7,7 @@ export * from './auth/auth';
 export * from './connectors/connectors';
 export * from './consumption/consumption';
 export * from './conversation/conversation';
+export * from './environments/environments';
 export * from './events/events';
 export * from './hosts/hosts';
 export * from './library/library';

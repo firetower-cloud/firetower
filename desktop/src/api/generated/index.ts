@@ -7,6 +7,7 @@ export * from './auth/auth.ts';
 export * from './connectors/connectors.ts';
 export * from './consumption/consumption.ts';
 export * from './conversation/conversation.ts';
+export * from './environments/environments.ts';
 export * from './events/events.ts';
 export * from './hosts/hosts.ts';
 export * from './library/library.ts';

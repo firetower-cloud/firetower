@@ -1725,6 +1725,20 @@ impl Access {
             .context("looking up a name")
     }
 
+    /// Who a thing filed at this path is sealed against.
+    ///
+    /// A person's principal id or a directory's id — the owner half of a vault
+    /// key, for an *attached* secret that belongs to something Placed. The
+    /// caller is whoever writes one: an environment's variables are sealed
+    /// against the root the environment is under, so that [`Self::transfer_in`]
+    /// can re-seal exactly those rows when it moves.
+    ///
+    /// Shares its one statement with the move itself — see [`holder_at`].
+    pub async fn holder_of(&self, at: &ResourcePath) -> Result<String> {
+        let scoped = self.scoped().await?;
+        holder_at(scoped.pool(), scoped.org_id(), at).await
+    }
+
     /// The root of somebody's own space — `u/<their slug>`.
     ///
     /// **Resolved by `(user_id, org_id)`, which is the whole of what step 2
@@ -2018,32 +2032,7 @@ impl Access {
 
         // Who the new root *is*, for anything sealed against an owner. A person
         // or a directory: both are ids, and the vault does not care which.
-        //
-        // **Both lookups name the organisation, and that is not belt and
-        // braces.** `principals_by_slug` and `directories_by_slug` are both
-        // `(org_id, slug)`, so a bare lookup by slug can answer with another
-        // organisation's `kevin` or another organisation's `shared` — and the
-        // answer is the id a credential gets re-sealed against. Filing a
-        // subscription would hand its token to a stranger with the same name.
-        let holder: String = match to.root() {
-            Some((ft_core::path::PERSONAL, slug)) => sqlx::query_scalar(
-                "SELECT id FROM principals WHERE slug = $1 AND kind = 'user' AND org_id = $2",
-            )
-            .bind(slug)
-            .bind(scoped.org_id())
-            .fetch_optional(&mut **tx)
-            .await?
-            .with_context(|| format!("no person at u/{slug}"))?,
-            Some((ft_core::path::DIRECTORY, slug)) => {
-                sqlx::query_scalar("SELECT id FROM directories WHERE slug = $1 AND org_id = $2")
-                    .bind(slug)
-                    .bind(scoped.org_id())
-                    .fetch_optional(&mut **tx)
-                    .await?
-                    .with_context(|| format!("no directory at d/{slug}"))?
-            }
-            _ => bail!("a path starts with u/ or d/"),
-        };
+        let holder = holder_at(&mut **tx, scoped.org_id(), to).await?;
 
         match kind {
             FiledKind::Secret => {
@@ -2351,10 +2340,6 @@ impl Access {
                 .await
                 .context("releasing the projects an environment is leaving")?;
 
-                // The variables. Read by scope inside this transaction, so the
-                // set that moves is the set that was there — and `owner` is
-                // read back off each row rather than assumed to be the
-                // creator, which is the third mistake in §8 of the ADR.
                 let scope = crate::environments::env_scope_of(id);
                 let variables: Vec<(String, String)> = sqlx::query_as(
                     "SELECT name, owner FROM secrets WHERE org_id = $1 AND scope = $2 \
@@ -2920,6 +2905,47 @@ fn directory_from_row(r: sqlx::postgres::PgRow) -> Result<Directory> {
         projects: r.get("projects"),
         environments: r.get("environments"),
     })
+}
+
+/// Who a thing filed here is sealed against — the person whose root it is, or
+/// the directory it is in.
+///
+/// **One spelling, read by both ends of a move and by whoever writes an
+/// attached secret in the first place.** The owner is half a secret's primary
+/// key and half of what its value is sealed against, so a writer that resolved
+/// the holder one way and [`Access::transfer_in`] another would write rows no
+/// move could ever find. [`Access::holder_of`] is the same question outside a
+/// transaction.
+///
+/// **Both lookups name the organisation, and that is not belt and braces.**
+/// `principals_by_slug` and `directories_by_slug` are both `(org_id, slug)`, so
+/// a bare lookup by slug can answer with another organisation's `kevin` or
+/// another organisation's `shared` — and the answer is the id a credential gets
+/// sealed against. Filing a subscription would hand its token to a stranger
+/// with the same name.
+async fn holder_at<'e, E>(x: E, org_id: &str, at: &ResourcePath) -> Result<String>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    match at.root() {
+        Some((ft_core::path::PERSONAL, slug)) => sqlx::query_scalar(
+            "SELECT id FROM principals WHERE slug = $1 AND kind = 'user' AND org_id = $2",
+        )
+        .bind(slug)
+        .bind(org_id)
+        .fetch_optional(x)
+        .await?
+        .with_context(|| format!("no person at u/{slug}")),
+        Some((ft_core::path::DIRECTORY, slug)) => {
+            sqlx::query_scalar("SELECT id FROM directories WHERE slug = $1 AND org_id = $2")
+                .bind(slug)
+                .bind(org_id)
+                .fetch_optional(x)
+                .await?
+                .with_context(|| format!("no directory at d/{slug}"))
+        }
+        _ => bail!("a path starts with u/ or d/"),
+    }
 }
 
 /// Whose root this is, by the name people read, or `None` for a personal one.

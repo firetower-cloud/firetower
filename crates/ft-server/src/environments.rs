@@ -188,6 +188,14 @@ pub struct Environment {
     pub env_file: Option<String>,
     /// The repositories it brings, in the order they are checked out.
     pub repos: Vec<ft_core::RepoId>,
+    /// The names of the variables it holds, **never the values**.
+    ///
+    /// Derived per request from the vault rather than stored, exactly as
+    /// `ft_core::Repo::env` is: a screen that says what a session will bring
+    /// has no business opening any of them, and one route in the whole
+    /// product hands a value back. How many an environment holds is the
+    /// length of this, so there is no count beside it to disagree with it.
+    pub variables: Vec<String>,
     /// How many projects point at it. Zero is an ordinary answer: an empty
     /// environment is one you made before you pointed anything at it.
     ///
@@ -1052,6 +1060,11 @@ fn read(r: sqlx::postgres::PgRow) -> Result<Environment> {
             .into_iter()
             .map(ft_core::RepoId::from_stored)
             .collect(),
+        // **Empty from here.** Nothing in this module reads or writes the
+        // vault — see the header — so `api::environments` fills this from one
+        // read of the names. A reader that forgets is short a list rather
+        // than holding a stale one.
+        variables: Vec::new(),
         projects: r.get("projects"),
         may_administer: r.get("may_administer"),
         created_at: r.get("created_at"),
