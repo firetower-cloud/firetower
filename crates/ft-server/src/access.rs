@@ -2382,31 +2382,56 @@ impl Access {
                 .await
                 .context("releasing the projects an environment is leaving")?;
 
+                // The variables. Read by scope inside this transaction, so the
+                // set that moves is the set that was there.
+                //
+                // **Owned by the root this environment is leaving, and not
+                // merely sitting at its scope.** An environment's variables are
+                // sealed against its holder — that is what `env_scope` rows
+                // are, and what `api::environments` writes — so the set that
+                // moves with it is the set sealed against where it was. A row
+                // at this scope under any other owner is not one of the
+                // environment's variables and is not adopted by a move: it is
+                // left exactly where it is, under the owner it already had,
+                // and no name of it ever becomes the holder's. The scope is
+                // addressable by id alone, so what makes these the
+                // environment's is the seal rather than the scope.
+                //
+                // Without the owner on this line a move is an adoption, and
+                // the thing adopted is a variable *name* — which the header of
+                // `crate::environments` argues is the same kind of thing as a
+                // grant, because the worker runs setup under `sh -lc`.
+                let leaving =
+                    holder_at(&mut **tx, scoped.org_id(), &ResourcePath::from_stored(&was))
+                        .await
+                        .context("reading who an environment's variables are sealed against")?;
                 let scope = crate::environments::env_scope_of(id);
-                let variables: Vec<(String, String)> = sqlx::query_as(
-                    "SELECT name, owner FROM secrets WHERE org_id = $1 AND scope = $2 \
-                      ORDER BY name",
+                let variables: Vec<String> = sqlx::query_scalar(
+                    "SELECT name FROM secrets \
+                      WHERE org_id = $1 AND scope = $2 AND owner = $3 ORDER BY name",
                 )
                 .bind(scoped.org_id())
                 .bind(&scope)
+                .bind(&leaving)
                 .fetch_all(&mut **tx)
                 .await
                 .context("reading the variables an environment holds")?;
 
                 let mut resealed = 0usize;
-                for (variable, owner) in &variables {
-                    if owner == &holder {
-                        continue;
+                // Filed where it already is — nothing to re-seal, and
+                // `hand_over_in` would open and close the same envelope.
+                if leaving != holder {
+                    for variable in &variables {
+                        vault
+                            .hand_over_in(
+                                tx,
+                                crate::vault::Key::of(scoped.org(), &scope, variable, &leaving),
+                                &holder,
+                                &format!("its environment was filed at {to} by {by}"),
+                            )
+                            .await?;
+                        resealed += 1;
                     }
-                    vault
-                        .hand_over_in(
-                            tx,
-                            crate::vault::Key::of(scoped.org(), &scope, variable, owner),
-                            &holder,
-                            &format!("its environment was filed at {to} by {by}"),
-                        )
-                        .await?;
-                    resealed += 1;
                 }
 
                 tracing::info!(

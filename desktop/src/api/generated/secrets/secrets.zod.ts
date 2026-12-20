@@ -44,6 +44,22 @@ export const ListSecretsResponse = zod.object({
  * A `PUT` rather than a `POST` to a collection because the path is the whole
  * identity: the scope and the name say which row, and sending the same value
  * twice leaves the same one credential.
+ *
+ * **A new row may only be created in a scope that names a kind of credential,
+ * never one that names a resource.** `git`, `agent`, `tracker` are this
+ * route's; `environment:<id>`, `repo:<id>`, `account:<id>` belong to the thing
+ * in their name, and that thing's own route is what writes them — with its own
+ * access check, its own level and its own idea of who the row is sealed
+ * against. A row created here instead would be owned by whoever asked and
+ * addressed as the resource's, which is a name at that scope that the resource
+ * never put there. [`vault::names_a_resource`] is the test and says what makes
+ * it structural rather than a list.
+ *
+ * **Only on creation**, which is where the whole of it is: `held` is true for
+ * a row that already exists, and replacing the value of an attached secret is
+ * what the Vault screen's own `replace` button does on a repository's
+ * variables. That is an act on a row somebody already reaches — `which_to_store`
+ * read it through the grant view — rather than a new name arriving at a scope.
  * @summary Store a credential, whether or not there is one under that name already.
  */
 export const ReplaceSecretParams = zod.object({

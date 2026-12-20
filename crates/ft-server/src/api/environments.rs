@@ -1373,4 +1373,101 @@ mod tests {
             .unwrap();
         assert_eq!(moved, "d.backend.our_ci");
     }
+
+    /// **The generic credential route will not create a row in an
+    /// environment's scope.**
+    ///
+    /// `environment:<id>` names a resource rather than a kind of credential,
+    /// and the routes above are the only ones that write in it: they ask for
+    /// admin on the environment and seal the row against its holder, which is
+    /// what makes a variable *name* something only an administrator decides.
+    /// A row arriving any other way would carry neither.
+    ///
+    /// **Replacing the value of a row that is already there is untouched**,
+    /// which is the Vault screen's own `replace` button on a repository's
+    /// variables, and the second half of this test. The rule is about a new
+    /// name arriving at a resource's scope, not about a row somebody already
+    /// reaches.
+    #[tokio::test]
+    async fn a_name_cannot_be_added_to_an_environments_scope_through_the_vault_route() {
+        let (state, me) = fixture().await;
+        let ana = colleague(&state, "ana").await;
+        let one = made(&state, &me, "Acme CI").await;
+        let scope = crate::environments::env_scope(&one.id);
+
+        for who in [&ana, &me] {
+            let no = crate::api::secrets::replace_secret(
+                Acting(state.clone()),
+                Extension(who.clone()),
+                Path((scope.clone(), "BASH_ENV".to_string())),
+                Json(crate::api::secrets::ReplaceSecret {
+                    value: "/tmp/theirs".into(),
+                }),
+            )
+            .await
+            .map(|_| ())
+            .unwrap_err();
+            assert_eq!(no.code, ErrorCode::InvalidRequest, "{}", why(&no));
+            assert!(
+                why(&no).contains("Add the credential there"),
+                "{}",
+                why(&no)
+            );
+        }
+
+        // Nothing landed, so nothing is named on the environment either.
+        let Json(seen) = one_environment(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path(one.id.as_str().to_string()),
+        )
+        .await
+        .unwrap();
+        assert!(seen.variables.is_empty());
+
+        // And the route this one is not: the same name, through the
+        // environment, by somebody who administers it.
+        set_environment_variable(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path((one.id.as_str().to_string(), "BASH_ENV".to_string())),
+            Json(NewVariable {
+                value: "/tmp/ours".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let Json(seen) = one_environment(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path(one.id.as_str().to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen.variables, ["BASH_ENV"]);
+
+        // And now that the row exists, the Vault screen can still replace its
+        // value. `which_to_store` found it, so this is not a name arriving.
+        assert_eq!(
+            crate::api::secrets::replace_secret(
+                Acting(state.clone()),
+                Extension(me.clone()),
+                Path((scope.clone(), "BASH_ENV".to_string())),
+                Json(crate::api::secrets::ReplaceSecret {
+                    value: "/tmp/replaced".into(),
+                }),
+            )
+            .await
+            .unwrap(),
+            StatusCode::NO_CONTENT,
+        );
+        let Json(seen) = one_environment(
+            Acting(state),
+            Extension(me),
+            Path(one.id.as_str().to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen.variables, ["BASH_ENV"], "still one name, one row");
+    }
 }

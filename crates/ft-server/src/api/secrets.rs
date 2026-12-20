@@ -230,6 +230,13 @@ async fn which_to_store(
     Ok((me.id.as_str().to_string(), false))
 }
 
+/// What a scope belonging to one resource is answered with.
+///
+/// Here rather than inline, with the rest of this module's sentences, so the
+/// copy can be reviewed and replaced as a set.
+const RESOURCE_SCOPE: &str =
+    "That scope belongs to one environment, repository or account. Add the credential there.";
+
 /// A scope or a name somebody can type again tomorrow.
 ///
 /// Only checked when a row is being created. Whatever is already stored is
@@ -302,6 +309,22 @@ pub(super) async fn reveal_secret(
 /// A `PUT` rather than a `POST` to a collection because the path is the whole
 /// identity: the scope and the name say which row, and sending the same value
 /// twice leaves the same one credential.
+///
+/// **A new row may only be created in a scope that names a kind of credential,
+/// never one that names a resource.** `git`, `agent`, `tracker` are this
+/// route's; `environment:<id>`, `repo:<id>`, `account:<id>` belong to the thing
+/// in their name, and that thing's own route is what writes them — with its own
+/// access check, its own level and its own idea of who the row is sealed
+/// against. A row created here instead would be owned by whoever asked and
+/// addressed as the resource's, which is a name at that scope that the resource
+/// never put there. [`vault::names_a_resource`] is the test and says what makes
+/// it structural rather than a list.
+///
+/// **Only on creation**, which is where the whole of it is: `held` is true for
+/// a row that already exists, and replacing the value of an attached secret is
+/// what the Vault screen's own `replace` button does on a repository's
+/// variables. That is an act on a row somebody already reaches — `which_to_store`
+/// read it through the grant view — rather than a new name arriving at a scope.
 #[utoipa::path(
     put, path = "/api/v1/secrets/{scope}/{name}", tag = "secrets",
     params(
@@ -329,6 +352,9 @@ pub(super) async fn replace_secret(
 
     let (owner, held) = which_to_store(&state.vault, org, &scope, &name, me).await?;
     if !held {
+        if vault::names_a_resource(&scope) {
+            return Err(ApiError::new(ErrorCode::InvalidRequest, RESOURCE_SCOPE));
+        }
         nameable("scope", &scope)?;
         nameable("name", &name)?;
     }

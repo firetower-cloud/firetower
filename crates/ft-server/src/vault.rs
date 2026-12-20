@@ -93,6 +93,35 @@ pub const MAIL: &str = "mail";
 /// surface that returns it.
 pub const MACHINES: &str = "machines";
 
+/// Whether a scope names a particular resource rather than a kind of
+/// credential.
+///
+/// The two shapes the store holds, and the whole of the distinction:
+///
+/// ```text
+/// git            a kind of credential. The name says which one: git/github
+/// repo:r_01…     one repository's variables
+/// environment:e_01…  one environment's variables
+/// account:a_01…  one agent account's credential
+/// connector:…:…  one person's grant on one plugin
+/// ```
+///
+/// A scope in the second shape is **attached**: the rows under it belong to
+/// the resource in its name, that resource's own route is what writes them,
+/// and `Access::transfer_in` is what moves them when it changes hands. A
+/// scope in the first is a namespace anybody may hold a credential in.
+///
+/// **Asked as one good thing rather than as a list of bad ones.** A denylist
+/// of known prefixes — `environment:`, `repo:`, `account:` — would be true of
+/// today's kinds and silently false of the next one somebody adds, which is
+/// the failure `AGENTS.md` names. What makes a scope a resource's is that it
+/// carries the resource's id, and the colon is how an id is joined on: the
+/// test is structural and a new kind of attached scope is covered the day it
+/// is written.
+pub fn names_a_resource(scope: &str) -> bool {
+    scope.contains(':')
+}
+
 /// Which secret, and whose.
 ///
 /// The owner is part of the key rather than part of the name, because a token
