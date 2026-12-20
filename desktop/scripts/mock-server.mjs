@@ -1054,32 +1054,47 @@ const server = createServer(async (req, res) => {
     return json(res, it);
   }
 
-  const env_vars = /^\/api\/v1\/environments\/([^/]+)\/env$/.exec(path);
-  if (env_vars && req.method === "PUT") {
-    const it = ENVIRONMENTS.find((e) => e.id === env_vars[1]);
-    if (!it) return json(res, { code: "NotFound", message: "no such environment" }, 404);
-    const body = await read(req);
-    const names = [
-      ...(body.variables ?? []).map((v) => v.name),
-      ...String(body.dotenv ?? "")
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line && !line.startsWith("#"))
-        .map((line) => (line.startsWith("export ") ? line.slice(7).trimStart() : line))
-        .map((line) => line.slice(0, line.indexOf("=")).trim())
-        .filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)),
-    ];
-    for (const name of names) if (!it.variables.includes(name)) it.variables.push(name);
-    return json(res, { names: it.variables, skipped: [] });
-  }
-
-  const env_var = /^\/api\/v1\/environments\/([^/]+)\/env\/([^/]+)$/.exec(path);
-  if (env_var && req.method === "DELETE") {
+  /* `PUT .../variables/{name}` with `{ value }` — the name is the path, and
+     there is no bulk route, so a pasted file arrives one line at a time. */
+  const env_var = /^\/api\/v1\/environments\/([^/]+)\/variables\/([^/]+)$/.exec(path);
+  if (env_var) {
     const it = ENVIRONMENTS.find((e) => e.id === env_var[1]);
     if (!it) return json(res, { code: "NotFound", message: "no such environment" }, 404);
-    it.variables = it.variables.filter((n) => n !== decodeURIComponent(env_var[2]));
-    res.writeHead(204, { "access-control-allow-origin": "*" });
-    return res.end();
+    const name = decodeURIComponent(env_var[2]);
+    if (req.method === "PUT") {
+      await read(req);
+      if (!it.variables.includes(name)) it.variables.push(name);
+      res.writeHead(204, { "access-control-allow-origin": "*" });
+      return res.end();
+    }
+    if (req.method === "DELETE") {
+      it.variables = it.variables.filter((n) => n !== name);
+      res.writeHead(204, { "access-control-allow-origin": "*" });
+      return res.end();
+    }
+  }
+
+  const project_env = /^\/api\/v1\/projects\/([^/]+)\/environment$/.exec(path);
+  if (project_env && (req.method === "PUT" || req.method === "DELETE")) {
+    /* No projects fixture here yet, so this answers the shape rather than
+       holding one: a `Project` back from the select, nothing from the
+       deselect. Enough for the screen that reads it; the project page itself
+       cannot be driven against this mock at all. */
+    if (req.method === "DELETE") {
+      res.writeHead(204, { "access-control-allow-origin": "*" });
+      return res.end();
+    }
+    const body = await read(req);
+    return json(res, {
+      id: project_env[1],
+      name: "Ledger rounding",
+      path: "d/backend/ledger_rounding",
+      workspaces: 4,
+      mayWrite: true,
+      environmentId: body.environmentId,
+      createdAt: "2026-12-01T09:00:00Z",
+      updatedAt: new Date().toISOString(),
+    });
   }
 
   if (req.method === "POST" && path === "/api/v1/environments") {

@@ -26,7 +26,7 @@ import {
   isVariableName,
   landsIn,
   overriddenBy,
-  pastedNames,
+  parseDotenv,
 } from "~/ui/config/environments/rules";
 
 /** The dots a covered value is drawn as. */
@@ -60,8 +60,15 @@ export function Variables({
   file: string | null;
   onFile: (next: string | null) => void;
   onAdd: (name: string, value: string) => void;
-  /** A whole `.env`, sent as text — the server parses it. See `wire.ts`. */
-  onPaste: (text: string) => void;
+  /**
+   * The variables a pasted file holds, parsed.
+   *
+   * **Not the text.** A repository's paste goes up whole and the server reads
+   * it; an environment's route takes one value at a time, so the file is read
+   * here and written one at a time. `parseDotenv` is the parser and
+   * `rules.test.ts` holds it to `ft_core::dotenv`'s own answers.
+   */
+  onPaste: (variables: { name: string; value: string }[]) => void;
   onReplace: (name: string, value: string) => void;
   onRemove: (name: string) => void;
 }) {
@@ -154,8 +161,8 @@ export function Variables({
             <Paste
               here={here}
               onCancel={() => setPasting(false)}
-              onAdd={(text) => {
-                onPaste(text);
+              onAdd={(variables) => {
+                onPaste(variables);
                 setPasting(false);
               }}
             />
@@ -311,11 +318,13 @@ function Paste({
   onCancel,
 }: {
   here: (name: string) => boolean;
-  onAdd: (text: string) => void;
+  onAdd: (variables: { name: string; value: string }[]) => void;
   onCancel: () => void;
 }) {
   const [text, setText] = useState("");
-  const found = pastedNames(text);
+  /* The same parse the write uses, so the chips cannot promise a name the
+     write does not send. */
+  const found = parseDotenv(text);
 
   return (
     <div className="mt-3 overflow-hidden rounded-xl border border-line bg-ground">
@@ -331,7 +340,7 @@ function Paste({
       {found.length > 0 && (
         <div className="border-t border-line-soft px-3.5 py-2.5">
           <div className="flex flex-wrap gap-1.5" data-testid="environment-paste-names">
-            {found.map((name) => (
+            {found.map(({ name }) => (
               <span
                 key={name}
                 className="inline-flex h-6.5 items-center gap-2 rounded-full bg-raise px-2.5 font-mono text-micro text-text"
@@ -357,7 +366,7 @@ function Paste({
           </button>
           <button
             disabled={found.length === 0}
-            onClick={() => onAdd(text)}
+            onClick={() => onAdd(found)}
             className="btn plain control"
           >
             {COPY.variables.pasteAdd}

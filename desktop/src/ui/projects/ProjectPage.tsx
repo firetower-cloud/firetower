@@ -44,7 +44,6 @@ import { Blank, Settling, Trouble } from "~/ui/config/bits";
 import { COPY } from "~/ui/projects/copy";
 import { ProjectForm } from "~/ui/projects/ProjectForm";
 import { EnvironmentSection } from "~/ui/config/environments/EnvironmentSection";
-import { environmentOf } from "~/ui/config/environments/wire";
 
 export function ProjectPage({ id }: { id: string }) {
   const cache = useQueryClient();
@@ -206,7 +205,7 @@ export function ProjectPage({ id }: { id: string }) {
             with this bundle — so it reads in the order it happens. Above
             Workspaces rather than below it for the same reason: the setting
             comes before the sessions it governed. */}
-        <EnvironmentSection project={it} environmentId={environmentOf(it)} />
+        <EnvironmentSection project={it} environmentId={it.environmentId ?? null} />
 
         {held.length > 0 && (
           /* **Home's own chips, under this project's word.** Same component,

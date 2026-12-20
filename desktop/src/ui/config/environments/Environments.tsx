@@ -29,15 +29,19 @@ import { useDirectories, useRepos, why } from "~/data";
 import { navigate } from "~/shims/next-navigation";
 import { pathSlug, where } from "~/filing";
 import { Blank, Rows, Section } from "~/ui/config/bits";
+import {
+  useChangeEnvironment,
+  useCreateEnvironment,
+  useDeleteEnvironment,
+  useRemoveEnvironmentVariable,
+  useSetEnvironmentRepos,
+  useSetEnvironmentVariable,
+} from "~/api/generated/environments/environments";
+import type { Environment } from "~/api/generated/model";
 import { COPY } from "~/ui/config/environments/copy";
 import { permissionRoot } from "~/ui/config/environments/rules";
 import { Editor } from "~/ui/config/environments/Editor";
-import {
-  useEnvironment,
-  useEnvironments,
-  useEnvironmentWrites,
-  type WireEnvironment,
-} from "~/ui/config/environments/wire";
+import { useEnvironment, useEnvironments, useRefreshEnvironments } from "~/ui/config/environments/feed";
 
 const HOME = "/configuration/environments";
 
@@ -114,7 +118,12 @@ function TheList() {
 function OneEnvironment({ id }: { id: string }) {
   const one = useEnvironment(id);
   const repos = useRepos();
-  const writes = useEnvironmentWrites(id);
+  const refresh = useRefreshEnvironments(id);
+  const change = useChangeEnvironment();
+  const setRepos = useSetEnvironmentRepos();
+  const setVariable = useSetEnvironmentVariable();
+  const dropVariable = useRemoveEnvironmentVariable();
+  const remove = useDeleteEnvironment();
   const [trouble, setTrouble] = useState<string | null>(null);
 
   /* **No title until there is a name to put in it**, which is the argument
@@ -144,6 +153,31 @@ function OneEnvironment({ id }: { id: string }) {
   }
 
   const said = (e: unknown) => setTrouble(why(e));
+  /* Every write refreshes both reads and reports its own refusal. One wrapper
+     rather than six copies of the same two lines. */
+  const after = { onSuccess: () => void refresh(), onError: said };
+
+  /**
+   * A pasted file, **one request per variable**.
+   *
+   * `PUT /environments/{id}/variables/{name}` takes one value and there is no
+   * bulk route, so a sixteen-line paste is sixteen writes. Sequential rather
+   * than together: sixteen concurrent writes into one vault scope is a worse
+   * idea than sixteen in a row, and it makes a failure legible — what had
+   * landed before it stays, the refusal is said, and the list refreshes
+   * showing exactly which names arrived.
+   */
+  const paste = async (variables: { name: string; value: string }[]) => {
+    try {
+      for (const { name, value } of variables) {
+        await setVariable.mutateAsync({ id, name, data: { value } });
+      }
+    } catch (e) {
+      said(e);
+    } finally {
+      await refresh();
+    }
+  };
 
   return (
     /* **Keyed by the environment**, because the editor holds the script and the
@@ -154,36 +188,36 @@ function OneEnvironment({ id }: { id: string }) {
       key={one.data.id}
       environment={one.data}
       repos={repos.data}
-      busy={writes.edit.isPending}
+      busy={change.isPending}
       trouble={trouble}
       onSave={(draft) => {
         setTrouble(null);
-        writes.edit.mutate(
-          { name: one.data!.name, description: one.data!.description ?? null, ...draft },
-          { onError: said },
+        /* **The name goes back up unchanged.** `EnvironmentEdit` is the whole
+           record and an absent name is not "leave it alone"; this screen does
+           not rename, so it sends what is there. */
+        change.mutate(
+          { id, data: { name: one.data!.name, description: one.data!.description ?? null, ...draft } },
+          after,
         );
       }}
       onSetRepos={(ids) => {
         setTrouble(null);
-        writes.setRepos.mutate(ids, { onError: said });
+        setRepos.mutate({ id, data: { repos: ids } }, after);
       }}
       onAddVariable={(name, value) => {
         setTrouble(null);
-        writes.putVariables.mutate({ variables: [{ name, value }] }, { onError: said });
+        setVariable.mutate({ id, name, data: { value } }, after);
       }}
-      onPasteVariables={(dotenv) => {
+      onPasteVariables={(variables) => {
         setTrouble(null);
-        writes.putVariables.mutate({ dotenv }, { onError: said });
+        void paste(variables);
       }}
       onRemoveVariable={(name) => {
         setTrouble(null);
-        writes.dropVariable.mutate(name, { onError: said });
+        dropVariable.mutate({ id, name }, after);
       }}
       onRemove={() =>
-        writes.remove.mutate(undefined, {
-          onSuccess: () => navigate(HOME),
-          onError: said,
-        })
+        remove.mutate({ id }, { onSuccess: () => navigate(HOME), onError: said })
       }
     />
   );
@@ -225,13 +259,13 @@ export function NewEnvironment({
   /** The directory that root belongs to, when it is one. The server takes the id. */
   directoryId?: string;
   /** Where to go once it exists. The pane navigates to the editor. */
-  onDone?: (environment: WireEnvironment) => void;
+  onDone?: (environment: Environment) => void;
   onCancel?: () => void;
 }) {
   const me = useMe().data?.user;
   const { data: directories } = useDirectories();
   const siblings = useEnvironments();
-  const writes = useEnvironmentWrites(null);
+  const creating = useCreateEnvironment();
   const [name, setName] = useState("");
   const [trouble, setTrouble] = useState<string | null>(null);
 
@@ -263,13 +297,12 @@ export function NewEnvironment({
   const create = () => {
     if (!typed || clash) return;
     setTrouble(null);
-    writes.create.mutate(
-      { name: typed, ...(directoryId ? { directoryId } : {}) },
+    creating.mutate(
+      { data: { name: typed, ...(directoryId ? { directoryId } : {}) } },
       {
         onSuccess: (made) => {
-          const it = made as WireEnvironment;
-          if (onDone) onDone(it);
-          else navigate(`${HOME}/${it.id}`);
+          if (onDone) onDone(made);
+          else navigate(`${HOME}/${made.id}`);
         },
         onError: (e) => setTrouble(why(e)),
       },
@@ -306,7 +339,7 @@ export function NewEnvironment({
           {/* **Dead until there is a name.** The disabled state is the
               requirement: no asterisk, no "required" label. */}
           <button
-            disabled={!typed || clash || writes.create.isPending}
+            disabled={!typed || clash || creating.isPending}
             onClick={create}
             className="btn primary"
             data-testid="environment-create"

@@ -22,7 +22,7 @@ import { useQueries } from "@tanstack/react-query";
 import { FolderGit2, Plus, Trash2, X } from "lucide-react";
 import { Icon } from "~/components/ui";
 import { getListRepoEnvQueryOptions } from "~/api/generated/repos/repos";
-import type { Repo } from "~/api/generated/model";
+import type { Environment, Repo } from "~/api/generated/model";
 import { useConfirm } from "~/ui/Confirm";
 import { Pop } from "~/ui/Pop";
 import { WhoCanAccess } from "~/ui/Sharing";
@@ -30,7 +30,6 @@ import { Group, Section } from "~/ui/config/bits";
 import { COPY } from "~/ui/config/environments/copy";
 import { fileFaultFor } from "~/ui/config/environments/rules";
 import { Variables } from "~/ui/config/environments/Variables";
-import type { WireEnvironment } from "~/ui/config/environments/wire";
 
 export function Editor({
   environment,
@@ -44,7 +43,7 @@ export function Editor({
   onRemoveVariable,
   onRemove,
 }: {
-  environment: WireEnvironment;
+  environment: Environment;
   /** Every repository connected here, so one can be added and ids can be named. */
   repos: Repo[];
   busy?: boolean;
@@ -53,7 +52,8 @@ export function Editor({
   onSave: (draft: { setup: string | null; envFile: string | null }) => void;
   onSetRepos: (ids: string[]) => void;
   onAddVariable: (name: string, value: string) => void;
-  onPasteVariables: (dotenv: string) => void;
+  /** A parsed file. One write each — there is no bulk route. See `parseDotenv`. */
+  onPasteVariables: (variables: { name: string; value: string }[]) => void;
   onRemoveVariable: (name: string) => void;
   onRemove: () => void;
 }) {

@@ -26,9 +26,14 @@
  * flow from where you are standing is in keeping.
  */
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Plus } from "lucide-react";
 import { Icon } from "~/components/ui";
-import type { Project } from "~/api/generated/model";
+import {
+  useDeselectEnvironment,
+  useSelectEnvironment,
+} from "~/api/generated/environments/environments";
+import type { Environment, Project } from "~/api/generated/model";
 import { useMe } from "~/api/generated/auth/auth";
 import { useDirectories, useRepos, why } from "~/data";
 import { where } from "~/filing";
@@ -38,11 +43,7 @@ import { Facts } from "~/ui/config/bits";
 import { COPY } from "~/ui/config/environments/copy";
 import { permissionRoot, reachableFrom } from "~/ui/config/environments/rules";
 import { NewEnvironment } from "~/ui/config/environments/Environments";
-import {
-  useEnvironments,
-  useProjectEnvironment,
-  type WireEnvironment,
-} from "~/ui/config/environments/wire";
+import { useEnvironments } from "~/ui/config/environments/feed";
 import { navigate } from "~/shims/next-navigation";
 
 export function EnvironmentSection({
@@ -72,9 +73,21 @@ export function EnvironmentSection({
    * first mousedown outside itself — so a sheet mounted by the row would be
    * unmounted by its own first click.
    */
-  const [moving, setMoving] = useState<WireEnvironment | null>(null);
+  const [moving, setMoving] = useState<Environment | null>(null);
   const [trouble, setTrouble] = useState<string | null>(null);
-  const point = useProjectEnvironment(project.id);
+  /* Two routes, because they are two acts: pointing at one is `Admin` on the
+     project *and* D3 on the environment, and stopping is neither — see
+     `deselectEnvironment`. */
+  const select = useSelectEnvironment();
+  const deselect = useDeselectEnvironment();
+  const cache = useQueryClient();
+  /* Everything, for `Sharing`'s reason: which environment a project starts
+     with is on the project page, the rail and the project list, and naming
+     them is how one of them keeps showing the old answer. */
+  const after = {
+    onSuccess: () => void cache.invalidateQueries(),
+    onError: (e: unknown) => setTrouble(why(e)),
+  };
 
   const { data: directories } = useDirectories();
   const root = permissionRoot(project.path);
@@ -93,7 +106,7 @@ export function EnvironmentSection({
         onCancel={() => setMaking(false)}
         onDone={(made) => {
           setMaking(false);
-          point.mutate(made.id, { onError: (e) => setTrouble(why(e)) });
+          select.mutate({ id: project.id, data: { environmentId: made.id } }, after);
         }}
       />
     );
@@ -102,7 +115,8 @@ export function EnvironmentSection({
   const pick = (id: string | null) => {
     setOpen(null);
     setTrouble(null);
-    point.mutate(id, { onError: (e) => setTrouble(why(e)) });
+    if (id === null) deselect.mutate({ id: project.id }, after);
+    else select.mutate({ id: project.id, data: { environmentId: id } }, after);
   };
 
   return (
@@ -258,7 +272,7 @@ function Far({
   me,
   onMove,
 }: {
-  environment: WireEnvironment;
+  environment: Environment;
   me: { slug: string; role: string } | undefined;
   onMove: () => void;
 }) {
@@ -287,7 +301,7 @@ function Far({
  * The `File` row is absent when it writes none: absence is the state, and a row
  * reading *File — none* is a sentence about nothing.
  */
-function Sheet({ environment }: { environment: WireEnvironment }) {
+function Sheet({ environment }: { environment: Environment }) {
   const repos = useRepos();
   const slugOf = (id: string) => repos.data.find((r) => r.id === id)?.slug ?? id;
   const slugs = environment.repos.map(slugOf);

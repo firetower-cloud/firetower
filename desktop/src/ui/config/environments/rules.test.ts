@@ -22,6 +22,7 @@ import {
   isVariableName,
   landsIn,
   overriddenBy,
+  parseDotenv,
   permissionRoot,
   pastedNames,
   reachableFrom,
@@ -37,17 +38,44 @@ const ENVIRONMENTS = readFileSync(
   "utf8",
 );
 
-/** The `r#"…"#` literal and the names `ft_core` says come out of it. */
-function fixtureOf(test: string): { text: string; names: string[] } | null {
+/**
+ * The `r#"…"#` literal, the names `ft_core` says come out of it, and **the
+ * values it asserts for them**.
+ *
+ * The values matter now in a way they did not before. A repository's paste goes
+ * up as text and the server reads it; an environment's cannot — there is no
+ * bulk route and `PUT .../variables/{name}` takes one `{ value }` — so this
+ * client parses the file, which is a second implementation of the one thing
+ * `NewEnv.dotenv` exists to prevent. What makes that survivable is that the
+ * second implementation is checked against the first's own fixture and the
+ * first's own answers, rather than against a transcription of either.
+ *
+ * `assert_eq!(parsed.variables[N].value, "…")` is the shape lifted; `N` is the
+ * index, so the pairs line up with `names` by position.
+ */
+function fixtureOf(
+  test: string,
+): { text: string; names: string[]; values: Record<number, string> } | null {
   const from = DOTENV.indexOf(`fn ${test}()`);
   if (from < 0) return null;
-  const body = DOTENV.slice(from, from + 2000);
+  /* **Bounded at the next `#[test]`, not at a character count.** A fixed
+     window ran past the end of this test and lifted
+     `the_last_definition_wins`'s `variables[0].value` as this one's — an
+     assertion reading a neighbour's answer, which is the failure mode a
+     coordinate-based citation has. */
+  const next = DOTENV.indexOf("#[test]", from);
+  const body = DOTENV.slice(from, next === -1 ? undefined : next);
   const text = /r#"([\s\S]*?)"#/.exec(body);
   const listed = /names\(&parsed\),\s*\[([\s\S]*?)\]/.exec(body);
   if (!text || !listed) return null;
+  const values: Record<number, string> = {};
+  for (const m of body.matchAll(/parsed\.variables\[(\d+)\]\.value,\s*\n?\s*"([^"]*)"/g)) {
+    values[Number(m[1])] = m[2];
+  }
   return {
     text: text[1],
     names: [...listed[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]),
+    values,
   };
 }
 
@@ -65,6 +93,32 @@ describe("the names a pasted .env would add", () => {
 
   it("reads the same names out of it that the server does", () => {
     expect(pastedNames(real?.text ?? "")).toEqual(real?.names);
+  });
+
+  /**
+   * **The values too, which is the half that can silently corrupt a secret.**
+   *
+   * `a_real_file_survives_being_pasted` is the awkward file on purpose — a
+   * double-quoted value, a single-quoted one holding a `#`, an unquoted one
+   * with a trailing comment, and an empty one — and it asserts what each comes
+   * out as. Those assertions are lifted and run against this parser.
+   *
+   * Without this the client could quote-strip differently from the server and
+   * store a password with its quotes still on, or truncated at a `#`, and
+   * nothing anywhere would notice: the name would be right, the row would draw
+   * dots, and the session would get the wrong value.
+   */
+  it("reads the same values out of it that the server does", () => {
+    const got = parseDotenv(real?.text ?? "");
+    const want = real?.values ?? {};
+    /* The fixture has to actually assert some, or this passes on an empty
+       object — and it has to assert the awkward ones rather than one plain
+       string. */
+    expect(Object.keys(want).length).toBeGreaterThan(3);
+    expect(Object.values(want)).toContain("single quoted # not a comment");
+    for (const [at, value] of Object.entries(want)) {
+      expect(got[Number(at)], `variable ${at} (${got[Number(at)]?.name})`).toMatchObject({ value });
+    }
   });
 
   /**
@@ -90,14 +144,24 @@ describe("the names a pasted .env would add", () => {
   });
 
   /**
-   * A repeated name is one name here, whichever definition decides its value.
-   *
-   * `the_last_definition_wins` is about the *value*, which this never sees —
-   * `NewEnv.dotenv` sends the text and the server parses it. What matters here
-   * is that the chip does not appear twice.
+   * A repeated name is one variable, and **the later definition decides it** —
+   * what the shell does, and what `the_last_definition_wins` asserts. The
+   * position is the first one's, which is what keeps the chips in the order
+   * somebody wrote them.
    */
-  it("names a repeated variable once", () => {
+  it("lets the last definition win, in the first one's place", () => {
+    expect(DOTENV).toContain("fn the_last_definition_wins()");
     expect(pastedNames("A=1\nA=2")).toEqual(["A"]);
+    expect(parseDotenv("A=1\nA=2")).toEqual([{ name: "A", value: "2" }]);
+    expect(parseDotenv("A=1\nB=x\nA=2")).toEqual([
+      { name: "A", value: "2" },
+      { name: "B", value: "x" },
+    ]);
+  });
+
+  /** A value with an `=` in it is the common case for a URL or a base64 key. */
+  it("keeps everything after the first = as the value", () => {
+    expect(parseDotenv("TOKEN=abc=def==")).toEqual([{ name: "TOKEN", value: "abc=def==" }]);
   });
 
   it("has nothing to add for a file of comments", () => {

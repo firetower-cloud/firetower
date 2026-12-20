@@ -19,11 +19,14 @@ import { Environments } from "./Environments";
 import { Editor } from "./Editor";
 import { EnvironmentSection } from "./EnvironmentSection";
 import { COPY } from "./copy";
-import { listEnvironmentsKey, oneEnvironmentKey, type WireEnvironment } from "./wire";
+import {
+  getListEnvironmentsQueryKey,
+  getOneEnvironmentQueryKey,
+} from "~/api/generated/environments/environments";
 import { getListReposQueryKey, getListRepoEnvQueryKey } from "~/api/generated/repos/repos";
 import { getListDirectoriesQueryKey } from "~/api/generated/access/access";
 import { getMeQueryKey } from "~/api/generated/auth/auth";
-import type { Project, Repo } from "~/api/generated/model";
+import type { Environment, Project, Repo } from "~/api/generated/model";
 
 const ME = {
   user: { id: "p_kevin", slug: "kevin", role: "member", name: "Kevin P", email: "k@acme.test" },
@@ -36,7 +39,7 @@ const REPOS = [repo("acme/web"), repo("acme/ledger"), repo("acme/billing")];
 
 const VARIABLES = ["NODE_ENV", "DATABASE_URL", "REDIS_HOST", "OTEL_EXPORTER_OTLP_ENDPOINT"];
 
-function environment(p: Partial<WireEnvironment> = {}): WireEnvironment {
+function environment(p: Partial<Environment> = {}): Environment {
   return {
     id: "env_prod",
     path: "d/backend/acme_production",
@@ -57,7 +60,7 @@ function seeded({
   environments,
   repoEnv,
 }: {
-  environments?: WireEnvironment[];
+  environments?: Environment[];
   repoEnv?: Record<string, string[]>;
 } = {}) {
   const cache = new QueryClient({
@@ -69,8 +72,8 @@ function seeded({
     { id: "d_backend", name: "Backend", slug: "backend", level: "admin", workspaces: 0, hosts: 0, agentAccounts: 0, secrets: 0, skills: 0, projects: 1, environments: 2 },
   ]);
   if (environments) {
-    cache.setQueryData(listEnvironmentsKey(), environments);
-    for (const e of environments) cache.setQueryData(oneEnvironmentKey(e.id), e);
+    cache.setQueryData(getListEnvironmentsQueryKey(), environments);
+    for (const e of environments) cache.setQueryData(getOneEnvironmentQueryKey(e.id), e);
   }
   for (const [id, names] of Object.entries(repoEnv ?? {})) {
     cache.setQueryData(getListRepoEnvQueryKey(id), names);
@@ -206,7 +209,7 @@ describe("new environment", () => {
 
 /* ── The editor ────────────────────────────────────────────────────────── */
 
-function editor(p: Partial<WireEnvironment> = {}) {
+function editor(p: Partial<Environment> = {}) {
   const it = environment(p);
   return draw(
     seeded({ environments: [it] }),
