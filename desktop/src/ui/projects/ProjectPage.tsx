@@ -43,6 +43,7 @@ import { WhoCanAccess } from "~/ui/Sharing";
 import { Blank, Settling, Trouble } from "~/ui/config/bits";
 import { COPY } from "~/ui/projects/copy";
 import { ProjectForm } from "~/ui/projects/ProjectForm";
+import { EnvironmentSection } from "~/ui/config/environments/EnvironmentSection";
 
 export function ProjectPage({ id }: { id: string }) {
   const cache = useQueryClient();
@@ -198,6 +199,13 @@ export function ProjectPage({ id }: { id: string }) {
         </div>
 
         {trouble_ && <p className="mt-2 text-meta text-brick">{trouble_}</p>}
+
+        {/* **Directly under the composer, and above the work.** It is what the
+            thing you are about to press will start with — every session begins
+            with this bundle — so it reads in the order it happens. Above
+            Workspaces rather than below it for the same reason: the setting
+            comes before the sessions it governed. */}
+        <EnvironmentSection project={it} environmentId={it.environmentId ?? null} />
 
         {held.length > 0 && (
           /* **Home's own chips, under this project's word.** Same component,
