@@ -14,6 +14,7 @@ import * as zod from 'zod';
 export const ListProjectsResponseItem = zod.object({
   "createdAt": zod.iso.datetime({"offset":true}),
   "description": zod.string().nullish(),
+  "environmentId": zod.union([zod.null(),zod.string().describe('Which environment every session started here begins with, if any.\n\nAn id rather than the environment itself: a project\'s list draws a\ndozen rows and would otherwise carry a dozen setup scripts, and the\nenvironment is a request of its own with its own access check.\n\n**Read with no second predicate, and that is safe rather than\noverlooked.** D3 holds a project and the environment it points at\nunder one permission root — `crate::environments::select` enforces it\non the way in and `Access::transfer_in` releases the projects a move\nleaves behind — so anybody who can see this project can see that\nenvironment. The day D3 is relaxed this needs a predicate.')]).optional(),
   "id": zod.string(),
   "mayWrite": zod.boolean().describe('Whether the person asking may rename, describe or delete it.'),
   "name": zod.string(),
@@ -40,6 +41,7 @@ export const CreateProjectBody = zod.object({
 export const CreateProjectResponse = zod.object({
   "createdAt": zod.iso.datetime({"offset":true}),
   "description": zod.string().nullish(),
+  "environmentId": zod.union([zod.null(),zod.string().describe('Which environment every session started here begins with, if any.\n\nAn id rather than the environment itself: a project\'s list draws a\ndozen rows and would otherwise carry a dozen setup scripts, and the\nenvironment is a request of its own with its own access check.\n\n**Read with no second predicate, and that is safe rather than\noverlooked.** D3 holds a project and the environment it points at\nunder one permission root — `crate::environments::select` enforces it\non the way in and `Access::transfer_in` releases the projects a move\nleaves behind — so anybody who can see this project can see that\nenvironment. The day D3 is relaxed this needs a predicate.')]).optional(),
   "id": zod.string(),
   "mayWrite": zod.boolean().describe('Whether the person asking may rename, describe or delete it.'),
   "name": zod.string(),
@@ -55,6 +57,7 @@ export const OneProjectParams = zod.object({
 export const OneProjectResponse = zod.object({
   "createdAt": zod.iso.datetime({"offset":true}),
   "description": zod.string().nullish(),
+  "environmentId": zod.union([zod.null(),zod.string().describe('Which environment every session started here begins with, if any.\n\nAn id rather than the environment itself: a project\'s list draws a\ndozen rows and would otherwise carry a dozen setup scripts, and the\nenvironment is a request of its own with its own access check.\n\n**Read with no second predicate, and that is safe rather than\noverlooked.** D3 holds a project and the environment it points at\nunder one permission root — `crate::environments::select` enforces it\non the way in and `Access::transfer_in` releases the projects a move\nleaves behind — so anybody who can see this project can see that\nenvironment. The day D3 is relaxed this needs a predicate.')]).optional(),
   "id": zod.string(),
   "mayWrite": zod.boolean().describe('Whether the person asking may rename, describe or delete it.'),
   "name": zod.string(),
@@ -92,6 +95,7 @@ export const ChangeProjectBody = zod.object({
 export const ChangeProjectResponse = zod.object({
   "createdAt": zod.iso.datetime({"offset":true}),
   "description": zod.string().nullish(),
+  "environmentId": zod.union([zod.null(),zod.string().describe('Which environment every session started here begins with, if any.\n\nAn id rather than the environment itself: a project\'s list draws a\ndozen rows and would otherwise carry a dozen setup scripts, and the\nenvironment is a request of its own with its own access check.\n\n**Read with no second predicate, and that is safe rather than\noverlooked.** D3 holds a project and the environment it points at\nunder one permission root — `crate::environments::select` enforces it\non the way in and `Access::transfer_in` releases the projects a move\nleaves behind — so anybody who can see this project can see that\nenvironment. The day D3 is relaxed this needs a predicate.')]).optional(),
   "id": zod.string(),
   "mayWrite": zod.boolean().describe('Whether the person asking may rename, describe or delete it.'),
   "name": zod.string(),

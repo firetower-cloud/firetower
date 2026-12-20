@@ -5,6 +5,7 @@
  * The Firetower control plane: API, scheduling, and worker transports.
  * OpenAPI spec version: 0
  */
+import type { EnvironmentId } from './environmentId';
 
 /**
  * A project, as the list reads it.
@@ -13,6 +14,7 @@ export interface Project {
   createdAt: string;
   /** @nullable */
   description?: string | null;
+  environmentId?: null | EnvironmentId;
   id: string;
   /** Whether the person asking may rename, describe or delete it. */
   mayWrite: boolean;

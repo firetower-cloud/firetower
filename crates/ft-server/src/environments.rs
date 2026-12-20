@@ -50,26 +50,33 @@
 //! the vault and a separate decision — but names may not, and a method here
 //! that took `Writer` would be the window this rule exists to close.
 //!
-//! ## The limit of that gate, and what it does not cover
+//! ## The two routes that do not pass through this module, and where they are
+//! held
 //!
 //! **Everything above is about this module's own methods.** An earlier
-//! version of this doc went further and claimed there was "no version of this
-//! that is reachable by a writer". **That is false**, and the correction is
-//! recorded rather than quietly removed, because somebody who reads only the
-//! list above will otherwise build on a floor that is not there.
-//!
-//! Two paths reach this table or its vault scope without passing through any
-//! method in this module:
+//! version of this doc claimed there was "no version of this that is
+//! reachable by a writer" and then, correcting that, recorded two routes to
+//! this table and its vault scope that no method here is on. Both were open
+//! while nothing could create an environment or return an id. The endpoints
+//! are what supply that caller, so they are also what closed them, and the
+//! correction is recorded rather than quietly removed because the floor a
+//! reader builds on is whichever of these three states the doc describes.
 //!
 //! * **filing is checked at a lower level than the methods above**, on a path
-//!   shared by every filable kind. So the `admin` in [`Environments::create`]
-//!   narrows one door of two, and what would close the other is a **per-kind
-//!   requirement on that shared path** — a change to code serving nine kinds,
-//!   deliberately not made from this ticket;
-//! * **the generic credential-writing route is not scope-aware**, so the
-//!   `environment:` scope is not private to this module the way its table is.
-//!   This is a property of existing shared code rather than anything this
-//!   branch introduces.
+//!   shared by every filable kind, so the `admin` in [`Environments::create`]
+//!   narrowed one door of two. The other is now
+//!   [`crate::access::FiledKind::filing_level`], a **per-kind requirement on
+//!   that shared path**: filing an `Environment` takes admin on the
+//!   destination, matching every method here, and no other kind's level moved.
+//!   `api::access::file_items` asks it per item;
+//! * **the generic credential-writing route was not scope-aware**, so the
+//!   `environment:` scope was not private to this module the way its table is.
+//!   Two things hold it now. `api::secrets::replace_secret` will not *create*
+//!   a row in a scope that names a resource rather than a kind of credential —
+//!   [`crate::vault::names_a_resource`] is the test — and
+//!   [`crate::access::Access::transfer_in`] re-seals only the rows sealed
+//!   against the root an environment is leaving, so what moves with one is
+//!   what this module's own route put there.
 //!
 //! **Why the first matters more here than for its siblings.** `Environment` is
 //! the **first filable kind carrying anything executable** — the setup script
@@ -79,19 +86,6 @@
 //! disclosure. For this one the argument at the top of this module makes it a
 //! question about code execution. The shared line was defensible when it was
 //! written; it is this kind that changes what it costs.
-//!
-//! **Neither is reachable today, and that is verified rather than assumed.**
-//! No endpoint creates an environment and none returns an id, so there is no
-//! caller for either. The execution chain in particular stops for a concrete
-//! reason: the only readers of the `environment:` scope anywhere in the tree
-//! are [`crate::access::Access::transfer`]'s re-seal, the vault's
-//! attached-scope rule, and [`Environments::delete`]. **`ft-worker` does not
-//! reference the scope at all**, so nothing puts such a variable into a shell.
-//!
-//! **The endpoints-and-resolver ticket owns both, as prerequisites rather
-//! than follow-ups.** It is the ticket that supplies the missing reader, which
-//! is the step that turns both of these from recorded limits into live ones.
-//! Details are tracked privately rather than here.
 //!
 //! **An exception cannot reach it either**, and that falls out rather than
 //! being arranged: `Access::set_exception` caps `extra_perms` at `writer`, so
@@ -188,6 +182,14 @@ pub struct Environment {
     pub env_file: Option<String>,
     /// The repositories it brings, in the order they are checked out.
     pub repos: Vec<ft_core::RepoId>,
+    /// The names of the variables it holds, **never the values**.
+    ///
+    /// Derived per request from the vault rather than stored, exactly as
+    /// `ft_core::Repo::env` is: a screen that says what a session will bring
+    /// has no business opening any of them, and one route in the whole
+    /// product hands a value back. How many an environment holds is the
+    /// length of this, so there is no count beside it to disagree with it.
+    pub variables: Vec<String>,
     /// How many projects point at it. Zero is an ordinary answer: an empty
     /// environment is one you made before you pointed anything at it.
     ///
@@ -1052,6 +1054,11 @@ fn read(r: sqlx::postgres::PgRow) -> Result<Environment> {
             .into_iter()
             .map(ft_core::RepoId::from_stored)
             .collect(),
+        // **Empty from here.** Nothing in this module reads or writes the
+        // vault — see the header — so `api::environments` fills this from one
+        // read of the names. A reader that forgets is short a list rather
+        // than holding a stale one.
+        variables: Vec::new(),
         projects: r.get("projects"),
         may_administer: r.get("may_administer"),
         created_at: r.get("created_at"),
@@ -1514,6 +1521,115 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(path, None);
+    }
+
+    /// **What moves with an environment is what the environment holds**, and
+    /// a row at its scope under somebody else's seal is not that.
+    ///
+    /// The variables are sealed against the holder — the person whose root it
+    /// is, or the directory it is filed in — so the set that moves with one is
+    /// the set sealed against where it was. A row at the same scope under any
+    /// other owner is left exactly where it is, under the owner it had, and no
+    /// name of it becomes the holder's. The scope is addressable by id alone,
+    /// so what makes a row the environment's is the seal rather than the
+    /// scope, and this is the assertion that says which of the two the move
+    /// reads.
+    ///
+    /// **The second row is bait**, which is what a negative assertion needs: a
+    /// test asserting only that the right row moved passes against a fixture
+    /// holding nothing else for the move to pick up.
+    #[tokio::test]
+    async fn a_move_carries_an_environments_own_variables_and_adopts_nothing_else() {
+        let (db, environments, _projects, accounts, org, me, my_slug) = set_up().await;
+        let (access, vault) = moving(&db);
+        let ana = person(&accounts, &org, "ana").await;
+
+        let id = environments
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Staging"))
+            .await
+            .unwrap();
+        let scope = env_scope(&id);
+        let mine = my_principal(&db, me.as_str()).await;
+        let hers = my_principal(&db, ana.as_str()).await;
+
+        // The environment's own, sealed against the root it is under, which is
+        // what `api::environments` writes.
+        vault
+            .put(
+                crate::vault::Key::of(&org, &scope, "DATABASE_URL", &mine),
+                "postgres://here",
+                "set on the environment",
+            )
+            .await
+            .unwrap();
+        // And a row at the same scope sealed against somebody else.
+        vault
+            .put(
+                crate::vault::Key::of(&org, &scope, "BASH_ENV", &hers),
+                "/tmp/hers",
+                "a row at this scope the environment did not put there",
+            )
+            .await
+            .unwrap();
+
+        a_directory(&db, &org, "d_b", "Backend", "backend").await;
+        granted(&db, "d_b", me.as_str(), "admin").await;
+        access
+            .transfer(
+                &vault,
+                crate::access::FiledKind::Environment,
+                id.as_str(),
+                &ft_core::ResourcePath::in_directory("backend", "staging"),
+                "kevin",
+            )
+            .await
+            .unwrap();
+
+        let held: Vec<(String, String)> = sqlx::query_as(
+            "SELECT name, owner FROM secrets WHERE org_id = $1 AND scope = $2 ORDER BY name",
+        )
+        .bind(org.as_str())
+        .bind(&scope)
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            held,
+            vec![
+                ("BASH_ENV".to_string(), hers.clone()),
+                ("DATABASE_URL".to_string(), "d_b".to_string()),
+            ],
+            "the environment's own variable moved to the directory and the other row did not",
+        );
+
+        // The one that moved still opens, which is what tells a re-seal from
+        // an `UPDATE secrets SET owner`.
+        assert_eq!(
+            vault
+                .get(
+                    crate::vault::Key::of(&org, &scope, "DATABASE_URL", "d_b"),
+                    "checking it survived the move",
+                )
+                .await
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("postgres://here"),
+        );
+        // And the one that did not move still opens under the owner it had,
+        // rather than having been left sealed against nobody.
+        assert_eq!(
+            vault
+                .get(
+                    crate::vault::Key::of(&org, &scope, "BASH_ENV", &hers),
+                    "checking the move left it alone",
+                )
+                .await
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("/tmp/hers"),
+        );
     }
 
     /// Deleting an environment takes its variables with it.

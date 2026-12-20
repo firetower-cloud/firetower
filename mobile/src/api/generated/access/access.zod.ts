@@ -213,6 +213,15 @@ export const ListItemsResponse = zod.array(ListItemsResponseItem)
  * access on the directory it is going to — filing your own work somewhere you
  * may only look would put it out of your own reach.
  *
+ * **How much access the destination needs is a question about the kind**, and
+ * [`FiledKind::filing_level`] is where the answer is written. `Writer` is the
+ * floor and it is what every kind but one asks for. An `Environment` asks for
+ * `Admin`, because what it brings to a session is executable: filing one
+ * requires admin on the destination, matching every other write that goes
+ * through `crate::environments`, whose own methods are all written at that
+ * level. The floor alone would have made this route the one place that asked
+ * for less than they do.
+ *
  * A refusal stops the run. The ones already filed stay filed, and the sentence
  * says which one failed, rather than one verdict over a list half applied.
  * @summary File these things in this directory.

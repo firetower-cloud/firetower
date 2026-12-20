@@ -609,6 +609,48 @@ impl FiledKind {
     pub fn is_filable(self) -> bool {
         !matches!(self, FiledKind::Repository)
     }
+
+    /// What a directory has to grant before one of these may be filed into it.
+    ///
+    /// **Per kind, because the kinds are not alike.** Filing is otherwise one
+    /// line shared by all of them, and for most of them a lower level is the
+    /// right answer: putting your own work somewhere you may work is ordinary,
+    /// and `Writer` is what `api::access::file_items` asks. What filing one of
+    /// those changes is who can *see* it.
+    ///
+    /// `Environment` is the exception, and it is the first filable kind that
+    /// carries anything **executable**. It holds a setup script the worker runs
+    /// under `sh -lc`, and a set of variable *names* — `BASH_ENV`,
+    /// `LD_PRELOAD`, `GIT_SSH_COMMAND` — each of which executes somebody's code
+    /// in a teammate's session with no setup script involved at all. So filing
+    /// one into a directory is handing every member of that directory a shell
+    /// command, which is an administrator's decision rather than a writer's.
+    /// `crate::environments` writes every method it has at `Admin` for the same
+    /// reason, and this is the level that makes the shared route agree with
+    /// them: filing an environment now requires admin on the destination,
+    /// matching every other write that goes through `Environments`.
+    ///
+    /// This is deliberately not a change for the other kinds. Raising theirs
+    /// would turn an ordinary act into an administrator's, and the question
+    /// they raise is about disclosure rather than about code running.
+    pub fn filing_level(self) -> Level {
+        match self {
+            FiledKind::Environment => Level::Admin,
+            FiledKind::Workspace
+            | FiledKind::Machine
+            | FiledKind::AgentAccount
+            | FiledKind::Secret
+            | FiledKind::Skill
+            | FiledKind::Artifact
+            | FiledKind::Role
+            | FiledKind::AgentTeam
+            | FiledKind::Project
+            // Never filed at all — `is_filable` refuses first. Named rather
+            // than swept up by a `_` so that a kind added later has to say
+            // which of the two it is.
+            | FiledKind::Repository => Level::Writer,
+        }
+    }
 }
 
 /// Somebody named on one resource, over and above where it is filed.
@@ -1725,6 +1767,20 @@ impl Access {
             .context("looking up a name")
     }
 
+    /// Who a thing filed at this path is sealed against.
+    ///
+    /// A person's principal id or a directory's id — the owner half of a vault
+    /// key, for an *attached* secret that belongs to something Placed. The
+    /// caller is whoever writes one: an environment's variables are sealed
+    /// against the root the environment is under, so that [`Self::transfer_in`]
+    /// can re-seal exactly those rows when it moves.
+    ///
+    /// Shares its one statement with the move itself — see [`holder_at`].
+    pub async fn holder_of(&self, at: &ResourcePath) -> Result<String> {
+        let scoped = self.scoped().await?;
+        holder_at(scoped.pool(), scoped.org_id(), at).await
+    }
+
     /// The root of somebody's own space — `u/<their slug>`.
     ///
     /// **Resolved by `(user_id, org_id)`, which is the whole of what step 2
@@ -2018,32 +2074,7 @@ impl Access {
 
         // Who the new root *is*, for anything sealed against an owner. A person
         // or a directory: both are ids, and the vault does not care which.
-        //
-        // **Both lookups name the organisation, and that is not belt and
-        // braces.** `principals_by_slug` and `directories_by_slug` are both
-        // `(org_id, slug)`, so a bare lookup by slug can answer with another
-        // organisation's `kevin` or another organisation's `shared` — and the
-        // answer is the id a credential gets re-sealed against. Filing a
-        // subscription would hand its token to a stranger with the same name.
-        let holder: String = match to.root() {
-            Some((ft_core::path::PERSONAL, slug)) => sqlx::query_scalar(
-                "SELECT id FROM principals WHERE slug = $1 AND kind = 'user' AND org_id = $2",
-            )
-            .bind(slug)
-            .bind(scoped.org_id())
-            .fetch_optional(&mut **tx)
-            .await?
-            .with_context(|| format!("no person at u/{slug}"))?,
-            Some((ft_core::path::DIRECTORY, slug)) => {
-                sqlx::query_scalar("SELECT id FROM directories WHERE slug = $1 AND org_id = $2")
-                    .bind(slug)
-                    .bind(scoped.org_id())
-                    .fetch_optional(&mut **tx)
-                    .await?
-                    .with_context(|| format!("no directory at d/{slug}"))?
-            }
-            _ => bail!("a path starts with u/ or d/"),
-        };
+        let holder = holder_at(&mut **tx, scoped.org_id(), to).await?;
 
         match kind {
             FiledKind::Secret => {
@@ -2352,34 +2383,55 @@ impl Access {
                 .context("releasing the projects an environment is leaving")?;
 
                 // The variables. Read by scope inside this transaction, so the
-                // set that moves is the set that was there — and `owner` is
-                // read back off each row rather than assumed to be the
-                // creator, which is the third mistake in §8 of the ADR.
+                // set that moves is the set that was there.
+                //
+                // **Owned by the root this environment is leaving, and not
+                // merely sitting at its scope.** An environment's variables are
+                // sealed against its holder — that is what `env_scope` rows
+                // are, and what `api::environments` writes — so the set that
+                // moves with it is the set sealed against where it was. A row
+                // at this scope under any other owner is not one of the
+                // environment's variables and is not adopted by a move: it is
+                // left exactly where it is, under the owner it already had,
+                // and no name of it ever becomes the holder's. The scope is
+                // addressable by id alone, so what makes these the
+                // environment's is the seal rather than the scope.
+                //
+                // Without the owner on this line a move is an adoption, and
+                // the thing adopted is a variable *name* — which the header of
+                // `crate::environments` argues is the same kind of thing as a
+                // grant, because the worker runs setup under `sh -lc`.
+                let leaving =
+                    holder_at(&mut **tx, scoped.org_id(), &ResourcePath::from_stored(&was))
+                        .await
+                        .context("reading who an environment's variables are sealed against")?;
                 let scope = crate::environments::env_scope_of(id);
-                let variables: Vec<(String, String)> = sqlx::query_as(
-                    "SELECT name, owner FROM secrets WHERE org_id = $1 AND scope = $2 \
-                      ORDER BY name",
+                let variables: Vec<String> = sqlx::query_scalar(
+                    "SELECT name FROM secrets \
+                      WHERE org_id = $1 AND scope = $2 AND owner = $3 ORDER BY name",
                 )
                 .bind(scoped.org_id())
                 .bind(&scope)
+                .bind(&leaving)
                 .fetch_all(&mut **tx)
                 .await
                 .context("reading the variables an environment holds")?;
 
                 let mut resealed = 0usize;
-                for (variable, owner) in &variables {
-                    if owner == &holder {
-                        continue;
+                // Filed where it already is — nothing to re-seal, and
+                // `hand_over_in` would open and close the same envelope.
+                if leaving != holder {
+                    for variable in &variables {
+                        vault
+                            .hand_over_in(
+                                tx,
+                                crate::vault::Key::of(scoped.org(), &scope, variable, &leaving),
+                                &holder,
+                                &format!("its environment was filed at {to} by {by}"),
+                            )
+                            .await?;
+                        resealed += 1;
                     }
-                    vault
-                        .hand_over_in(
-                            tx,
-                            crate::vault::Key::of(scoped.org(), &scope, variable, owner),
-                            &holder,
-                            &format!("its environment was filed at {to} by {by}"),
-                        )
-                        .await?;
-                    resealed += 1;
                 }
 
                 tracing::info!(
@@ -2920,6 +2972,47 @@ fn directory_from_row(r: sqlx::postgres::PgRow) -> Result<Directory> {
         projects: r.get("projects"),
         environments: r.get("environments"),
     })
+}
+
+/// Who a thing filed here is sealed against — the person whose root it is, or
+/// the directory it is in.
+///
+/// **One spelling, read by both ends of a move and by whoever writes an
+/// attached secret in the first place.** The owner is half a secret's primary
+/// key and half of what its value is sealed against, so a writer that resolved
+/// the holder one way and [`Access::transfer_in`] another would write rows no
+/// move could ever find. [`Access::holder_of`] is the same question outside a
+/// transaction.
+///
+/// **Both lookups name the organisation, and that is not belt and braces.**
+/// `principals_by_slug` and `directories_by_slug` are both `(org_id, slug)`, so
+/// a bare lookup by slug can answer with another organisation's `kevin` or
+/// another organisation's `shared` — and the answer is the id a credential gets
+/// sealed against. Filing a subscription would hand its token to a stranger
+/// with the same name.
+async fn holder_at<'e, E>(x: E, org_id: &str, at: &ResourcePath) -> Result<String>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    match at.root() {
+        Some((ft_core::path::PERSONAL, slug)) => sqlx::query_scalar(
+            "SELECT id FROM principals WHERE slug = $1 AND kind = 'user' AND org_id = $2",
+        )
+        .bind(slug)
+        .bind(org_id)
+        .fetch_optional(x)
+        .await?
+        .with_context(|| format!("no person at u/{slug}")),
+        Some((ft_core::path::DIRECTORY, slug)) => {
+            sqlx::query_scalar("SELECT id FROM directories WHERE slug = $1 AND org_id = $2")
+                .bind(slug)
+                .bind(org_id)
+                .fetch_optional(x)
+                .await?
+                .with_context(|| format!("no directory at d/{slug}"))
+        }
+        _ => bail!("a path starts with u/ or d/"),
+    }
 }
 
 /// Whose root this is, by the name people read, or `None` for a personal one.

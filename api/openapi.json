@@ -2514,7 +2514,7 @@
           "access"
         ],
         "summary": "File these things in this directory.",
-        "description": "**The only thing that changes who can reach something.** Nothing about the\nthing itself moves: a workspace keeps its worktree, its branch and the\nagents running in it. What changes is the audience — and, deliberately, who\nowns it: filing something in a directory hands it to that directory, and\nwhoever put it there keeps access as somebody the directory grants.\n\nBoth ends are checked: [`may_share`] for the thing, and at least working\naccess on the directory it is going to — filing your own work somewhere you\nmay only look would put it out of your own reach.\n\nA refusal stops the run. The ones already filed stay filed, and the sentence\nsays which one failed, rather than one verdict over a list half applied.",
+        "description": "**The only thing that changes who can reach something.** Nothing about the\nthing itself moves: a workspace keeps its worktree, its branch and the\nagents running in it. What changes is the audience — and, deliberately, who\nowns it: filing something in a directory hands it to that directory, and\nwhoever put it there keeps access as somebody the directory grants.\n\nBoth ends are checked: [`may_share`] for the thing, and at least working\naccess on the directory it is going to — filing your own work somewhere you\nmay only look would put it out of your own reach.\n\n**How much access the destination needs is a question about the kind**, and\n[`FiledKind::filing_level`] is where the answer is written. `Writer` is the\nfloor and it is what every kind but one asks for. An `Environment` asks for\n`Admin`, because what it brings to a session is executable: filing one\nrequires admin on the destination, matching every other write that goes\nthrough `crate::environments`, whose own methods are all written at that\nlevel. The floor alone would have made this route the one place that asked\nfor less than they do.\n\nA refusal stops the run. The ones already filed stay filed, and the sentence\nsays which one failed, rather than one verdict over a list half applied.",
         "operationId": "file_items",
         "parameters": [
           {
@@ -2706,6 +2706,459 @@
             }
           },
           "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/environments": {
+      "get": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Every environment this person can see.",
+        "operationId": "list_environments",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Environment"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "A new environment, in the asker's own space or in a directory they name.",
+        "description": "**Admin on the destination, not writer, and this handler does not check\nit.** `Environments::create` asks, because everything an environment holds\nruns in somebody else's session and \"the handler checks\" is a rule that\nholds until the second handler. What is resolved here is the directory's\nslug and name: a slug is what appears in a path and what the name index is\nunique per, and the name is for the refusal.",
+        "operationId": "create_environment",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewEnvironment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/environments/{id}": {
+      "get": {
+        "tags": [
+          "environments"
+        ],
+        "operationId": "one_environment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Remove an environment. The projects pointing at it are released.",
+        "description": "No emptiness check, and that is deliberate: `projects.environment_id` is\n`on delete set null`, so the database releases them itself and no code path\ncan forget to. Their next session starts the way it did before the\nenvironment existed. The variables go with it — they have no foreign key to\ncascade from, so `Environments::delete` forgets them by scope.",
+        "operationId": "delete_environment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Rename an environment, or change what it does before the agent starts.",
+        "description": "**The path does not follow the name.** `…/acme_ci` is what the environment\nis found at and it outlives every rename, exactly as a project's does.\n\n**Absent means cleared.** The setup script and the file are rewritten from\nwhat arrives, so a caller keeping one sends it back — `Environments::change`\ncarries the argument, which is that a script somebody believes they removed\nis a shell command still running in a colleague's session.",
+        "operationId": "change_environment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvironmentEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/environments/{id}/repos": {
+      "put": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Replace the repositories an environment brings, in order.",
+        "operationId": "set_environment_repos",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvironmentRepos"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/environments/{id}/variables": {
+      "put": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Hold a set of variables for this environment, typed or pasted.",
+        "description": "**`Admin`, and the holder, exactly as the single-variable route has them.**\nA bulk route is a new door into the same room: it goes through\n[`administered`] and [`sealed_against`] rather than restating either, so\nthere is one answer to who may write a variable name and one answer to who\nit is sealed against.\n\n**One transaction, so a paste is all or nothing.** Sixteen requests leave\nwhatever landed when the seventh fails, and a half-applied `.env` is a\nsession that starts with a configuration nobody wrote.\n[`crate::vault::Vault::put_all`] is the one write.\n\n**A name this refuses stops the whole set, and the answer says which.**\nThat is the deliberate difference from `api::repos::put_repo_env`, which\nskips a bad line and reports it: there, a partial store is the ordinary\noutcome of pasting a file with a stray line in it. Here all-or-nothing is\nthe point, and `ft_core::dotenv::check` is about to carry a denylist of\nnames that change how a shell starts — a name refused for *that* reason\nmust not be quietly dropped out of a set that otherwise succeeded. Both\nroutes read the same `check`, through `parse` for the pasted half, so\nneither can disagree with it about which names are allowed.",
+        "operationId": "set_environment_variables",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvironmentVariables"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/environments/{id}/variables/{name}": {
+      "put": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Hold a variable for this environment, under this name.",
+        "description": "**A name is the same kind of thing as a grant here**, which is why this is\n`Admin` and not `Writer`. The worker runs setup under `sh -lc` and\n`ft_core::dotenv::check` validates a name for syntax only, with no denylist\nanywhere: `BASH_ENV`, `LD_PRELOAD` and `GIT_SSH_COMMAND` each run somebody's\ncode in a colleague's session with no setup script involved at all. The\nheader of `crate::environments` has the whole argument.\n\nA `PUT` because the path is the whole identity: the environment and the name\nsay which variable, and sending the same value twice leaves one of it.",
+        "operationId": "set_environment_variable",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Variable name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewVariable"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Stop holding a variable for this environment.",
+        "description": "Absent is success — the wanted state is \"not there\" — so this answers 204\nwhether or not there was one, exactly as `Vault::forget` does. What it does\nnot do is answer that for an environment they may not administer: that is a\n404 before anything is read.",
+        "operationId": "remove_environment_variable",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Variable name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
             "description": "",
             "content": {
               "application/json": {
@@ -5128,6 +5581,103 @@
         }
       }
     },
+    "/api/v1/projects/{id}/environment": {
+      "put": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Point a project at an environment.",
+        "description": "**`Admin` on the project**, and D3 — a project may only point at an\nenvironment under its own permission root. Both are `Environments::select`,\nwhich is also where the sentence naming the two roots comes from.",
+        "operationId": "select_environment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChosenEnvironment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Take a project back to starting with nothing.",
+        "description": "**Nothing is asked of the environment.** Stopping using something is not an\nact on it, and somebody who administers a project can always get it out of a\nconfiguration they cannot read.",
+        "operationId": "deselect_environment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/provider-kinds": {
       "get": {
         "tags": [
@@ -7270,7 +7820,7 @@
           "secrets"
         ],
         "summary": "Store a credential, whether or not there is one under that name already.",
-        "description": "A name nothing holds yet is created, because the Secrets screen offers to add\none and a button that refuses every name is not a feature. It used to refuse,\non the reasoning that what a credential is *for* is decided where it is used\n— but that is an argument about which names are worth adding, and the answer\nto it was a screen where adding did nothing at all.\n\nA `PUT` rather than a `POST` to a collection because the path is the whole\nidentity: the scope and the name say which row, and sending the same value\ntwice leaves the same one credential.",
+        "description": "A name nothing holds yet is created, because the Secrets screen offers to add\none and a button that refuses every name is not a feature. It used to refuse,\non the reasoning that what a credential is *for* is decided where it is used\n— but that is an argument about which names are worth adding, and the answer\nto it was a screen where adding did nothing at all.\n\nA `PUT` rather than a `POST` to a collection because the path is the whole\nidentity: the scope and the name say which row, and sending the same value\ntwice leaves the same one credential.\n\n**A new row may only be created in a scope that names a kind of credential,\nnever one that names a resource.** `git`, `agent`, `tracker` are this\nroute's; `environment:<id>`, `repo:<id>`, `account:<id>` belong to the thing\nin their name, and that thing's own route is what writes them — with its own\naccess check, its own level and its own idea of who the row is sealed\nagainst. A row created here instead would be owned by whoever asked and\naddressed as the resource's, which is a name at that scope that the resource\nnever put there. [`vault::names_a_resource`] is the test and says what makes\nit structural rather than a list.\n\n**Only on creation**, which is where the whole of it is: `held` is true for\na row that already exists, and replacing the value of an attached secret is\nwhat the Vault screen's own `replace` button does on a repository's\nvariables. That is an act on a row somebody already reaches — `which_to_store`\nread it through the grant view — rather than a new name arriving at a scope.",
         "operationId": "replace_secret",
         "parameters": [
           {
@@ -14330,6 +14880,18 @@
           }
         }
       },
+      "ChosenEnvironment": {
+        "type": "object",
+        "description": "Which environment a project should start with.",
+        "required": [
+          "environmentId"
+        ],
+        "properties": {
+          "environmentId": {
+            "$ref": "#/components/schemas/EnvironmentId"
+          }
+        }
+      },
       "ClientFrame": {
         "oneOf": [
           {
@@ -15442,6 +16004,155 @@
           },
           "value": {
             "type": "string"
+          }
+        }
+      },
+      "Environment": {
+        "type": "object",
+        "description": "An environment, as the list reads it.",
+        "required": [
+          "id",
+          "path",
+          "name",
+          "repos",
+          "variables",
+          "projects",
+          "mayAdminister",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "envFile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the variables are written inside the workspace, or nothing."
+          },
+          "id": {
+            "$ref": "#/components/schemas/EnvironmentId"
+          },
+          "mayAdminister": {
+            "type": "boolean",
+            "description": "Whether the person asking may change any of it: the script, the\nvariables, the repositories, the name.\n\n**Not `may_write`.** Everything writable on an environment is\nexecutable in somebody else's session, so the level is `admin` rather\nthan `writer`, and a field called `mayWrite` beside a project's\n`mayWrite` would read as the same question answered at the same level."
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Slashes on the wire, dots in the database — `ft_core::ResourcePath` is\nthe only place either spelling is written by hand."
+          },
+          "projects": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many projects point at it. Zero is an ordinary answer: an empty\nenvironment is one you made before you pointed anything at it.\n\n**Counted through [`filed_where`], like every other read.** An\nexception is written on one row, so an environment and the projects\npointing at it do not have the same audience — a bare `count(*)` would\ntell somebody named on the environment alone how many projects they\ncannot open. They are told zero, which is how many of them they could."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RepoId"
+            },
+            "description": "The repositories it brings, in the order they are checked out."
+          },
+          "setup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What runs before the agent does, or nothing.\n\nReturned to a reader at `Viewer`, which is deliberate: a shared setup\nscript runs on your machine in your name, and somebody who can be\nhanded it is somebody who should be able to read it first. It is the\n*writing* of it that is `admin`."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "variables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of the variables it holds, **never the values**.\n\nDerived per request from the vault rather than stored, exactly as\n`ft_core::Repo::env` is: a screen that says what a session will bring\nhas no business opening any of them, and one route in the whole\nproduct hands a value back. How many an environment holds is the\nlength of this, so there is no count beside it to disagree with it."
+          }
+        }
+      },
+      "EnvironmentEdit": {
+        "type": "object",
+        "description": "What an edit may change.\n\n**Not the path.** Renaming an environment changes what people read and must\nnever rewrite the label in the path, for the same reason renaming a\ndirectory does not: a path is an identity, and rewriting one moves\neverything that found it there. `ft_core::slug` runs once, at creation.\n\n**And not the repositories**, which are [`Environments::set_repos`]. A list\nand four scalars in one payload means \"leave it alone\" and \"empty it\" are\nthe same absent field, and emptying the list of a shared environment is not\nsomething to do by omission.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "envFile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to write the variables in the workspace, or an empty string for\nno file at all."
+          },
+          "name": {
+            "type": "string"
+          },
+          "setup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A shell command, or an empty string to run nothing."
+          }
+        }
+      },
+      "EnvironmentId": {
+        "type": "string",
+        "description": "Identifies an environment — what a session starts with, as against what it is and who can reach it."
+      },
+      "EnvironmentRepos": {
+        "type": "object",
+        "description": "The repositories an environment brings, in the order they are checked out.\n\nA whole list rather than add-and-remove, because the order is part of the\nanswer — the first checkout is the one the agent starts in — and two routes\nthat each move one entry cannot express a reorder without a third.",
+        "required": [
+          "repos"
+        ],
+        "properties": {
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RepoId"
+            }
+          }
+        }
+      },
+      "EnvironmentVariables": {
+        "type": "object",
+        "description": "A set of variables to hold, typed one at a time or pasted as a whole\n`.env`.\n\n**The same route for both, because they are the same thing arriving in two\nshapes** — `api::repos::NewEnv`'s shape, and the file is the shape people\nalready have. The pasted text is parsed by `ft_core::dotenv::parse` on this\nside rather than in a browser: quoting is where this goes wrong, and there\nshould be one implementation of it.\n\n**Additive.** A name not mentioned is left alone, so a paste adds to what is\nthere rather than replacing the set. Removing one is\n[`remove_environment_variable`], by name, which is the act somebody means\nwhen they mean it.",
+        "properties": {
+          "dotenv": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A pasted `.env`, as text."
+          },
+          "variables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnvVariable"
+            },
+            "description": "Typed, one name and one value at a time."
           }
         }
       },
@@ -18203,6 +18914,35 @@
           }
         }
       },
+      "NewEnvironment": {
+        "type": "object",
+        "description": "An environment somebody is making.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "directoryId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DirectoryId",
+                "description": "Which directory to file it in, and therefore who will be able to see\nit — and whose sessions will run what is in it.\n\nOmit for your own space. Naming one files it at the one moment when\nnobody has to be told it changed hands, exactly as `NewProject`'s own\n`directory_id` does — and **takes `admin` on that directory**, which\n[`Environments::create`] checks rather than trusting a caller to.\n\nBorn there rather than made and then moved: an environment's path is\nits identity and names are unique per root, so creating one in the\nwrong place and transferring it would check the name against a root it\nwas never meant to be in."
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "NewException": {
         "type": "object",
         "required": [
@@ -18972,6 +19712,19 @@
           },
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "NewVariable": {
+        "type": "object",
+        "description": "A variable's value, on its way in.\n\nWrite-only. There is no route here that reads one back, and the field is\ndeliberately not on [`Environment`] — see the module header.",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "What to store from now on. The previous value is not recoverable."
           }
         }
       },
@@ -20282,6 +21035,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "environmentId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EnvironmentId",
+                "description": "Which environment every session started here begins with, if any.\n\nAn id rather than the environment itself: a project's list draws a\ndozen rows and would otherwise carry a dozen setup scripts, and the\nenvironment is a request of its own with its own access check.\n\n**Read with no second predicate, and that is safe rather than\noverlooked.** D3 holds a project and the environment it points at\nunder one permission root — `crate::environments::select` enforces it\non the way in and `Access::transfer_in` releases the projects a move\nleaves behind — so anybody who can see this project can see that\nenvironment. The day D3 is relaxed this needs a predicate."
+              }
             ]
           },
           "id": {

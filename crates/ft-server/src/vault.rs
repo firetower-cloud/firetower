@@ -93,6 +93,35 @@ pub const MAIL: &str = "mail";
 /// surface that returns it.
 pub const MACHINES: &str = "machines";
 
+/// Whether a scope names a particular resource rather than a kind of
+/// credential.
+///
+/// The two shapes the store holds, and the whole of the distinction:
+///
+/// ```text
+/// git            a kind of credential. The name says which one: git/github
+/// repo:r_01…     one repository's variables
+/// environment:e_01…  one environment's variables
+/// account:a_01…  one agent account's credential
+/// connector:…:…  one person's grant on one plugin
+/// ```
+///
+/// A scope in the second shape is **attached**: the rows under it belong to
+/// the resource in its name, that resource's own route is what writes them,
+/// and `Access::transfer_in` is what moves them when it changes hands. A
+/// scope in the first is a namespace anybody may hold a credential in.
+///
+/// **Asked as one good thing rather than as a list of bad ones.** A denylist
+/// of known prefixes — `environment:`, `repo:`, `account:` — would be true of
+/// today's kinds and silently false of the next one somebody adds, which is
+/// the failure `AGENTS.md` names. What makes a scope a resource's is that it
+/// carries the resource's id, and the colon is how an id is joined on: the
+/// test is structural and a new kind of attached scope is covered the day it
+/// is written.
+pub fn names_a_resource(scope: &str) -> bool {
+    scope.contains(':')
+}
+
 /// Which secret, and whose.
 ///
 /// The owner is part of the key rather than part of the name, because a token
@@ -388,6 +417,39 @@ impl Vault {
         let here = self.keyed(key.org);
         let mut tx = here.begin().await?;
         self.put_in(tx.tx(), key, value, reason).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Store many values at one scope, for one owner, in **one transaction**.
+    ///
+    /// A pasted `.env` is one decision, so it is one write. With a transaction
+    /// per variable a failure on the seventh leaves six stored and nothing to
+    /// say which — the gap [`Self::hand_over_in`] describes, arriving here for
+    /// the same reason, and the whole of why this exists beside [`Self::put`].
+    ///
+    /// One owner and one scope for every value, because the caller is a
+    /// resource writing its own: an environment's variables are all sealed
+    /// against the environment's holder. A caller wanting two owners wants two
+    /// calls, and should think about why.
+    ///
+    /// A name appearing twice is written twice, later winning, which is what
+    /// the shell and `ft_core::dotenv::parse` both do. Nothing here dedupes:
+    /// the grammar decided that before this was called.
+    pub async fn put_all(
+        &self,
+        org: &Org,
+        scope: &str,
+        owner: &str,
+        values: &[(&str, &str)],
+        reason: &str,
+    ) -> Result<()> {
+        let here = self.keyed(org.as_str());
+        let mut tx = here.begin().await?;
+        for (name, value) in values {
+            self.put_in(tx.tx(), Key::of(org, scope, name, owner), value, reason)
+                .await?;
+        }
         tx.commit().await?;
         Ok(())
     }

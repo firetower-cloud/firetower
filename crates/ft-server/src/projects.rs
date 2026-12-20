@@ -65,6 +65,20 @@ pub struct Project {
     pub workspaces: i64,
     /// Whether the person asking may rename, describe or delete it.
     pub may_write: bool,
+    /// Which environment every session started here begins with, if any.
+    ///
+    /// An id rather than the environment itself: a project's list draws a
+    /// dozen rows and would otherwise carry a dozen setup scripts, and the
+    /// environment is a request of its own with its own access check.
+    ///
+    /// **Read with no second predicate, and that is safe rather than
+    /// overlooked.** D3 holds a project and the environment it points at
+    /// under one permission root — `crate::environments::select` enforces it
+    /// on the way in and `Access::transfer_in` releases the projects a move
+    /// leaves behind — so anybody who can see this project can see that
+    /// environment. The day D3 is relaxed this needs a predicate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<ft_core::EnvironmentId>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -238,7 +252,7 @@ fn check_description(description: Option<&str>) -> Result<Option<String>> {
 /// module already binds by.
 fn columns(person: usize, org: usize) -> String {
     format!(
-        "p.id, p.path::text AS path, p.name, p.description, \
+        "p.id, p.path::text AS path, p.name, p.description, p.environment_id, \
          p.created_at, p.updated_at, \
          (SELECT count(*) FROM workspaces w \
            WHERE w.project_id = p.id AND w.org_id = ${org} AND {visible}) AS workspaces",
@@ -805,6 +819,9 @@ fn read(r: sqlx::postgres::PgRow) -> Result<Project> {
         description: r.get("description"),
         workspaces: r.get("workspaces"),
         may_write: r.get("may_write"),
+        environment_id: r
+            .get::<Option<String>, _>("environment_id")
+            .map(ft_core::EnvironmentId::from_stored),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
     })
