@@ -42,7 +42,7 @@ import { BLEED, useEdges, useRail } from "~/ui/edges";
 import Animated from "react-native-reanimated";
 import { GestureDetector } from "react-native-gesture-handler";
 import { router, useFocusEffect } from "expo-router";
-import { ChevronRight, Clock } from "lucide-react-native";
+import { ChevronRight, Clock, Layers } from "lucide-react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { getListSessionsQueryKey, useCreateSession } from "~/api/generated/sessions/sessions";
 import { useAgentControls } from "~/api/generated/agents/agents";
@@ -78,6 +78,12 @@ const NO_PROJECT = "__none__";
 import { RunSheet } from "~/ui/RunSheet";
 import { useNewWorkspaceLimitPolicy } from "~/api/limit-policy";
 import { Servers } from "~/ui/Servers";
+/* An environment is the project's shared answer to what a session here
+   begins with. Read, never written — `app/environment.tsx` has the whole
+   argument and `docs/which-surface.md` the one line it rests on. */
+import { COPY as ENVIRONMENT } from "~/ui/environments/copy";
+import { useEnvironments } from "~/ui/environments/feed";
+import { startsWith } from "~/ui/environments/starts";
 import { Unreachable } from "~/ui/Unreachable";
 import { WorkspaceRow } from "~/ui/WorkspaceRow";
 import { StartBox, type Chip, type Pick_ } from "~/ui/StartBox";
@@ -181,6 +187,7 @@ export default function Home() {
      workspace could not be filed into a project. */
   const { data: teams } = useAgentTeams();
   const { data: projects, loading: findingProjects } = useProjects();
+  const environments = useEnvironments();
   const { data: artifacts = [] } = useListArtifacts();
   const schedules = useListSchedules();
   const create = useCreateSession();
@@ -357,6 +364,19 @@ export default function Home() {
     authorised,
     refused,
   });
+
+  /**
+   * What every session in the chosen project starts with.
+   *
+   * **A read.** An environment is the project's shared answer to *what does a
+   * session here begin with*, and this surface writes none of it — see
+   * `app/environment.tsx` and `docs/which-surface.md`. It is resolved here so
+   * the picker can offer the way through to it, and it is the server's own
+   * three-way answer rather than a `find`: a project pointing at one this
+   * person cannot read is not a project pointing at none, and
+   * `api::sessions` refuses the launch rather than starting it bare.
+   */
+  const starting = startsWith(projects.find((j) => j.id === projectId) ?? null, environments.data);
 
   /* Model, effort, permissions and sandbox — the same pickers a conversation
      offers, fed what Firetower knows about this engine before one is
@@ -830,6 +850,34 @@ export default function Home() {
                   : `${j.workspaces} workspaces`,
           })),
         ]}
+        /* **What every session in the chosen project starts with**, which is a
+           read and leaves for a screen of its own — so it is the `action` slot
+           rather than a row, because picking it picks nothing.
+
+           Only when there is something to open, which is this client's rule
+           for a pushed route, and only for the project that is actually
+           chosen: the facts are about one project and the sheet is how you
+           choose between several. `startsWith` is the server's own three-way
+           answer, so a project pointing at an environment this person cannot
+           read still gets the row — that state has a sentence and *None* is
+           not it. */
+        action={
+          starting.reads === "nothing" || !projectId
+            ? undefined
+            : {
+                label: ENVIRONMENT.picker.title,
+                /* The bundle's name, when there is one to say. Nothing when it
+                   cannot be read — the sentence for that state is on the
+                   screen, and a shortened second version of it on a sub-line
+                   would be the same fact said twice and worse. */
+                detail: starting.reads === "with" ? starting.environment.name : undefined,
+                icon: Layers,
+                onPress: () => {
+                  setSheet(null);
+                  router.push({ pathname: "/environment", params: { project: projectId } });
+                },
+              }
+        }
         onPick={(id) => {
           setProjectId(id === NO_PROJECT ? null : id);
           setSheet(null);
