@@ -1238,6 +1238,19 @@ export const RelaunchSessionResponse = zod.object({
 /**
  * The same work as bring-up, done once more. The agent is told afterwards,
  * because an agent that is not told has no reason to look.
+ *
+ * **The project's environment applies here too**, which is the whole of what
+ * made it feel arbitrary while it did not: an environment that held for the
+ * repositories a session was started with and not for the one added ten
+ * minutes later is a feature whose scope nobody could state. See
+ * [`starting_with`] for the refusal, and [`env_file_for`] for the file.
+ *
+ * What this path cannot do is change what the **agent** is already running
+ * with. A process environment is fixed when the process starts, so an
+ * environment resolved now reaches this checkout's setup script and this
+ * checkout's `.env`, and the agent keeps the environment it came up in. That
+ * is a property of adding a repository to something already running, not a
+ * decision about environments.
  * @summary Check another repository into a session that is already running.
  */
 export const AddRepoParams = zod.object({

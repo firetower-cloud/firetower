@@ -31,6 +31,16 @@ use utoipa::ToSchema;
 /// that "it didn't work" arrives while you still remember asking for it.
 const RECONNECT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Said when a project points at an environment the asker cannot read.
+///
+/// **One sentence in one place, because three paths say it** — a launch, a
+/// repository added to a running session, and a second agent joining a
+/// workspace. They are the same refusal for the same reason, and three
+/// near-copies of it are three sentences a reviewer has to compare by eye. See
+/// [`starting_with`], which is the only thing that says it.
+const ENVIRONMENT_UNREADABLE: &str = "This project starts its sessions with an environment you \
+                                      can't read. Ask whoever administers it for access.";
+
 /// How much room a machine must have left before it is given more work.
 ///
 /// **Headroom, not a percentage.** A worktree's size is an absolute quantity,
@@ -737,33 +747,8 @@ pub(crate) async fn create_session_as(
     looked at it. `starting_point` takes the person for the same reason
     `Db::repo_of` does, and for the same reason it is the lookup that takes
     them rather than a check beside it. */
-    let starting = match &req.project_id {
-        Some(project) => {
-            state
-                .environments
-                .starting_point(&owner, project.as_str())
-                .await?
-        }
-        None => crate::environments::Starts::Nothing,
-    };
-    let starting = match starting {
-        crate::environments::Starts::With(starting) => Some(starting),
-        crate::environments::Starts::Nothing => None,
-        // **Refused rather than started without it.** A session in a project
-        // whose environment did not apply is not a smaller version of the
-        // session somebody asked for; it is a different one, running against
-        // whatever its repositories happen to hold instead. The one route
-        // here is a grant on a single project row and none on the directory
-        // the environment is filed in, so the answer is to be given the
-        // second.
-        crate::environments::Starts::Unreadable => {
-            return Err(ApiError::new(
-                ErrorCode::InvalidRequest,
-                "This project starts its sessions with an environment you can't read. Ask \
-                 whoever administers it for access.",
-            ))
-        }
-    };
+    let starting =
+        starting_with(&state, &owner, req.project_id.as_ref().map(|p| p.as_str())).await?;
 
     // The repositories it brings, after the ones this run asked for.
     //
@@ -1700,10 +1685,7 @@ pub(crate) async fn create_session_as(
     `an_environment_is_the_floor_a_session_starts_from` asserts the shape of
     it end to end rather than leaving it to this comment. */
     let mut env: Vec<(String, String)> = Vec::new();
-    for v in &environment_env {
-        env.retain(|(existing, _)| *existing != v.name);
-        env.push((v.name.clone(), v.value.clone()));
-    }
+    layer(&mut env, &environment_env);
     // **`inherit_settings`, not `true`.** This is the path a scheduled run
     // takes — a new workspace — and it was the one still passing a literal,
     // so turning inheritance off in the caller closed it only for a second
@@ -1721,10 +1703,7 @@ pub(crate) async fn create_session_as(
     .await;
     carry_naming(&mut env, lineage.is_none());
     for vars in &per_repo_env {
-        for v in vars {
-            env.retain(|(existing, _)| *existing != v.name);
-            env.push((v.name.clone(), v.value.clone()));
-        }
+        layer(&mut env, vars);
     }
     if let Some(account) = &req.account_id {
         super::accounts::pin(&state, &org, &owner, &id, account, req.agent).await?;
@@ -1794,34 +1773,6 @@ pub(crate) async fn create_session_as(
     let mut specs = Vec::new();
     for ((repo, _), checkout) in repos.iter().zip(&checkouts) {
         let vars = &per_repo_env[specs.len()];
-        // What this repository's tooling reads out of its own `.env`: the
-        // project's environment, then this repository's own over the top —
-        // layers 1 and 3 above, in the same order and for the same reason.
-        //
-        // In every checkout rather than one of them, because `.env` is read by
-        // the tooling of the repository it sits in: two repositories in one
-        // session both need the database the environment names, and a file in
-        // only the first of them is a second repository whose tests do not run.
-        let mut file_vars: Vec<(String, String)> = Vec::new();
-        for v in environment_env.iter().chain(vars.iter()) {
-            file_vars.retain(|(name, _)| *name != v.name);
-            file_vars.push((v.name.clone(), v.value.clone()));
-        }
-        // The repository's own answer to where it goes, or the environment's.
-        // A repository that names no file and an environment that names one
-        // gets the environment's, which is what that field is for; a
-        // repository that names one is more specific and keeps it.
-        let file_path = repo
-            .env_file
-            .clone()
-            .filter(|path| !path.trim().is_empty())
-            .or_else(|| {
-                starting
-                    .as_ref()
-                    .and_then(|s| s.env_file.clone())
-                    .filter(|path| !path.trim().is_empty())
-            })
-            .filter(|_| !file_vars.is_empty());
         specs.push(ft_proto::RepoSpec {
             remote: repo.remote.clone(),
             slug: repo.slug.clone(),
@@ -1832,10 +1783,7 @@ pub(crate) async fn create_session_as(
             // The file goes inside the repository's own checkout. The agent's
             // token is ours and belongs in no file at all — it is taken out of
             // the environment above and was never in this one.
-            env_file: file_path.map(|path| ft_proto::EnvFile {
-                path,
-                variables: file_vars,
-            }),
+            env_file: env_file_for(repo, &environment_env, vars, starting.as_ref()),
             // Sent with the work rather than held by the host: the worker keeps
             // it in memory for this session and writes it nowhere.
             credential: credential_for(
@@ -2593,6 +2541,31 @@ async fn start_another_agent(
 
     require_ready(&state, &host.id, req.agent).await?;
 
+    /* ── what the project this workspace belongs with starts with ────────
+    An environment is a project's shared answer to "what does a session here
+    begin with", and a second agent in a workspace is a session — so it begins
+    the same way the first one did. Without this it came up without the
+    variables somebody configured for everybody working in the project, which
+    is the feature holding at a launch and nowhere else.
+
+    **The workspace's project, not the request's.** `req.project_id` decides
+    where a workspace is *made*, and nothing is being made here: this place
+    already belongs where it belongs. `WorkspacePlace::project_id` is resolved
+    through the access predicate at `Viewer`, so it is already absent to
+    somebody who may work in this workspace and may not see the project.
+
+    **Before anything is written.** A refusal below has to happen while this
+    is still a request rather than a `sessions` row with no agent in it, so it
+    is resolved here and read much further down where the environment is
+    assembled. Nothing in the vault is touched until then either, which is the
+    half that matters when the answer is a refusal.
+
+    **The repositories it brings are not checked out.** A second agent does
+    not fetch and does not cut a worktree — the place has the checkouts it has
+    — so `brings` is not read on this path and a codebase this person has not
+    connected does not stop them joining. */
+    let starting = starting_with(&state, &owner, place.project_id.as_deref()).await?;
+
     let prompt = req.prompt.as_deref().map(str::trim).unwrap_or_default();
     let id = SessionId::new();
     // A second agent in a workspace shares the workspace's name, so that is not
@@ -2722,7 +2695,29 @@ async fn start_another_agent(
 
     // Its own credential and its own environment, resolved against this session
     // so the vault's log names the run that spent it.
+    let environment_env = match &starting {
+        Some(starting) => environment_env(&state, &org, starting, &id).await?,
+        None => Vec::new(),
+    };
+
+    /* The order above `let mut env` in [`create_session_as`], as far as this
+    path has sources for it: the project's environment is the floor, this
+    session's own controls are over it, and the agent's own token is taken out
+    of everything above and put back last.
+
+    **Layer 3 is missing, and it was missing before this.** A second agent
+    carries no repository's variables at all — the worker does not inherit the
+    workspace's environment, so two agents in one place do not have the same
+    one. That is a separate gap with a question of its own: `workspace_repos`
+    names the rows of whoever connected them, and a colleague with writer on
+    the workspace can start the agent, so "which row" has to be answered
+    before any of them is read. `Db::repo_ids_in` is the read it would start
+    from. An environment does not wait on it: `starting_point` resolves a
+    codebase through `repos.remote` to the asker's own row, and the variables
+    above are the environment's own scope, which it has already asked this
+    person's `Viewer` on. */
     let mut env: Vec<(String, String)> = Vec::new();
+    layer(&mut env, &environment_env);
     carry_preferences(
         &state,
         &mut env,
@@ -3544,6 +3539,109 @@ async fn repo_env(
     }
 
     Ok(out)
+}
+
+/// What a project starts its sessions with, or the refusal that is the third
+/// answer.
+///
+/// **The one place [`crate::environments::Starts`] is turned into two.** Three
+/// paths need it — a launch, a repository added to a running session, and a
+/// second agent joining a workspace — and the third answer is the one a second
+/// copy of this decision would quietly drop.
+///
+/// `Unreadable` is **refused rather than started without it.** A session in a
+/// project whose environment did not apply is not a smaller version of the
+/// session somebody asked for; it is a different one, running against whatever
+/// its repositories happen to hold instead. The one route here is a grant on a
+/// single project row and none on the directory the environment is filed in —
+/// `Access::set_exception` names one row — so the answer is to be given the
+/// second. Refusing is also what keeps a shared project honest: somebody
+/// joining a colleague's workspace gets the environment their colleague gets,
+/// or gets told why not, and never a session that is silently smaller.
+///
+/// `Nothing` covers both "this project points at no environment" and "no such
+/// project, as far as you are concerned". They are one answer on purpose; see
+/// the note on that variant.
+///
+/// **`project` is read as the person, never checked beside the read.**
+/// `starting_point` takes them for `Db::repo_of`'s reason, which is why the
+/// callers hand over whatever id they hold rather than filtering one first.
+async fn starting_with(
+    state: &AppState,
+    person: &str,
+    project: Option<&str>,
+) -> ApiResult<Option<crate::environments::Starting>> {
+    let Some(project) = project else {
+        return Ok(None);
+    };
+    match state.environments.starting_point(person, project).await? {
+        crate::environments::Starts::With(starting) => Ok(Some(starting)),
+        crate::environments::Starts::Nothing => Ok(None),
+        crate::environments::Starts::Unreadable => Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            ENVIRONMENT_UNREADABLE,
+        )),
+    }
+}
+
+/// What one checkout's `.env` holds, and where it goes — or nothing.
+///
+/// **The project's environment, then this repository's own over the top:**
+/// layers 1 and 3 of the order above `let mut env` in [`create_session_as`],
+/// in the same order and for the same reason. Written once because two paths
+/// write this file — a launch, and a repository added to a session that is
+/// already running — and two assemblies of one file are how a launch and an
+/// add come to disagree about which value won.
+///
+/// In every checkout rather than one of them, because `.env` is read by the
+/// tooling of the repository it sits in: two repositories in one session both
+/// need the database the environment names, and a file in only the first of
+/// them is a second repository whose tests do not run.
+///
+/// **Where it goes is the repository's answer, or the environment's.** A
+/// repository that names no file and an environment that names one gets the
+/// environment's, which is what that field is for; a repository that names one
+/// is more specific and keeps it. Nothing to write means no file, rather than
+/// an empty one somebody has to wonder about.
+///
+/// Everything this returns reaches a `.env` the worker writes, so everything
+/// in it is in the set `redact::Secrets::carried_by` is built from — the
+/// worker is handed the file on the spec and takes `written` off it. A fourth
+/// configuration putting a value in a file by another route would have to
+/// arrange that again.
+fn env_file_for(
+    repo: &ft_core::Repo,
+    environment: &[ft_core::dotenv::Variable],
+    vars: &[ft_core::dotenv::Variable],
+    starting: Option<&crate::environments::Starting>,
+) -> Option<ft_proto::EnvFile> {
+    let mut variables: Vec<(String, String)> = Vec::new();
+    for v in environment.iter().chain(vars.iter()) {
+        variables.retain(|(name, _)| *name != v.name);
+        variables.push((v.name.clone(), v.value.clone()));
+    }
+    repo.env_file
+        .clone()
+        .filter(|path| !path.trim().is_empty())
+        .or_else(|| {
+            starting
+                .and_then(|s| s.env_file.clone())
+                .filter(|path| !path.trim().is_empty())
+        })
+        .filter(|_| !variables.is_empty())
+        .map(|path| ft_proto::EnvFile { path, variables })
+}
+
+/// Lay these variables over an environment being assembled: later wins.
+///
+/// The rule every layer in the order below `let mut env` follows, written once
+/// instead of at each of them. `add_absent` is its opposite and the pair reads
+/// as what they are — *over the top* and *only where nothing has said*.
+fn layer(env: &mut Vec<(String, String)>, vars: &[ft_core::dotenv::Variable]) {
+    for v in vars {
+        env.retain(|(existing, _)| *existing != v.name);
+        env.push((v.name.clone(), v.value.clone()));
+    }
 }
 
 /// Everything a project's environment holds, decrypted for one session.
@@ -4726,6 +4824,19 @@ async fn read_task(
 ///
 /// The same work as bring-up, done once more. The agent is told afterwards,
 /// because an agent that is not told has no reason to look.
+///
+/// **The project's environment applies here too**, which is the whole of what
+/// made it feel arbitrary while it did not: an environment that held for the
+/// repositories a session was started with and not for the one added ten
+/// minutes later is a feature whose scope nobody could state. See
+/// [`starting_with`] for the refusal, and [`env_file_for`] for the file.
+///
+/// What this path cannot do is change what the **agent** is already running
+/// with. A process environment is fixed when the process starts, so an
+/// environment resolved now reaches this checkout's setup script and this
+/// checkout's `.env`, and the agent keeps the environment it came up in. That
+/// is a property of adding a repository to something already running, not a
+/// decision about environments.
 #[utoipa::path(
     post, path = "/api/v1/sessions/{id}/repos", tag = "sessions",
     params(("id" = String, Path, description = "Session id")),
@@ -4782,7 +4893,49 @@ pub(super) async fn add_repo(
     let taken: Vec<String> = session.checkouts.iter().map(|c| c.path.clone()).collect();
     let path = ft_core::session::checkout_dir(&repo.slug, &taken);
 
+    /* ── what the project this session belongs with starts with ─────────
+    `session.project_id` rather than anything in the request body: this
+    session already belongs where it belongs, and a checkout added to it is
+    not a second chance to say which project that is. The column is resolved
+    through the access predicate at `Viewer` — see `db::visible_project_id` —
+    so it is already absent to somebody who may work in this session and may
+    not see the project it is in, which is the same "absent, not refused" the
+    pointer itself follows.
+
+    **The repositories it brings are not checked out here.** This request
+    names one repository and that is what it adds; which checkouts a workspace
+    has is settled when the workspace is made. So a codebase the environment
+    brings that this person has not connected does not refuse an unrelated
+    add, the way it refuses a launch. */
+    let starting = starting_with(&state, owner(&principal)?, session.project_id.as_deref()).await?;
+    let environment_env = match &starting {
+        Some(starting) => environment_env(&state, acting_in(&principal)?, starting, &id).await?,
+        None => Vec::new(),
+    };
+
     let vars = repo_env(&state, acting_in(&principal)?, &repo, &id).await?;
+
+    /* What this checkout's setup script runs with: layers 1 and 3 of the
+    order above `let mut env` in [`create_session_as`], then layer 4 over
+    them. The sources this path does not have, it does not invent — layer 2
+    is this session's own controls and the session already carries them, and
+    layer 5 is the identity the agent's own commits go out under, which is in
+    the process this cannot reach.
+
+    **Layer 4 all the same**, because the one source this change adds is one
+    that must never decide which account an agent runs on. A launch takes the
+    agent's key variable out of whatever set it and puts its own back; there
+    is no agent being started here, so what is left is nothing rather than
+    ours — and nothing is what a launch's setup script would have seen of an
+    environment that set it. */
+    let mut env: Vec<(String, String)> = Vec::new();
+    layer(&mut env, &environment_env);
+    layer(&mut env, &vars);
+    env.retain(|(name, _)| {
+        Some(name.as_str()) != session.agent.api_key_var()
+            && Some(name.as_str()) != session.agent.token_setup().map(|(_, var)| var)
+    });
+
     let spec = ft_proto::RepoSpec {
         remote: repo.remote.clone(),
         slug: repo.slug.clone(),
@@ -4790,17 +4943,7 @@ pub(super) async fn add_repo(
         branch: branch.clone(),
         path: path.clone(),
         setup: repo.setup.clone(),
-        env_file: repo
-            .env_file
-            .clone()
-            .filter(|p| !p.trim().is_empty() && !vars.is_empty())
-            .map(|p| ft_proto::EnvFile {
-                path: p,
-                variables: vars
-                    .iter()
-                    .map(|v| (v.name.clone(), v.value.clone()))
-                    .collect(),
-            }),
+        env_file: env_file_for(&repo, &environment_env, &vars, starting.as_ref()),
         credential: credential_for(
             &state,
             acting_in(&principal)?,
@@ -4818,10 +4961,7 @@ pub(super) async fn add_repo(
             &id,
             ft_proto::Action::AddRepo {
                 repo: Box::new(spec),
-                env: vars
-                    .iter()
-                    .map(|v| (v.name.clone(), v.value.clone()))
-                    .collect(),
+                env,
             },
             None,
         )
