@@ -109,19 +109,24 @@ export default function EnvironmentScreen() {
           />
         }
       >
-        {/* Four states, and the first is the one usually left out: nothing has
-            come back yet, so there is nothing true to say. An empty state is a
-            claim, and a claim needs something to have come back. */}
-        {!project ? (
+        {/* Four states, and the order is the whole of getting them right.
+            Waiting first, because nothing has come back yet and there is
+            nothing true to say — *an empty state is a claim, and a claim needs
+            something to have come back*. Then whatever went wrong, **before**
+            the absence: a project is missing from a list that failed to arrive
+            exactly as it is missing from one that arrived without it, and
+            saying *That project is not here any more* over a refused request is
+            the lie `STYLE.md` says costs the most trust. */}
+        {waiting ? (
           <View className="items-center justify-center py-20">
-            {waiting ? (
-              <Waiting say={COPY.screen.reading} />
-            ) : (
-              <Text className="font-sans text-ui text-mute">{COPY.screen.gone}</Text>
-            )}
+            <Waiting say={COPY.screen.reading} />
           </View>
         ) : trouble ? (
           <Text className="px-5 py-4 font-sans text-ui text-brick">{trouble}</Text>
+        ) : !project ? (
+          <View className="items-center justify-center py-20">
+            <Text className="font-sans text-ui text-mute">{COPY.screen.gone}</Text>
+          </View>
         ) : (
           <Facts
             project={project}

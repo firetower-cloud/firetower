@@ -170,6 +170,31 @@ describe("the screen is reachable", () => {
   });
 });
 
+describe("the four states are in the order that cannot lie", () => {
+  /**
+   * Waiting, then trouble, then absence, then the facts.
+   *
+   * **Trouble before absence is the one that has to be held.** A project is
+   * missing from a list that failed to arrive exactly as it is missing from a
+   * list that arrived without it, so a screen that asks *is the project here*
+   * first says *That project is not here any more* over a refused request —
+   * `STYLE.md` calls that the lie that costs the most trust, and this screen
+   * shipped it for an hour.
+   */
+  it("asks what went wrong before it concludes the project is gone", () => {
+    const at = (needle: string) => SCREEN.indexOf(needle);
+    expect(at("{waiting ?")).toBeGreaterThan(0);
+    expect(at("trouble ?")).toBeGreaterThan(at("{waiting ?"));
+    expect(at("!project ?")).toBeGreaterThan(at("trouble ?"));
+  });
+
+  /** And the wait is a sentence rather than a spinner. */
+  it("says what it is reading rather than spinning", () => {
+    expect(SCREEN).toContain("<Waiting say={COPY.screen.reading} />");
+    expect(SCREEN).not.toContain("ActivityIndicator");
+  });
+});
+
 describe("and it draws nothing that could be pressed", () => {
   /**
    * The facts are `Text`, and that is the whole of what makes this a read.
