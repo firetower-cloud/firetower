@@ -11,6 +11,7 @@
  * and the sharing sheet is an overlay. The rules behind both are in `rules.ts`
  * and tested directly, which is where the answers actually live.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -368,6 +369,32 @@ describe("the editor", () => {
     it("still carries the chip, which opens for everybody", () => {
       expect(text(out())).toContain("Who can access it");
     });
+  });
+});
+
+/**
+ * **The editor holds a draft, so it must not hold the wrong one.**
+ *
+ * The setup script and the file path are edited in the component's own state
+ * and committed by `Save`. Moving from one environment to the next renders the
+ * same component with different props, so without a key React keeps the
+ * instance — and hands somebody the previous environment's script under the new
+ * one's name, one press of `Save` away from writing it there.
+ *
+ * Checked at the seam rather than through two renders, because a static render
+ * has no second one: what makes it impossible is the `key`, and that is what
+ * this reads.
+ */
+describe("one environment's draft is not another's", () => {
+  it("keys the editor by the environment it is editing", () => {
+    const source = readFileSync(new URL("./Environments.tsx", import.meta.url), "utf8");
+    expect(source).toMatch(/<Editor\s+key=\{one\.data\.id\}/);
+  });
+
+  /* And the two scripts are genuinely different, so the bug would have been
+     visible — a fixture where both are blank proves nothing. */
+  it("has two environments with different scripts to confuse", () => {
+    expect(environment().setup).not.toBe(environment({ setup: "pnpm install" }).setup);
   });
 });
 

@@ -28,7 +28,7 @@ import { Pop } from "~/ui/Pop";
 import { WhoCanAccess } from "~/ui/Sharing";
 import { Group, Section } from "~/ui/config/bits";
 import { COPY } from "~/ui/config/environments/copy";
-import { fileFault } from "~/ui/config/environments/rules";
+import { fileFaultFor } from "~/ui/config/environments/rules";
 import { Variables } from "~/ui/config/environments/Variables";
 import type { WireEnvironment } from "~/ui/config/environments/wire";
 
@@ -98,7 +98,7 @@ export function Editor({
   });
 
   /** Nothing is saved while the path somebody typed cannot be used. */
-  const fault = file === null || mine.length === 0 ? "" : fileFault(file);
+  const fault = fileFaultFor(file, mine.length);
 
   const bin = async () => {
     const ok = await confirm({

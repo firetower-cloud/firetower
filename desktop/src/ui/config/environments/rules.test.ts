@@ -18,6 +18,7 @@ import { describe, expect, it } from "vitest";
 import { COPY } from "~/ui/config/environments/copy";
 import {
   fileFault,
+  fileFaultFor,
   isVariableName,
   landsIn,
   overriddenBy,
@@ -148,6 +149,32 @@ describe("where the file may go", () => {
   it("takes an ordinary relative path", () => {
     expect(fileFault(".env")).toBe("");
     expect(fileFault("apps/web/.env")).toBe("");
+  });
+});
+
+/**
+ * **The one statement `Save` and the field share.**
+ *
+ * They were two expressions saying the same thing, which is how a `Save` goes
+ * live over a path the field directly above it is refusing. Each case below is
+ * about them agreeing rather than about the sentence, which `fileFault` covers.
+ */
+describe("whether the editor may save", () => {
+  it("has nothing to refuse when there is no file", () => {
+    expect(fileFaultFor(null, 2)).toBe("");
+  });
+
+  /* The toggle is already dead and the line under it says why. Refusing a
+     second time, in a second place, would be two sentences about one fact. */
+  it("has nothing to refuse when there is nowhere for it to land", () => {
+    expect(fileFaultFor(".env", 0)).toBe("");
+    expect(fileFaultFor("/etc/app.env", 0)).toBe("");
+  });
+
+  it("refuses exactly what the field refuses", () => {
+    for (const path of ["", "/etc/app.env", "../x", ".env", "apps/web/.env"]) {
+      expect(fileFaultFor(path, 2)).toBe(fileFault(path));
+    }
   });
 });
 

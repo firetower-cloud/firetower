@@ -138,7 +138,9 @@ export const COPY = {
 
     /** The file option. One path, written into every repository's checkout. */
     file: "Also write a file",
-    filePlaceholder: ".env",
+    /** What the field is filled with when the switch goes on. A value, not a
+     *  placeholder: the prototype's own field arrives holding it. */
+    fileDefault: ".env",
     /**
      * Why the path cannot be used, stated as the fault rather than as the
      * rule.

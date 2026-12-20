@@ -135,6 +135,21 @@ export function overriddenBy(
 }
 
 /**
+ * The fault the *editor* has to act on, which is not quite the field's.
+ *
+ * **One statement of it, read by both.** The field draws the message and `Save`
+ * is disabled by it, and those were two expressions saying the same thing —
+ * which is how a Save goes live over a path the field directly above it is
+ * refusing. There is nothing to refuse when the file is off, and nothing to
+ * refuse when there is nowhere for it to land: that state has its own line and
+ * the toggle is already dead.
+ */
+export function fileFaultFor(file: string | null, repos: number): string {
+  if (file === null || repos === 0) return "";
+  return fileFault(file);
+}
+
+/**
  * Where the file lands, one line per repository.
  *
  * The consequence of the path rather than a sentence claiming it. Each is the
