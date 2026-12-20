@@ -52,7 +52,7 @@ const read = (at: URL) => readFileSync(at, "utf8").replace(/\r\n/g, "\n");
 
 const PROTOTYPE = read(new URL("../../../docs/prototypes/environments/index.html", import.meta.url));
 const DESK = read(new URL("../../../desktop/src/ui/config/environments/copy.ts", import.meta.url));
-/** Where the launch refuses a project whose environment cannot be read. */
+/** Where a session is refused a project whose environment cannot be read. */
 const SERVER = read(new URL("../../../crates/ft-server/src/api/sessions.rs", import.meta.url));
 
 /**
@@ -281,9 +281,24 @@ describe("and against the desk, which drew them first", () => {
 });
 
 describe("the one the server says", () => {
-  it("is the sentence the launch refuses with, whole", () => {
+  /**
+   * **Cites the case, not the call.** This asked for `starting_point(&owner`,
+   * which pinned one call site's *argument list* — and the sentence is not
+   * about a signature, it is about what the server does with
+   * `Starts::Unreadable`. Three paths now answer that case and they share one
+   * constant, so the call this used to name is no longer in the launch at all
+   * while every word of the rule still holds. A guard that reddens when the
+   * rule is intact is a guard somebody deletes.
+   *
+   * `Starts::Unreadable` is what cannot change without the rule changing: it
+   * is handled here or this sentence is about nothing. Its desk counterpart —
+   * `desktop/src/ui/config/environments/copy.test.ts`, pairing the same
+   * sentence — already cites exactly this, so the two surfaces now read as one
+   * rule rather than two guards with different premises.
+   */
+  it("is the sentence the server refuses with, whole", () => {
     const rust = unwrapped(SERVER);
-    expect(rust, "the launch is what this is about").toContain("starting_point(&owner");
+    expect(rust, "the refusal is what this is paired with").toContain("Starts::Unreadable");
     expect(rust).toContain(COPY.picker.unreadable);
   });
 
