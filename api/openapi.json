@@ -24317,6 +24317,33 @@
           },
           {
             "type": "object",
+            "description": "Who answered a permission prompt.\n\nThe sibling of [`SpokenBy`](TurnEvent::SpokenBy), and written by the\ncontrol plane for the same reason: the agent's log records that its\nrequest was resolved and cannot record who resolved it.\n\nKeyed by `req`, which is the one identifier both ends hold — the\nbrowser sends it when it answers and the log carries it back on\n`RequestResolved`. Absent where nobody is recorded, which is every\nprompt answered before this existed.",
+            "required": [
+              "req",
+              "slug",
+              "name",
+              "type"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "req": {
+                "$ref": "#/components/schemas/RequestId"
+              },
+              "slug": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "AnsweredBy"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": [
               "turn",
               "type"

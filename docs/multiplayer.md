@@ -137,25 +137,71 @@ somebody *else* spoke.
 
 ---
 
+## The queue
+
+A turn sent while the agent is working is held, and goes when the turn ends.
+Without it, widening `may_speak` puts two people's requests into one turn and
+the agent reads them as one request — which is why the queue is part of
+multiplayer rather than a refinement on it.
+
+It is **the queue a child's hand-back already waits in**, not a second one
+beside it. That queue is durable, refuses to send mid-turn, re-holds what a
+host would not take, and is drained by the status change that ends a turn —
+four properties a person's message wants for exactly the reasons a child's
+result does. `deliveries.from_session` is null when a person sent it.
+
+An interrupt does not flush it: stopping the agent is not unsaying what you
+queued.
+
+Two edges, stated rather than discovered:
+
+- **Pictures go immediately.** The queue carries text, so a message with an
+  image takes the direct path rather than losing the image in transit. Rare —
+  a picture is attached to a fresh question, not thrown in mid-turn.
+- **Two people queueing at once are joined into one message**, by the same
+  composer that joins several children's hand-backs. The agent sees both marks
+  and both names and reads it correctly; the interface attributes the combined
+  message to the first speaker. Splitting one user message into several
+  attributed items is what `relay.ts` does for relays, and is the honest fix.
+
+---
+
+## Who did what
+
+`session_acts` records it: which session, which person, what kind of act, the
+agent's own request id where there is one, and a word for what was decided.
+
+Not derivable from anything that already exists. The transcript is folded out
+of the agent's log, and the log holds what the agent was *sent* rather than who
+asked for it; `consumption_events.ran_as` is the owner by definition, because
+it means whose subscription was spent. Neither can answer "who told it to do
+that".
+
+**Writing it is best effort.** An audit row that could refuse an approval would
+let a full disk stop somebody unblocking an agent. The write is logged and
+carried past: a person has decided either way, and the agent is still stopped
+waiting to hear it. It is idempotent per request, so a double submit records
+one act rather than reporting two people approving where one did.
+
+The record reaches the interface as `TurnEvent::AnsweredBy`, keyed by `req` —
+the one identifier both ends hold, since the browser sends it when it answers
+and the log carries it back on `RequestResolved`.
+
+---
+
 ## Not built yet
 
 Listed because a half-built feature that nobody wrote down reads as a finished
 one.
 
-- **The queue.** A turn sent while the agent is working is still sent
-  immediately, rather than held and drained when the turn ends.
-  `Progress.in_turn` is already the trigger and `pending_echo` already draws
-  held messages, so the shape exists. The decided behaviour: FIFO across all
-  speakers, withdrawable by whoever queued it before it is delivered, and **an
-  interrupt does not flush it** — stopping the agent is not unsaying what you
-  queued. Until this exists, "two people may speak" is in without "what happens
-  when they speak at once".
-- **The audit record**, and the migration it needs. An answered permission
-  prompt should record who answered: the correlator already exists, since
-  `answer_request` receives a `RequestId` and the agent's log emits
-  `RequestResolved` carrying the same one. Turns want a row too, so "who caused
-  this spend" stays answerable without touching `consumption_events.ran_as` —
-  which means whose subscription was spent, and is correctly the owner.
+- **Withdrawing a queued message** before it is delivered. Decided, not built:
+  the agent's answer often makes a queued line obsolete.
+- **Drawing who answered a prompt.** The record exists and reaches the client;
+  nothing renders it, because a resolved approval is not an item in the
+  transcript — `RequestResolved` only clears the live card — so there is no
+  surface to put a name on without inventing one.
+- **Recording turns, interrupts and control changes.** `session_acts` has the
+  shape for all of them; only approvals are written so far.
 - **The `joined` primer**: one sentence, sent once per session the first time
   somebody who is not the owner speaks, explaining the notation. "Once per
   session" needs durable state, so it wants the same migration.

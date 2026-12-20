@@ -393,6 +393,22 @@ pub enum TurnEvent {
         name: String,
     },
 
+    /// Who answered a permission prompt.
+    ///
+    /// The sibling of [`SpokenBy`](TurnEvent::SpokenBy), and written by the
+    /// control plane for the same reason: the agent's log records that its
+    /// request was resolved and cannot record who resolved it.
+    ///
+    /// Keyed by `req`, which is the one identifier both ends hold — the
+    /// browser sends it when it answers and the log carries it back on
+    /// `RequestResolved`. Absent where nobody is recorded, which is every
+    /// prompt answered before this existed.
+    AnsweredBy {
+        req: RequestId,
+        slug: String,
+        name: String,
+    },
+
     TurnStarted {
         turn: TurnId,
     },

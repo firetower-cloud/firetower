@@ -117,6 +117,20 @@ export type Conversation = {
    */
   asked: Asked[];
   /**
+   * Who answered each permission prompt, by the agent's own request id.
+   *
+   * Kept because the record is the half of multiplayer that makes a
+   * colleague approving a command under your identity accountable — see
+   * `docs/multiplayer.md`. Empty for every prompt answered before the record
+   * existed, and for every single-person session.
+   *
+   * **Nothing draws this yet.** A resolved approval is not an item in the
+   * transcript — `RequestResolved` only clears the live card — so there is no
+   * surface to put a name on without inventing one. Folded here so the data
+   * is a query away rather than a round trip, and so the wire is not dead.
+   */
+  answeredBy: Record<string, { slug: string; name: string }>;
+  /**
    * Work handed to subagents, in the order it was handed over.
    *
    * Apart from the transcript because it is a different voice. Interleaved,
@@ -263,6 +277,7 @@ export const nothing: Conversation = {
   items: [],
   plan: [],
   asked: [],
+  answeredBy: {},
   tasks: [],
   questions: [],
   settled: [],
@@ -591,6 +606,18 @@ export function apply(state: Conversation, event: ConversationEvent): Conversati
         ...state,
         lastLine,
         asked: state.asked.filter((a) => a.req !== event.req),
+      };
+
+    /* Written by the control plane, after the resolution it names: the
+       agent's log says its request was answered and cannot say by whom. */
+    case "AnsweredBy":
+      return {
+        ...state,
+        lastLine,
+        answeredBy: {
+          ...state.answeredBy,
+          [event.req]: { slug: event.slug, name: event.name },
+        },
       };
 
     default:

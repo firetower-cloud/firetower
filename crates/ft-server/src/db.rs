@@ -2529,6 +2529,81 @@ impl Db {
     /// A result is delivered between a lead's turns, never into one. When the
     /// lead is working, this is where it waits; `take_deliveries` is what
     /// sends it the moment the lead stops.
+    /// Record that somebody did something in a session.
+    ///
+    /// Speaking follows `writer` now, so a colleague's approval runs a command
+    /// under the owner's identity. That is the accepted trade, and this row is
+    /// what makes it accountable afterwards — see `docs/multiplayer.md`.
+    ///
+    /// **Best effort, and deliberately so.** An audit row that could refuse an
+    /// approval would mean a full disk stops somebody unblocking an agent. The
+    /// caller logs and carries on; the thing being recorded has already been
+    /// decided by a person either way.
+    ///
+    /// Idempotent per request: `session_acts_by_req` is unique, so a double
+    /// submit of the same answer records one act rather than two.
+    pub async fn record_act(
+        &self,
+        session_id: &SessionId,
+        user_id: &str,
+        kind: &str,
+        req: Option<&str>,
+        detail: Option<&str>,
+    ) -> Result<()> {
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "INSERT INTO session_acts (id, session_id, org_id, user_id, kind, req, detail)
+             SELECT $1, s.id, s.org_id, $3, $4, $5, $6
+               FROM sessions s
+              WHERE s.id = $2 AND s.org_id = $7
+             ON CONFLICT (session_id, req) WHERE req IS NOT NULL DO NOTHING",
+        )
+        .bind(ft_core::ActId::new().as_str())
+        .bind(session_id.as_str())
+        .bind(user_id)
+        .bind(kind)
+        .bind(req)
+        .bind(detail)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Who answered each of a session's prompts, by the agent's own request id.
+    ///
+    /// Keyed by `req` because that is the one identifier both ends of the
+    /// conversation hold: the browser sends it when it answers, and the agent's
+    /// log carries it back on `RequestResolved`. Nothing else about a resolved
+    /// prompt can be matched to a person.
+    pub async fn who_answered(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<std::collections::HashMap<String, (String, String)>> {
+        let scoped = self.scoped().await?;
+        let rows = sqlx::query(
+            "SELECT a.req, p.slug, u.username
+               FROM session_acts a
+               JOIN users u ON u.id = a.user_id
+               LEFT JOIN principals p ON p.user_id = a.user_id AND p.org_id = a.org_id
+              WHERE a.session_id = $1 AND a.org_id = $2 AND a.req IS NOT NULL",
+        )
+        .bind(session_id.as_str())
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let req: String = r.get("req");
+                let name: String = r.get("username");
+                let slug: Option<String> = r.try_get("slug").ok().flatten();
+                (req, (slug.unwrap_or_else(|| name.clone()), name))
+            })
+            .collect())
+    }
+
     pub async fn queue_delivery(
         &self,
         to: &SessionId,
@@ -5911,6 +5986,51 @@ mod tests {
         .await
         .unwrap();
         "s_w".to_string()
+    }
+
+    /// Who answered a prompt is recorded, and reads back by the agent's own
+    /// request id.
+    ///
+    /// The half of multiplayer that makes a colleague approving a command
+    /// under the owner's identity accountable. Without the record, the only
+    /// trace of that approval is a resolved request in a log that cannot say
+    /// who resolved it.
+    #[tokio::test]
+    async fn who_answered_a_prompt_is_recorded_and_reads_back_by_request() {
+        let (db, me) = Db::open_for_test_owned().await.unwrap();
+        let session = SessionId::from_stored(a_session(&db, me.as_str()).await);
+
+        db.record_act(&session, me.as_str(), "approved", Some("req-1"), Some("allow"))
+            .await
+            .unwrap();
+
+        let answered = db.who_answered(&session).await.unwrap();
+        let (_slug, name) = answered.get("req-1").expect("the prompt that was answered");
+        assert!(!name.is_empty(), "the record must name somebody");
+
+        // **Idempotent per request.** The composer can submit the same answer
+        // twice — a double click, a retry after a slow response — and an audit
+        // trail that grew a second row for it would report two people
+        // approving where one did.
+        db.record_act(&session, me.as_str(), "approved", Some("req-1"), Some("allow"))
+            .await
+            .unwrap();
+        assert_eq!(
+            db.who_answered(&session).await.unwrap().len(),
+            1,
+            "answering the same prompt twice is one act, not two"
+        );
+
+        // The bait. A lookup that returned everything it had would pass the
+        // assertions above while telling the interface that a prompt nobody
+        // has touched was answered.
+        assert!(
+            !db.who_answered(&session)
+                .await
+                .unwrap()
+                .contains_key("req-never-asked"),
+            "a prompt nobody answered must not come back as answered"
+        );
     }
 
     /// **Two hosts, one slug — whose row answers.**

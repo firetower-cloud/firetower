@@ -282,6 +282,13 @@ async fn paged(
     // a tool result means nothing without the call it answers, and the
     // normaliser holds that. Cheaper than it looks — this is a fold over lines
     // already in memory — and correct, which the alternative is not.
+    // Who answered which prompt. Read once rather than per event: it is a
+    // handful of rows, and a lookup inside the fold would be one query per
+    // resolved request. Empty for every session nobody has answered anything
+    // in, which is most of them, and for every prompt answered before the
+    // record existed — absence means "not recorded", and the card draws as it
+    // always did.
+    let answered = db.who_answered(id).await.unwrap_or_default();
     let mut all: Vec<ConversationEvent> = Vec::new();
     let mut pending = PendingPrompts::default();
     // Where each exchange starts, as an index into `all`.
@@ -302,7 +309,7 @@ async fn paged(
                 opens.push(began);
                 opened = true;
             }
-            all.extend(displayed(line_no, event));
+            all.extend(displayed(line_no, event, &answered));
         }
     }
 
@@ -391,6 +398,13 @@ pub(crate) async fn conversation_events(
     // One normaliser for the whole connection: the backlog leaves it holding
     // the state the live lines are about to need.
     let mut normaliser = reader_for(state, id).await;
+    // Who answered which prompt. Read once rather than per event: it is a
+    // handful of rows, and a lookup inside the fold would be one query per
+    // resolved request. Empty for every session nobody has answered anything
+    // in, which is most of them, and for every prompt answered before the
+    // record existed — absence means "not recorded", and the card draws as it
+    // always did.
+    let answered = state.db.who_answered(id).await.unwrap_or_default();
     let mut backlog: Vec<Vec<ConversationEvent>> = Vec::new();
     let mut replayed = 0u64;
     let mut pending = PendingPrompts::default();
@@ -427,7 +441,7 @@ pub(crate) async fn conversation_events(
                 _ => {}
             }
             if line_no > resume_from {
-                batch.extend(displayed(line_no, event));
+                batch.extend(displayed(line_no, event, &answered));
             }
         }
         deliver(&mut backlog, batch);
@@ -643,7 +657,33 @@ impl PendingPrompts {
 ///
 /// Returns a list because one event in can be two out: the attribution, then
 /// the text without it.
-fn displayed(line_no: u64, event: ft_core::TurnEvent) -> Vec<ConversationEvent> {
+fn displayed(
+    line_no: u64,
+    event: ft_core::TurnEvent,
+    answered: &std::collections::HashMap<String, (String, String)>,
+) -> Vec<ConversationEvent> {
+    // A resolved prompt says it was answered and cannot say by whom; the
+    // record does. Emitted after it, so a client folding in order has the card
+    // before the name that goes on it.
+    if let ft_core::TurnEvent::RequestResolved { req, .. } = &event {
+        if let Some((slug, name)) = answered.get(req.as_str()) {
+            return vec![
+                ConversationEvent {
+                    line_no,
+                    event: event.clone(),
+                },
+                ConversationEvent {
+                    line_no,
+                    event: ft_core::TurnEvent::AnsweredBy {
+                        req: req.clone(),
+                        slug: slug.clone(),
+                        name: name.clone(),
+                    },
+                },
+            ];
+        }
+    }
+
     let ft_core::TurnEvent::ContentDelta {
         item,
         stream: ft_core::turn::StreamKind::UserText,
@@ -994,6 +1034,33 @@ pub(super) async fn answer_request(
 ) -> ApiResult<Json<Sent>> {
     let id = SessionId::from_stored(id);
     let host = host_to_work_in(&state, &principal, &id).await?;
+
+    // Who answered, recorded before the answer goes.
+    //
+    // Approvals follow `writer` now, so this may be a colleague authorising a
+    // command that runs under the owner's identity, on the owner's machine.
+    // The record is the half of that trade which makes it accountable —
+    // `docs/multiplayer.md`, "What a writer can now do".
+    //
+    // **Best effort.** An audit row that could refuse an approval would let a
+    // full disk stop somebody unblocking an agent. Logged and carried past: a
+    // person has decided either way, and the agent is still stopped waiting
+    // to hear it.
+    if let Ok(who) = owner(&principal) {
+        let decided = match &answer.decision {
+            ft_core::turn::Decision::Allow => "allow",
+            ft_core::turn::Decision::AllowAlways => "allowAlways",
+            ft_core::turn::Decision::Deny { .. } => "deny",
+            ft_core::turn::Decision::Answered { .. } => "answered",
+        };
+        if let Err(e) = state
+            .db
+            .record_act(&id, who, "approved", Some(&answer.req), Some(decided))
+            .await
+        {
+            tracing::warn!(session = %id, "recording who answered: {e:#}");
+        }
+    }
 
     state
         .fleet

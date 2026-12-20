@@ -279,6 +279,7 @@ fn summarise(event: &ft_core::TurnEvent) -> String {
         // will never see it. Named rather than swept into a wildcard so the
         // next variant added still has to come past this match.
         E::SpokenBy { name, .. } => format!("sent by   {name}"),
+        E::AnsweredBy { name, .. } => format!("answered  by {name}"),
         E::RequestOpened { kind, detail, .. } => format!("asks      {kind:?} {detail}"),
         E::RequestResolved { decision, .. } => format!("answered  {decision:?}"),
         E::UserInputRequested { questions, .. } => {

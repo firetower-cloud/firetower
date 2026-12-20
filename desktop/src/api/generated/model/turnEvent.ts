@@ -48,6 +48,11 @@ export type TurnEvent = {
   slug: string;
   type: 'SpokenBy';
 } | {
+  name: string;
+  req: RequestId;
+  slug: string;
+  type: 'AnsweredBy';
+} | {
   turn: TurnId;
   type: 'TurnStarted';
 } | {

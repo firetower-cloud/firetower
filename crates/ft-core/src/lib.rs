@@ -29,7 +29,8 @@ pub mod turn;
 
 pub use grants::{Level, SubjectKind};
 pub use ids::{
-    AgentTeamId, ArtifactId, ArtifactVersionId, DeliveryId, DirectoryId, HostId, InvitationId,
+    ActId, AgentTeamId, ArtifactId, ArtifactVersionId, DeliveryId, DirectoryId, HostId,
+    InvitationId,
     MarketId, OrgId, PositionId, ProjectId, RepoId, RoleId, ScheduleId, ScheduleRunId, SessionId,
     SkillId, SkillVersionId, TeamId, TriggerId, UserId, WorkspaceId,
 };

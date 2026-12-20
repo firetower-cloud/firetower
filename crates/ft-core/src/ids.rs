@@ -79,6 +79,12 @@ id_type!(
     "Identifies a result held for a lead session until it is between turns."
 );
 id_type!(
+    ActId,
+    "act",
+    "Identifies one thing somebody did in a session — an approval answered, \
+     a turn sent — for conversations with more than one person in them."
+);
+id_type!(
     RoleId,
     "role",
     "Identifies a role — a saved kind of agent a lead can start."
