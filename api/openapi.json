@@ -10218,7 +10218,7 @@
           "sessions"
         ],
         "summary": "Check another repository into a session that is already running.",
-        "description": "The same work as bring-up, done once more. The agent is told afterwards,\nbecause an agent that is not told has no reason to look.",
+        "description": "The same work as bring-up, done once more. The agent is told afterwards,\nbecause an agent that is not told has no reason to look.\n\n**The project's environment applies here too**, which is the whole of what\nmade it feel arbitrary while it did not: an environment that held for the\nrepositories a session was started with and not for the one added ten\nminutes later is a feature whose scope nobody could state. See\n[`starting_with`] for the refusal, and [`env_file_for`] for the file.\n\nWhat this path cannot do is change what the **agent** is already running\nwith. A process environment is fixed when the process starts, so an\nenvironment resolved now reaches this checkout's setup script and this\ncheckout's `.env`, and the agent keeps the environment it came up in. That\nis a property of adding a repository to something already running, not a\ndecision about environments.",
         "operationId": "add_repo",
         "parameters": [
           {

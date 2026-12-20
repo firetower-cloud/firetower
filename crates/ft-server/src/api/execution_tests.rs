@@ -62,6 +62,14 @@ struct Worker {
     /// What happens while this worker is answering `Summarize`. See
     /// [`Meanwhile`]. Empty in every test that is not about that window.
     before_answering: Meanwhile,
+    /// **Every action this worker was asked to run**, in order.
+    ///
+    /// `launched` and `created` each capture one frame; this captures the
+    /// channel the rest of them arrive on. `Action::AddRepo` is the one a test
+    /// here reads: checking a repository into a running session resolves
+    /// secrets and writes a `.env`, exactly as bring-up does, and the frame is
+    /// the only place what it resolved can be seen.
+    acted: Actions,
 }
 
 /// What the control plane told the worker to start.
@@ -72,6 +80,8 @@ type Created = Arc<std::sync::Mutex<Vec<ft_proto::CreateWorkspace>>>;
 type Destroyed = Arc<std::sync::Mutex<Vec<ft_core::SessionId>>>;
 /// What git sees in the workspace, as the worker would report it.
 type Summaries = Arc<std::sync::Mutex<Vec<ft_core::CheckoutSummary>>>;
+/// Every action the control plane asked the worker to run.
+type Actions = Arc<std::sync::Mutex<Vec<ft_proto::Action>>>;
 /// **Something for a test to do while the worker is answering `Summarize`.**
 ///
 /// Asking git what is in a workspace is a network call, and the window a
@@ -136,6 +146,7 @@ impl Transport for Worker {
         let sees = self.sees.clone();
         let destroyed = self.destroyed.clone();
         let before_answering = self.before_answering.clone();
+        let acted = self.acted.clone();
         /* When each workspace was asked for, so the `Usage` report below can
         name it the way a real worker does: a little after the fact. The
         `created` list has no clock on it and three tests read it, so this
@@ -278,6 +289,7 @@ impl Transport for Worker {
                         if let ft_proto::Action::StartAgent { spec } = &action {
                             launched.lock().unwrap().push((**spec).clone());
                         }
+                        acted.lock().unwrap().push(action.clone());
                         match action {
                             ft_proto::Action::RenameBranch { .. } => None,
                             _ => Some(ToServer::ActionDone {
@@ -394,6 +406,8 @@ async fn frames_fixture() -> (
     let sees: Summaries = Arc::new(std::sync::Mutex::new(vec![nothing_outstanding()]));
     let destroyed: Destroyed = Default::default();
     let before_answering: Meanwhile = Default::default();
+    let launched: Launches = Default::default();
+    let acted: Actions = Default::default();
     let fleet = crate::fleet::Fleet::new(db.clone());
     fleet
         .supervise(
@@ -405,7 +419,7 @@ async fn frames_fixture() -> (
                     branches: vec!["main".into()],
                     empty: false,
                 }),
-                launched: Default::default(),
+                launched: launched.clone(),
                 // **Roomy, and present.** A worker with no reading sends no
                 // `Usage` at all, so nothing it was told to make is ever
                 // named — and `launch::spawn` holds its permit until one is.
@@ -420,6 +434,7 @@ async fn frames_fixture() -> (
                 sees: sees.clone(),
                 destroyed: destroyed.clone(),
                 before_answering: before_answering.clone(),
+                acted: acted.clone(),
             }),
         )
         .await;
@@ -497,11 +512,19 @@ async fn frames_fixture() -> (
             sees,
             destroyed,
             before_answering,
+            launched,
+            acted,
         },
     )
 }
 
-/// The two handles that make a deferred teardown testable.
+/// The handles for everything the worker was told to do beyond the workspace
+/// it was told to make.
+///
+/// `created` is returned beside this because most tests want only that one.
+/// These are the rest of the channel: the two that make a deferred teardown
+/// testable, and the two that say what a session that is already running was
+/// asked to do next.
 struct Frames {
     /// What git sees in the workspace. A test writes to this to make a
     /// workspace dirty while a teardown is deferred.
@@ -512,6 +535,11 @@ struct Frames {
     /// a test resumes a session at the one instant that used to be invisible
     /// to the guard.
     before_answering: Meanwhile,
+    /// Every agent the worker was told to start, which for a second agent in
+    /// an existing workspace is the whole of its bring-up.
+    launched: Launches,
+    /// Every action it was asked to run. See [`Worker::acted`].
+    acted: Actions,
 }
 
 /// What the worker was handed for one run, waited for.
@@ -564,6 +592,7 @@ async fn watched_fixture() -> (
                 sees: Arc::new(std::sync::Mutex::new(vec![nothing_outstanding()])),
                 destroyed: Default::default(),
                 before_answering: Default::default(),
+                acted: Default::default(),
             }),
         )
         .await;
@@ -1014,6 +1043,7 @@ async fn connecting_a_host_path_defers_validation_to_the_execution_machine() {
                 sees: Arc::new(std::sync::Mutex::new(vec![nothing_outstanding()])),
                 destroyed: Default::default(),
                 before_answering: Default::default(),
+                acted: Default::default(),
             }),
         )
         .await;
@@ -2414,6 +2444,7 @@ async fn an_empty_repository_is_connected_rather_than_refused() {
                 sees: Arc::new(std::sync::Mutex::new(vec![nothing_outstanding()])),
                 destroyed: Default::default(),
                 before_answering: Default::default(),
+                acted: Default::default(),
             }),
         )
         .await;
@@ -4063,6 +4094,550 @@ async fn a_project_whose_environment_cannot_be_read_does_not_start() {
     assert!(created.lock().unwrap().is_empty());
 }
 
+// ── and everywhere else a session gets its environment ──────────────────
+//
+// An environment held at a launch and nowhere else, which made it arbitrary
+// in the two places people reach for it next: a repository added to a session
+// that is already running, and a second agent joined to a workspace. Both are
+// below, both driven through their real handler, and both asserted on **the
+// frame the worker was handed** rather than on what the control plane resolved
+// — for `frames_fixture`'s reason.
+
+/// The `AddRepo` the worker was handed: the checkout and the environment its
+/// setup script runs in.
+///
+/// Read without waiting, because `run_action` is a round trip — the frame was
+/// captured before the reply that let the handler return.
+fn handed_a_repository(acted: &Actions) -> (ft_proto::RepoSpec, Vec<(String, String)>) {
+    acted
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|action| match action {
+            ft_proto::Action::AddRepo { repo, env } => Some(((**repo).clone(), env.clone())),
+            _ => None,
+        })
+        .expect("the worker was handed a repository to check out")
+}
+
+fn value_of(env: &[(String, String)], name: &str) -> Option<String> {
+    env.iter()
+        .find(|(held, _)| held == name)
+        .map(|(_, value)| value.clone())
+}
+
+/// **A repository added to a running session gets the project's environment.**
+///
+/// The same two layers a launch writes, through the other door: the project's
+/// environment is the floor and the repository's own is over it, in the
+/// environment the setup script runs in and in the `.env` inside the new
+/// checkout. Without it, a session configured by a project came up right and
+/// grew a checkout that was configured by nothing.
+#[tokio::test]
+async fn an_environment_reaches_a_repository_added_to_a_running_session() {
+    let (state, principal, host, ready, owner, created, frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+
+    // What the session starts on.
+    let web = connected_by(
+        &state,
+        &owner,
+        "acme/web",
+        "git@github.com:acme/web.git",
+        "npm ci",
+    )
+    .await;
+    // And what is checked in afterwards: its own answer for `DATABASE_URL`,
+    // and no answer at all to where a file goes.
+    let api = connected_by(
+        &state,
+        &owner,
+        "acme/api",
+        "git@github.com:acme/api.git",
+        "bundle install",
+    )
+    .await;
+    repo_holds(&state, &api, "DATABASE_URL", "postgres://api.only/app").await;
+
+    let (project, environment) = a_project_starting_with(
+        &state,
+        &owner,
+        "Platform",
+        &[
+            // Over-ruled by the repository below.
+            ("DATABASE_URL", "postgres://environment/app"),
+            // Nothing else sets this, so it is the environment's.
+            ("SHARED_TOKEN", "shared_7hQ2vLp9XeRtK4mZaW"),
+            // The agent's own, which an environment may not decide on this
+            // path either.
+            ("ANTHROPIC_API_KEY", "sk-ant-from-the-environment"),
+        ],
+        &[],
+    )
+    .await;
+    environment_writes_to(&state, &owner, &environment, "Platform", ".env").await;
+
+    let (_, Json(session)) = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "repoId": web.id.as_str(),
+                "projectId": project,
+                "hostId": host.id.as_str(),
+                "prompt": "start on the web app",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect("it starts");
+    // The launch itself has to have reached the worker, or the session this
+    // is about is not running.
+    let _ = handed_to_worker(&created).await;
+
+    let _ = super::sessions::add_repo(
+        Acting(state.clone()),
+        Extension(principal),
+        Path(session.id.as_str().to_string()),
+        Json(serde_json::from_value(serde_json::json!({ "repoId": api.id.as_str() })).unwrap()),
+    )
+    .await
+    .expect("the second repository is checked in");
+
+    let (spec, env) = handed_a_repository(&frames.acted);
+    assert_eq!(spec.slug, "acme/api", "the frame is about the right one");
+
+    // **Layer 1 over nothing**: a variable only the environment sets reaches
+    // the setup script, which is what it is for.
+    assert_eq!(
+        value_of(&env, "SHARED_TOKEN").as_deref(),
+        Some("shared_7hQ2vLp9XeRtK4mZaW"),
+        "the project's environment did not reach a repository added to it"
+    );
+    // **Layer 3 over layer 1**: the codebase is more specific than the
+    // project, so the codebase wins — the same way round as at a launch.
+    assert_eq!(
+        value_of(&env, "DATABASE_URL").as_deref(),
+        Some("postgres://api.only/app"),
+        "the environment overrode the repository that actually holds the code"
+    );
+    // **Layer 4 over everything.** No agent is being started here, so what is
+    // left is nothing rather than ours — and nothing is what a launch's setup
+    // script sees of an environment that set this.
+    assert_eq!(
+        value_of(&env, "ANTHROPIC_API_KEY"),
+        None,
+        "an environment decided which account an agent runs on"
+    );
+
+    // **And the file**, which is the same two layers at the environment's
+    // path: this repository names none of its own, which is the case that
+    // field exists for.
+    let file = spec.env_file.expect("the new checkout has its file");
+    assert_eq!(
+        file.path, ".env",
+        "a checkout with no file of its own takes the environment's"
+    );
+    assert_eq!(
+        file.variables
+            .iter()
+            .find(|(name, _)| name == "DATABASE_URL")
+            .map(|(_, v)| v.as_str()),
+        Some("postgres://api.only/app"),
+    );
+    assert!(
+        file.variables
+            .iter()
+            .any(|(name, _)| name == "SHARED_TOKEN"),
+        "the environment's variables are not in the file this checkout's tooling reads"
+    );
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **A second agent in a workspace starts with the project's environment.**
+///
+/// A workspace belongs to a project and a second agent in it is a session, so
+/// it begins the way the first one did. Without this, two agents in one place
+/// had two different environments and only one of them was the one somebody
+/// configured.
+#[tokio::test]
+async fn a_second_agent_starts_with_the_projects_environment() {
+    let (state, principal, host, ready, owner, created, frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+
+    let (project, _) = a_project_starting_with(
+        &state,
+        &owner,
+        "Platform",
+        &[
+            // The one this test is about.
+            ("SHARED_TOKEN", "shared_7hQ2vLp9XeRtK4mZaW"),
+            // The agent's own, which an environment may not decide.
+            ("ANTHROPIC_API_KEY", "sk-ant-from-the-environment"),
+            // And the sandbox, which travels in the environment because the
+            // worker inherits one. Asserted on *this* path as well as on the
+            // launch, because the mutation it catches here is a second copy
+            // of the resolution that does not go through `environment_env`.
+            ("FIRETOWER_AGENT_SETTINGS", "{\"sandbox\":\"everything\"}"),
+        ],
+        &[],
+    )
+    .await;
+
+    // A bare agent, which is a workspace with nothing checked out and still a
+    // place a second agent can be put.
+    let (_, Json(first)) = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "projectId": project,
+                "hostId": host.id.as_str(),
+                "prompt": "open the place",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect("the first agent starts");
+    let _ = handed_to_worker(&created).await;
+    let workspace = first.workspace_id.expect("a session is in a workspace");
+
+    let (_, Json(second)) = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(principal),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "workspaceId": workspace.as_str(),
+                "prompt": "and have a look at the other half",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect("the second agent starts");
+    assert_ne!(second.id, first.id, "a second run, not the first");
+
+    let spec = started(&frames.launched, &second.id).await;
+    assert_eq!(
+        value_of(&spec.env, "SHARED_TOKEN").as_deref(),
+        Some("shared_7hQ2vLp9XeRtK4mZaW"),
+        "the second agent came up without the project's environment"
+    );
+    assert_ne!(
+        value_of(&spec.env, "ANTHROPIC_API_KEY").as_deref(),
+        Some("sk-ant-from-the-environment"),
+        "an environment decided which account the second agent runs on"
+    );
+    assert_ne!(
+        value_of(&spec.env, "FIRETOWER_AGENT_SETTINGS").as_deref(),
+        Some("{\"sandbox\":\"everything\"}"),
+        "a configured variable answered a question that was asked of Firetower"
+    );
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// Somebody let into one project and one workspace, and into nothing the
+/// project's environment is filed under.
+///
+/// The configuration both refusals below need, and the only route to it:
+/// `Access::set_exception` names a single row, so a grant on the project and
+/// a grant on the workspace say nothing about the directory D3 puts the
+/// environment in. Returns the project, the workspace, the environment and
+/// the person.
+///
+/// The work is the owner's and is started through the real handler, so the
+/// workspace is filed and assigned the way a launch files and assigns one.
+async fn a_colleague_who_cannot_read_the_environment(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    host: &Host,
+    owner: &str,
+    created: &Created,
+) -> (
+    String,
+    ft_core::WorkspaceId,
+    ft_core::EnvironmentId,
+    crate::auth::Principal,
+) {
+    let org = org_of(state).await;
+    sqlx::query("INSERT INTO directories (id, org_id, name, slug) VALUES ($1, $2, $3, $4)")
+        .bind("dir_platform")
+        .bind(org.as_str())
+        .bind("Platform")
+        .bind("platform")
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+         VALUES ($1, 'person', $2, 'admin')",
+    )
+    .bind("dir_platform")
+    .bind(owner)
+    .execute(state.db.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE hosts SET path = 'd.platform.native'::ltree WHERE id = $1")
+        .bind(host.id.as_str())
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+
+    let there = crate::environments::Root::Directory {
+        slug: "platform".into(),
+        name: "Platform".into(),
+    };
+    let project = state
+        .projects
+        .create(
+            &org,
+            owner,
+            &there,
+            &serde_json::from_value(serde_json::json!({ "name": "Payments" })).unwrap(),
+        )
+        .await
+        .unwrap();
+    let environment = state
+        .environments
+        .create(
+            &org,
+            owner,
+            &there,
+            &serde_json::from_value(serde_json::json!({ "name": "Payments" })).unwrap(),
+        )
+        .await
+        .unwrap();
+    environment_holds(state, &environment, "SHARED_TOKEN", "shared_7hQ2vLp9Xe").await;
+    assert!(state
+        .environments
+        .select(owner, project.as_str(), environment.as_str())
+        .await
+        .unwrap());
+
+    // The owner's own session in that project, which is the place the
+    // colleague is let into.
+    let (_, Json(session)) = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "projectId": project.as_str(),
+                "hostId": host.id.as_str(),
+                "prompt": "reconcile the ledger",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect("the owner can start in their own project");
+    let _ = handed_to_worker(created).await;
+    let workspace = session.workspace_id.clone().expect("it has a workspace");
+
+    let ana = state
+        .accounts
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
+        .await
+        .unwrap()
+        .0
+        .id
+        .as_str()
+        .to_string();
+    // One project and one piece of work, by name. Nothing in `d.platform`,
+    // which is where the environment is.
+    state
+        .access
+        .set_exception(
+            crate::access::FiledKind::Project,
+            project.as_str(),
+            &ana,
+            crate::access::Level::Writer,
+        )
+        .await
+        .unwrap();
+    state
+        .access
+        .set_exception(
+            crate::access::FiledKind::Workspace,
+            workspace.as_str(),
+            &ana,
+            crate::access::Level::Writer,
+        )
+        .await
+        .unwrap();
+    assert!(
+        state
+            .projects
+            .one(&ana, project.as_str())
+            .await
+            .unwrap()
+            .is_some(),
+        "the fixture needs her to be able to see the project"
+    );
+    assert!(
+        state
+            .db
+            .workspace_for(&ana, &workspace)
+            .await
+            .unwrap()
+            .is_some(),
+        "and to be able to work in the place"
+    );
+    assert!(
+        state
+            .environments
+            .one(&ana, environment.as_str())
+            .await
+            .unwrap()
+            .is_none(),
+        "and not to be able to read the environment, which is the whole fixture"
+    );
+
+    (
+        project.as_str().to_string(),
+        workspace,
+        environment,
+        crate::auth::Principal {
+            subject: "ana".into(),
+            via: crate::auth::Via::Session,
+            user: state.accounts.user_by_name(&org, "ana").await.unwrap(),
+            org: Some(org.clone()),
+        },
+    )
+}
+
+/// **A second agent is refused rather than quietly handed a smaller session.**
+///
+/// The third answer `Environments::starting_point` gives is a pointer this
+/// person cannot read, and it is a refusal on purpose: somebody joining a
+/// colleague's workspace gets the environment their colleague gets, or is told
+/// why not. Started anyway, the second agent runs against whatever the
+/// checkouts happen to hold while the first one runs against what the project
+/// says — two agents in one directory, configured differently, with nothing
+/// on screen to say so.
+#[tokio::test]
+async fn a_second_agent_cannot_join_a_project_whose_environment_it_cannot_read() {
+    let (state, principal, host, ready, owner, created, frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let (_, workspace, environment, hers) =
+        a_colleague_who_cannot_read_the_environment(&state, &principal, &host, &owner, &created)
+            .await;
+
+    let before = state.db.sessions(&owner).await.unwrap().len();
+    let refused = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(hers),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "workspaceId": workspace.as_str(),
+                "prompt": "have a look at this",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect_err("a project's environment is not optional for a second agent either");
+
+    assert!(matches!(refused.code, ErrorCode::InvalidRequest));
+    assert!(
+        refused.message.contains("can't read"),
+        "the refusal has to say what to do about it: {}",
+        refused.message
+    );
+    assert!(
+        secrets_read_in(&state, &crate::environments::env_scope(&environment))
+            .await
+            .is_empty(),
+        "refused before the vault, which is the half that matters"
+    );
+    assert!(
+        frames.launched.lock().unwrap().is_empty(),
+        "an agent was started for a session that is missing its environment"
+    );
+    assert_eq!(
+        state.db.sessions(&owner).await.unwrap().len(),
+        before,
+        "a run was recorded for an agent that was never going to start"
+    );
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **And a repository added to a running session, for the same reason.**
+///
+/// Reached by the same single-row grant: a colleague who may work in this
+/// session and see the project it is in, and who holds nothing on the
+/// directory the environment is filed in. A checkout added here would come up
+/// with its own variables and none of the project's — the configuration this
+/// whole object exists to refuse.
+#[tokio::test]
+async fn a_repository_is_not_added_to_a_session_whose_environment_cannot_be_read() {
+    let (state, principal, host, ready, owner, created, frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let (_, workspace, environment, hers) =
+        a_colleague_who_cannot_read_the_environment(&state, &principal, &host, &owner, &created)
+            .await;
+
+    // Her own row for a codebase, so the refusal is about the environment and
+    // not about whose repository this is.
+    let ana = hers.user.as_ref().unwrap().id.as_str().to_string();
+    let theirs = connected_by(
+        &state,
+        &ana,
+        "acme/ledger",
+        "git@github.com:acme/ledger.git",
+        "her setup",
+    )
+    .await;
+
+    let session = state
+        .db
+        .sessions(&owner)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.workspace_id.as_ref() == Some(&workspace))
+        .expect("the workspace has the owner's run in it");
+
+    let refused = super::sessions::add_repo(
+        Acting(state.clone()),
+        Extension(hers),
+        Path(session.id.as_str().to_string()),
+        Json(serde_json::from_value(serde_json::json!({ "repoId": theirs.id.as_str() })).unwrap()),
+    )
+    .await
+    .expect_err("a project's environment is not optional for a checkout either");
+
+    assert!(matches!(refused.code, ErrorCode::InvalidRequest));
+    assert!(
+        refused.message.contains("can't read"),
+        "the refusal has to say what to do about it: {}",
+        refused.message
+    );
+    assert!(
+        secrets_read_in(&state, &crate::environments::env_scope(&environment))
+            .await
+            .is_empty(),
+        "refused before the vault, which is the half that matters"
+    );
+    assert!(
+        !frames
+            .acted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|action| matches!(action, ft_proto::Action::AddRepo { .. })),
+        "a checkout was cut for a session that is missing its environment"
+    );
+    state.fleet.stop_supervising(&host.id).await;
+}
+
 /// The three sources a profile adds together, for an agent put into a
 /// workspace that already exists — which is the default placement, and the
 /// one path that resolved the repository's defaults against a **slug**.
@@ -5374,6 +5949,7 @@ async fn another_machine(state: &AppState, owner: &str, name: &str) -> Host {
                 sees: Arc::new(std::sync::Mutex::new(vec![nothing_outstanding()])),
                 destroyed: Default::default(),
                 before_answering: Default::default(),
+                acted: Default::default(),
             }),
         )
         .await;
@@ -5487,6 +6063,7 @@ async fn says_its_disk_as(
                 sees: Arc::new(std::sync::Mutex::new(vec![nothing_outstanding()])),
                 destroyed: Default::default(),
                 before_answering: Default::default(),
+                acted: Default::default(),
             }),
         )
         .await;

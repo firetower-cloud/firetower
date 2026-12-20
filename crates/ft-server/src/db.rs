@@ -2639,8 +2639,9 @@ impl Db {
         let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
             "SELECT w.id, w.host_id, w.repo, w.branch, w.base, w.size, w.share,
-                        w.forgotten_at
+                        w.forgotten_at, {project}
                    FROM workspaces w WHERE w.id = $1 AND w.org_id = $3 AND {visible}",
+            project = visible_project_id(2, 3),
             visible = filed_where("w", 2, 3, Level::Writer)
         ))
         .bind(id.as_str())
@@ -2660,6 +2661,11 @@ impl Db {
             base: r.get("base"),
             size: serde_json::from_str(&format!("\"{size}\"")).context("decoding size")?,
             share: serde_json::from_str(&format!("\"{share}\"")).context("decoding share")?,
+            // Null for a workspace in no project, and for one whose project
+            // this person may not see. The two are one value here on purpose,
+            // for the reason `session_from_row` gives: telling them apart is
+            // telling them the project exists.
+            project_id: r.try_get::<Option<String>, _>("project_id").ok().flatten(),
             forgotten: r
                 .get::<Option<chrono::DateTime<chrono::Utc>>, _>("forgotten_at")
                 .is_some(),
@@ -5165,6 +5171,17 @@ pub struct WorkspacePlace {
     pub base: Option<String>,
     pub size: ft_core::WorkspaceSize,
     pub share: ft_core::Share,
+    /// Which project this workspace belongs with, if any — and if the person
+    /// starting an agent in it may see that project.
+    ///
+    /// Here because what a project points at decides what a session started in
+    /// it begins with, and a second agent is a session. Resolved through
+    /// [`visible_project_id`], the same predicate [`Session::project_id`]
+    /// goes through and for the same reason: an exception names one row, so
+    /// somebody let into this workspace holds nothing on the project it is
+    /// grouped under, and an opaque id is a correlation handle rather than
+    /// nothing.
+    pub project_id: Option<String>,
     /// Removed here while its host was away. Nothing new starts in one.
     pub forgotten: bool,
 }
