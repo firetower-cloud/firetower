@@ -150,7 +150,6 @@ export function WhoCanAccess({
   leaving,
   holds,
   breaks,
-  at,
 }: {
   kind: FiledKind;
   id: string;
@@ -162,8 +161,11 @@ export function WhoCanAccess({
   holds?: number | null;
   /** How many projects point at it, for an environment. See `Sharing`. */
   breaks?: number | null;
-  /** Which step to open on. See `Sharing`. */
-  at?: "main" | "places";
+  /* **No `at` here**, though `Sharing` takes one. This control's own words are
+     *Who can access it*, so it opens on the step it names; a caller that wants
+     a different step wants a different control and should mount `Sharing`
+     itself — which is what the environment picker's *Move…* row does. A prop
+     passed through to nowhere is a prop that reads as supported. */
   look: "toolbar" | "chip";
   /* **A glyph among glyphs, a word among words.** The dense toolbars put this
      beside other icon buttons where a label would be noise; the skill header
@@ -188,7 +190,6 @@ export function WhoCanAccess({
       leaving={leaving}
       holds={holds}
       breaks={breaks}
-      at={at}
       onClose={() => setOpen(false)}
     />
   );
