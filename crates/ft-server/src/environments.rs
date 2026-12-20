@@ -38,7 +38,9 @@
 //! again by the resolver, because the vault route below does not pass through
 //! either. It does not make the level below a formality: a denylist is the
 //! names somebody has thought of, and the setup script is executable outright
-//! and on no list at all. [`Starting::setup`] is what now runs it.
+//! and on no list at all. [`Starting::setup`] is what now carries it to the
+//! worker that runs it, which is why the `admin` above is the whole of what
+//! stands between an author and a colleague's machine.
 //!
 //! The consequence, written here because it is the rule every method below
 //! obeys:
