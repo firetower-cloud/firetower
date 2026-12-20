@@ -1786,6 +1786,13 @@ impl Worker {
         // to be filesystem paths. Named by whoever pushed them; see
         // `redact::Secrets::carried_by` for why it is by name and not by shape.
         paths: &[&str],
+        // **Every value this session was handed in a file**, across all of its
+        // checkouts rather than only this one. A setup script runs in a
+        // workspace it can read the whole of, and three configurations put a
+        // value in a `.env` that is in no process environment at all — see the
+        // header of `redact`. Separate from `env` because the `paths`
+        // exemption must not reach it.
+        written: &[(String, String)],
         out: &Out,
     ) -> Result<PathBuf> {
         self.emit(id, EventKind::StepStarted { step: Step::Fetch }, out)
@@ -1960,7 +1967,7 @@ impl Worker {
                 // failed step's detail `whitespace-pre-wrap`, in full. See
                 // `Steps.tsx`.
                 let printed = String::from_utf8_lossy(&output.stderr);
-                let said = redact::Secrets::carried_by(env, paths).scrub(printed.trim());
+                let said = redact::Secrets::carried_by(env, paths, written).scrub(printed.trim());
                 anyhow::bail!(
                     "setup script exited {}: {}",
                     output.status.code().unwrap_or(-1),
@@ -2886,6 +2893,20 @@ You are in the directory that holds them, not inside one of them.              P
             );
         }
 
+        // **Everything that will be written into a `.env`, before the first
+        // one is.** The redactor's secret set is built from this as well as
+        // from the environment, and a value that reaches a file without
+        // reaching a process is in no environment to be found in — see
+        // `redact`'s header. All of them rather than each checkout's own,
+        // because a setup script runs in a workspace whose other checkouts it
+        // can read.
+        let written: Vec<(String, String)> = spec
+            .repos
+            .iter()
+            .filter_map(|r| r.env_file.as_ref())
+            .flat_map(|f| f.variables.iter().cloned())
+            .collect();
+
         // In order, and each one is allowed to fail on its own: a session that
         // came up with two repositories out of three is still a session worth
         // having, and saying which one is missing beats pretending it was never
@@ -2893,7 +2914,16 @@ You are in the directory that holds them, not inside one of them.              P
         let mut ready = 0usize;
         for (position, repo) in spec.repos.iter().enumerate() {
             match self
-                .prepare_checkout(&id, &path, position as i64, repo, &env, &paths, out)
+                .prepare_checkout(
+                    &id,
+                    &path,
+                    position as i64,
+                    repo,
+                    &env,
+                    &paths,
+                    &written,
+                    out,
+                )
                 .await
             {
                 Ok(_) => ready += 1,
@@ -3442,8 +3472,23 @@ You are in the directory that holds them, not inside one of them.              P
                 // exempt.
                 let paths = [ft_core::WORKER_ROOT_ENV];
 
-                self.prepare_checkout(session_id, &workspace, position, &repo, &env, &paths, out)
-                    .await?;
+                // This checkout's file, which is the only one this route is
+                // told about: the frame carries the repository being added and
+                // the environment to run its setup in, and nothing about the
+                // files already in the workspace. A setup script run now that
+                // printed one of *those* is outside what this can replace —
+                // narrower than what it closes, bounded by the frame rather
+                // than by this call, and said here rather than implied.
+                let written: Vec<(String, String)> = repo
+                    .env_file
+                    .iter()
+                    .flat_map(|f| f.variables.iter().cloned())
+                    .collect();
+
+                self.prepare_checkout(
+                    session_id, &workspace, position, &repo, &env, &paths, &written, out,
+                )
+                .await?;
                 self.write_workspace_guide(session_id, &workspace).await;
 
                 Ok(format!(

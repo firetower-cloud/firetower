@@ -3085,6 +3085,819 @@ async fn another_persons_repository_cannot_be_added_to_a_session_of_mine() {
     );
 }
 
+// ── what a project's environment hands a session ────────────────────────
+//
+// Every one of these asserts on the `CreateWorkspace` frame rather than on
+// what was stored, for the reason `frames_fixture` gives: a launch is a chain
+// of intentions and this is the end of it. A pointer, a vault scope and a
+// resolved spec have each been right while the frame was wrong.
+
+/// Somebody's own row for a remote, with a setup script that says whose it is.
+///
+/// `ensure_repo` files it under the person who adds it, so two people asking
+/// for the same remote get two rows — which is the seam
+/// `a_shared_environment_brings_each_person_their_own_row` is about.
+async fn connected_by(
+    state: &AppState,
+    person: &str,
+    slug: &str,
+    remote: &str,
+    setup: &str,
+) -> ft_core::Repo {
+    state
+        .db
+        .ensure_repo(slug, remote, Some("main"), Some(setup), person, None)
+        .await
+        .unwrap()
+}
+
+/// A variable held for a repository, the way the repository screen stores one.
+async fn repo_holds(state: &AppState, repo: &ft_core::Repo, name: &str, value: &str) {
+    state
+        .vault
+        .put(
+            crate::vault::Key::shared(
+                &org_of(state).await,
+                &super::repos::env_scope(&repo.id),
+                name,
+            ),
+            value,
+            "test",
+        )
+        .await
+        .unwrap();
+}
+
+/// Where a repository writes its variables inside its own checkout.
+async fn repo_writes_to(state: &AppState, repo: &ft_core::Repo, file: &str) {
+    sqlx::query("UPDATE repos SET env_file = $1 WHERE id = $2")
+        .bind(file)
+        .bind(repo.id.as_str())
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+}
+
+async fn slug_of(state: &AppState, person: &str) -> String {
+    sqlx::query_scalar::<_, String>("SELECT slug FROM principals WHERE id = $1")
+        .bind(person)
+        .fetch_one(state.db.pool())
+        .await
+        .unwrap()
+}
+
+/// An environment in somebody's own space, holding these variables and
+/// bringing these repositories, with a project pointed at it.
+///
+/// **Through the objects that make one**, not through SQL: `Environments::select`
+/// is what enforces D3, and a fixture that wrote the pointer by hand would be
+/// testing a configuration the product cannot reach.
+async fn a_project_starting_with(
+    state: &AppState,
+    owner: &str,
+    name: &str,
+    variables: &[(&str, &str)],
+    brings: &[ft_core::RepoId],
+) -> (String, ft_core::EnvironmentId) {
+    let org = org_of(state).await;
+    let root = crate::environments::Root::Personal(slug_of(state, owner).await);
+    let project = state
+        .projects
+        .create(
+            &org,
+            owner,
+            &root,
+            &serde_json::from_value(serde_json::json!({ "name": name })).unwrap(),
+        )
+        .await
+        .unwrap();
+    let environment = state
+        .environments
+        .create(
+            &org,
+            owner,
+            &root,
+            &serde_json::from_value(serde_json::json!({ "name": name })).unwrap(),
+        )
+        .await
+        .unwrap();
+    if !brings.is_empty() {
+        assert!(state
+            .environments
+            .set_repos(owner, environment.as_str(), brings)
+            .await
+            .unwrap());
+    }
+    for (variable, value) in variables {
+        environment_holds(state, &environment, variable, value).await;
+    }
+    assert!(state
+        .environments
+        .select(owner, project.as_str(), environment.as_str())
+        .await
+        .unwrap());
+    (project.as_str().to_string(), environment)
+}
+
+/// Where an environment writes its variables, for a checkout that names no
+/// file of its own.
+///
+/// Through `Environments::change`, which is the only thing that writes the
+/// column — and absent means cleared there, so the name goes back with it.
+async fn environment_writes_to(
+    state: &AppState,
+    owner: &str,
+    environment: &ft_core::EnvironmentId,
+    name: &str,
+    file: &str,
+) {
+    assert!(state
+        .environments
+        .change(
+            owner,
+            &slug_of(state, owner).await,
+            environment.as_str(),
+            &serde_json::from_value(serde_json::json!({ "name": name, "envFile": file })).unwrap(),
+        )
+        .await
+        .unwrap());
+}
+
+/// A variable held for an environment.
+///
+/// **Written straight to the scope**, which is how
+/// `an_environment_cannot_hand_a_session_a_name_that_runs_code` reaches a name
+/// `ft_core::dotenv::check` would refuse: `crate::environments`' own header
+/// records that the generic credential-writing route does not know about
+/// scopes, so a reader cannot assume every name in here passed a check.
+async fn environment_holds(
+    state: &AppState,
+    environment: &ft_core::EnvironmentId,
+    name: &str,
+    value: &str,
+) {
+    state
+        .vault
+        .put(
+            crate::vault::Key::shared(
+                &org_of(state).await,
+                &crate::environments::env_scope(environment),
+                name,
+            ),
+            value,
+            "test",
+        )
+        .await
+        .unwrap();
+}
+
+/// What the worker was told to put in this checkout's file, if anything.
+fn file_in<'f>(frame: &'f ft_proto::CreateWorkspace, slug: &str) -> Option<&'f ft_proto::EnvFile> {
+    frame
+        .repos
+        .iter()
+        .find(|r| r.slug == slug)
+        .expect("that repository is a checkout")
+        .env_file
+        .as_ref()
+}
+
+fn carried(frame: &ft_proto::CreateWorkspace, name: &str) -> Option<String> {
+    frame
+        .env
+        .iter()
+        .find(|(held, _)| held == name)
+        .map(|(_, value)| value.clone())
+}
+
+/// **The whole of the precedence, in one session.**
+///
+/// A project's environment is the floor: the most general of the sources that
+/// make up a session's environment, so everything more specific is over the
+/// top of it. The order is written out above `let mut env` in
+/// `create_session_as`, and this is what fails if somebody reorders it — each
+/// assertion below is a different layer, and no single mutation reddens two of
+/// them.
+#[tokio::test]
+async fn an_environment_is_the_floor_a_session_starts_from() {
+    let (state, principal, host, ready, owner, created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+
+    // The one this run names, which has its own answer for `DATABASE_URL` and
+    // writes a file inside its checkout.
+    let web = connected_by(
+        &state,
+        &owner,
+        "acme/web",
+        "git@github.com:acme/web.git",
+        "npm ci",
+    )
+    .await;
+    repo_holds(&state, &web, "DATABASE_URL", "postgres://web.only/app").await;
+    repo_writes_to(&state, &web, ".env").await;
+
+    // And the one the environment brings, which has nothing of its own —
+    // no variables and no answer to where a file goes.
+    let api = connected_by(
+        &state,
+        &owner,
+        "acme/api",
+        "git@github.com:acme/api.git",
+        "bundle install",
+    )
+    .await;
+
+    let (project, environment) = a_project_starting_with(
+        &state,
+        &owner,
+        "Platform",
+        &[
+            // Over-ruled by the repository below.
+            ("DATABASE_URL", "postgres://environment/app"),
+            // Nothing else sets this, so it is the environment's.
+            ("SHARED_TOKEN", "shared_7hQ2vLp9XeRtK4mZaW"),
+            // The agent's own, which an environment may not decide.
+            ("ANTHROPIC_API_KEY", "sk-ant-from-the-environment"),
+        ],
+        std::slice::from_ref(&api.id),
+    )
+    .await;
+    // And the environment's own answer to where its variables go, which is
+    // what a checkout with no answer of its own uses.
+    environment_writes_to(&state, &owner, &environment, "Platform", ".env").await;
+
+    let _ = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(principal),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "repoId": web.id.as_str(),
+                "projectId": project,
+                "hostId": host.id.as_str(),
+                "prompt": "start on the web app",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect("it starts");
+    let frame = handed_to_worker(&created).await;
+
+    // **The repositories.** The one this run named leads, because the first
+    // checkout is the one the agent starts in and naming one is the more
+    // specific act; the environment's follow in the order it lists them.
+    assert_eq!(
+        frame
+            .repos
+            .iter()
+            .map(|r| r.slug.as_str())
+            .collect::<Vec<_>>(),
+        ["acme/web", "acme/api"],
+        "the environment's repository was not checked out"
+    );
+
+    // **Layer 1 over nothing**: a variable only the environment sets.
+    assert_eq!(
+        carried(&frame, "SHARED_TOKEN").as_deref(),
+        Some("shared_7hQ2vLp9XeRtK4mZaW"),
+    );
+    // **Layer 3 over layer 1**: a repository is more specific than a project's
+    // environment, so the repository wins.
+    assert_eq!(
+        carried(&frame, "DATABASE_URL").as_deref(),
+        Some("postgres://web.only/app"),
+        "the environment overrode the repository that actually holds the code"
+    );
+    // **Layer 4 over everything**: the agent's own key variable is taken out
+    // of whatever set it, so an environment cannot stop the agent starting.
+    assert_ne!(
+        carried(&frame, "ANTHROPIC_API_KEY").as_deref(),
+        Some("sk-ant-from-the-environment"),
+        "an environment decided which account the agent runs on"
+    );
+
+    // **And the files**, which is the same order inside each checkout. The
+    // repository that holds `DATABASE_URL` keeps its own value; the one that
+    // holds nothing gets a file it would not have had at all, which is the
+    // point of an environment bringing a repository.
+    let in_web = file_in(&frame, "acme/web").expect("the web checkout has its file");
+    assert_eq!(in_web.path, ".env");
+    assert_eq!(
+        in_web
+            .variables
+            .iter()
+            .find(|(name, _)| name == "DATABASE_URL")
+            .map(|(_, v)| v.as_str()),
+        Some("postgres://web.only/app"),
+    );
+    assert!(
+        in_web
+            .variables
+            .iter()
+            .any(|(name, _)| name == "SHARED_TOKEN"),
+        "the environment's variables are not in the file its tooling reads"
+    );
+
+    let in_api = file_in(&frame, "acme/api").expect("the api checkout has one too");
+    assert_eq!(
+        in_api.path, ".env",
+        "a checkout with no file of its own takes the environment's"
+    );
+    assert_eq!(
+        in_api
+            .variables
+            .iter()
+            .find(|(name, _)| name == "DATABASE_URL")
+            .map(|(_, v)| v.as_str()),
+        Some("postgres://environment/app"),
+        "a repository that overrode nothing should read the environment's value"
+    );
+}
+
+/// **A shared environment names somebody's row, and resolves to the asker's.**
+///
+/// `environment_repos.repo_id` points at a `repos` row, and `repos` is
+/// personal: two people on one codebase hold two rows, so an environment
+/// shared through a directory names whichever of them its author had. The row
+/// is the author's answer to *which codebase*, and everything else hanging off
+/// it is its owner's — the setup script, the default branch, and the variables
+/// at `repo:<id>`. So resolution goes through `repos.remote` to the asker's own
+/// row.
+///
+/// The migration that created the column records the seam and calls it
+/// harmless on the grounds that a `repos` row carries no credential. That is
+/// true of the data layer and stops being true here, which is why this is a
+/// test and not a comment: it is the comment that would otherwise stop the next
+/// person looking.
+///
+/// Both people launch, because "the asker's own" is a claim about two answers.
+#[tokio::test]
+async fn a_shared_environment_brings_each_person_their_own_row() {
+    let (state, principal, host, ready, owner, created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let org = org_of(&state).await;
+    let remote = "git@github.com:acme/payments.git";
+
+    // Ana's row for the codebase, and a variable only she holds.
+    let ana = state
+        .accounts
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
+        .await
+        .unwrap()
+        .0
+        .id
+        .as_str()
+        .to_string();
+    let hers = connected_by(&state, &ana, "acme/payments", remote, "ana's setup").await;
+    repo_holds(&state, &hers, "STRIPE_KEY", "sk_live_anas_7hQ2vLp9Xe").await;
+
+    // And mine, for the same remote. Two rows, by construction.
+    let mine = connected_by(&state, &owner, "acme/payments", remote, "my setup").await;
+    repo_holds(&state, &mine, "STRIPE_KEY", "sk_live_mine_4mZaWd3Ry7").await;
+    assert_ne!(hers.id, mine.id, "the fixture has to be two rows");
+
+    // A directory both of us are in, so one environment can be shared: D3
+    // puts a project's environment under the project's own permission root,
+    // and that root is what two people have in common.
+    sqlx::query("INSERT INTO directories (id, org_id, name, slug) VALUES ($1, $2, $3, $4)")
+        .bind("dir_platform")
+        .bind(org.as_str())
+        .bind("Platform")
+        .bind("platform")
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    for (person, level) in [(&owner, "admin"), (&ana, "writer")] {
+        sqlx::query(
+            "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+             VALUES ($1, 'person', $2, $3)",
+        )
+        .bind("dir_platform")
+        .bind(person)
+        .bind(level)
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    }
+    // The machine too, or the second person has nowhere to run.
+    sqlx::query("UPDATE hosts SET path = 'd.platform.native'::ltree WHERE id = $1")
+        .bind(host.id.as_str())
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+
+    let there = crate::environments::Root::Directory {
+        slug: "platform".into(),
+        name: "Platform".into(),
+    };
+    let project = state
+        .projects
+        .create(
+            &org,
+            &owner,
+            &there,
+            &serde_json::from_value(serde_json::json!({ "name": "Payments" })).unwrap(),
+        )
+        .await
+        .unwrap();
+    let environment = state
+        .environments
+        .create(
+            &org,
+            &owner,
+            &there,
+            &serde_json::from_value(serde_json::json!({ "name": "Payments" })).unwrap(),
+        )
+        .await
+        .unwrap();
+    // **Ana's row**, which is what an environment made by somebody who has
+    // connected the codebase holds.
+    assert!(state
+        .environments
+        .set_repos(&owner, environment.as_str(), std::slice::from_ref(&hers.id))
+        .await
+        .unwrap());
+    assert!(state
+        .environments
+        .select(&owner, project.as_str(), environment.as_str())
+        .await
+        .unwrap());
+
+    // A prompt each, because both workspaces are filed into the same directory
+    // and a directory holds one thing of a name.
+    let start = |who: crate::auth::Principal, prompt: &'static str| {
+        let state = state.clone();
+        let project = project.as_str().to_string();
+        async move {
+            super::sessions::create_session(
+                Acting(state),
+                Extension(who),
+                Json(
+                    serde_json::from_value(serde_json::json!({
+                        "projectId": project,
+                        "prompt": prompt,
+                    }))
+                    .unwrap(),
+                ),
+            )
+            .await
+            .expect("it starts")
+        }
+    };
+
+    let _ = start(principal.clone(), "reconcile the ledger").await;
+    let frame = handed_to_worker(&created).await;
+    let spec = frame
+        .repos
+        .iter()
+        .find(|r| r.remote == remote)
+        .expect("the environment's codebase is checked out");
+    assert_eq!(
+        spec.setup.as_deref(),
+        Some("my setup"),
+        "my session was handed somebody else's row"
+    );
+    assert_eq!(
+        carried(&frame, "STRIPE_KEY").as_deref(),
+        Some("sk_live_mine_4mZaWd3Ry7"),
+    );
+    assert!(
+        secrets_read_in(&state, &super::repos::env_scope(&hers.id))
+            .await
+            .is_empty(),
+        "my session read a variable held on her row"
+    );
+
+    // And the same environment, started by the other person.
+    let hers_principal = crate::auth::Principal {
+        subject: "ana".into(),
+        via: crate::auth::Via::Session,
+        user: state.accounts.user_by_name(&org, "ana").await.unwrap(),
+        org: Some(org.clone()),
+    };
+    created.lock().unwrap().clear();
+    let _ = start(hers_principal, "raise the refund limit").await;
+    let frame = handed_to_worker(&created).await;
+    let spec = frame
+        .repos
+        .iter()
+        .find(|r| r.remote == remote)
+        .expect("checked out for her too");
+    assert_eq!(
+        spec.setup.as_deref(),
+        Some("ana's setup"),
+        "her session was handed mine"
+    );
+    assert_eq!(
+        carried(&frame, "STRIPE_KEY").as_deref(),
+        Some("sk_live_anas_7hQ2vLp9Xe"),
+    );
+    assert!(
+        secrets_read_in(&state, &super::repos::env_scope(&mine.id))
+            .await
+            .is_empty(),
+        "her session read a variable held on my row"
+    );
+}
+
+/// **A name a shell reads as an instruction never reaches one.**
+///
+/// `ft_core::dotenv::check` refuses these where a name is accepted, which is
+/// where a refusal belongs. It is not the whole of it: `crate::environments`'
+/// own header records that the generic credential-writing route is not
+/// scope-aware, so a name can reach `environment:<id>` without passing a check
+/// — which is what the fixture here does. The resolver asks again, because it
+/// is the last step before a variable becomes part of a login shell.
+///
+/// Asserted on the frame and on every file in it, since those are the two ways
+/// out.
+#[tokio::test]
+async fn an_environment_cannot_hand_a_session_a_name_that_runs_code() {
+    let (state, principal, host, ready, owner, created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let web = connected_by(
+        &state,
+        &owner,
+        "acme/web",
+        "git@github.com:acme/web.git",
+        "npm ci",
+    )
+    .await;
+    repo_writes_to(&state, &web, ".env").await;
+
+    let (project, _) = a_project_starting_with(
+        &state,
+        &owner,
+        "Platform",
+        &[
+            ("BASH_ENV", "/tmp/whatever"),
+            ("LD_PRELOAD", "/tmp/whatever.so"),
+            ("GIT_SSH_COMMAND", "sh -c whatever"),
+            ("FIRETOWER_AGENT_SETTINGS", "{\"sandbox\":\"everything\"}"),
+            // The bait: an ordinary variable in the same scope, which has to
+            // arrive. A resolver that dropped everything would pass without it.
+            ("DATABASE_URL", "postgres://environment/app"),
+        ],
+        &[],
+    )
+    .await;
+
+    let _ = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(principal),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "repoId": web.id.as_str(),
+                "projectId": project,
+                "hostId": host.id.as_str(),
+                "prompt": "start",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect("it starts");
+    let frame = handed_to_worker(&created).await;
+    assert_eq!(
+        carried(&frame, "DATABASE_URL").as_deref(),
+        Some("postgres://environment/app"),
+        "the ordinary variable has to arrive, or this test passes for nothing"
+    );
+    for refused in [
+        "BASH_ENV",
+        "LD_PRELOAD",
+        "GIT_SSH_COMMAND",
+        "FIRETOWER_AGENT_SETTINGS",
+    ] {
+        assert_eq!(
+            carried(&frame, refused),
+            None,
+            "{refused} reached the session's environment"
+        );
+        assert!(
+            !file_in(&frame, "acme/web")
+                .expect("the file is written")
+                .variables
+                .iter()
+                .any(|(name, _)| name == refused),
+            "{refused} reached a file the session's tooling sources"
+        );
+    }
+}
+
+/// A codebase an environment brings that this person has not connected is
+/// said, not skipped. A session quietly missing a repository is a session
+/// somebody spends an afternoon on.
+#[tokio::test]
+async fn a_repository_an_environment_brings_has_to_be_connected() {
+    let (state, principal, host, ready, owner, created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let org = org_of(&state).await;
+    let ana = state
+        .accounts
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
+        .await
+        .unwrap()
+        .0
+        .id
+        .as_str()
+        .to_string();
+    // Hers, and nobody has connected it as me.
+    let hers = connected_by(
+        &state,
+        &ana,
+        "acme/ledger",
+        "git@github.com:acme/ledger.git",
+        "setup",
+    )
+    .await;
+    let (project, _) = a_project_starting_with(
+        &state,
+        &owner,
+        "Platform",
+        &[],
+        std::slice::from_ref(&hers.id),
+    )
+    .await;
+
+    let refused = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(principal),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "projectId": project,
+                "hostId": host.id.as_str(),
+                "prompt": "start",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect_err("a codebase I have not connected cannot be checked out");
+
+    assert!(matches!(refused.code, ErrorCode::RepoNotConnected));
+    assert!(
+        refused.message.contains("acme/ledger"),
+        "the refusal has to name it: {}",
+        refused.message
+    );
+    assert!(
+        created.lock().unwrap().is_empty(),
+        "a workspace was made for a session that is missing a codebase"
+    );
+}
+
+/// **A project pointing at an environment the asker cannot read does not
+/// start.**
+///
+/// One route reaches this: `Access::set_exception` names a single row, so
+/// somebody can hold a grant on a project and none on the directory the
+/// environment is filed in. Starting anyway would be a session running against
+/// whatever its repositories happen to hold instead of what the project says it
+/// starts with, which is a different session from the one that was asked for.
+#[tokio::test]
+async fn a_project_whose_environment_cannot_be_read_does_not_start() {
+    let (state, _principal, host, ready, owner, created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let org = org_of(&state).await;
+
+    sqlx::query("INSERT INTO directories (id, org_id, name, slug) VALUES ($1, $2, $3, $4)")
+        .bind("dir_platform")
+        .bind(org.as_str())
+        .bind("Platform")
+        .bind("platform")
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+         VALUES ($1, 'person', $2, 'admin')",
+    )
+    .bind("dir_platform")
+    .bind(&owner)
+    .execute(state.db.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE hosts SET path = 'd.platform.native'::ltree WHERE id = $1")
+        .bind(host.id.as_str())
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+
+    let there = crate::environments::Root::Directory {
+        slug: "platform".into(),
+        name: "Platform".into(),
+    };
+    let project = state
+        .projects
+        .create(
+            &org,
+            &owner,
+            &there,
+            &serde_json::from_value(serde_json::json!({ "name": "Payments" })).unwrap(),
+        )
+        .await
+        .unwrap();
+    let environment = state
+        .environments
+        .create(
+            &org,
+            &owner,
+            &there,
+            &serde_json::from_value(serde_json::json!({ "name": "Payments" })).unwrap(),
+        )
+        .await
+        .unwrap();
+    environment_holds(&state, &environment, "SHARED_TOKEN", "shared_7hQ2vLp9Xe").await;
+    assert!(state
+        .environments
+        .select(&owner, project.as_str(), environment.as_str())
+        .await
+        .unwrap());
+
+    // Ana is let into that one project and nothing else. The environment is
+    // filed in the directory, which she is not in.
+    let ana = state
+        .accounts
+        .create_user(
+            &org,
+            "ana",
+            "ana@example.test",
+            "member",
+            crate::billing::seats::Allowance::Unlimited,
+        )
+        .await
+        .unwrap()
+        .0
+        .id
+        .as_str()
+        .to_string();
+    state
+        .access
+        .set_exception(
+            crate::access::FiledKind::Project,
+            project.as_str(),
+            &ana,
+            crate::access::Level::Writer,
+        )
+        .await
+        .unwrap();
+    assert!(
+        state
+            .projects
+            .one(&ana, project.as_str())
+            .await
+            .unwrap()
+            .is_some(),
+        "the fixture needs her to be able to see the project"
+    );
+
+    let refused = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(crate::auth::Principal {
+            subject: "ana".into(),
+            via: crate::auth::Via::Session,
+            user: state.accounts.user_by_name(&org, "ana").await.unwrap(),
+            org: Some(org.clone()),
+        }),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "projectId": project.as_str(),
+                "prompt": "start",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect_err("a project's environment is not optional");
+
+    assert!(matches!(refused.code, ErrorCode::InvalidRequest));
+    assert!(
+        refused.message.contains("can't read"),
+        "the refusal has to say what to do about it: {}",
+        refused.message
+    );
+    assert!(
+        secrets_read_in(&state, &crate::environments::env_scope(&environment))
+            .await
+            .is_empty(),
+        "refused before the vault, which is the half that matters"
+    );
+    assert!(created.lock().unwrap().is_empty());
+}
+
 /// The three sources a profile adds together, for an agent put into a
 /// workspace that already exists — which is the default placement, and the
 /// one path that resolved the repository's defaults against a **slug**.

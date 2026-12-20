@@ -276,6 +276,70 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+// ── what a session starts with ──────────────────────────────────────────
+
+/// One repository an environment brings, as the resolver needs it.
+///
+/// **By remote, which is the part of it that is shared.** `environment_repos`
+/// names a `repos` row, and `repos` is personal and unique on
+/// `(org_id, remote, path)` — so two people on one codebase hold two rows, and
+/// an environment shared through a directory names whichever of them its author
+/// happened to have. The row is therefore the author's answer to "which
+/// codebase", not an instruction to clone *that row*: everything else hanging
+/// off a `repos` row is its owner's — their setup script, their default branch,
+/// and their variables at `repo:<id>`.
+///
+/// So this carries the remote, and the resolver looks that up as the person
+/// starting the session. See the migration's note on the column, which reaches
+/// the same conclusion from the other end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Brought {
+    pub remote: String,
+    /// `acme/web`, for a sentence about a repository somebody has to connect.
+    pub slug: String,
+}
+
+/// What every session started in a project begins with.
+///
+/// Values are not here. An environment's variables are vault rows at
+/// [`env_scope`] and this module reads none of them — see the module header.
+#[derive(Debug, Clone)]
+pub struct Starting {
+    pub id: ft_core::EnvironmentId,
+    /// For a sentence naming what a session was about to start with.
+    pub name: String,
+    /// Where the variables go inside a checkout, or nothing.
+    pub env_file: Option<String>,
+    /// The repositories it brings, in the order they are checked out.
+    pub brings: Vec<Brought>,
+}
+
+/// The three answers to "what does this project start its sessions with".
+///
+/// Three rather than an `Option`, because the third is not a kind of nothing.
+/// A project pointing at an environment the asker cannot read has to be told
+/// apart from a project pointing at none: the first is a session that would
+/// come up missing the variables and repositories somebody configured it to
+/// have, and starting one of those quietly is the failure this whole object
+/// exists to prevent.
+#[derive(Debug, Clone)]
+pub enum Starts {
+    /// No such project as far as this person is concerned, or it points at no
+    /// environment. Both are the session every project started before
+    /// environments existed.
+    Nothing,
+    /// This.
+    With(Starting),
+    /// The project points at one, and this person cannot read it.
+    ///
+    /// Reachable by one route: `Access::set_exception` names a single row, so
+    /// somebody can hold a grant on a project without holding one on the root
+    /// it is filed in — and D3 puts the environment at that root. Also, for a
+    /// statement, by a transfer that is moving the environment out from under
+    /// it right now, which clears the pointer a moment later.
+    Unreadable,
+}
+
 fn no(what: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(Refused(what.into()))
 }
@@ -874,6 +938,110 @@ impl Environments {
             .await
             .context("taking a project back to starting with nothing")?;
         Ok(done.rows_affected() == 1)
+    }
+
+    /// What a project starts its sessions with. **`Viewer` on both.**
+    ///
+    /// The read half of [`Self::select`], and the one a launch goes through.
+    /// Nothing is written and no value is read — the variables are vault rows,
+    /// and `api::sessions` is what opens them against the session they are for.
+    ///
+    /// **`Viewer` on the project, and `Viewer` on the environment as well.**
+    /// `select` writes the pointer at admin-on-the-project and viewer-on-the-
+    /// environment, and says that D3 makes those the same level in every case
+    /// that gets that far. That argument is about a *root*, and a grant is not
+    /// always on one: `Access::set_exception` names a single row. So the
+    /// audience of an environment is asked again here rather than inferred
+    /// from the project's, because what the answer becomes is variables in a
+    /// shell the asker is sitting in front of. Nothing can be escalated
+    /// through it — an exception caps at `writer`, so this is about who may
+    /// *see* an environment's variables and never about who may change them.
+    ///
+    /// **D3 is re-asserted rather than trusted.** The pointer was checked
+    /// against both paths when it was written, and `Access::transfer` clears
+    /// it from either end when a move would break it. Asking again costs a
+    /// `subpath` comparison and means a pointer that survived a route nobody
+    /// has thought of yet still cannot hand a project an environment from
+    /// another permission root.
+    pub async fn starting_point(&self, person: &str, project: &str) -> Result<Starts> {
+        let scoped = self.scoped().await?;
+
+        // Whether there is one at all, asked of the project. `None` is "no
+        // such project"; `Some(None)` is the ordinary project, which points at
+        // nothing.
+        let pointer: Option<Option<String>> = sqlx::query_scalar(&format!(
+            "SELECT p.environment_id FROM projects p \
+              WHERE p.id = $2 AND p.org_id = $3 AND {visible}",
+            visible = filed_where("p", 1, 3, Level::Viewer),
+        ))
+        .bind(person)
+        .bind(project)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
+        .await
+        .context("reading what a project starts with")?;
+        let Some(Some(environment)) = pointer else {
+            return Ok(Starts::Nothing);
+        };
+
+        // And then the environment, under its own predicate and D3. Both rows
+        // carry the organisation, for `select`'s reason: a permission root is
+        // built from a slug that is unique within one organisation rather than
+        // across the installation, so `subpath(e.path, 0, 2) =
+        // subpath(p.path, 0, 2)` can be true of two rows in two of them.
+        let found: Option<(String, String, Option<String>)> = sqlx::query_as(&format!(
+            "SELECT e.id, e.name, e.env_file FROM environments e, projects p \
+              WHERE e.id = $2 AND p.id = $3 \
+                AND e.org_id = $4 AND p.org_id = $4 \
+                AND subpath(e.path, 0, 2) = subpath(p.path, 0, 2) \
+                AND {visible}",
+            visible = filed_where("e", 1, 4, Level::Viewer),
+        ))
+        .bind(person)
+        .bind(&environment)
+        .bind(project)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
+        .await
+        .context("reading the environment a project starts with")?;
+        let Some((id, name, env_file)) = found else {
+            return Ok(Starts::Unreadable);
+        };
+
+        // **Through `repos.remote`, never `environment_repos.repo_id`.** See
+        // [`Brought`]. The join is to a row that may be somebody else's, and
+        // the only column taken off it is the one that is the same in
+        // everybody's: which codebase this is.
+        let brings: Vec<(String, String)> = sqlx::query_as(
+            "SELECT r.remote, r.slug FROM environment_repos er \
+               JOIN repos r ON r.id = er.repo_id AND r.org_id = er.org_id \
+              WHERE er.environment_id = $1 AND er.org_id = $2 \
+              ORDER BY er.position",
+        )
+        .bind(&id)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
+        .await
+        .context("reading the repositories an environment brings")?;
+
+        // Two rows can name two people's rows for one remote — the unique
+        // index is on `(environment_id, repo_id)`, which those two satisfy —
+        // and a workspace checks a remote out once. First position wins,
+        // because the first checkout is the one the agent starts in.
+        let mut brought: Vec<Brought> = Vec::new();
+        for (remote, slug) in brings {
+            if brought.iter().any(|b| b.remote == remote) {
+                continue;
+            }
+            brought.push(Brought { remote, slug });
+        }
+
+        Ok(Starts::With(Starting {
+            id: ft_core::EnvironmentId::from_stored(id),
+            name,
+            env_file,
+            brings: brought,
+        }))
     }
 
     /// The permission root of a project this person may administer.
@@ -2058,5 +2226,93 @@ mod tests {
         .fetch_one(db.pool())
         .await
         .unwrap()
+    }
+
+    /// **D3 is asked again when a session reads the pointer, not only when it
+    /// is written.**
+    ///
+    /// `select` refuses a pointer across two permission roots and
+    /// `Access::transfer` clears one from either end, so nothing the product
+    /// can do produces the row below. It is written here by hand, because the
+    /// claim is about a row reaching `starting_point` by a route nobody has
+    /// thought of — and with the `subpath` comparison taken out of that read,
+    /// this is the environment a session would have started with.
+    ///
+    /// **The environment is one this person can see**, filed in a directory
+    /// they administer, and the project is in their own space. That is the
+    /// whole of the fixture: with a hidden environment the visibility
+    /// predicate would answer on its own and the comparison would be
+    /// untested — which is what the first version of this test did.
+    #[tokio::test]
+    async fn a_pointer_across_two_roots_hands_a_session_nothing() {
+        let (db, environments, projects, accounts, org, admin, slug) = set_up().await;
+        let _ = &accounts;
+        a_directory(&db, &org, "dir_platform", "Platform", "platform").await;
+        granted(&db, "dir_platform", admin.as_str(), "admin").await;
+
+        // Mine, in my own space.
+        let project = a_project(&projects, &org, admin.as_str(), &slug, "Payments").await;
+        // And an environment in the directory: readable to me at `admin`, and
+        // under a different permission root from the project above.
+        let elsewhere = environments
+            .create(
+                &org,
+                admin.as_str(),
+                &Root::Directory {
+                    slug: "platform".into(),
+                    name: "Platform".into(),
+                },
+                &asked_for("Platform CI"),
+            )
+            .await
+            .unwrap();
+        assert!(
+            environments
+                .one(admin.as_str(), elsewhere.as_str())
+                .await
+                .unwrap()
+                .is_some(),
+            "the fixture needs this to be readable, or the comparison is untested"
+        );
+        // Which `select` will not write, which is the other half of the rule.
+        assert!(environments
+            .select(admin.as_str(), &project, elsewhere.as_str())
+            .await
+            .is_err());
+
+        sqlx::query("UPDATE projects SET environment_id = $1 WHERE id = $2")
+            .bind(elsewhere.as_str())
+            .bind(&project)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            environments
+                .starting_point(admin.as_str(), &project)
+                .await
+                .unwrap(),
+            Starts::Unreadable
+        ));
+
+        // And the ordinary pointer, through the method that writes one, is
+        // read back — so the comparison above is not refusing everything.
+        let ours = environments
+            .create(&org, admin.as_str(), &own(&slug), &asked_for("Ours"))
+            .await
+            .unwrap();
+        assert!(environments
+            .select(admin.as_str(), &project, ours.as_str())
+            .await
+            .unwrap());
+        let Starts::With(starting) = environments
+            .starting_point(admin.as_str(), &project)
+            .await
+            .unwrap()
+        else {
+            panic!("a project pointed at an environment of my own reads it back")
+        };
+        assert_eq!(starting.id, ours);
+        assert_eq!(starting.name, "Ours");
     }
 }

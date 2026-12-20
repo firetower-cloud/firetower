@@ -76,10 +76,119 @@ pub fn parse(text: &str) -> Parsed {
     out
 }
 
-/// Whether this is a name a shell would accept.
+/// Names a session may not be given, and what each of them does.
 ///
-/// Checked because the alternative is a variable that is stored, listed, and
-/// silently absent from every session — `tmux -e` will not take `my-var`.
+/// **A variable name is the same kind of thing as a grant.** The worker runs a
+/// setup script with `sh -lc` — a login shell — and hands the agent the same
+/// environment, so a name on this list turns "store a variable" into "run my
+/// code in somebody else's session" with no script involved at all. That was
+/// survivable while a repository's variables were one person's own; an
+/// environment is shared, so the author and the person whose machine runs it
+/// are no longer the same person.
+///
+/// Grouped by what reading the value makes something do, because that sentence
+/// is what the refusal says. Exact names, case sensitively: a shell reads
+/// `BASH_ENV` and nothing else, so folding would refuse `Bash_Env`, which does
+/// nothing, and teach somebody the rule is about spelling.
+///
+/// **What is deliberately not here.** Anything whose value merely *names a
+/// place* a program already looks — `PATH`, `PYTHONPATH`, `GEM_PATH`,
+/// `NODE_PATH`. Each is ordinary configuration, each is set in real `.env`
+/// files every day, and a list long enough to hold them is a list somebody
+/// deletes. What is here either *is* code, or decides which code is loaded in
+/// place of the code that was meant to run.
+const REFUSED: &[(&str, &[&str])] = &[
+    (
+        // `BASH_ENV` is sourced by a non-interactive bash, which is exactly
+        // `sh -c`. `ENV` is the POSIX spelling that `dash` and `ksh` read.
+        // `SHELLOPTS` and `BASHOPTS` arrive as already-set shell options, and
+        // `xtrace` among them makes `PS4` an expanded string — command
+        // substitution and all — in front of every line the script runs.
+        "changes what a shell runs at startup",
+        &[
+            "BASH_ENV",
+            "ENV",
+            "SHELLOPTS",
+            "BASHOPTS",
+            "PS4",
+            "PROMPT_COMMAND",
+            "ZDOTDIR",
+        ],
+    ),
+    (
+        // The dynamic linker loads these before the program's own `main`.
+        // `LD_LIBRARY_PATH` and the `DYLD_` search paths are on this list and
+        // `PATH` is not, because shadowing one symbol of libc is not the same
+        // kind of act as adding a directory of executables: a program told to
+        // load a different `libc` is a program whose own code never decided
+        // anything.
+        "changes what code a program loads",
+        &[
+            "LD_PRELOAD",
+            "LD_AUDIT",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "DYLD_LIBRARY_PATH",
+            "DYLD_FRAMEWORK_PATH",
+            "DYLD_FALLBACK_LIBRARY_PATH",
+            "DYLD_FALLBACK_FRAMEWORK_PATH",
+        ],
+    ),
+    (
+        // Each of these is read before the first line of the program somebody
+        // asked for. `NODE_OPTIONS` is the one with ordinary uses —
+        // `--max-old-space-size` is in half the Node repositories there are —
+        // and it is still here, because `--require` is in the same field.
+        "can tell an interpreter to run code at startup",
+        &["PYTHONSTARTUP", "NODE_OPTIONS", "PERL5OPT", "RUBYOPT"],
+    ),
+    (
+        // A value git hands to a shell. No fetch, no push and no agent is
+        // needed to reach them: `git status` runs the first.
+        "names a command another tool runs",
+        &["GIT_SSH_COMMAND", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND"],
+    ),
+];
+
+/// The same, for families whose members cannot be listed.
+///
+/// A prefix rather than the names under it, because each of these is open:
+/// bash will import any `BASH_FUNC_*`, git numbers `GIT_CONFIG_KEY_n` as high
+/// as it is told to, and Firetower's own set grows every time a session is
+/// given something new to know. A guard written as the names that exist today
+/// is a guard that stops guarding the moment one is added — see the second
+/// section of `AGENTS.md`.
+const REFUSED_PREFIXES: &[(&str, &str)] = &[
+    // Shellshock's shape: bash reads an exported function out of the
+    // environment. The suffix modern bash uses (`BASH_FUNC_x%%`) cannot pass
+    // the character rule below, and the prefix is what covers the spellings
+    // that can.
+    ("BASH_FUNC_", "is read by a shell as a function to define"),
+    // `GIT_CONFIG_COUNT` with `GIT_CONFIG_KEY_0=core.pager` is a git
+    // configuration written entirely in variables, and `GIT_CONFIG_GLOBAL`
+    // points at a file of one.
+    (
+        "GIT_CONFIG_",
+        "sets git configuration, which can name a command to run",
+    ),
+    // `FIRETOWER_AGENT_SETTINGS` carries the sandbox a session runs under.
+    // These are how the control plane tells a worker what a session may do,
+    // and they travel in the environment because the worker already inherits
+    // one — so a configured variable of the same name is somebody answering a
+    // question that was asked of Firetower.
+    (
+        "FIRETOWER_",
+        "is how Firetower tells a session what it may do",
+    ),
+];
+
+/// Whether this is a name a shell would accept, and one it may be given.
+///
+/// Two questions with one answer, because they are asked at the same moment
+/// and the caller does the same thing with either refusal. The first is
+/// syntax: the alternative is a variable that is stored, listed, and silently
+/// absent from every session — `tmux -e` will not take `my-var`. The second is
+/// [`REFUSED`], and it is the one that matters when the variable is shared.
 pub fn check(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("a variable needs a name".into());
@@ -101,7 +210,29 @@ pub fn check(name: &str) -> Result<(), String> {
         ));
     }
 
+    if let Some(why) = refused(name) {
+        return Err(format!("`{name}` {why}, so it isn't stored"));
+    }
+
     Ok(())
+}
+
+/// What this name makes something do, if it is one of the ones that do.
+///
+/// Public because refusing on write is not the whole of it: the
+/// `environment:<id>` vault scope is reachable by a route that never passes
+/// through here, so the resolver that reads it back asks this again before
+/// putting a name into a shell. One list, asked at both ends.
+pub fn refused(name: &str) -> Option<&'static str> {
+    for (why, names) in REFUSED {
+        if names.contains(&name) {
+            return Some(why);
+        }
+    }
+    REFUSED_PREFIXES
+        .iter()
+        .find(|(prefix, _)| name.starts_with(prefix))
+        .map(|(_, why)| *why)
 }
 
 /// Write the file back out, quoted so that reading it returns what went in.
@@ -231,6 +362,104 @@ EMPTY=
             parsed.rejected[0].reason
         );
         assert_eq!(parsed.rejected[2].reason, "no `=` in `just a sentence`");
+    }
+
+    /// **The standing known-positive for the denylist.** Every name on it,
+    /// individually, because a list is only as good as its entries and the one
+    /// that silently fell out is the one somebody sets.
+    ///
+    /// Through `parse` rather than `check`, so the paste route is covered too:
+    /// the two are a `check` apart today and a refusal that only the typed form
+    /// enforced would be a refusal with a file-shaped way around it.
+    #[test]
+    fn a_name_that_makes_something_run_code_is_refused() {
+        let every: Vec<&str> = REFUSED
+            .iter()
+            .flat_map(|(_, names)| names.iter().copied())
+            .chain(["BASH_FUNC_x", "GIT_CONFIG_COUNT", "FIRETOWER_SESSION"])
+            .collect();
+        assert!(
+            every.len() >= 25,
+            "the list emptied out: {} entries",
+            every.len()
+        );
+
+        for name in every {
+            let parsed = parse(&format!("KEPT=1\n{name}=anything\nALSO=2"));
+
+            assert_eq!(
+                names(&parsed),
+                ["KEPT", "ALSO"],
+                "{name} was stored and would reach a shell"
+            );
+            let reason = &parsed.rejected[0].reason;
+            assert!(
+                reason.contains(name),
+                "the refusal has to say which name: {reason}"
+            );
+            assert!(
+                reason.ends_with("so it isn't stored"),
+                "and what happened to it: {reason}"
+            );
+        }
+    }
+
+    /// **The bait**, for the negative half of the rule above. A denylist that
+    /// grew until it caught ordinary configuration would be deleted by the
+    /// first person it cost an afternoon, so what it does *not* refuse is as
+    /// much a part of it as what it does.
+    ///
+    /// `ENV` is refused and `APP_ENV` is not, which is the pair that says the
+    /// rule is about the exact name a shell reads.
+    #[test]
+    fn ordinary_configuration_is_still_stored() {
+        let parsed = parse(
+            "DATABASE_URL=postgres://localhost/app\n\
+             NODE_ENV=production\n\
+             APP_ENV=staging\n\
+             PATH_TO_FIXTURES=./fixtures\n\
+             PYTHONPATH=./src\n\
+             NODE_PATH=./node_modules\n\
+             PSQL=psql\n\
+             GIT_AUTHOR_NAME=Ana\n\
+             ENVIRONMENT=ci\n\
+             LD_FLAGS=-lm\n\
+             SHELL=/bin/zsh\n\
+             FIRE_TOWER=no",
+        );
+
+        assert!(
+            parsed.rejected.is_empty(),
+            "none of this is a way to run code: {:?}",
+            parsed.rejected
+        );
+        assert_eq!(parsed.variables.len(), 12);
+    }
+
+    /// A shell reads `BASH_ENV`, not `bash_env`, so the refusal is about the
+    /// name a shell would act on rather than about how somebody spelled it.
+    /// Folding would refuse a variable that does nothing and say it was
+    /// dangerous.
+    #[test]
+    fn the_rule_is_the_exact_name_a_shell_reads() {
+        assert!(check("BASH_ENV").is_err());
+        assert!(check("bash_env").is_ok());
+        assert!(check("BASH_ENV_FILE").is_ok());
+    }
+
+    /// The same list, asked for by a reader rather than a writer.
+    ///
+    /// `check` runs where a name is accepted, and the `environment:<id>` vault
+    /// scope has a route into it that never passes through one — so the
+    /// resolver asks again. Both ends have to be the same list, which is what
+    /// this pins.
+    #[test]
+    fn a_reader_can_ask_the_same_question() {
+        assert_eq!(
+            refused("LD_PRELOAD"),
+            Some("changes what code a program loads")
+        );
+        assert_eq!(refused("DATABASE_URL"), None);
     }
 
     #[test]
