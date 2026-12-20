@@ -94,6 +94,32 @@ export function EnvironmentSection({
   const directory = directories.find((d) => `d/${d.slug}` === root);
 
   const chosen = feed.data.find((e) => e.id === environmentId) ?? null;
+  /**
+   * It points at one, and this reader cannot see it.
+   *
+   * **Three states, not two.** `chosen` is `null` for both "points at nothing"
+   * and "points at something I may not read", and drawing `None` for the
+   * second told somebody their sessions start bare. They do not start at all:
+   * `starting_point` answers `Unreadable` and `api::sessions` refuses the
+   * launch. The pointer is what tells them apart, and it is on the project
+   * whether or not the environment is on the list.
+   *
+   * Only once the list has arrived. While it is loading everything is absent
+   * from it, and a refusal drawn over a request still in flight is a screen
+   * that cries wolf on every open.
+   */
+  const unreadable = !!environmentId && !chosen && !feed.loading && !feed.error;
+  /**
+   * Whether `None` is a thing this screen knows.
+   *
+   * **Only the pointer says it.** A list that has not arrived holds nothing,
+   * and an unreadable environment is not in the one that has — so `chosen`
+   * being null is not an answer, and reading it as one is the defect. The
+   * button names the field instead whenever there is a pointer it cannot
+   * resolve, which covers the moment before the list lands as well as the
+   * reader who may never see it.
+   */
+  const pointsAtNothing = !environmentId;
   /* D3, asked before a choice is offered rather than after it is made. Both
      halves, because the picker draws both. See `reachableFrom`. */
   const { near, far } = reachableFrom(project.path, feed.data);
@@ -132,7 +158,15 @@ export function EnvironmentSection({
           className="btn plain"
           data-testid="project-environment-pick"
         >
-          {chosen ? chosen.name : COPY.picker.none}
+          {/* **Never `None` for a pointer that is set.** The control still
+              opens, because clearing it is the one way out of this state and
+              the server keeps it open deliberately: `deselect` asks `Admin` on
+              the project and *nothing* of the environment, "so somebody who
+              administers a project can always get it out of a configuration
+              they cannot read". Taking the control away here would shut the
+              door the server left open. It names the field rather than a value
+              it cannot read — the convention `COPY.chip.unset` states. */}
+          {chosen ? chosen.name : pointsAtNothing ? COPY.picker.none : COPY.picker.title}
           <span className="text-mute">
             <Icon of={ChevronDown} size={14} />
           </span>
@@ -160,6 +194,15 @@ export function EnvironmentSection({
           </button>
         )}
       </div>
+
+      {/* What the launch will say, said before somebody presses it. In the
+          facts sheet's place, because it is what there is to know about what
+          this project starts with. */}
+      {unreadable && (
+        <p className="mt-3 max-w-[72ch] text-ui text-dim" data-testid="project-environment-unreadable">
+          {COPY.picker.unreadable}
+        </p>
+      )}
 
       {trouble && <p className="mt-2 text-ui text-brick" data-testid="project-environment-trouble">{trouble}</p>}
 

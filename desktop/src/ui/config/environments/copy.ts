@@ -248,6 +248,26 @@ export const COPY = {
     title: "Environment",
     /** Pointing at none. One state rather than a thing to identify. */
     none: "None",
+    /**
+     * It points at one this reader cannot see.
+     *
+     * **The server's, and it is why there is no new string here.**
+     * `api::sessions` refuses the launch with exactly this sentence —
+     * `Starts::Unreadable` — and the mobile surface draws it too. Three
+     * surfaces, one set of words, because they are one fact: a session started
+     * here will not start.
+     *
+     * **Not the same state as `none`, and that is the defect this exists for.**
+     * The section looked the environment up in the list it can read and drew
+     * `None` when it was not there, which told somebody their sessions start
+     * bare. They do not — they do not start at all. A pointer that is set and
+     * a pointer that is unreadable are two states and a bare `find` cannot
+     * tell them apart.
+     *
+     * `copy.test.ts` holds it to `api/sessions.rs`.
+     */
+    unreadable:
+      "This project starts its sessions with an environment you can't read. Ask whoever administers it for access.",
     /** The one way through to the editor. Nothing in the section is editable. */
     edit: "Edit",
     /**

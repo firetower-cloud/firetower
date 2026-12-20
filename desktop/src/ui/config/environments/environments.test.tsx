@@ -100,7 +100,17 @@ const draw = (cache: QueryClient, node: React.ReactNode) =>
  */
 function text(html: string): string {
   const labels = [...html.matchAll(/(?:aria-label|title)="([^"]*)"/g)].map((m) => m[1]);
-  return `${html.replace(/<[^>]*>/g, " ")} ${labels.join(" ")}`.replace(/\s+/g, " ");
+  /* **Entities decoded, or the haystack is not what anybody reads.** React
+     escapes an apostrophe to `&#x27;`, so asserting a sentence holding `can't`
+     against the raw markup fails for a reason that has nothing to do with the
+     sentence — which is the same mistake as matching across a line break. */
+  return `${html.replace(/<[^>]*>/g, " ")} ${labels.join(" ")}`
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ");
 }
 
 /* ── The list ──────────────────────────────────────────────────────────── */
@@ -462,6 +472,91 @@ describe("the project's environment", () => {
 
   it("carries the filing chip beside the control", () => {
     expect(text(section("env_prod"))).toContain("Who can access it");
+  });
+
+  /**
+   * **Points at nothing, and points at something unreadable, are two states.**
+   *
+   * `chosen` is `null` for both — the environment is looked up in the list the
+   * reader can see, and an unreadable one is not in it — so a bare `find` drew
+   * `None` over a project whose sessions will not start at all. The pointer is
+   * what tells them apart.
+   *
+   * Each case below is a different *pair*: what is drawn, and what is not. A
+   * test that only asserted the sentence appears would pass while `None` sat
+   * beside it saying the opposite.
+   */
+  describe("when it points at one the reader cannot see", () => {
+    /* The list holds the sandbox and not `env_hidden`, which is what being
+       unable to read it looks like from here. */
+    const hidden = () =>
+      draw(
+        seeded({ environments: [far] }),
+        <EnvironmentSection project={project()} environmentId="env_hidden" />,
+      );
+
+    it("says what the launch will say", () => {
+      expect(text(hidden())).toContain(COPY.picker.unreadable);
+    });
+
+    /** The defect itself: the sentence is worth nothing if `None` is beside it. */
+    it("does not say None", () => {
+      expect(text(hidden())).not.toContain(COPY.picker.none);
+    });
+
+    /**
+     * **The control stays.** `deselect` asks `Admin` on the project and
+     * nothing of the environment, so that somebody who administers a project
+     * can always get it out of a configuration they cannot read — and a screen
+     * that removed the picker here would shut the one door the server left
+     * open.
+     */
+    it("leaves the way out open", () => {
+      expect(hidden()).toContain('data-testid="project-environment-pick"');
+    });
+
+    /** Nothing is claimed about a bundle nobody here can read. */
+    it("draws no facts and no chip", () => {
+      const out = hidden();
+      expect(text(out)).not.toContain(COPY.picker.factVariables);
+      expect(text(out)).not.toContain("Who can access it");
+      expect(text(out)).not.toContain(COPY.picker.edit);
+    });
+
+    /**
+     * **And the other state still reads the other way.** Both of these pass if
+     * the branch is inverted and only one of them is written down, which is
+     * what makes them a pair rather than two tests.
+     */
+    it("still says None when it genuinely points at nothing", () => {
+      const out = draw(
+        seeded({ environments: [environment(), far] }),
+        <EnvironmentSection project={project()} environmentId={null} />,
+      );
+      expect(text(out)).toContain(COPY.picker.none);
+      expect(text(out)).not.toContain(COPY.picker.unreadable);
+    });
+
+    /**
+     * **Not while the list is still arriving.** Everything is absent from a
+     * list that has not loaded, so the pointer would read as unreadable on
+     * every open — a refusal drawn over a request in flight.
+     */
+    it("claims neither state while the list is still coming", () => {
+      const cache = new QueryClient({
+        defaultOptions: { queries: { retry: false, refetchOnMount: false } },
+      });
+      cache.setQueryData(getMeQueryKey(), ME);
+      cache.setQueryData(getListReposQueryKey(), REPOS);
+      const out = draw(
+        cache,
+        <EnvironmentSection project={project()} environmentId="env_hidden" />,
+      );
+      expect(text(out)).not.toContain(COPY.picker.unreadable);
+      /* And not `None` either: a pointer that is set is not nothing, and a
+         list that has not arrived cannot say which one it is. */
+      expect(text(out)).not.toContain(COPY.picker.none);
+    });
   });
 
   /**
