@@ -928,12 +928,19 @@ pub(super) async fn send_turn(
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 
-    state
+    // Held rather than sent when the agent is mid-turn, so a second person
+    // typing does not land inside the turn the first one started.
+    let queued = state
         .fleet
-        .send_turn(&host, &id, &text, &turn.images)
+        .send_or_queue_turn(&host, &id, &text, &turn.images)
         .await
         .map_err(|e| ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")))?;
 
+    // `sent` stays true either way. It answers "did Firetower take this", and
+    // a held message has been taken — it is durable, it is ordered, and it
+    // goes without anybody typing it again. Reporting false would read in the
+    // composer as a message that failed.
+    let _ = queued;
     Ok(Json(Sent { sent: true }))
 }
 

@@ -3885,6 +3885,60 @@ impl Fleet {
         Ok(())
     }
 
+    /// Whether this session's agent is in the middle of a turn.
+    ///
+    /// Read from the agent's own output, so it is false for the window between
+    /// a message being sent and the agent's first line about it. The delivery
+    /// path lives with that by also refusing while one is in flight; a person's
+    /// turn lives with it because the cost is the same message the composer
+    /// would have sent anyway, a moment earlier.
+    pub async fn mid_turn(&self, session_id: &SessionId) -> bool {
+        self.progress
+            .read()
+            .await
+            .get(session_id.as_str())
+            .is_some_and(|p| p.in_turn)
+    }
+
+    /// Say something to the agent, or hold it until the turn it is in ends.
+    ///
+    /// **The queue two people in one conversation need.** Without it a turn
+    /// sent while the agent is working lands inside the turn somebody else
+    /// started, and the two read as one request.
+    ///
+    /// It is the same queue a child's hand-back waits in, rather than a second
+    /// one beside it. That queue is already durable, already refuses to send
+    /// mid-turn, already re-holds what a host would not take, and is already
+    /// drained by the status change that ends a turn — four properties a
+    /// person's message wants for exactly the reasons a child's result does.
+    /// `from_session` is null, which is what says a person sent this.
+    ///
+    /// Returns whether it was held rather than sent.
+    ///
+    /// **Pictures go immediately.** The queue carries text, so a message with
+    /// an image in it takes the old path rather than losing the image on the
+    /// way through. Rare — a picture is something somebody attaches to a fresh
+    /// question, not to a line thrown in mid-turn — and the alternative is
+    /// dropping bytes somebody chose to send.
+    pub async fn send_or_queue_turn(
+        &self,
+        host_id: &HostId,
+        session_id: &SessionId,
+        text: &str,
+        images: &[ft_core::turn::Attached],
+    ) -> Result<bool> {
+        if images.is_empty() && self.mid_turn(session_id).await {
+            self.db.queue_delivery(session_id, None, text).await?;
+            // No-ops while the turn is still running; the status change that
+            // ends it calls this again. Here so that a turn which ended
+            // between the check above and this line is not waited on.
+            self.drain_deliveries(session_id).await;
+            return Ok(true);
+        }
+        self.send_turn(host_id, session_id, text, images).await?;
+        Ok(false)
+    }
+
     pub async fn send_turn(
         &self,
         host_id: &HostId,
@@ -5863,6 +5917,87 @@ mod tests {
                 .iter()
                 .any(|turn| turn.contains("ft:handback") && turn.contains("All done.")),
             "the lead should be told what the child came to rest on, got {handed:?}"
+        );
+    }
+
+    /// A second person typing while the agent works does not land inside the
+    /// turn the first one started.
+    ///
+    /// The whole reason the queue is part of multiplayer rather than a
+    /// refinement on top of it: widening `may_speak` without this puts two
+    /// people's requests into one turn, where the agent reads them as one.
+    #[tokio::test]
+    async fn a_turn_sent_while_the_agent_works_is_held_until_it_stops() {
+        let mut it = lead_with_a_worker().await;
+        it.fleet.ensure_reader(&it.lead).await;
+        // Mid-turn, as the agent's own output would say it.
+        it.fleet
+            .progress
+            .write()
+            .await
+            .get_mut(it.lead.as_str())
+            .expect("a reader for this session")
+            .in_turn = true;
+
+        let host = it.host.clone();
+        let queued = it
+            .fleet
+            .send_or_queue_turn(&host, &it.lead, "⟦ft:from:u/dennis:Dennis Hu⟧\nlook at tax.rs", &[])
+            .await
+            .unwrap();
+
+        assert!(queued, "mid-turn, it should be held rather than sent");
+        assert!(
+            it.turns_sent().is_empty(),
+            "nothing should have reached the host while the agent was working"
+        );
+        // **`waiting()` is destructive** — it calls `take_deliveries`, which
+        // claims the rows as it reads them. Asserting the queue is non-empty
+        // with it here consumed the very message the drain below is meant to
+        // send, and the test failed against an implementation that was right.
+        // So durability is asserted by the message surviving to the far side
+        // of the drain, which is the thing that actually matters.
+
+        // The turn ends; the status change that ends it is what drains.
+        it.fleet
+            .progress
+            .write()
+            .await
+            .get_mut(it.lead.as_str())
+            .expect("a reader for this session")
+            .in_turn = false;
+        it.fleet.drain_deliveries(&it.lead).await;
+
+        let sent = it.turns_sent();
+        assert_eq!(sent.len(), 1, "it should go once the agent stops, got {sent:?}");
+        assert!(
+            sent[0].contains("look at tax.rs") && sent[0].contains("ft:from:u/dennis"),
+            "and arrive whole, with its attribution intact: {sent:?}"
+        );
+    }
+
+    /// The common case must not pay for the queue.
+    ///
+    /// A guard for "held when working" that never checks the other branch goes
+    /// green against an implementation that holds *everything* — which would
+    /// make every message in every single-person session wait for a drain.
+    #[tokio::test]
+    async fn a_turn_sent_to_an_idle_agent_goes_straight_out() {
+        let mut it = lead_with_a_worker().await;
+        it.fleet.ensure_reader(&it.lead).await;
+
+        let host = it.host.clone();
+        let queued = it
+            .fleet
+            .send_or_queue_turn(&host, &it.lead, "find where it goes", &[])
+            .await
+            .unwrap();
+
+        assert!(!queued, "an idle agent should be spoken to directly");
+        assert_eq!(it.turns_sent().len(), 1, "and the message should have gone");
+        assert!(
+            it.waiting().await.is_empty(),
+            "with nothing left in the queue behind it"
         );
     }
 
