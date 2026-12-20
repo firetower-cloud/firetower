@@ -26,13 +26,21 @@
 //! This is the one way this module differs from [`crate::projects`], which it
 //! is otherwise modelled on line for line, and it is not a stylistic choice.
 //!
-//! The worker runs a setup script under `sh -lc` — a login shell — and
-//! `ft_core::dotenv::check` validates a variable *name* for syntax only. There
-//! is no denylist anywhere. So an author who can set `BASH_ENV`,
-//! `NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `PYTHONSTARTUP` or
-//! `GIT_SSH_COMMAND` on a shared environment runs their code in a colleague's
-//! session, with no setup script involved at all. A variable *name* is
-//! therefore the same kind of thing as a grant.
+//! The worker runs a setup script under `sh -lc` — a login shell — so an
+//! author who can set `BASH_ENV`, `NODE_OPTIONS`, `LD_PRELOAD`,
+//! `DYLD_INSERT_LIBRARIES`, `PYTHONSTARTUP` or `GIT_SSH_COMMAND` on a shared
+//! environment runs their code in a colleague's session, with no setup script
+//! involved at all. A variable *name* is therefore the same kind of thing as a
+//! grant.
+//!
+//! **Those six names are refused now**, which is `ft_core::dotenv::check`'s
+//! denylist and not this module's doing — it is asked at the write and asked
+//! again by the resolver, because the vault route below does not pass through
+//! either. It does not make the level below a formality: a denylist is the
+//! names somebody has thought of, and the setup script is executable outright
+//! and on no list at all. [`Starting::setup`] is what now carries it to the
+//! worker that runs it, which is why the `admin` above is the whole of what
+//! stands between an author and a colleague's machine.
 //!
 //! The consequence, written here because it is the rule every method below
 //! obeys:
@@ -306,10 +314,24 @@ pub struct Brought {
 #[derive(Debug, Clone)]
 pub struct Starting {
     pub id: ft_core::EnvironmentId,
-    /// For a sentence naming what a session was about to start with.
+    /// For a sentence naming what a session was about to start with, and for
+    /// the two events the worker emits about its setup script.
     pub name: String,
     /// Where the variables go inside a checkout, or nothing.
     pub env_file: Option<String>,
+    /// What runs in the workspace before the agent does, or nothing.
+    ///
+    /// **Read here, and run by the worker.** This used to be the one column
+    /// this resolver deliberately left alone, on the grounds that there was no
+    /// workspace-level setup in the protocol — so an author could write a
+    /// script, save it, and nothing would ever run it.
+    /// `ft_proto::WorkspaceSetup` is that protocol change, and this is the
+    /// column it carries.
+    ///
+    /// Blank is nothing: `check_setup` stores `None` for an empty script, and
+    /// a row written before it did is still read as nothing rather than as a
+    /// shell invoked on an empty string.
+    pub setup: Option<String>,
     /// The repositories it brings, in the order they are checked out.
     pub brings: Vec<Brought>,
 }
@@ -989,22 +1011,23 @@ impl Environments {
         // built from a slug that is unique within one organisation rather than
         // across the installation, so `subpath(e.path, 0, 2) =
         // subpath(p.path, 0, 2)` can be true of two rows in two of them.
-        let found: Option<(String, String, Option<String>)> = sqlx::query_as(&format!(
-            "SELECT e.id, e.name, e.env_file FROM environments e, projects p \
+        let found: Option<(String, String, Option<String>, Option<String>)> =
+            sqlx::query_as(&format!(
+                "SELECT e.id, e.name, e.env_file, e.setup FROM environments e, projects p \
               WHERE e.id = $2 AND p.id = $3 \
                 AND e.org_id = $4 AND p.org_id = $4 \
                 AND subpath(e.path, 0, 2) = subpath(p.path, 0, 2) \
                 AND {visible}",
-            visible = filed_where("e", 1, 4, Level::Viewer),
-        ))
-        .bind(person)
-        .bind(&environment)
-        .bind(project)
-        .bind(scoped.org_id())
-        .fetch_optional(scoped.pool())
-        .await
-        .context("reading the environment a project starts with")?;
-        let Some((id, name, env_file)) = found else {
+                visible = filed_where("e", 1, 4, Level::Viewer),
+            ))
+            .bind(person)
+            .bind(&environment)
+            .bind(project)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
+            .await
+            .context("reading the environment a project starts with")?;
+        let Some((id, name, env_file, setup)) = found else {
             return Ok(Starts::Unreadable);
         };
 
@@ -1040,6 +1063,10 @@ impl Environments {
             id: ft_core::EnvironmentId::from_stored(id),
             name,
             env_file,
+            // Blank is nothing, for the reason the field gives: a worker handed
+            // an empty script would start a shell to run nothing and emit a
+            // step about having done it.
+            setup: setup.filter(|s| !s.trim().is_empty()),
             brings: brought,
         }))
     }

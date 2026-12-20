@@ -2022,7 +2022,14 @@ pub enum Step {
     Worktree,
     /// A plain directory, for an agent running without a repository.
     Workspace,
-    /// The repository's own setup command, if it has one.
+    /// Every setup script this session runs, if it runs any.
+    ///
+    /// One step for all of them rather than one each: a session can run a
+    /// script per checkout and one more for the environment its project starts
+    /// with, and a checklist whose length depends on how many repositories
+    /// somebody happened to name is not a shape anybody can read. Which script
+    /// is running is the step's detail — a repository's slug, or the
+    /// environment's name.
     Setup,
     /// Start the agent under tmux.
     Launch,
@@ -2045,8 +2052,14 @@ impl Step {
     ///
     /// Decided once, when the session is created, from what it was asked for.
     /// A bare agent has no repository to fetch and nothing to branch from; a
-    /// repository without a setup command skips that too. Showing a step that
-    /// will never run is its own kind of lie.
+    /// session with no setup script anywhere skips that too. Showing a step
+    /// that will never run is its own kind of lie.
+    ///
+    /// `has_setup` is **any** of them — a repository's or the project
+    /// environment's. A bare agent can have one now: a project's environment
+    /// brings a script whether or not anything is checked out, which is why
+    /// this takes two independent flags rather than reading setup off a
+    /// repository.
     pub fn plan(has_repo: bool, has_setup: bool) -> Vec<Step> {
         let mut steps = if has_repo {
             vec![Step::Fetch, Step::Worktree]
