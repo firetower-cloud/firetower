@@ -25,7 +25,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Check, ChevronDown, Plus } from "lucide-react-native";
+import { Check, ChevronDown, Plus, type LucideIcon } from "lucide-react-native";
 import { Waiting } from "~/ui/Waiting";
 import { COLUMN_MAX } from "~/ui/measure";
 import { useTheme } from "~/design/theme";
@@ -126,8 +126,21 @@ export function Picker({
    * honest answer to "which one" can be *none of these yet*, and a picker that
    * could only offer what already existed is how this app ended up unable to
    * add a repository at all.
+   *
+   * **Not every way out adds something.** The glyph was `Plus`, written into
+   * the row, which is right for *Connect a repository* and wrong for a row
+   * that goes and reads one: the project picker's way through to what a
+   * project starts its sessions with adds nothing at all. So the glyph is the
+   * caller's, `Plus` when it says nothing, and `detail` is the same second
+   * line a `Choice` already carries — the environment's name, under a row
+   * that leaves to go and read it.
    */
-  action?: { label: string; onPress: () => void };
+  action?: {
+    label: string;
+    detail?: string;
+    icon?: LucideIcon;
+    onPress: () => void;
+  };
   /**
    * What is being fetched, while there is nothing to choose from yet.
    *
@@ -268,8 +281,20 @@ export function Picker({
               className="mt-1 flex-row items-center gap-3 border-t border-line-soft px-5 py-3.5"
               android_ripple={{ color: color.overlay }}
             >
-              <Plus color={color.dim} size={16} />
-              <Text className="font-medium text-title text-dim">{action.label}</Text>
+              {(() => {
+                const Glyph = action.icon ?? Plus;
+                return <Glyph color={color.dim} size={16} />;
+              })()}
+              <View className="min-w-0 flex-1">
+                <Text numberOfLines={1} className="font-medium text-title text-dim">
+                  {action.label}
+                </Text>
+                {action.detail ? (
+                  <Text numberOfLines={1} className="mt-0.5 font-sans text-meta text-mute">
+                    {action.detail}
+                  </Text>
+                ) : null}
+              </View>
             </Pressable>
           ) : null}
         </ScrollView>
