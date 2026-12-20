@@ -3049,7 +3049,15 @@ You are in the directory that holds them, not inside one of them.              P
         — every one of them, which is why `written` is collected across all the
         checkouts rather than per checkout. This script runs after the last of
         those files is written, so it is the one that can read all of them. */
-        if let Some(setup) = &spec.setup {
+        //
+        // **Blank is nothing, asked here as well as at the resolver.** Most
+        // environments set no script, and a worker that took `Some("")`
+        // literally would fork a login shell to run no command and tick off a
+        // step for it on every session in the project. The resolver filters
+        // too, and this is not the duplicate it looks like: that one keeps the
+        // step out of the plan, and this one is what makes it true of any
+        // caller. `RepoSpec::setup` is asked the same question in the same way.
+        if let Some(setup) = spec.setup.as_ref().filter(|s| !s.script.trim().is_empty()) {
             let whose = format!("{} environment", setup.name);
             self.run_setup(
                 &id,
@@ -7531,6 +7539,55 @@ mod tests {
         assert!(
             details.iter().any(|d| d.starts_with("acme/backend")),
             "the repository's own script stopped being reported: {details:?}"
+        );
+
+        cleanup(&id).await;
+    }
+
+    /// **An environment with no script starts no shell.**
+    ///
+    /// Most of them have none, and the cost of getting this wrong is paid by
+    /// every session in every project rather than by whoever set the field: a
+    /// login shell forked to run no command, and a step ticked off for it.
+    ///
+    /// The frame here carries a blank one rather than nothing, which is the
+    /// case a `Some` check lets through — the resolver filters it as well, and
+    /// this is the half that holds for any caller.
+    #[tokio::test]
+    async fn an_environment_with_a_blank_script_runs_nothing_and_says_nothing() {
+        let (_origin, remote) = origin().await;
+        let home = TempDir::new().unwrap();
+        let worker = std::sync::Arc::new(Worker::open(home.path()).await.unwrap());
+        let id = SessionId::new();
+
+        let out = exchange(
+            &worker,
+            vec![hello(), with_workspace_setup(&remote, &id, None, "   \n  ")],
+        )
+        .await;
+
+        let kinds: Vec<&EventKind> = out
+            .iter()
+            .filter_map(|f| match f {
+                ToServer::Event { kind, .. } => Some(kind),
+                _ => None,
+            })
+            .collect();
+
+        assert!(
+            !kinds.iter().any(|k| matches!(
+                k,
+                EventKind::StepStarted { step: Step::Setup } | EventKind::SetupFinished { .. }
+            )),
+            "a step was narrated for a script that does not exist"
+        );
+        // And the session is otherwise ordinary: the bait is that a blank
+        // script must cost nothing, not that it must break the launch.
+        assert!(
+            kinds
+                .iter()
+                .any(|k| matches!(k, EventKind::AgentLaunched { .. })),
+            "the session did not start at all, so this proves nothing"
         );
 
         cleanup(&id).await;

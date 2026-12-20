@@ -3223,6 +3223,31 @@ async fn environment_writes_to(
         .unwrap());
 }
 
+/// The setup script an environment runs, through the only thing that writes
+/// the column.
+///
+/// `change` takes the whole edit, so a caller that wants both a script and a
+/// file has to say both — absent means cleared, which is what the form means
+/// by emptying a field.
+async fn environment_runs(
+    state: &AppState,
+    owner: &str,
+    environment: &ft_core::EnvironmentId,
+    name: &str,
+    script: &str,
+) {
+    assert!(state
+        .environments
+        .change(
+            owner,
+            &slug_of(state, owner).await,
+            environment.as_str(),
+            &serde_json::from_value(serde_json::json!({ "name": name, "setup": script })).unwrap(),
+        )
+        .await
+        .unwrap());
+}
+
 /// A variable held for an environment.
 ///
 /// **Written straight to the scope**, which is how
@@ -3689,6 +3714,146 @@ async fn an_environment_cannot_hand_a_session_a_name_that_runs_code() {
             "{refused} reached a file the session's tooling sources"
         );
     }
+}
+
+/// **The script a project's environment carries leaves the control plane.**
+///
+/// `environments.setup` was editable, stored, and read by nothing: the
+/// resolver left the column alone because there was no workspace-level setup
+/// in the protocol. This is the half that is this crate's — the worker's own
+/// `an_environments_setup_script_runs_in_the_assembled_workspace` is what
+/// proves it then runs.
+///
+/// **No repository here has a script of its own**, which is the bait for the
+/// second assertion: the checklist a session page draws is decided here,
+/// before the worker does anything, and a plan built only from repositories
+/// would leave `Running setup` off a session that runs one.
+#[tokio::test]
+async fn an_environments_setup_script_is_sent_with_the_session() {
+    let (state, principal, host, ready, owner, created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    // Connected with no setup script, so nothing but the environment can put
+    // the step in the plan.
+    let web = connected_by(
+        &state,
+        &owner,
+        "acme/web",
+        "git@github.com:acme/web.git",
+        "",
+    )
+    .await;
+
+    let (project, environment) =
+        a_project_starting_with(&state, &owner, "Platform", &[], &[]).await;
+    environment_runs(
+        &state,
+        &owner,
+        &environment,
+        "Platform",
+        "docker compose up -d db && pnpm install",
+    )
+    .await;
+
+    let (_, Json(session)) = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(principal),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "repoId": web.id.as_str(),
+                "projectId": project,
+                "hostId": host.id.as_str(),
+                "prompt": "start on the web app",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect("it starts");
+
+    let frame = handed_to_worker(&created).await;
+    let setup = frame
+        .setup
+        .as_ref()
+        .expect("the environment's setup script never left the control plane");
+    assert_eq!(setup.script, "docker compose up -d db && pnpm install");
+    // Which one it was, because the worker has no environments to look a name
+    // up in and the events about the script are its.
+    assert_eq!(setup.name, "Platform");
+    // Not a checkout's. The two are different scripts in different
+    // directories, and a session can carry both — so the one script in this
+    // frame has to be on the workspace and not on the repository.
+    assert!(
+        frame
+            .repos
+            .first()
+            .and_then(|r| r.setup.as_deref())
+            .unwrap_or_default()
+            .trim()
+            .is_empty(),
+        "the environment's script was put on a repository"
+    );
+
+    // And the session says it will run one, before the worker has run
+    // anything.
+    assert!(
+        session.steps.contains(&ft_core::Step::Setup),
+        "the checklist leaves out a step this session will take: {:?}",
+        session.steps
+    );
+}
+
+/// A blank setup script is nothing, not an empty shell.
+///
+/// `check_setup` stores `None` for one, and a row written before it did is
+/// still read as nothing — otherwise every session in the project starts a
+/// login shell to run no command and ticks off a step for it.
+#[tokio::test]
+async fn a_blank_setup_script_is_not_sent_at_all() {
+    let (state, principal, host, ready, owner, created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let web = connected_by(
+        &state,
+        &owner,
+        "acme/web",
+        "git@github.com:acme/web.git",
+        "",
+    )
+    .await;
+    let (project, environment) =
+        a_project_starting_with(&state, &owner, "Platform", &[], &[]).await;
+
+    // Past `check_setup`, which is the only route that trims — the column is
+    // reachable without it, exactly as the variables' scope is.
+    sqlx::query("UPDATE environments SET setup = $1 WHERE id = $2")
+        .bind("   \n  ")
+        .bind(environment.as_str())
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+
+    let (_, Json(session)) = super::sessions::create_session(
+        Acting(state.clone()),
+        Extension(principal),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "repoId": web.id.as_str(),
+                "projectId": project,
+                "hostId": host.id.as_str(),
+                "prompt": "start",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect("it starts");
+
+    let frame = handed_to_worker(&created).await;
+    assert!(frame.setup.is_none(), "a shell was started to run nothing");
+    assert!(
+        !session.steps.contains(&ft_core::Step::Setup),
+        "the checklist waits forever on a step nothing will finish: {:?}",
+        session.steps
+    );
 }
 
 /// A codebase an environment brings that this person has not connected is

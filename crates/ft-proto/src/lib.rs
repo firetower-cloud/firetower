@@ -100,14 +100,15 @@ use serde::{Deserialize, Serialize};
 ///      worth a version rather than a shrug.
 /// 25 — a workspace has a setup script of its own
 ///      (`CreateWorkspace.setup`), which is the one an environment carries and
-///      the first that is not a checkout's. An older worker reads the field as
-///      nothing and starts the session anyway: the script a project's
-///      environment says every session begins with would not have run, no step
-///      would say so, and the agent would come up in a workspace whose
-///      database was never migrated and whose dependencies were never
+///      the first that is not a checkout's. An older worker would read the
+///      field as nothing and start the session regardless: the script a
+///      project's environment says every session begins with would not have
+///      run, no step would say so, and the agent would come up in a workspace
+///      whose database was never migrated and whose dependencies were never
 ///      installed. That is the same shape as 24 — silently delivering nothing
-///      — and the reason the number moves rather than the field being read
-///      optimistically.
+///      — and it is worse than the state before this existed, because nobody
+///      expected the script to run then and everybody will now. So the number
+///      moves, and a worker on 24 is refused at the handshake instead.
 pub const PROTOCOL_VERSION: u32 = 25;
 
 mod codec;
@@ -771,11 +772,14 @@ pub struct CreateWorkspace {
     /// none, which is most sessions.
     ///
     /// `#[serde(default)]` for the shape of the type rather than as a
-    /// fallback: a worker old enough to lack this is refused at the handshake,
-    /// so no frame carrying it is ever read by one. See [`PROTOCOL_VERSION`],
-    /// which moved for this — a worker that read the field as nothing would
-    /// start the session regardless, with the script somebody configured never
-    /// having run and no step on screen saying so.
+    /// fallback: **a worker old enough to lack this never reads a frame
+    /// carrying it**, because it is refused at the handshake and never comes
+    /// online. `Fleet::connect` compares the two numbers and bails before a
+    /// host is marked online, recording `diagnose::protocol_mismatch` against
+    /// it — which names both versions and how to reinstall — and a host that
+    /// is not online is not a candidate in `create_session`. So the mixed
+    /// version window refuses; it does not skip the step. See
+    /// [`PROTOCOL_VERSION`], which moved for this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<WorkspaceSetup>,
 }
