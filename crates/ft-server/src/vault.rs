@@ -815,6 +815,16 @@ impl Vault {
     /// something has to choose, and what chooses is who is asking. Their own
     /// first, then one filed where they may work. The install's own is not
     /// considered: it belongs to the deployment and is asked for by name.
+    ///
+    /// **Three clauses, because an *attached* row is reached by none of the
+    /// first two.** It has no path, so [`crate::access::filed_where`] cannot
+    /// see it, and its owner is the root the thing it belongs to is under
+    /// rather than the person asking — so an environment filed in a directory
+    /// held every one of its variables and nobody at all could address one,
+    /// administrator of that directory included.
+    /// [`crate::access::sealed_under`] is the third, and it answers only for
+    /// rows the other two cannot: `path IS NULL` is in the predicate, so a
+    /// filed secret is still decided by its path and by that alone.
     pub async fn owner_for(
         &self,
         org: &Org,
@@ -826,9 +836,10 @@ impl Vault {
         Ok(sqlx::query_scalar(&format!(
             "SELECT s.owner FROM secrets s
               WHERE s.org_id = $4 AND s.scope = $2 AND s.name = $3
-                AND (s.owner = $1 OR {visible})
+                AND (s.owner = $1 OR {visible} OR {attached})
               ORDER BY (s.owner = $1) DESC LIMIT 1",
-            visible = crate::access::filed_where("s", 1, 4, at_least)
+            visible = crate::access::filed_where("s", 1, 4, at_least),
+            attached = crate::access::sealed_under("s", 1, 4, at_least),
         ))
         .bind(person)
         .bind(scope)

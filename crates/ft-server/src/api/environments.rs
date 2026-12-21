@@ -1890,4 +1890,125 @@ mod tests {
         .unwrap();
         assert_eq!(seen.variables, [name], "still one name, one row");
     }
+
+    /// **A variable's value comes back, and only to somebody who administers
+    /// the environment.**
+    ///
+    /// Two claims, and the second is why this test plants a row rather than
+    /// asserting an absence over an empty fixture. `environment:<id>` names a
+    /// resource, so `reaching` asks for admin on it; a writer on the directory
+    /// the environment is filed in is the person a `writer` rule would hand it
+    /// to, and the value is there for them to get if the level is wrong.
+    ///
+    /// It is also the standing answer to "does
+    /// [`crate::vault::names_a_resource`] stop a reveal as well as a create".
+    /// It does not, and it should not — a credential you cannot inspect is one
+    /// you cannot verify — so the first assertion here fails the day somebody
+    /// extends that guard to reads.
+    #[tokio::test]
+    async fn an_environments_variable_is_revealed_only_to_somebody_who_administers_it() {
+        let (state, me) = fixture().await;
+        let ana = colleague(&state, "ana").await;
+        let bob = colleague(&state, "bob").await;
+        let nobody = colleague(&state, "cat").await;
+        let directory = a_directory(&state, &me, "Backend").await;
+        granted(&state, &directory, &me, &ana, Level::Admin).await;
+        granted(&state, &directory, &me, &bob, Level::Writer).await;
+        let name = an_incidental_name();
+
+        let (_, Json(filed)) = create_environment(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Json(NewEnvironment {
+                name: "Our CI".into(),
+                description: None,
+                directory_id: Some(directory.parse().unwrap()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(filed.path, "d/backend/our_ci");
+        set_environment_variable(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path((filed.id.as_str().to_string(), name.to_string())),
+            Json(NewVariable {
+                value: "sk_live_shared".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let asking = |who: Principal, scope: String| {
+            let state = state.clone();
+            async move {
+                crate::api::secrets::reveal_secret(
+                    Acting(state),
+                    Extension(who),
+                    Path((scope, name.to_string())),
+                )
+                .await
+            }
+        };
+        let scope = crate::environments::env_scope(&filed.id);
+
+        // An administrator of the directory it is filed in, who is not an
+        // administrator of the installation.
+        let Json(shown) = asking(ana.clone(), scope.clone()).await.unwrap();
+        assert_eq!(shown.value, "sk_live_shared");
+        assert_eq!(shown.scope, scope);
+        assert_eq!(shown.name, name);
+
+        // A writer there, who may see the environment and point their own
+        // project at it, may not read what is in it.
+        for (who, what) in [
+            (bob, "a writer on the directory"),
+            (nobody, "no grant at all"),
+        ] {
+            assert_eq!(
+                asking(who, scope.clone()).await.unwrap_err().code,
+                ErrorCode::NotFound,
+                "{what}",
+            );
+        }
+
+        // And one in somebody's own space, for the person whose space it is.
+        let mine = made(&state, &me, "Acme CI").await;
+        set_environment_variable(
+            Acting(state.clone()),
+            Extension(me.clone()),
+            Path((mine.id.as_str().to_string(), name.to_string())),
+            Json(NewVariable {
+                value: "sk_live_mine".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let Json(shown) = asking(me.clone(), crate::environments::env_scope(&mine.id))
+            .await
+            .unwrap();
+        assert_eq!(shown.value, "sk_live_mine");
+
+        // **Every reveal is logged, which is what makes the route
+        // defensible.** `Reveal` and not `Read`: a session using a value is
+        // routine and a person putting one on screen is the entry somebody
+        // auditing this would come looking for.
+        let org = crate::api::access::acting_in(&me).unwrap().clone();
+        let revealed: Vec<String> = state
+            .vault
+            .access(&org, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.action == "Reveal")
+            .map(|a| a.scope)
+            .collect();
+        assert_eq!(
+            revealed.len(),
+            2,
+            "one entry for each value that reached a screen, and none for a \
+             refusal that reached nothing: {revealed:?}",
+        );
+        assert!(revealed.contains(&scope), "{revealed:?}");
+    }
 }
