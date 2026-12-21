@@ -1317,6 +1317,35 @@ impl Accounts {
         .await
         .context("removing the organisation's access rules")?;
 
+        // **The team structure, which holds the only `on delete restrict` in
+        // the schema.** `team_positions.role_id references roles(id) on
+        // delete restrict`, written by
+        // `20261121120000_agent_teams.sql` so that *"a profile a team uses
+        // cannot be deleted out from under it without somebody reading a
+        // sentence first"*. That is right about deleting a profile and it is
+        // not a rule about deleting the organisation both of them are in:
+        // `roles` cascades from `organizations`, `restrict` is checked at
+        // once rather than at the end of the statement, and the cascade
+        // reaches `roles` while the positions naming them are still here. So
+        // an organisation that has put a profile in a team cannot be deleted
+        // at all — measured, and it is the second thing this delete stopped
+        // on after the first was fixed.
+        //
+        // **By team, which is the organisation a position belongs to**, for
+        // the reason the `grants` statement above gives: a position in
+        // another organisation's team naming a profile here would be a
+        // cross-organisation structure, nothing in this product creates one,
+        // and deleting somebody else's team to make this statement succeed is
+        // a worse answer than failing loudly.
+        sqlx::query(
+            "DELETE FROM team_positions WHERE team_id IN \
+               (SELECT id FROM agent_teams WHERE org_id = $1)",
+        )
+        .bind(org.as_str())
+        .execute(&mut **tx.tx())
+        .await
+        .context("removing the organisation's team structure")?;
+
         // And the row the other thirty-eight tables hang off.
         let gone = sqlx::query("DELETE FROM organizations WHERE id = $1")
             .bind(org.as_str())

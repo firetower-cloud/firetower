@@ -798,6 +798,59 @@ impl Fixture {
         .await
         .expect("an access record");
     }
+
+    /// A profile, a team, and the team using the profile.
+    ///
+    /// Straight into the tables, for [`Fixture::a_credential_in`]'s reason:
+    /// what is being tested is that the organisation can be **deleted** with
+    /// these rows in it, and going through `Roles` and `AgentTeams` would
+    /// test their own validation on the way in and prove nothing more.
+    ///
+    /// `team_positions.role_id references roles(id) on delete restrict` is
+    /// the only `restrict` in the schema, and `roles` cascades from
+    /// `organizations` — so these three rows are what stop an organisation
+    /// being deleted at all.
+    async fn a_team_using_a_profile_in(&self, org: &str) {
+        let plain = self.db.pool().unguarded();
+        let author: Option<String> =
+            sqlx::query_scalar("SELECT id FROM principals WHERE org_id = $1 AND kind = 'user'")
+                .bind(org)
+                .fetch_optional(&plain)
+                .await
+                .expect("somebody in the organisation");
+        sqlx::query(
+            "INSERT INTO roles (id, org_id, path, created_by, name, slug, does) \
+             VALUES ($1 || '_role', $1, ($1 || '_role')::ltree, $2, 'Engineer', \
+                     'engineer', 'writes code')",
+        )
+        .bind(org)
+        .bind(&author)
+        .execute(&plain)
+        .await
+        .expect("a profile");
+        sqlx::query(
+            "INSERT INTO agent_teams (id, org_id, path, created_by, name, slug) \
+             VALUES ($1 || '_team', $1, ($1 || '_team')::ltree, $2, 'Delivery', 'delivery')",
+        )
+        .bind(org)
+        .bind(&author)
+        .execute(&plain)
+        .await
+        .expect("a team");
+        let placed = sqlx::query(
+            "INSERT INTO team_positions (id, team_id, role_id) \
+             VALUES ($1 || '_lead', $1 || '_team', $1 || '_role')",
+        )
+        .bind(org)
+        .execute(&plain)
+        .await
+        .expect("the team's lead")
+        .rows_affected();
+        // **A fixture that wrote nothing is the thing this programme keeps
+        // finding.** Without this, a delete test built on it would be green
+        // against a build with the blocker still in place.
+        assert_eq!(placed, 1, "the team position this test turns on is absent");
+    }
 }
 
 /// **An administrator of one organisation cannot delete another.**
@@ -1471,6 +1524,51 @@ async fn a_refused_cancellation_deletes_nothing() {
         before,
         "the organisation was deleted although its subscription was not ended"
     );
+}
+
+/// **A profile a team uses does not stop the organisation being deleted.**
+///
+/// `team_positions.role_id references roles(id) on delete restrict` — the
+/// only `on delete restrict` in the whole schema, measured from the
+/// catalogue — and `roles` cascades from `organizations`. `restrict` is
+/// checked at once rather than at the end of the statement, so the cascade
+/// reaches `roles` while the positions naming them are still there and the
+/// whole delete is refused.
+///
+/// **Its own test rather than a line in another**, because it is a second
+/// and independent blocker: it is what the owner's *retry* would have
+/// stopped on after the identity half was fixed, and a build that fixed only
+/// one of the two would answer `204` for every organisation without a team
+/// and strand every organisation with one.
+///
+/// Deliberately on an `adopt_organization` organisation, so that nothing
+/// about the administrator's identity is in play and this test fails for one
+/// reason only.
+#[tokio::test]
+async fn a_profile_a_team_uses_does_not_block_deleting_the_organisation() {
+    let stub = CloudStub::cancelling().await;
+    let fixture = fixture(Some(stub.selling.clone())).await;
+
+    let mine = fixture.an_organisation("Acme", "owner@acme.example").await;
+    fixture.a_team_using_a_profile_in(&mine).await;
+    let token = fixture.session_for("owner@acme.example").await;
+
+    let (status, body) = fixture
+        .call(
+            "DELETE",
+            &format!("/api/v1/organizations/{mine}"),
+            Some(&token),
+            None,
+        )
+        .await;
+
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "an organisation that had put a profile in a team was refused, with \
+         its subscription already ended: {body}"
+    );
+    assert_eq!(fixture.rows_of(&mine).await["organizations"], 0);
 }
 
 // ── the paywall ────────────────────────────────────────────────────────────
