@@ -2662,6 +2662,28 @@ fn a_published_migration_is_never_edited() {
             "fd1a3db3b3cae7e14738c7c522d34370f9f05eca03c600231dcfecdd795f169e\
              79fdf46bbf8f00ab7f9468e7fb39369e",
         ),
+        // **0.89.0, the release that carries shared environments.** Written
+        // while `version.txt` said 0.87.0 and listed against 0.88.0 — the
+        // case `UNPUBLISHED`'s note invites, a file landing after a release
+        // commit rather than before it. 0.89.0 is the first tag that carries
+        // it, and the checksum is of the file as that tag holds it.
+        (
+            20261220120000,
+            "firetower-v0.89.0",
+            "77e79bdbbdd339be9a70189716a2d44e0034513cf4a2b9ac239c52032ee48b3b\
+             c24d7a0829d5abc8525575e77b673225",
+        ),
+        // **0.90.0, which carries `who_did_this`.** Renumbered from
+        // 20261220120000 on its merge, because `environments` took that
+        // version while the branch was open. Absent from firetower-v0.89.0
+        // and present in firetower-v0.90.0, so 0.90.0 is the tag that ships
+        // it rather than the one that happened to be current.
+        (
+            20261220130000,
+            "firetower-v0.90.0",
+            "c1fdba3097c27667deafb4ed67e9719c7c65521c58566dbd89ab817e2ccd87bb\
+             c0ea66aa774bac365b749b4a34d5a41c",
+        ),
     ];
 
     /// The programme's migrations that have **not** shipped, and so are still
@@ -2715,24 +2737,11 @@ fn a_published_migration_is_never_edited() {
     // the tag that ships it — by whoever merges that release, which is the
     // arrangement the note above argues for.
     const UNPUBLISHED: &[(i64, &str)] = &[
-        // Environments, written against 0.88.0 and not yet carried by a
-        // release. It moves to `PUBLISHED` with its checksum and the tag that
-        // ships it — by whoever merges that release, which is the arrangement
-        // the note above argues for.
-        //
-        // **It was written against 0.87.0 and says 0.88.0**, which is the case
-        // the assertion below invites rather than a correction to it: the
-        // release that bumped `version.txt` went out while this branch was
-        // open, and this file landed after that release commit rather than
-        // before it. Nothing has applied it, so it is still editable and the
-        // version beside it is the one it will ship no earlier than.
-        (20261220120000, "0.88.0"),
-        // `who_did_this`, renumbered to 20261220130000 on the merge: main
-        // took 20261220120000 for `environments` while this branch was open,
-        // and two migrations cannot share a version. Nothing has applied this
-        // one, so renumbering it is free — which is exactly what being on
-        // this list means.
-        (20261220130000, "0.88.0"),
+        // Empty, and that is the ordinary state between releases rather than
+        // a list someone forgot to fill. A migration is added here the day it
+        // merges, with the `version.txt` it was written against, and moves to
+        // `PUBLISHED` with its checksum and its tag by whoever merges the
+        // release that carries it.
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
