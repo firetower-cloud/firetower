@@ -32,22 +32,14 @@
  * one that component states: the cost of being wrong is unbounded and a yes
  * is one pointer movement.
  */
-import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { useMe } from "~/api/generated/auth/auth";
 import { useBootstrap } from "~/api/generated/meta/meta";
-import { useDeleteMyOrganisation } from "~/api/generated/organization/organization";
-import { why } from "~/data";
-import { useConfirmByName } from "~/ui/Confirm";
-import { copy, deletableOrganisation, deleted } from "~/ui/config/delete-organisation";
+import { copy, deletableOrganisation } from "~/ui/config/delete-organisation";
+import { useDeleteOrganisation } from "~/ui/config/use-delete-organisation";
 
 export function DeleteOrganisation() {
   const me = useMe();
   const boot = useBootstrap({ query: { staleTime: 60_000 } });
-  const confirmByName = useConfirmByName();
-  const remove = useDeleteMyOrganisation();
-  const cache = useQueryClient();
-  const [said, setSaid] = useState<string | null>(null);
 
   const deletable = deletableOrganisation({
     sellsOrganisations: !!boot.data?.billingUrl,
@@ -55,47 +47,34 @@ export function DeleteOrganisation() {
     installation: me.data?.organization ?? null,
     memberships: me.data?.organizations ?? [],
   });
+  /* **The hook before the early return**, which React requires and which is
+     why it takes a nullable organisation rather than being called behind the
+     guard. `go` does nothing without one. */
+  const { go, pending, said } = useDeleteOrganisation(deletable);
   if (!deletable) return null;
-
-  const go = async () => {
-    if (remove.isPending) return;
-    const sure = await confirmByName({
-      title: copy.confirmTitle(deletable.name),
-      body: copy.CONFIRM_BODY,
-      action: copy.CONFIRM_ACTION,
-      tone: "danger",
-      name: copy.WORD,
-      testId: "delete-organisation-confirm",
-    });
-    if (!sure) return;
-    setSaid(null);
-    try {
-      await remove.mutateAsync({ orgId: deletable.id });
-      /* The address and the cache both, and in that order — see `deleted`.
-         This pane belongs to the organisation that has just gone, so staying
-         on it is the dead end this fixes. */
-      await deleted(cache);
-    } catch (e) {
-      setSaid(why(e));
-    }
-  };
 
   return (
     <div className="pg !pt-0">
       <section className="lsec" data-testid="delete-organisation">
         <h2>{copy.HEADING}</h2>
         <p className="note">{copy.WHAT_GOES}</p>
+        {/* **Before the money, and after what goes.** The order is the order
+            somebody weighs these in: what is destroyed, then what it costs,
+            then the one thing that survives. The machines line sits with the
+            destruction rather than with the billing, even though ending the
+            subscription is what performs it. */}
+        <p className="note">{copy.MACHINES_GO}</p>
         <p className="note">{copy.THE_MONEY}</p>
         <p className="note">{copy.ACCOUNTS_STAY}</p>
         <div className="card1 flex flex-wrap items-center gap-3">
           <button
             type="button"
             className="btn danger"
-            disabled={remove.isPending}
+            disabled={pending}
             data-testid="delete-organisation-start"
             onClick={() => void go()}
           >
-            {remove.isPending ? copy.DELETING : copy.button(deletable.name)}
+            {pending ? copy.DELETING : copy.button(deletable.name)}
           </button>
           {said && (
             <span className="aside1 !text-brick" role="alert" data-testid="delete-organisation-error">

@@ -4873,7 +4873,7 @@
           "organization"
         ],
         "summary": "Delete the organisation, and everything filed under it.",
-        "description": "**Refused while anything is still running, rather than tearing it down.**\nSee the three checks below, which are the whole of this handler.",
+        "description": "**This ends the subscription and tears the machines down**, rather than\nrefusing until somebody has done both by hand. See the three steps below,\nwhich are the whole of this handler.",
         "operationId": "delete_my_organisation",
         "parameters": [
           {
@@ -4888,10 +4888,10 @@
         ],
         "responses": {
           "204": {
-            "description": "Deleted. **Everything the organisation owned is gone**: every workspace, session, transcript, agent, project, skill, connected repository, membership, invitation and stored credential. There is no undo and no retention period.\n\nAccounts are not deleted. Somebody who was only in this organisation keeps their sign-in and is in no organisation.\n\n**Nothing was cancelled by this call.** An organisation reaches here only once it holds no subscription and rents no machines, so there was nothing left to stop."
+            "description": "Deleted. **Everything the organisation owned is gone**: every workspace, session, transcript, agent, project, skill, connected repository, membership, invitation and stored credential. There is no undo and no retention period.\n\nAccounts are not deleted. Somebody who was only in this organisation keeps their sign-in and is in no organisation.\n\n**The subscription was ended by this call**, at the moment of it rather than at the end of the period, and the unused remainder of the period was refunded. An organisation deleted in the last hours of a period may get nothing back, because there is nothing left to give back.\n\n**Rented machines are destroyed.** Ending the subscription is what starts that, and Firetower Cloud performs it — the machines are not gone at the moment this answers, and nothing on this side waits for them. What is guaranteed is that they are no longer this organisation's to be charged for."
           },
           "400": {
-            "description": "This is the installation's own organisation, or it still holds an active subscription or rented machines. **Nothing was deleted and nothing was cancelled** — the message names what is in the way, and each part has its own screen.\n\nA machine is released from the machines screen and a subscription is cancelled from the billing one. Neither is done here: cancelling somebody's billing as a side effect of a delete takes a decision for them, and the remainder of a paid period is not credited back.",
+            "description": "This is the installation's own organisation. **Nothing was deleted and nothing was cancelled.** There is no remedy: deleting it would delete the installation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4921,7 +4921,7 @@
             }
           },
           "502": {
-            "description": "Firetower Cloud did not answer, so whether this organisation is still being billed could not be established. **Nothing was deleted** — the organisation is intact and the same request can be sent again.",
+            "description": "Firetower Cloud did not answer, so the subscription could not be ended. **Nothing was deleted** — the organisation is intact and the same request can be sent again.\n\nDeliberately the order it is: an organisation deleted while its subscription runs is a card charged every month for something nobody can see, and nothing left in this database would name it. A retry is safe at any distance — the cancellation takes no money, gives back only what is unused, and a second call finds the subscription already over and gives back nothing further.",
             "content": {
               "application/json": {
                 "schema": {

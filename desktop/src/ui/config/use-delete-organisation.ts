@@ -1,0 +1,97 @@
+/**
+ * Deleting the organisation, as a hook, because two screens offer it.
+ *
+ * `DeleteOrganisation` is the pane in Configuration. The second is the
+ * **paywall** — `BuyOrganisation` — and the reason it is there is the whole
+ * of this change:
+ *
+ * > When you have a subscription running, you cannot delete your
+ * > organisation. But when you don't have a sub, you cannot access the
+ * > product. So in the end, you can never delete your organisation.
+ *
+ * The server half of that is fixed in `api::selling::delete_my_organisation`,
+ * which now ends the subscription instead of refusing. This is the client
+ * half, and it is a different fault with the same effect: `Gate` replaces
+ * every screen except `/account` with the payment flow once an organisation
+ * is unpaid, so the pane holding the only delete control was unreachable for
+ * exactly the person who had cancelled in order to reach it. Fixing the
+ * server alone would have left somebody with a working endpoint and no
+ * button.
+ *
+ * **Extracted rather than copied**, and the copy is the reason rather than
+ * the lines. There are four things to get right after a deletion — the
+ * confirmation gate, the mutation, where the window goes, and invalidating
+ * every cached answer about an organisation that no longer exists — and a
+ * second hand-written copy of them on the paywall is how one screen comes to
+ * navigate and the other to sit on a dead page. `deleted` already held the
+ * last two; this holds all four.
+ *
+ * **It takes no decision of its own.** Who may delete is
+ * [`deletableOrganisation`] and nothing here second-guesses it, so the
+ * paywall cannot draw a control the Configuration pane would not — and
+ * neither of them is a security boundary in any case. The server checks all
+ * of it again.
+ */
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useDeleteMyOrganisation } from "~/api/generated/organization/organization";
+import { why } from "~/data";
+import { useConfirmByName } from "~/ui/Confirm";
+import { copy, deleted } from "~/ui/config/delete-organisation";
+
+/** What a screen needs to draw the control and run it. */
+export type Deleting = {
+  /** Open the confirmation, and delete if it is confirmed. */
+  go: () => Promise<void>;
+  /** The delete is in flight. Both screens disable the control on it. */
+  pending: boolean;
+  /**
+   * Why the last attempt failed, in the server's words.
+   *
+   * **The server's sentence and not one of ours.** `why` reads the
+   * `message` off the `ApiError`, and these are written for somebody to
+   * read: a delete refused because Firetower Cloud could not be reached
+   * says so, and says that nothing was deleted. A client that drew its own
+   * *something went wrong* over that is `PROVIDER_SILENT` again.
+   */
+  said: string | null;
+};
+
+export function useDeleteOrganisation(organisation: { id: string; name: string } | null): Deleting {
+  const confirmByName = useConfirmByName();
+  const remove = useDeleteMyOrganisation();
+  const cache = useQueryClient();
+  const [said, setSaid] = useState<string | null>(null);
+
+  const go = async () => {
+    /* Nothing to delete, or one already running. The second is not just
+       tidiness: `mutateAsync` would send a second DELETE for the same
+       organisation, and the answer to that is a 404 — which this would then
+       draw as "No such organisation." over a deletion that worked. */
+    if (!organisation || remove.isPending) return;
+    const sure = await confirmByName({
+      title: copy.confirmTitle(organisation.name),
+      body: copy.CONFIRM_BODY,
+      action: copy.CONFIRM_ACTION,
+      tone: "danger",
+      name: copy.WORD,
+      testId: "delete-organisation-confirm",
+    });
+    if (!sure) return;
+    setSaid(null);
+    try {
+      await remove.mutateAsync({ orgId: organisation.id });
+      /* The address and the cache both, and in that order — see `deleted`.
+         Both screens belong to the organisation that has just gone, so
+         staying on either is the dead end this fixes. On the paywall it is
+         the sharper of the two: the screen is drawn by `Gate` from
+         `mustSubscribe`, so without this it would redraw the payment flow
+         for an organisation that no longer exists. */
+      await deleted(cache);
+    } catch (e) {
+      setSaid(why(e));
+    }
+  };
+
+  return { go, pending: remove.isPending, said };
+}
