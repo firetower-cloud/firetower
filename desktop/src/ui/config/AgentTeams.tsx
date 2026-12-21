@@ -340,7 +340,7 @@ function NewTeam({ onClose, onMade }: { onClose: () => void; onMade: (id: string
 
   return (
     <div
-      className="fixed inset-0 z-[60] grid place-items-start justify-center bg-scrim pt-[10vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-(--z-sheet) grid place-items-start justify-center bg-scrim pt-[10vh] backdrop-blur-[2px]"
       onMouseDown={onClose}
     >
       <div
@@ -582,7 +582,7 @@ function NewProfile({
 
   return (
     <div
-      className="fixed inset-0 z-[70] grid place-items-start justify-center bg-scrim pt-[10vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-(--z-over) grid place-items-start justify-center bg-scrim pt-[10vh] backdrop-blur-[2px]"
       onMouseDown={onClose}
     >
       <div

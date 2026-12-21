@@ -161,7 +161,7 @@ export function MobileApp({
     <div
       data-testid="mobile-app-scrim"
       onMouseDown={onClose}
-      className="fixed inset-0 z-[60] grid place-items-start justify-center overflow-y-auto bg-scrim px-4 pt-[12vh] pb-8 backdrop-blur-[2px]"
+      className="fixed inset-0 z-(--z-sheet) grid place-items-start justify-center overflow-y-auto bg-scrim px-4 pt-[12vh] pb-8 backdrop-blur-[2px]"
     >
       <div
         onMouseDown={(e) => e.stopPropagation()}

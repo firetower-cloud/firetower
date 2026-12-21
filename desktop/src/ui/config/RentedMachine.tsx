@@ -264,7 +264,7 @@ function Resize({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-scrim py-[8vh] backdrop-blur-[3px]"
+      className="fixed inset-0 z-(--z-sheet) flex items-start justify-center overflow-y-auto bg-scrim py-[8vh] backdrop-blur-[3px]"
       onMouseDown={onClose}
     >
       <div

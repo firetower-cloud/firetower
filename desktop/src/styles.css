@@ -59,6 +59,52 @@
   --rail: 50px;
   --panel: 252px;
 
+  /* ── What covers what ──────────────────────────────────────────
+     **Eight numbers, named, because there were four spellings of "a modal
+     sheet" and nothing could tell them apart.** A sheet was `z-50` in ten
+     files, `z-[60]` in ten more, `58` in `.s-veil` and `80` in `.veil` — four
+     tiers for one object, each written by whoever needed to be above the last
+     thing. The confirmation dialog was `z-[60]` too, and that is the one that
+     cost a user the feature: a sheet portals to `document.body` *after*
+     `#root`, so at equal `z-index` paint order falls back to document order
+     and the sheet wins. Pressing *Move it* in the sharing sheet opened a
+     question that painted underneath it — unreadable, unclickable, and no way
+     to finish the move.
+
+     A number cannot say what it is above. A name can, so the order is the
+     list below and the only way to place something is to say which of these
+     it is:
+
+     - `drawer` — a drawer over a canvas. Its card is a step above its veil.
+     - `ctx`    — a context menu, on the page. Under a sheet, because it is
+                  raised from the page and never from inside one.
+     - `under`  — a sheet that another sheet opens over. The create-run sheet
+                  is the one: its pickers are the composer's own and portal
+                  out at `pop`, so a scrim above them would paint over every
+                  menu.
+     - `sheet`  — a modal sheet, and the scrim that holds the screen.
+     - `over`   — a sheet a sheet opened.
+     - `pop`    — an anchored menu, and the two floating layers beside it.
+                  **Above every sheet, not level with one**: it drops from a
+                  sheet and nothing a sheet raises may cover it. It was level
+                  with `over` and stayed on top only because a portal mounts
+                  later, which is the same accident that broke the confirm.
+     - `room`   — the full-window reading room.
+     - `ask`    — the question that stops everything. Above all of them,
+                  including a menu and the room, because it is asked *from*
+                  whatever is topmost and an answer nobody can see is "no".
+
+     `overlay.test.tsx` holds the order and refuses a window-level overlay
+     that writes a number instead of a name. */
+  --z-drawer: 30;
+  --z-ctx: 55;
+  --z-under: 58;
+  --z-sheet: 60;
+  --z-over: 70;
+  --z-pop: 75;
+  --z-room: 80;
+  --z-ask: 90;
+
   /* One radius on one object. The sheet is rounded on the side that faces the
      chrome and flush to the window's own corners on the other, because an app
      does not draw a second set of corners inside the ones it has. */
@@ -5465,7 +5511,13 @@ html[data-shell="browser"] .panel-float {
   .veil {
     position: absolute;
     inset: 0;
-    z-index: 80;
+    /* **A sheet, at the sheets' level.** This said 80, which put it over the
+       anchored menus and level with the reading room, and nothing here said
+       why — it is a centred modal sheet like the twenty others written as a
+       `z-50` or `z-[60]` utility, and a menu dropped from one of these has
+       to come out on top. `.s-veil` below lowers its own to `under` for the one sheet that
+       another sheet opens over. */
+    z-index: var(--z-sheet);
     display: grid;
     place-items: center;
     padding: 40px;
@@ -6845,7 +6897,7 @@ html[data-shell="browser"] .panel-float {
      says and what the drawing says for both. */
   .ctx {
     position: fixed;
-    z-index: 55;
+    z-index: var(--z-ctx);
     width: 224px;
     padding: 5px;
     border-radius: 12px;
@@ -7086,13 +7138,13 @@ html[data-shell="browser"] .panel-float {
      on screen. */
   /* **Under `Pop`, and scrolling.** Two things come out of one decision:
      the sheet's pickers are the composer's own, which portal to the body at
-     `z-70` so a menu is never clipped by the card it drops from — a scrim
-     above them would paint over every menu, so this sits below them, the way
-     Sharing's dialog does at 60. And because nothing inside the card may
-     clip, the card is allowed to be taller than the window and *this*
-     scrolls. */
+     `pop` so a menu is never clipped by the card it drops from — a scrim
+     above them would paint over every menu, so this sits below them at
+     `under`, which is the one layer on the scale that exists for this. And
+     because nothing inside the card may clip, the card is allowed to be
+     taller than the window and *this* scrolls. */
   .s-veil {
-    z-index: 58;
+    z-index: var(--z-under);
     overflow-y: auto;
     /* Top-aligned, because a centred card that is taller than the window has
        its head above the edge. 8vh is where the product's other dialogs sit;
@@ -7975,7 +8027,7 @@ html[data-shell="browser"] .panel-float {
     right: 0;
     bottom: 0;
     left: 0;
-    z-index: 30;
+    z-index: var(--z-drawer);
     background: rgb(0 0 0 / 0.46);
     animation: dveil-in var(--dur-native) var(--ease-swift);
   }
@@ -7987,7 +8039,8 @@ html[data-shell="browser"] .panel-float {
     top: var(--chrome-title);
     right: 0;
     bottom: 0;
-    z-index: 31;
+    /* One step over its own veil, and nothing else is between them. */
+    z-index: calc(var(--z-drawer) + 1);
     width: min(392px, 100%);
     display: flex;
     flex-direction: column;
@@ -8339,7 +8392,7 @@ html[data-shell="browser"] .panel-float {
     right: 0;
     bottom: 0;
     left: 0;
-    z-index: 80;
+    z-index: var(--z-room);
     display: flex;
     flex-direction: column;
     background: var(--color-panel);
@@ -8855,7 +8908,7 @@ html[data-shell="browser"] .panel-float {
      anything above them moves. */
   .tip {
     position: fixed;
-    z-index: 70;
+    z-index: var(--z-pop);
     min-width: 200px;
     padding: 10px;
     border-radius: var(--radius-md);
@@ -8919,7 +8972,7 @@ html[data-shell="browser"] .panel-float {
 
   .comp {
     position: fixed;
-    z-index: 70;
+    z-index: var(--z-pop);
     padding: 13px 15px;
     border-radius: var(--radius-md);
     background: var(--color-overlay);
