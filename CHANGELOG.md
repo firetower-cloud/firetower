@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.89.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.88.0...firetower-v0.89.0) (2026-12-21)
+
+
+### Features
+
+* **core:** refuse a variable name that makes something run code ([c7a5c7b](https://github.com/firetower-cloud/firetower/commit/c7a5c7b2363725df1b1d46907fdf46147235b3b6))
+* **desktop:** Environments, the bundle every session in a project starts with ([02f55fb](https://github.com/firetower-cloud/firetower/commit/02f55fbf23aac18e3dd4db65825ee8a6928d3734))
+* **server:** a session starts with its project's environment ([b35c8a5](https://github.com/firetower-cloud/firetower/commit/b35c8a563ba086d120f9e9cdb48217c0de5f1dc5))
+* **server:** a session starts with its project's environment ([2d1cdd7](https://github.com/firetower-cloud/firetower/commit/2d1cdd761e00524164f069b300a7d0d1d9ba8893))
+* **server:** an environment applies everywhere a session gets one ([b69d705](https://github.com/firetower-cloud/firetower/commit/b69d705fd022d73c17ffd4bca4143db39059e841))
+* **server:** an environment applies everywhere a session gets one ([543d7e3](https://github.com/firetower-cloud/firetower/commit/543d7e3b34269bd766736ff3b401066bdf2b088d))
+* **server:** an environment's variables take a pasted .env, in one write ([38040c2](https://github.com/firetower-cloud/firetower/commit/38040c2c0c8465d9de5ed3c2612abb042e5e78ca))
+* **server:** environments, the shared answer to what a session starts with ([#753](https://github.com/firetower-cloud/firetower/issues/753)) ([68cff69](https://github.com/firetower-cloud/firetower/commit/68cff69d33bde008d98ca6dce1448367ed345fef))
+* **server:** the HTTP surface for environments, and the contract for it ([6ec1832](https://github.com/firetower-cloud/firetower/commit/6ec1832fc97285b198b565be6b8b719398f083ed))
+* **server:** the HTTP surface for environments, and the two prerequisites it makes live ([7c06e08](https://github.com/firetower-cloud/firetower/commit/7c06e08700c162dfe2fd78e5f19a4d999a607ae6))
+* **worker:** an environment's setup script runs in the workspace ([3164a72](https://github.com/firetower-cloud/firetower/commit/3164a72f716a15d722f4c8917c7c0eda77207248))
+* **worker:** an environment's setup script runs in the workspace ([f2a935e](https://github.com/firetower-cloud/firetower/commit/f2a935ef8fdc04ed168ddfb4089726afa934582e))
+
+
+### Bug Fixes
+
+* **billing:** a refusal that arrived is not a provider that was silent ([ef76d59](https://github.com/firetower-cloud/firetower/commit/ef76d59a9399c3d2c7402745e1a87106e4fd78aa))
+* **billing:** a refusal that arrived is not a provider that was silent ([9872a78](https://github.com/firetower-cloud/firetower/commit/9872a781e958bd6d792c2876bc76323c24431249))
+* **desktop:** name every agent in a sub-team, not its workspace ([f69dcdf](https://github.com/firetower-cloud/firetower/commit/f69dcdfb6911d5e8485f0cecd2452e9333511d22))
+* **server:** an environment's variables move only if they are the environment's ([7510ff1](https://github.com/firetower-cloud/firetower/commit/7510ff1b350b48fd8009505f2ed8903028bd25f5))
+* **server:** filing an environment requires admin on the destination ([7214c1b](https://github.com/firetower-cloud/firetower/commit/7214c1b6a1cb5c5afbce5a74ab409925db065c1a))
+* **worker:** a blank workspace setup script forks no shell ([34c13d1](https://github.com/firetower-cloud/firetower/commit/34c13d13bb6cc00870f9b5515f6c53a0dfa82a24))
+* **worker:** a failing setup script no longer stores the secrets it printed ([89cb637](https://github.com/firetower-cloud/firetower/commit/89cb63700fcd41594367a26910a4ac55c79ea3b4))
+* **worker:** a failing setup script no longer stores the secrets it printed ([38662c8](https://github.com/firetower-cloud/firetower/commit/38662c8ea1ebd053818fc492e0c0e4926c4f765e))
+* **worker:** a secret whose first character is a slash is redacted like any other ([09f2a49](https://github.com/firetower-cloud/firetower/commit/09f2a4963bde179cdfbdbd47def129c3aec85083))
+* **worker:** a value written into a .env is in the secret set too ([abd358e](https://github.com/firetower-cloud/firetower/commit/abd358e81007f803be51069f698f07a0fadff3d8))
+* **worker:** the setup script's own text is no longer kept in the event that says it ran ([573a2c4](https://github.com/firetower-cloud/firetower/commit/573a2c4f927f760cb1cb7f175e7831bb1c63750c))
+
 ## [0.88.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.87.0...firetower-v0.88.0) (2026-12-19)
 
 
