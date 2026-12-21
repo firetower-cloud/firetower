@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.40.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.39.0...mobile-v0.40.0) (2026-12-21)
+
+
+### Features
+
+* **mobile:** what a project starts its sessions with, read-only ([ec20ccf](https://github.com/firetower-cloud/firetower/commit/ec20ccfc910c2766f2b0a0de21c8da3e86f691ef))
+* **mobile:** what a project starts its sessions with, read-only ([3cb36f5](https://github.com/firetower-cloud/firetower/commit/3cb36f54b2b066bdf883cea4d8c24135c651fd8f))
+* **server:** an environment applies everywhere a session gets one ([b69d705](https://github.com/firetower-cloud/firetower/commit/b69d705fd022d73c17ffd4bca4143db39059e841))
+* **server:** an environment applies everywhere a session gets one ([543d7e3](https://github.com/firetower-cloud/firetower/commit/543d7e3b34269bd766736ff3b401066bdf2b088d))
+* **server:** an environment's variables take a pasted .env, in one write ([38040c2](https://github.com/firetower-cloud/firetower/commit/38040c2c0c8465d9de5ed3c2612abb042e5e78ca))
+* **server:** environments, the shared answer to what a session starts with ([#753](https://github.com/firetower-cloud/firetower/issues/753)) ([68cff69](https://github.com/firetower-cloud/firetower/commit/68cff69d33bde008d98ca6dce1448367ed345fef))
+* **server:** the HTTP surface for environments, and the contract for it ([6ec1832](https://github.com/firetower-cloud/firetower/commit/6ec1832fc97285b198b565be6b8b719398f083ed))
+* **server:** the HTTP surface for environments, and the two prerequisites it makes live ([7c06e08](https://github.com/firetower-cloud/firetower/commit/7c06e08700c162dfe2fd78e5f19a4d999a607ae6))
+
+
+### Bug Fixes
+
+* **mobile:** say what went wrong before saying the project is gone ([407ede5](https://github.com/firetower-cloud/firetower/commit/407ede52b1775690bb13b43d771872390f9ee1ea))
+* **server:** an environment's variables move only if they are the environment's ([7510ff1](https://github.com/firetower-cloud/firetower/commit/7510ff1b350b48fd8009505f2ed8903028bd25f5))
+* **server:** filing an environment requires admin on the destination ([7214c1b](https://github.com/firetower-cloud/firetower/commit/7214c1b6a1cb5c5afbce5a74ab409925db065c1a))
+
 ## [0.39.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.38.0...mobile-v0.39.0) (2026-12-19)
 
 

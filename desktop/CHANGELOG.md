@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.59.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.58.0...desktop-v0.59.0) (2026-12-21)
+
+
+### Features
+
+* **desktop:** a pasted .env goes up as text, in one write ([d3a8f8b](https://github.com/firetower-cloud/firetower/commit/d3a8f8bfc60effbd51efe70219e58dc3da0ca964))
+* **desktop:** Environments, the bundle every session in a project starts with ([02f55fb](https://github.com/firetower-cloud/firetower/commit/02f55fbf23aac18e3dd4db65825ee8a6928d3734))
+* **desktop:** Environments, the bundle every session in a project starts with ([c31f5bb](https://github.com/firetower-cloud/firetower/commit/c31f5bb5c4c1fe19ab67b0a24292591e2ae46982))
+* **desktop:** wire Environments to the generated client ([5676327](https://github.com/firetower-cloud/firetower/commit/5676327c256d5df7b4ab3fb23986e09132fbb610))
+* **server:** an environment applies everywhere a session gets one ([b69d705](https://github.com/firetower-cloud/firetower/commit/b69d705fd022d73c17ffd4bca4143db39059e841))
+* **server:** an environment applies everywhere a session gets one ([543d7e3](https://github.com/firetower-cloud/firetower/commit/543d7e3b34269bd766736ff3b401066bdf2b088d))
+* **server:** an environment's variables take a pasted .env, in one write ([38040c2](https://github.com/firetower-cloud/firetower/commit/38040c2c0c8465d9de5ed3c2612abb042e5e78ca))
+* **server:** environments, the shared answer to what a session starts with ([#753](https://github.com/firetower-cloud/firetower/issues/753)) ([68cff69](https://github.com/firetower-cloud/firetower/commit/68cff69d33bde008d98ca6dce1448367ed345fef))
+* **server:** the HTTP surface for environments, and the contract for it ([6ec1832](https://github.com/firetower-cloud/firetower/commit/6ec1832fc97285b198b565be6b8b719398f083ed))
+* **server:** the HTTP surface for environments, and the two prerequisites it makes live ([7c06e08](https://github.com/firetower-cloud/firetower/commit/7c06e08700c162dfe2fd78e5f19a4d999a607ae6))
+
+
+### Bug Fixes
+
+* **billing:** a cancelled subscription no longer says it renews ([ac1e6b2](https://github.com/firetower-cloud/firetower/commit/ac1e6b2ce6bfbfd7bea2b62b5ad8b0543b6e8d8e))
+* **billing:** a cancelled subscription no longer says it renews ([42d1424](https://github.com/firetower-cloud/firetower/commit/42d14243bba0be0b5353b992072a86efd3ed56c1))
+* **billing:** a refusal that arrived is not a provider that was silent ([ef76d59](https://github.com/firetower-cloud/firetower/commit/ef76d59a9399c3d2c7402745e1a87106e4fd78aa))
+* **billing:** a refusal that arrived is not a provider that was silent ([9872a78](https://github.com/firetower-cloud/firetower/commit/9872a781e958bd6d792c2876bc76323c24431249))
+* **desktop:** a project pointing at an environment you cannot read does not say None ([58fb1eb](https://github.com/firetower-cloud/firetower/commit/58fb1eb576200c7857f2a64664dcc870d292d223))
+* **desktop:** a project pointing at an environment you cannot read does not say None ([662d3a0](https://github.com/firetower-cloud/firetower/commit/662d3a06fb0633dfda1e5a04e6afe00f6bbe3ef2))
+* **desktop:** name every agent in a sub-team, not its workspace ([f69dcdf](https://github.com/firetower-cloud/firetower/commit/f69dcdfb6911d5e8485f0cecd2452e9333511d22))
+* **desktop:** name every agent in a sub-team, not its workspace ([366e3bc](https://github.com/firetower-cloud/firetower/commit/366e3bc01b92a234e782ca0d5c6c4d2aa4a9fe21))
+* **desktop:** three the environments editor had, found reading it back ([76fb7f3](https://github.com/firetower-cloud/firetower/commit/76fb7f33c87310a3b2ccdfd0a957e7de5e1244b9))
+* **server:** an environment's variables move only if they are the environment's ([7510ff1](https://github.com/firetower-cloud/firetower/commit/7510ff1b350b48fd8009505f2ed8903028bd25f5))
+* **server:** filing an environment requires admin on the destination ([7214c1b](https://github.com/firetower-cloud/firetower/commit/7214c1b6a1cb5c5afbce5a74ab409925db065c1a))
+
 ## [0.58.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.57.0...desktop-v0.58.0) (2026-12-19)
 
 
