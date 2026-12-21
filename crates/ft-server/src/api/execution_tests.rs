@@ -1364,12 +1364,11 @@ async fn a_writer_speaks_in_a_colleagues_conversation_and_a_viewer_cannot() {
     );
 
     for (label, out) in every_conversation_call(&state, &writer, &id).await {
-        match out {
-            Err(e) => assert!(
+        if let Err(e) = out {
+            assert!(
                 !matches!(e.code, ErrorCode::NotFound),
                 "{label} refused a writer with NotFound — the gate, not the fixture"
-            ),
-            Ok(()) => {}
+            );
         }
     }
 
