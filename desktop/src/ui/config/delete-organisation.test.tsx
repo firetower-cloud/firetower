@@ -253,6 +253,59 @@ describe("the delete-organisation section", () => {
     expect(hook).not.toMatch(/setSaid\(\s*["'`]/);
   });
 
+  /**
+   * **The confirmation provider is above everything, including the
+   * paywall** — and a build where it is not fails silently rather than
+   * loudly.
+   *
+   * `useConfirmByName` answers `if (!ctx) return false` for a tree with no
+   * `ConfirmProvider` in it. That is the right behaviour for the hook and it
+   * is a trap for everything above it: with the provider out of reach the
+   * dialog never opens, `go()` returns without deleting, and **nothing is
+   * drawn to say so**. A screen in that state draws a working-looking
+   * button that does nothing, for ever.
+   *
+   * Every render test in this file and in `buy-organisation.test.tsx`
+   * mounts its subject **without** a provider, because there is no DOM here
+   * to press a button in — so all of them pass against exactly that build.
+   * That is this programme's house defect, and this assertion is the only
+   * thing standing between it and the paywall: `BuyOrganisation` is drawn by
+   * `Gate`, which is several layers inside `App`, and the provider is in
+   * `main.tsx` above all of it.
+   *
+   * Asserted structurally because the alternative is a DOM this suite does
+   * not have. What it protects against is the plausible edit — moving the
+   * provider down beside the screens that use it, which looks like tidying
+   * and silently disables the one exit an unpaid administrator has.
+   */
+  it("mounts the confirmation provider above the whole application", () => {
+    const main = readFileSync(new URL("../../main.tsx", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+
+    const opens = main.indexOf("<ConfirmProvider>");
+    const app = main.indexOf("<App />");
+    const closes = main.indexOf("</ConfirmProvider>");
+
+    expect(opens, "main.tsx does not mount ConfirmProvider").toBeGreaterThan(-1);
+    expect(app, "main.tsx does not render App").toBeGreaterThan(-1);
+    expect(
+      opens < app && app < closes,
+      "ConfirmProvider does not wrap App. Every screen below it that asks " +
+        "for a confirmation gets `false` without one — so the delete button " +
+        "on the paywall draws, presses, and does nothing, with no error " +
+        "anywhere. `useConfirmByName` returns false rather than throwing, " +
+        "which is why no test fails on its own.",
+    ).toBe(true);
+
+    /* And the fallback this is protecting against is still a silent no
+       rather than a throw — if it ever becomes a throw, this assertion is
+       no longer the only thing holding the relationship and can be
+       reconsidered. */
+    const confirm = readFileSync(new URL("../Confirm.tsx", import.meta.url), "utf8");
+    expect(confirm).toContain("if (!ctx) return false;");
+  });
+
   it("is the only place a confirmation is opened", () => {
     for (const file of ["./DeleteOrganisation.tsx", "../BuyOrganisation.tsx"]) {
       const source = readFileSync(new URL(file, import.meta.url), "utf8")
