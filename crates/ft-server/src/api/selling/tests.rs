@@ -2201,3 +2201,116 @@ async fn a_firetower_cloud_that_does_not_answer_is_still_an_outage() {
         "an outage lost the one sentence that has a remedy on it: {body}"
     );
 }
+
+// ── what a refusal from Firetower Cloud looks like on the way out ──────────
+
+/// **A refusal keeps its own words, and is not reported as silence.**
+///
+/// This is the measurement the resubscribe investigation turned on, so it is
+/// pinned here rather than written down somewhere. The owner's organisation
+/// had a cancelled subscription, he pressed the button on the resubscribe
+/// screen, and the screen said *The payment provider didn't answer. Try
+/// again.* Firetower Cloud answered. Byte for byte, from a local
+/// `ft-cloud-api` on 2026-12-20:
+///
+/// ```text
+///   409 {"error":{"code":"already_subscribed","field":null,
+///                 "message":"This organisation already has a subscription.
+///                            Nothing was charged."}}
+/// ```
+///
+/// An earlier report reasoned from the sentence on the screen that this side
+/// must have got something it could not read as a refusal — a transport
+/// failure, a timeout, a non-JSON body. It had not. `send` read the refusal
+/// correctly, `translate` passed the sentence through, and the **client**
+/// drew `PROVIDER_SILENT` over it. So the inference was sound about this
+/// function and wrong about the screen, and a day went to looking for a
+/// timeout that was never there.
+///
+/// What is asserted is the 400 **and** the sentence. A test that checked only
+/// the status would pass on a `translate` that answered
+/// `SupplierUnavailable`, which is the mistake, and a test that checked only
+/// the sentence would pass on one that answered 502 with it.
+#[tokio::test]
+async fn a_refusal_from_firetower_cloud_reaches_the_client_in_its_own_words() {
+    let stub = CloudStub::answering(
+        "HTTP/1.1 409 Conflict",
+        r#"{"error":{"code":"already_subscribed","field":null,"message":"This organisation already has a subscription. Nothing was charged."}}"#,
+    )
+    .await;
+    let here = fixture(Some(stub.selling.clone())).await;
+    let mine = here.an_organisation("Acme", "ana@acme.test").await;
+    let session = here.session_for("ana@acme.test").await;
+
+    let (status, body) = here
+        .call(
+            "POST",
+            &format!("/api/v1/organizations/{mine}/checkout-session"),
+            Some(&session),
+            Some(json!({ "plan": "team", "seats": 1 })),
+        )
+        .await;
+
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a refusal Firetower Cloud wrote a sentence for was reported as \
+         something else: {body}"
+    );
+    assert_eq!(
+        body["message"], "This organisation already has a subscription. Nothing was charged.",
+        "Firetower Cloud's own sentence did not survive `translate`: {body}"
+    );
+    assert_eq!(
+        body["code"], "InvalidRequest",
+        "the code a client switches on is not the refusal's: {body}"
+    );
+    assert_ne!(
+        body["message"],
+        copy::PROVIDER_SILENT,
+        "a refusal that arrived is being reported as a provider that did not"
+    );
+    let asked = stub.requests();
+    assert!(
+        asked
+            .iter()
+            .any(|r| r.contains(&format!("POST /v1/organisations/{mine}/checkout-session"))),
+        "the refusal above did not come from the call this test is about: {asked:?}"
+    );
+
+    // The control, and it is the half that makes the assertions above mean
+    // something: a `translate` that answered `SupplierUnavailable` for
+    // *everything* would be caught by the first assertion, and one that
+    // answered `InvalidRequest` for everything would not be caught at all
+    // without this.
+    let silent = CloudStub::answering("HTTP/1.1 502 Bad Gateway", "<html>no</html>").await;
+    let elsewhere = fixture(Some(silent.selling.clone())).await;
+    let theirs = elsewhere.an_organisation("Beech", "bo@beech.test").await;
+    let hers = elsewhere.session_for("bo@beech.test").await;
+    let (status, body) = elsewhere
+        .call(
+            "POST",
+            &format!("/api/v1/organizations/{theirs}/checkout-session"),
+            Some(&hers),
+            Some(json!({ "plan": "team", "seats": 1 })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_GATEWAY,
+        "a body this build cannot read was reported as a refusal: {body}"
+    );
+    assert_eq!(
+        body["message"],
+        copy::PROVIDER_SILENT,
+        "the sentence PROVIDER_SILENT is written for is no longer said: {body}"
+    );
+    // **And it was the body that could not be read, not a clock.** A 502 with
+    // `PROVIDER_SILENT` is also what a timed-out call produces, so without
+    // this the control would agree with itself for the wrong reason — which
+    // is the exact shape of the report this test exists to correct.
+    assert!(
+        !silent.requests().is_empty(),
+        "the second half never reached the stub, so its 502 is a timeout          rather than an unreadable answer"
+    );
+}

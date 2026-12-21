@@ -758,6 +758,92 @@ describe("what the card step says about money", () => {
     expect(SOURCE).toContain("copy.PROVIDER_SILENT");
     expect(SOURCE).toContain("CHANGE_CARD");
   });
+
+  /**
+   * **A refusal that arrived says what it said.**
+   *
+   * This is the defect the owner hit, and it is worth stating plainly because
+   * the screen was the only witness and it lied. Firetower Cloud answered his
+   * resubscribe with `409 already_subscribed`, `api::selling::translate`
+   * passed its sentence through as a 400 — which is that function's whole
+   * documented contract, *"its sentence, not ours"* — and the card step drew
+   * *The payment provider didn't answer. Try again.* over the top of it. A day
+   * of this investigation went to looking for a timeout, because the sentence
+   * on the screen named one.
+   *
+   * Two things were wrong and **either alone makes this test green over
+   * nothing**, which is why both are asserted here:
+   *
+   * - The card step rendered `copy.PROVIDER_SILENT` unconditionally, so what
+   *   `messageOf` returned could not reach it.
+   * - `messageOf` read `error.data.message`, and `ApiError` has no `data` —
+   *   `ApiError.from` puts the server's sentence on `Error.message`. It
+   *   returned `undefined` for every refusal there has ever been.
+   */
+  it("shows the refusal's own sentence, and PROVIDER_SILENT only for silence", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    const { sentenceOf } = __test;
+
+    /* What Firetower Cloud actually answered, through the control plane:
+       409 already_subscribed -> ErrorCode::InvalidRequest, its message kept.
+       Measured against a local `ft-cloud-api` on 2026-12-20. */
+    const refused = Object.assign(
+      new Error("This organisation already has a subscription. Nothing was charged."),
+      { code: "InvalidRequest", status: 400 },
+    );
+    expect(sentenceOf(refused)).toBe(
+      "This organisation already has a subscription. Nothing was charged.",
+    );
+    expect(
+      sentenceOf(refused),
+      "a refusal that arrived still reads as the provider never answering",
+    ).not.toBe(copy.PROVIDER_SILENT);
+
+    /* **And the sentence it is actually written for survives.** Three ways
+       the provider genuinely does not answer, and all three must still say
+       so — a fix that simply swapped the server's words in would put
+       "Bad Gateway" and "Failed to fetch" on a payment screen. */
+    expect(
+      sentenceOf(Object.assign(new Error("some words"), { code: "SupplierUnavailable", status: 502 })),
+      "the one code PROVIDER_SILENT is written for stopped using it",
+    ).toBe(copy.PROVIDER_SILENT);
+    expect(
+      sentenceOf(Object.assign(new Error("Bad Gateway"), { code: "Internal", status: 502 })),
+      "http.ts's statusText fallback reached the screen",
+    ).toBe(copy.PROVIDER_SILENT);
+    expect(
+      sentenceOf(new TypeError("Failed to fetch")),
+      "a request that never completed showed its developer message",
+    ).toBe(copy.PROVIDER_SILENT);
+
+    /* A refusal with a code and no sentence is still not silence this screen
+       can describe any better. */
+    expect(sentenceOf(Object.assign(new Error(""), { code: "InvalidRequest", status: 400 }))).toBe(
+      copy.PROVIDER_SILENT,
+    );
+  });
+
+  /**
+   * **And the card step draws it.**
+   *
+   * `sentenceOf` being right is half of it; the render reading `whyRefused`
+   * is the other half, and it is the half that was missing. There is no DOM
+   * in this suite, so this is asserted on the source — but on the *render
+   * expression*, not on the presence of a name, which is the difference
+   * between a ratchet and a check. `{copy.PROVIDER_SILENT}` alone in that
+   * slot is the mutation.
+   */
+  it("draws the refusal's sentence on the card step, not a constant", () => {
+    const drawn = SOURCE.match(/pay === "down" && <Bad id="pay-error">\{([^}]*)\}<\/Bad>/);
+    expect(drawn, "the card step's refusal line is not where it was").not.toBeNull();
+    expect(
+      drawn?.[1].trim(),
+      "the card step draws a constant and ignores what the server said",
+    ).toBe("whyRefused ?? copy.PROVIDER_SILENT");
+    /* And every path that reaches it sets one. Three: step 1, the hand-off,
+       and the return. */
+    expect([...SOURCE.matchAll(/setWhyRefused\(sentenceOf\(/g)]).toHaveLength(3);
+  });
 });
 
 /* ── 6 · The names a QA pass checks ──────────────────────────────────── */

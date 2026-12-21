@@ -853,6 +853,11 @@ export function BuyOrganisation({
       // different card, an outage is temporary and wants the same button
       // again. The status is what tells them apart — the server answers 402
       // for one and 502 for the other.
+      //
+      // And a refusal carries its own words, which is the third case: the
+      // server answers 400 with Firetower Cloud's sentence, written for a
+      // customer to read. `sentenceOf` is what keeps it.
+      setWhyRefused(sentenceOf(e));
       setPay(outcomeOf(e));
       return;
     }
@@ -915,7 +920,7 @@ export function BuyOrganisation({
       setOrg({ orgId: made.orgId, name: made.name });
       setStep("seats");
     } catch (e) {
-      setWhyRefused(messageOf(e) ?? copy.PROVIDER_SILENT);
+      setWhyRefused(sentenceOf(e));
     }
   }
 
@@ -937,7 +942,7 @@ export function BuyOrganisation({
       window.location.assign(page.url);
     } catch (e) {
       setPay(outcomeOf(e));
-      setWhyRefused(messageOf(e) ?? copy.PROVIDER_SILENT);
+      setWhyRefused(sentenceOf(e));
     }
   }
 
@@ -1300,7 +1305,21 @@ export function BuyOrganisation({
               </p>
             )}
 
-            {pay === "down" && <Bad id="pay-error">{copy.PROVIDER_SILENT}</Bad>}
+            {/* **The refusal's own words where there are any.** This drew
+                `PROVIDER_SILENT` unconditionally, and `whyRefused` was set
+                beside it and never read — so every refusal that was not a
+                402 read as *the payment provider didn't answer*, including
+                the ones where it answered and said no. The cost was not
+                cosmetic: the owner's resubscribe screen drew it for a
+                `409 already_subscribed` the server had translated into a
+                400 carrying *This organisation already has a subscription.
+                Nothing was charged.*, and a day went into looking for a
+                timeout that was never there.
+
+                `translate` on the server states the contract this now
+                keeps: Firetower Cloud's refusals are written for a customer
+                to read and are passed through rather than rephrased. */}
+            {pay === "down" && <Bad id="pay-error">{whyRefused ?? copy.PROVIDER_SILENT}</Bad>}
             {pay === "declined" && <Bad id="pay-error">{copy.DECLINED}</Bad>}
 
             {pay === "finishing" ? (
@@ -1458,17 +1477,84 @@ export function outcomeOf(error: unknown): Pay {
   return statusOf(error) === 402 ? "declined" : "down";
 }
 
+/** The code on a refusal, where the client put one there. */
+function codeOf(error: unknown): string | undefined {
+  const code =
+    typeof error === "object" && error && "code" in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+  return typeof code === "string" && code ? code : undefined;
+}
+
+/**
+ * The codes this screen answers with a sentence of its own.
+ *
+ * **Read off the code and never off the prose**, which is the rule
+ * `ErrorCode::ConnectorNeedsClient` states one repository over: a screen that
+ * told two refusals apart by their words works until somebody rewords one of
+ * them, and then it silently stops.
+ *
+ * - `SupplierUnavailable` is the exact condition `PROVIDER_SILENT` is written
+ *   for — `translate` answers it for a Firetower Cloud that could not be
+ *   reached, timed out, or sent a body this build cannot read.
+ * - `Internal` is `client/http.ts`'s own code for a response it could not
+ *   parse, where the message it carries is `res.statusText` — *Bad Gateway* is
+ *   not a sentence for somebody holding a card.
+ *
+ * `PaymentDeclined` is not here because it never reaches this function: 402
+ * is the one status `outcomeOf` reads as a decline, and that state draws
+ * `DECLINED` with **Change card** beside it.
+ */
+const OUR_OWN_SENTENCE = ["SupplierUnavailable", "Internal"];
+
+/**
+ * What a refusal says on the card step.
+ *
+ * **The server's sentence where it sent one, and `PROVIDER_SILENT` where
+ * nobody answered.** One function rather than the same `??` at each call
+ * site, for `outcomeOf`'s reason one comment up: there are three places a
+ * refusal reaches this screen and a copy of the rule at each is a copy that
+ * can drift. It already had — and worse, the card step held no copy of it at
+ * all and drew `PROVIDER_SILENT` whatever the server had said.
+ *
+ * That is what the owner's resubscribe screen showed him. Firetower Cloud
+ * answered `409 already_subscribed`, `translate` passed its sentence through
+ * as a 400, and the screen drew *the payment provider didn't answer* over the
+ * top of it. The provider answered; nobody read it.
+ *
+ * **A refusal with no code is a provider that did not answer**, which is the
+ * fetch that never completed and the timeout. `PROVIDER_SILENT` is the true
+ * sentence for those, which is why it stays as the fallback rather than being
+ * replaced.
+ */
+function sentenceOf(error: unknown): string {
+  const code = codeOf(error);
+  if (!code || OUR_OWN_SENTENCE.includes(code)) return copy.PROVIDER_SILENT;
+  return messageOf(error) ?? copy.PROVIDER_SILENT;
+}
+
 /**
  * The server's own sentence, where it sent one.
  *
  * Preferred over anything written here: Firetower Cloud's refusals about
  * plans and seat counts are already written for a customer to read, and a
  * second phrasing of one refusal is a second thing to keep right.
+ * `api::selling::translate` passes its `message` through unchanged for
+ * exactly this to draw.
+ *
+ * **It reads `message`, which is where the sentence is.** It used to read
+ * `error.data.message`, and `ApiError` has no `data`: `ApiError.from` builds
+ * `new ApiError(body.code, body.message, status)`, so the server's words land
+ * on `Error.message` — the property every other screen in this app draws,
+ * `CreateCloudMachine`'s `rent.error.message` among them. So this returned
+ * `undefined` for every refusal there has ever been, and the one caller that
+ * did read it fell back to `PROVIDER_SILENT` every time. The field it was
+ * looking for existed in no version of this client.
  */
 function messageOf(error: unknown): string | undefined {
   if (typeof error !== "object" || !error) return undefined;
-  const body = (error as { data?: { message?: string } }).data;
-  return typeof body?.message === "string" && body.message ? body.message : undefined;
+  const { message } = error as { message?: unknown };
+  return typeof message === "string" && message ? message : undefined;
 }
 
 /**
@@ -1485,6 +1571,7 @@ export const __test = {
   money,
   isAnAddress,
   outcomeOf,
+  sentenceOf,
   offeredShapes,
   rentsMachines,
   stepsOf,
