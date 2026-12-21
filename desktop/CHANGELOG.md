@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.59.0...desktop-v0.60.0) (2026-12-21)
+
+
+### Features
+
+* **server:** multiplayer sessions — two people, one conversation, every turn attributed ([228061c](https://github.com/firetower-cloud/firetower/commit/228061c9dff4f38ff3153c798434a25f3d560e81))
+
 ## [0.59.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.58.0...desktop-v0.59.0) (2026-12-21)
 
 
