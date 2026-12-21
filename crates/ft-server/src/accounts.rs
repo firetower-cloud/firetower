@@ -7081,6 +7081,215 @@ mod tests {
             .expect("with somebody else to administer it, they may step down");
     }
 
+    /// **Nothing in the schema can refuse to let an organisation be
+    /// deleted**, asked of the catalogue rather than of a list.
+    ///
+    /// Three faults in this one function have had the same shape: a foreign
+    /// key pointing *into* the set of tables the organisation cascades
+    /// through, from a row the cascade had not reached yet, refusing the
+    /// whole `DELETE`. `grants_subject_id_fkey` was the first and was found
+    /// by a test that deleted an organisation for real;
+    /// `users_are_principals` was the second and was found by a **customer**,
+    /// after his subscription had been ended and refunded;
+    /// `team_positions_role_id_fkey` was the third and is the only `on delete
+    /// restrict` in the schema. Each was invisible until the one before it
+    /// was fixed.
+    ///
+    /// A behavioural test can only find the next one by having a row in the
+    /// table it is in, which is why three were missed: the fixtures those
+    /// tests use build an organisation with almost nothing in it. **So the
+    /// set comes from the catalogue** — `isolation::inventory`'s shape, and
+    /// for its reason: a hand-written list checked against itself passes for
+    /// ever, and nobody has to remember to add the next table.
+    ///
+    /// ## What is asserted, and what it is honestly worth
+    ///
+    /// Every foreign key whose *referenced* table is reached by cascade from
+    /// `organizations` is either:
+    ///
+    ///  * `cascade` or `set null` — the delete resolves it, whatever the
+    ///    order;
+    ///  * or in [`CANNOT_BLOCK_A_DELETE`] below, which is a list of
+    ///    judgements and not a list of names: each entry says why that one
+    ///    does not strand a customer.
+    ///
+    /// **It does not prove the delete succeeds.** Postgres fires the cascade
+    /// and the `no action` checks from one statement in an order this test
+    /// does not model, and the four measured below are safe *because they
+    /// were measured*, not because of a rule. What this does is make a new
+    /// migration that adds a `restrict`, or a reference into this set from a
+    /// table that survives the delete, **red** — with the name of the
+    /// constraint and the reason it matters — instead of shipping and being
+    /// found by whoever presses the button next.
+    #[tokio::test]
+    async fn nothing_in_the_schema_can_refuse_to_delete_an_organisation() {
+        /// The ones that point into the cascade set and are known not to
+        /// strand a delete. Adding a line here is a claim, and the claim
+        /// belongs in the pull request that adds it.
+        const CANNOT_BLOCK_A_DELETE: &[(&str, &str)] = &[
+            (
+                "users_are_principals",
+                "the one reference from a table that deliberately survives \
+                 the delete. `delete_organization` moves the principal a \
+                 `users` row names to the installation's own organisation \
+                 rather than letting it go, so the row is still there when \
+                 the cascade runs",
+            ),
+            (
+                "team_positions_role_id_fkey",
+                "`restrict`, so it refuses before the cascade can empty the \
+                 positions. `delete_organization` deletes the organisation's \
+                 team positions first",
+            ),
+            (
+                "grants_subject_id_fkey",
+                "reached only through `directories`, so the cascade has not \
+                 emptied it when `principals` goes. `delete_organization` \
+                 deletes the organisation's grants first",
+            ),
+            (
+                "grants_granted_by_fkey",
+                "the other half of the same row, deleted by the same statement",
+            ),
+            (
+                "secrets_created_by_fkey",
+                "`secrets` has no foreign key to `organizations` at all and \
+                 is deleted by `delete_organization` before anything else",
+            ),
+            (
+                "consumption_events_ran_as_fkey",
+                "measured: deleted by its own `org_id` cascade in time",
+            ),
+            (
+                "directories_created_by_fkey",
+                "measured: deleted by its own `org_id` cascade in time, and \
+                 exercised by every delete test here — `provision_organization` \
+                 writes a directory with an author",
+            ),
+            (
+                "environments_created_by_fkey",
+                "measured: deleted by its own `org_id` cascade in time",
+            ),
+            (
+                "projects_created_by_fkey",
+                "measured: deleted by its own `org_id` cascade in time",
+            ),
+            (
+                "workspaces_created_by_fkey",
+                "measured: deleted by its own `org_id` cascade in time",
+            ),
+            (
+                "hosts_created_by_fkey",
+                "measured: `hosts` cascades before `principals`, and \
+                 `an_organisation_renting_machines_is_deleted_and_nothing_here_releases_them` \
+                 deletes one with three of them",
+            ),
+            (
+                "teams_created_by_fkey",
+                "measured: deleted by its own `org_id` cascade in time",
+            ),
+            (
+                "teams_id_fkey",
+                "a team's own principal, in the organisation being deleted; \
+                 both sides cascade from it",
+            ),
+            ("teams_id_org_id_fkey", "the same row by the same argument"),
+            (
+                "agent_account_switches_from_account_id_fkey",
+                "measured: deleted by its own `org_id` cascade in time",
+            ),
+            (
+                "agent_account_switches_to_account_id_fkey",
+                "measured: deleted by its own `org_id` cascade in time",
+            ),
+            (
+                "sessions_agent_account_id_fkey",
+                "measured: deleted by its own `org_id` cascade in time",
+            ),
+            (
+                "skill_pins_version_id_fkey",
+                "measured: deleted by its own `org_id` cascade in time",
+            ),
+        ];
+
+        let db = Db::open_for_test().await.unwrap();
+        let found: Vec<(String, String, String, String)> = sqlx::query_as(
+            // The cascade closure from `organizations`, and then every
+            // foreign key that points into it and is neither `cascade` nor
+            // `set null`. `confdeltype` is `a` for no action, `r` for
+            // restrict, `c` for cascade, `n` for set null.
+            "WITH RECURSIVE reached(rel) AS (\
+                 SELECT 'organizations'::regclass \
+                 UNION \
+                 SELECT c.conrelid FROM pg_constraint c JOIN reached r ON c.confrelid = r.rel \
+                  WHERE c.contype = 'f' AND c.confdeltype = 'c') \
+             SELECT c.conname::text, src.relname::text, tgt.relname::text, c.confdeltype::text \
+               FROM pg_constraint c \
+               JOIN pg_class src ON src.oid = c.conrelid \
+               JOIN pg_class tgt ON tgt.oid = c.confrelid \
+              WHERE c.contype = 'f' AND c.confdeltype NOT IN ('c', 'n') \
+                AND c.confrelid IN (SELECT rel FROM reached) \
+              ORDER BY c.conname",
+        )
+        .fetch_all(&db.pool().unguarded())
+        .await
+        .expect("asking the catalogue what could refuse a delete");
+
+        // **The control, first.** Without it this assertion holds just as
+        // well against a query that returned nothing — a typo in the
+        // recursive term, a renamed catalogue column — which is the same
+        // green for the opposite reason.
+        assert!(
+            found.len() >= CANNOT_BLOCK_A_DELETE.len(),
+            "the catalogue answered {} references into the organisation \
+             cascade and this test knows of {}. The query has stopped \
+             finding them, so it is no longer guarding anything",
+            found.len(),
+            CANNOT_BLOCK_A_DELETE.len()
+        );
+
+        let unjudged: Vec<String> = found
+            .iter()
+            .filter(|(name, ..)| !CANNOT_BLOCK_A_DELETE.iter().any(|(known, _)| known == name))
+            .map(|(name, from, to, action)| {
+                let how = if action == "r" {
+                    "restrict"
+                } else {
+                    "no action"
+                };
+                format!("{name}: {from} -> {to}, on delete {how}")
+            })
+            .collect();
+        assert!(
+            unjudged.is_empty(),
+            "a foreign key points into the set of tables an organisation \
+             cascades through, and nothing says it cannot stop the delete:\n  \
+             {}\n\n\
+             That is the shape of the three faults this function has already \
+             had, the second of which was found by a customer whose \
+             subscription had been ended and refunded before the delete \
+             refused. Delete the organisation of a fixture that has a row in \
+             the referencing table and see what happens; then either make \
+             `delete_organization` clear it, or add it to \
+             `CANNOT_BLOCK_A_DELETE` with what you measured.",
+            unjudged.join("\n  ")
+        );
+
+        // And the other direction: a judgement left behind for a constraint
+        // that no longer exists is a line nobody will read again, and it
+        // hides the day a renamed constraint stops being covered.
+        let stale: Vec<&str> = CANNOT_BLOCK_A_DELETE
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| !found.iter().any(|(found, ..)| found == name))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "these are excused and no longer in the schema, so the excuse is \
+             covering nothing: {stale:?}"
+        );
+    }
+
     /// **The installation's own organisation is refused by the function that
     /// deletes, not only by the route in front of it.**
     ///
