@@ -84,7 +84,18 @@
 //!   [`crate::vault::names_a_resource`] is the test — and
 //!   [`crate::access::Access::transfer_in`] re-seals only the rows sealed
 //!   against the root an environment is leaving, so what moves with one is
-//!   what this module's own route put there.
+//!   what this module's own route put there;
+//! * **`api::secrets::reveal_secret` reads one back, and that is deliberate.**
+//!   It is the one route in the product that hands a stored value back, it
+//!   writes a `Reveal` into the access log before it answers, and the
+//!   Environment variables list uses it — a credential nobody can inspect is
+//!   one nobody can verify. `api::secrets::reaching` is the level: **admin on
+//!   the environment**, the same as every write here, because the value is
+//!   already obtainable at that level by pointing a project at this
+//!   environment and starting a session, and a logged route to something admin
+//!   already had is the whole of what this adds. A reveal at `writer` would
+//!   not be — it would reach what runs in somebody else's session, which is the
+//!   thing the cap on `set_exception` exists to prevent.
 //!
 //! **Why the first matters more here than for its siblings.** `Environment` is
 //! the **first filable kind carrying anything executable** — the setup script

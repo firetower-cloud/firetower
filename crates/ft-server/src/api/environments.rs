@@ -1136,9 +1136,9 @@ mod tests {
     /// prefix, the comments and the blank lines that a real file has.
     ///
     /// The fixture is a file somebody would actually paste. What it asserts is
-    /// that the names arrive, which is all a read can say — the values are
-    /// `ft_core::dotenv`'s own tested business, and asserting them here would
-    /// need a route that hands one back.
+    /// that the names arrive, which is all a read *here* can say — the values
+    /// are `ft_core::dotenv`'s own tested business, and no route in this module
+    /// hands one back.
     #[tokio::test]
     async fn a_pasted_dotenv_is_parsed_on_this_side_and_stored_in_one_write() {
         let (state, me) = fixture().await;
@@ -1178,8 +1178,9 @@ mod tests {
         );
 
         // The value the repeated name settled on is the later one, which is
-        // what the shell does. Read back through the vault, because no route
-        // hands a value back.
+        // what the shell does. Read through the vault rather than through
+        // `api::secrets::reveal_secret`, which would be a second thing under
+        // test: this is about what the paste stored.
         let org = crate::api::access::acting_in(&me).unwrap().clone();
         let holder = sealed_against(&state, &id).await.unwrap();
         let scope = env_scope_of(&id);
