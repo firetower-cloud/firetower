@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.61.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.60.1...desktop-v0.61.0) (2026-12-21)
+
+
+### Features
+
+* **desktop:** reveal an Environment variable's value, by asking ([9b0bd5d](https://github.com/firetower-cloud/firetower/commit/9b0bd5d8cf7460e84157fca3e53a8154279d9a5c))
+
+
+### Bug Fixes
+
+* **desktop:** a question asked from a sheet is drawn over it, not under it ([702b738](https://github.com/firetower-cloud/firetower/commit/702b738d3bda7f3ec404bdeebac3eafddb0a7529))
+* **desktop:** a question asked from a sheet is drawn over it, not under it ([2286829](https://github.com/firetower-cloud/firetower/commit/22868293aec8a371a51236e5d3ec8848a521b2e2))
+
 ## [0.60.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.60.0...desktop-v0.60.1) (2026-12-21)
 
 
