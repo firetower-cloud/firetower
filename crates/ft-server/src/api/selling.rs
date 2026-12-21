@@ -620,31 +620,38 @@ pub(super) async fn change_seats(
 /// **This ends the subscription and tears the machines down**, rather than
 /// refusing until somebody has done both by hand. See the three steps below,
 /// which are the whole of this handler.
-///
-/// ## What changed, and why it is worth the paragraph
-///
-/// This route used to refuse while an organisation held a subscription or a
-/// live lease, on a previous ruling of the owner's: *"the user should have
-/// no active subscription, no active machine, so the user has to destroy
-/// everything on his own before."* That produced a deadlock, which is the
-/// ticket this change closes and which the owner put in these words:
-///
-/// > When you have a subscription running, you cannot delete your
-/// > organisation. But when you don't have a sub, you cannot access the
-/// > product. So in the end, you can never delete your organisation.
-///
-/// Both halves of that were real. This one is the server half: an
-/// organisation with a subscription was refused here. The other half is
-/// `Gate` in the desktop client, which replaced every screen except
-/// `/account` with the payment flow once an organisation was unpaid — so the
-/// Configuration pane holding the delete control was unreachable for exactly
-/// the person who had cancelled in order to reach it.
-///
-/// **The API door was never the client's problem.** `auth::require` has
-/// exempted `DELETE /api/v1/organizations/{orgId}` from the paywall since
-/// the gate was written — see `a_selling_route_for_one_organisation`. A
-/// request that reached this handler was never refused for want of a
-/// subscription, which is why only the drawing needed fixing on that side.
+//
+// ## What changed, and why it is worth the paragraph
+//
+// **Written with `//` rather than `///`, deliberately.** Everything above
+// this line is the *contract* — it reaches `api/openapi.json` and from
+// there the generated TypeScript in `desktop/` and `mobile/`, four files a
+// caller reads to find out what this endpoint does. What follows is this
+// repository's history, which a caller does not need and should not have
+// to scroll past in a generated client.
+//
+// This route used to refuse while an organisation held a subscription or a
+// live lease, on a previous ruling of the owner's: *"the user should have
+// no active subscription, no active machine, so the user has to destroy
+// everything on his own before."* That produced a deadlock, which this
+// change closes and which the owner put in these words:
+//
+//   When you have a subscription running, you cannot delete your
+//   organisation. But when you don't have a sub, you cannot access the
+//   product. So in the end, you can never delete your organisation.
+//
+// Both halves of that were real. This one is the server half: an
+// organisation with a subscription was refused here. The other half is
+// `Gate` in the desktop client, which replaced every screen except
+// `/account` with the payment flow once an organisation was unpaid — so the
+// Configuration pane holding the delete control was unreachable for exactly
+// the person who had cancelled in order to reach it.
+//
+// **The API door was never the client's problem.** `auth::require` has
+// exempted `DELETE /api/v1/organizations/{orgId}` from the paywall since
+// the gate was written — see `a_selling_route_for_one_organisation`. A
+// request that reached this handler was never refused for want of a
+// subscription, which is why only the drawing needed fixing on that side.
 #[utoipa::path(
     delete, path = "/api/v1/organizations/{orgId}", tag = "organization",
     params(("orgId" = String, Path, description = "The organisation to delete.")),
@@ -825,10 +832,7 @@ pub(super) async fn delete_my_organisation(
             // line it has: step 3 ended the subscription and this is the
             // step after it. See `copy::not_deleted` for why that fact is
             // kept and why it is conditional.
-            ApiError::new(
-                ErrorCode::Internal,
-                copy::not_deleted(cancelled.cancelled),
-            )
+            ApiError::new(ErrorCode::Internal, copy::not_deleted(cancelled.cancelled))
         })?;
 
     tracing::info!(

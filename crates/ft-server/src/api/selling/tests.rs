@@ -1460,7 +1460,8 @@ async fn a_refused_cancellation_deletes_nothing() {
          must survive: {body}"
     );
     assert_eq!(
-        body["message"], copy::NOT_CANCELLED_SO_NOT_DELETED,
+        body["message"],
+        copy::NOT_CANCELLED_SO_NOT_DELETED,
         "the far side's own sentence reached somebody who asked to delete an \
          organisation. It is about a subscription; what they need to know is \
          that nothing was deleted: {body}"
