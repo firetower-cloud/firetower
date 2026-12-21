@@ -982,6 +982,10 @@ const server = createServer(async (req, res) => {
     TEAMS = TEAMS_START();
     TEAM_MEMBERS = TEAM_MEMBERS_START();
     GRANTS = GRANTS_START();
+    DIRECTORIES = DIRECTORIES_START();
+    FILED = FILED_START();
+    EXCEPTIONS = EXCEPTIONS_START();
+    SECRETS.held = SECRETS_HELD_START();
     pinned = null;
     repoDefaults = {};
     return json(res, { detail: `back to three, playing ${scene}` });
@@ -1297,12 +1301,78 @@ const server = createServer(async (req, res) => {
   if (grants_of) return json(res, GRANTS[grants_of[1]] ?? []);
 
   const items_of = /^\/api\/v1\/directories\/([^/]+)\/items$/.exec(path);
-  if (items_of) {
+  if (items_of && req.method === "GET") {
     return json(res, [
       { kind: "skill", id: "sk_6", name: "skill-creator" },
       { kind: "secret", id: "se_3", name: "STAGING_DEPLOY_TOKEN" },
       { kind: "host", id: "h_1", name: "this Mac" },
     ]);
+  }
+
+  /* ── Filing, and the exceptions beside it ─────────────────────────────
+     The write half of the sharing sheet. `PUT` files the things named in the
+     body here; `DELETE` sends them home, which is what "move it back into
+     your own space" is — nothing is removed. Both answer 204, as
+     `api/access.rs` does. */
+  if (items_of && (req.method === "PUT" || req.method === "DELETE")) {
+    const to = DIRECTORIES.find((d) => d.id === items_of[1]);
+    if (!to) return json(res, { code: "NotFound", message: "no directory here" }, 404);
+    const body = await read(req);
+    for (const it of body.items ?? []) {
+      fileAt(it.kind, it.id, req.method === "PUT" ? `d/${to.slug}` : `u/${USER.slug}`);
+    }
+    res.writeHead(204, { "access-control-allow-origin": "*" });
+    return res.end();
+  }
+
+  if (path === "/api/v1/access" && req.method === "GET") {
+    const kind = url.searchParams.get("kind");
+    const id = url.searchParams.get("id");
+    if (!kind || !id) return json(res, { code: "InvalidRequest", message: "kind and id, both" }, 400);
+    return json(res, accessOf(kind, id));
+  }
+
+  if (path === "/api/v1/access/exception" && (req.method === "PUT" || req.method === "DELETE")) {
+    const body = await read(req);
+    const key = `${body.item?.kind}:${body.item?.id}`;
+    const held = (EXCEPTIONS[key] ??= []).filter((e) => e.subjectId !== body.subjectId);
+    if (req.method === "PUT") {
+      const who = [...COLLEAGUES, ...TEAMS].find((c) => c.id === body.subjectId);
+      held.push({
+        subjectKind: TEAMS.some((t) => t.id === body.subjectId) ? "team" : "person",
+        subjectId: body.subjectId,
+        name: who?.name ?? body.subjectId,
+        level: body.level,
+      });
+    }
+    EXCEPTIONS[key] = held;
+    res.writeHead(204, { "access-control-allow-origin": "*" });
+    return res.end();
+  }
+
+  if (path === "/api/v1/directories" && req.method === "POST") {
+    const body = await read(req);
+    const name = (body.name ?? "").trim();
+    if (DIRECTORIES.some((d) => d.name === name)) {
+      return json(res, { code: "InvalidRequest", message: `there is already a directory called ${name}` }, 400);
+    }
+    const made = {
+      id: `d_${Date.now() % 100000}`, name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+      level: "admin", workspaces: 0, skills: 0, secrets: 0, hosts: 0, agentAccounts: 0, environments: 0, projects: 0,
+    };
+    DIRECTORIES.push(made);
+    GRANTS[made.id] = [
+      { subjectKind: "person", subjectId: USER.id, subjectName: USER.username, level: "admin" },
+      ...(body.grants ?? []).map((g) => ({
+        subjectKind: g.subjectKind,
+        subjectId: g.subjectId,
+        subjectName: [...COLLEAGUES, ...TEAMS].find((c) => c.id === g.subjectId)?.name ?? g.subjectId,
+        level: g.level,
+      })),
+    ];
+    /* `move` is the sheet asking for both in one go: make it, and put this in it. */
+    if (body.move) fileAt(body.move.kind, body.move.id, `d/${made.slug}`);
+    return json(res, made);
   }
 
   /* A mention, answered the way the control plane answers it: the page lands
@@ -2343,11 +2413,17 @@ const TEAM_MEMBERS_START = () => ({
 });
 let TEAM_MEMBERS = TEAM_MEMBERS_START();
 
-const DIRECTORIES = [
-  { id: "d_1", name: "Platform", slug: "platform", level: "admin", workspaces: 12, skills: 4, secrets: 3, hosts: 1, agentAccounts: 2 },
-  { id: "d_2", name: "Design", slug: "design", level: "writer", workspaces: 5, skills: 2, secrets: 1, hosts: 0, agentAccounts: 1 },
-  { id: "d_3", name: "Firetower", slug: "firetower", level: "viewer", workspaces: 31, skills: 7, secrets: 6, hosts: 1, agentAccounts: 3 },
+/* Rebuilt by `POST /__reset`, like the teams and the grants, because the
+   sharing sheet can make one — and a directory left over from the last run is
+   a row nobody put there. `environments` and `projects` are in the contract's
+   `Directory` and were missing here, so every count the delete refusal rests
+   on read `undefined`. */
+const DIRECTORIES_START = () => [
+  { id: "d_1", name: "Platform", slug: "platform", level: "admin", workspaces: 12, skills: 4, secrets: 3, hosts: 1, agentAccounts: 2, environments: 2, projects: 1 },
+  { id: "d_2", name: "Design", slug: "design", level: "writer", workspaces: 5, skills: 2, secrets: 1, hosts: 0, agentAccounts: 1, environments: 0, projects: 0 },
+  { id: "d_3", name: "Firetower", slug: "firetower", level: "viewer", workspaces: 31, skills: 7, secrets: 6, hosts: 1, agentAccounts: 3, environments: 1, projects: 2 },
 ];
+let DIRECTORIES = DIRECTORIES_START();
 
 const GRANTS_START = () => ({
   d_1: [
@@ -2360,18 +2436,81 @@ const GRANTS_START = () => ({
 });
 let GRANTS = GRANTS_START();
 
+/* ── Where a thing is filed, and who can reach it ──────────────────────
+   **Nothing here answered `/api/v1/access`**, so every screen carrying a
+   *Who can access it* chip opened on "Reading…" and the move that sheet
+   exists for could not be driven against this mock at all — the state was
+   unreachable rather than merely unphotographed, which is the finding
+   `states.mjs` says to record rather than work around.
+
+   One map from `kind:id` to a path, because a path is the only thing filing
+   changes: `api/access.rs` moves nothing, hands over no ownership, and reads
+   the grants off wherever the thing now sits. Seeded from the vault, which is
+   the one fixture that already said where its things live. */
+const FILED_START = () => ({
+  "secret:se_1": "u/kevin",
+  "secret:se_2": "u/kevin",
+  "secret:se_3": "d/platform",
+  "secret:se_4": "d/platform",
+});
+let FILED = FILED_START();
+
+/** Let into one thing rather than into the directory holding it. */
+const EXCEPTIONS_START = () => ({
+  "secret:se_3": [{ subjectKind: "person", subjectId: "u_3", name: "ana", level: "viewer" }],
+});
+let EXCEPTIONS = EXCEPTIONS_START();
+
+/** The path a thing is at. Everything unfiled is this person's own. */
+const filedAt = (kind, id) => FILED[`${kind}:${id}`] ?? "u/kevin";
+
+/** Filing is a path change, and the vault's own list has to say the same thing. */
+const fileAt = (kind, id, path) => {
+  FILED[`${kind}:${id}`] = path;
+  const secret = kind === "secret" && SECRETS.held.find((h) => h.id === id);
+  if (secret) {
+    secret.path = path;
+    secret.scope = path;
+    secret.mine = path.startsWith("u/");
+  }
+};
+
+/** `AccessOf`: where it is, whether this person may move it, and every route in. */
+const accessOf = (kind, id) => {
+  const path = filedAt(kind, id);
+  const directory = path.startsWith("d/")
+    ? (DIRECTORIES.find((d) => `d/${d.slug}` === path) ?? null)
+    : null;
+  const owner = { subjectKind: "person", subjectId: USER.id, name: USER.username, level: "admin", route: "owner" };
+  const through = directory
+    ? (GRANTS[directory.id] ?? []).map((g) => ({
+        subjectKind: g.subjectKind,
+        subjectId: g.subjectId,
+        name: g.subjectName,
+        level: g.level,
+        route: "directory",
+      }))
+    : [];
+  const only = (EXCEPTIONS[`${kind}:${id}`] ?? []).map((e) => ({ ...e, route: "exception" }));
+  return { path, mayShare: true, directory, who: [owner, ...through, ...only] };
+};
+
+/* Rebuilt by `POST /__reset`, because filing one rewrites its path in place
+   and a run that moved a key would otherwise hand the next one the move. */
+const SECRETS_HELD_START = () => [
+  { id: "se_1", scope: "u/kevin", name: "ANTHROPIC_API_KEY", path: "u/kevin", mine: true },
+  { id: "se_2", scope: "u/kevin", name: "LINEAR_API_KEY", path: "u/kevin", mine: true },
+  { id: "se_3", scope: "d/platform", name: "STAGING_DEPLOY_TOKEN", path: "d/platform", mine: false },
+  { id: "se_4", scope: "d/platform", name: "SENTRY_DSN", path: "d/platform", mine: false },
+];
+
 /* The vault, with one of each: a key of this person's own, one a directory
    holds for everybody, and the access log the reveal line points at. */
 const SECRETS = {
   rootKey: "ft-root-2026-04",
   intact: true,
   brokenAt: null,
-  held: [
-    { id: "se_1", scope: "u/kevin", name: "ANTHROPIC_API_KEY", path: "u/kevin", mine: true },
-    { id: "se_2", scope: "u/kevin", name: "LINEAR_API_KEY", path: "u/kevin", mine: true },
-    { id: "se_3", scope: "d/platform", name: "STAGING_DEPLOY_TOKEN", path: "d/platform", mine: false },
-    { id: "se_4", scope: "d/platform", name: "SENTRY_DSN", path: "d/platform", mine: false },
-  ],
+  held: SECRETS_HELD_START(),
   access: [
     { id: 3, name: "STAGING_DEPLOY_TOKEN", scope: "d/platform", action: "revealed", at: minutesAgo(40), reason: "read by kevin" },
     { id: 2, name: "ANTHROPIC_API_KEY", scope: "u/kevin", action: "used", at: minutesAgo(190), reason: "Quota meter rounding" },
