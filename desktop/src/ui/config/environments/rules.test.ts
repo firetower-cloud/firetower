@@ -25,6 +25,7 @@ import {
   permissionRoot,
   pastedNames,
   reachableFrom,
+  vaultScope,
 } from "~/ui/config/environments/rules";
 
 /**
@@ -327,5 +328,35 @@ describe("precedence — what this environment overrides", () => {
       "acme/ledger",
       "acme/web",
     ]);
+  });
+});
+
+/**
+ * **Where this environment's variables are, which is the address a reveal is
+ * asked at.**
+ *
+ * One route in the product hands a stored value back and it is reached by
+ * scope and name, so the scope is a thing two codebases have to agree on
+ * exactly. The server builds it in `crate::environments::env_scope`; this is
+ * the client's half, and the two are held together here rather than left to a
+ * 404 nobody can explain.
+ *
+ * The assertion is on the *format string*, not on a sentence about it: the
+ * Rust spells `format!("environment:{id}")`, and a change to that line is what
+ * this has to notice.
+ */
+describe("where an environment's variables are in the vault", () => {
+  it("is the scope the server writes them at", () => {
+    expect(ENVIRONMENTS, "env_scope is what this is paired with").toContain(
+      "pub fn env_scope(",
+    );
+    expect(ENVIRONMENTS).toContain('format!("environment:{id}")');
+    expect(vaultScope("env_01k6m4")).toBe("environment:env_01k6m4");
+  });
+
+  /** By id, because a name is free text, it changes, and this is a URL path. */
+  it("addresses it by id and nothing else", () => {
+    expect(vaultScope("env_01k6m4")).not.toContain("Acme");
+    expect(vaultScope("env_01k6m4").split(":")).toHaveLength(2);
   });
 });

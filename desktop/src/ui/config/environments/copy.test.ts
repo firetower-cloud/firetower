@@ -29,8 +29,9 @@
  *   `copy.ts` fails on the output side, and a sentence the prototype never
  *   said fails on the prototype side.
  * * **`ELSEWHERE`** — not the prototype's, with the reason and where it came
- *   from. Three members, and each is checked against whatever does authorise
- *   it: the server's source, or the app's existing call sites.
+ *   from. Each is checked against whatever does authorise it instead: the
+ *   server's source, or the screen in this app that already said it. No count
+ *   here, because the count is what went stale last time.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -136,8 +137,9 @@ const PIECES: Record<string, string[]> = {
 /**
  * The members the prototype does not authorise, and what does.
  *
- * Three, and they are the three the module's own header names. Nothing is
- * exempt from *a* check — only from this prototype.
+ * Nothing is exempt from *a* check — only from this prototype. `"app"` is the
+ * largest group now: the reveal control is the Vault screen's, word for word,
+ * and the describe block below reads that file rather than taking it on trust.
  */
 const ELSEWHERE: Record<string, "server" | "app" | "written"> = {
   /* The server builds both and the form draws them live. */
@@ -149,6 +151,15 @@ const ELSEWHERE: Record<string, "server" | "app" | "written"> = {
   /* The app's own word for a write in flight, at every other call site that
      has one. Checked against them below rather than taken on trust. */
   "one.saving": "app",
+  /* The Vault screen's reveal control and its receipt. The prototype draws no
+     reveal at all — it was built believing no route handed a value back — and
+     these are not new words either: `Secrets.tsx` has said them since it was
+     written. Held to that file below. */
+  "variables.reveal": "app",
+  "variables.revealHint": "app",
+  "variables.hide": "app",
+  "variables.hideHint": "app",
+  "variables.revealed": "app",
   /* Mine, through `human-ui-copy`, for states the prototype does not draw.
      There is nothing to compare them to — which is the reason they are listed
      here by name rather than skipped by a rule. */
@@ -303,6 +314,35 @@ describe("the ones the app already said", () => {
       readFileSync(new URL("../Repos.tsx", import.meta.url), "utf8"),
     ];
     for (const source of callers) expect(source).toContain(COPY.one.saving);
+  });
+
+  /**
+   * **The reveal control is the Vault screen's, character for character.**
+   *
+   * Both screens put a held value on screen by asking, through the one route
+   * that hands one back, and both say the read is logged. Two wordings of that
+   * would read as two features with two different costs, so this asserts the
+   * reuse rather than the words: reword either side and it goes red, which is
+   * the only thing that keeps them one decision.
+   *
+   * The first assertion is the premise. `Secrets.tsx` is the screen being
+   * quoted, and a file that no longer reveals anything is one these strings
+   * cannot be taken from.
+   */
+  it("the reveal control says what the Vault screen says", () => {
+    const vault = readFileSync(new URL("../Secrets.tsx", import.meta.url), "utf8");
+    expect(vault, "the Vault screen is what these are quoted from").toContain(
+      "useRevealSecret",
+    );
+    for (const said of [
+      COPY.variables.reveal,
+      COPY.variables.revealHint,
+      COPY.variables.hide,
+      COPY.variables.hideHint,
+      COPY.variables.revealed,
+    ]) {
+      expect(vault, `the Vault screen no longer says "${said}"`).toContain(said);
+    }
   });
 });
 

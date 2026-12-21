@@ -17,10 +17,17 @@
  * pressing the button; `copy.test.ts` reads the Rust to keep the pair from
  * drifting.
  *
- * **Two strings here are not the prototype's**, and they are the only two —
- * `remove.bodyNone` and the pair in `repoPicker`. Each covers a state the
+ * **Four strings here are nobody's but mine** — `remove.bodyNone`,
+ * `variables.noneAdded` and the pair in `repoPicker`. Each covers a state the
  * prototype does not draw and each went through the `human-ui-copy` skill.
- * They are marked where they are declared.
+ * (This line said *two*, and named three of them.)
+ *
+ * **Five more are the Vault screen's**, word for word: the reveal control and
+ * its receipt, which `Secrets.tsx` has drawn since it was written. Reused
+ * rather than rewritten, because two wordings of one act read as two features.
+ *
+ * Every one of the nine is marked where it is declared, and `copy.test.ts`
+ * checks each against whatever does authorise it.
  */
 
 /**
@@ -103,9 +110,13 @@ export const COPY = {
   },
 
   /**
-   * The variables: one list, values covered, `replace` the only write.
+   * The variables: one list, values covered until somebody asks for one.
    *
-   * There is no flow for reading a value back and nothing here implies one.
+   * **The five reveal strings are the Vault screen's, word for word.**
+   * `Secrets.tsx` has shown a held value by asking since it was written, and
+   * the Environment variables list does it through the same route. Two
+   * wordings of one act read as two features, so these are reused rather than
+   * written: `copy.test.ts` holds them to that file.
    */
   variables: {
     namePlaceholder: "NAME",
@@ -113,6 +124,22 @@ export const COPY = {
     add: "Add",
     /** The one write a value gets. Lower case: it is a row action. */
     replace: "replace",
+    /**
+     * Putting a value on screen, and taking it back off.
+     *
+     * The tooltip says what pressing it costs: the read is written to the
+     * access log, which is what makes a route that hands a credential back
+     * defensible at all.
+     */
+    reveal: "Reveal the value",
+    revealHint: "Reveal — this is logged",
+    hide: "Hide the value",
+    hideHint: "Hide",
+    /**
+     * Said on the screen that revealed it, rather than left in a log somebody
+     * has to know exists. The read already happened; this is the receipt.
+     */
+    revealed: "Revealed by you, just now. The read is in the access log.",
     /** The field that replaces one. */
     newValuePlaceholder: "new value",
     saveValue: "save",

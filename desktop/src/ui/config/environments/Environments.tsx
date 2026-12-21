@@ -40,9 +40,10 @@ import {
   useSetEnvironmentVariable,
   useSetEnvironmentVariables,
 } from "~/api/generated/environments/environments";
+import { useRevealSecret } from "~/api/generated/secrets/secrets";
 import type { Environment } from "~/api/generated/model";
 import { COPY } from "~/ui/config/environments/copy";
-import { permissionRoot } from "~/ui/config/environments/rules";
+import { permissionRoot, vaultScope } from "~/ui/config/environments/rules";
 import { Editor } from "~/ui/config/environments/Editor";
 import { useEnvironment, useEnvironments, useRefreshEnvironments } from "~/ui/config/environments/feed";
 import { getListEnvironmentsQueryKey } from "~/api/generated/environments/environments";
@@ -129,6 +130,18 @@ function OneEnvironment({ id }: { id: string }) {
   const setVariable = useSetEnvironmentVariable();
   const setVariables = useSetEnvironmentVariables();
   const dropVariable = useRemoveEnvironmentVariable();
+  /**
+   * **The Vault screen's route, not a second one.**
+   *
+   * `POST /api/v1/secrets/{scope}/{name}/reveal` is the one route in the
+   * product that hands a stored value back, and it writes a `Reveal` into the
+   * access log before it answers. An environment's variables are rows in it at
+   * `environment:<id>`, so there was never anything to add here — only a
+   * screen that asked. The level is the server's: `api::secrets::reaching`
+   * wants admin on the environment, which is what `mayAdminister` draws the
+   * control for.
+   */
+  const reveal = useRevealSecret();
   const remove = useDeleteEnvironment();
   const [trouble, setTrouble] = useState<string | null>(null);
 
@@ -219,6 +232,18 @@ function OneEnvironment({ id }: { id: string }) {
       onPasteVariables={(text) => {
         setTrouble(null);
         return paste(text);
+      }}
+      onRevealVariable={async (name) => {
+        setTrouble(null);
+        try {
+          return (await reveal.mutateAsync({ scope: vaultScope(id), name })).value;
+        } catch (e) {
+          /* **Said out loud.** A control that answers a refusal with nothing
+             is how "pressing it does nothing" gets reported; the refusal goes
+             on the page's own line, with every other one. */
+          said(e);
+          return null;
+        }
       }}
       onRemoveVariable={(name) => {
         setTrouble(null);
