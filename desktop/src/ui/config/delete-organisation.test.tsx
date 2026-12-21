@@ -138,45 +138,131 @@ describe("the delete-organisation section", () => {
   });
 
   /**
-   * The control, and the three facts the screen owes somebody before they
-   * decide: what is destroyed, what happens to the money, and what survives.
+   * The control, and the four facts the screen owes somebody before they
+   * decide: what is destroyed, what happens to the machines, what happens to
+   * the money, and what survives.
    *
    * Asserted as the strings the copy module holds rather than as prose
    * written again here, so an edit to a sentence is one edit. What is
-   * asserted *about* them is that all three reach the screen — the money one
-   * is the one most likely to be cut for brevity, and it is the one somebody
-   * would otherwise learn about from an invoice.
+   * asserted *about* them is that all four reach the screen.
+   *
+   * **The machines line is the one this change added**, and it is the one
+   * most likely to be dropped as a duplicate: `WHAT_GOES` used to list
+   * machines among the nine things that go, when *go* meant *no longer this
+   * organisation's*. They are now destroyed at the supplier, which is a
+   * different and larger fact, and it came off that list precisely so that
+   * it could be said once and plainly. A build that cut it is a build where
+   * somebody destroys a server expecting to delete some records.
+   *
+   * The money line is the other one to watch: it is the shortest and the
+   * one somebody would otherwise learn about from an invoice.
    */
-  it("names the organisation, what goes, the money and what survives", () => {
+  it("names the organisation, what goes, the machines, the money and what survives", () => {
     const html = draw(me(), { billingUrl: "https://cloud.usefiretower.com" });
     expect(html).toContain(copy.HEADING);
     expect(html).toContain("Delete Acme");
     expect(html).toContain(copy.WHAT_GOES);
+    expect(html).toContain(copy.MACHINES_GO);
     expect(html).toContain(copy.THE_MONEY);
     expect(html).toContain(copy.ACCOUNTS_STAY);
     expect(html).toContain('data-testid="delete-organisation-start"');
   });
 
   /**
+   * **The dialog carries every consequence on its own.**
+   *
+   * It is opened from two screens now and one of them is the paywall, where
+   * there are no notes above it — so a dialog that relied on the pane for
+   * the money or the machines would be a dialog that says *everything in it
+   * goes* and nothing about a card to somebody who cannot see the pane.
+   *
+   * Asserted as facts rather than as the sentence, so a rewording that
+   * keeps all four passes and one that drops a consequence does not.
+   */
+  it("says what it costs in the dialog, not only in the pane", () => {
+    for (const fact of ["no undo", "subscription ends now", "machines are destroyed", "refunded"]) {
+      expect(copy.CONFIRM_BODY.toLowerCase(), `the dialog does not mention: ${fact}`).toContain(
+        fact,
+      );
+    }
+  });
+
+  /**
    * **It asks for the word**, which is the product owner's requirement and
    * the thing a render cannot show.
    *
-   * At the source, comments stripped first for `deployment-telemetry`'s
-   * reason: this file argues about the word at length and a check that
-   * counted the explanation would be measuring the prose. What is protected
-   * is that the confirmation used is the one with a field in it — swapping
-   * `useConfirmByName` for `useConfirm` is behaviourally a plain yes/no
-   * dialog and renders identically here.
+   * **At the hook, which is where the confirmation now lives.** It was
+   * asserted against `DeleteOrganisation.tsx` until the paywall needed the
+   * same flow; reading the pane now would assert nothing, because the pane
+   * no longer opens the dialog. This moved rather than being deleted
+   * because what it protects did not move: swapping `useConfirmByName` for
+   * `useConfirm` is behaviourally a plain yes/no dialog and renders
+   * identically here, on **both** screens at once.
+   *
+   * Comments stripped first for `deployment-telemetry`'s reason: that file
+   * argues about the word at length and a check that counted the
+   * explanation would be measuring the prose.
    */
   it("arms on the typed word rather than on a plain yes", () => {
-    const pane = readFileSync(new URL("./DeleteOrganisation.tsx", import.meta.url), "utf8")
+    const hook = readFileSync(new URL("./use-delete-organisation.ts", import.meta.url), "utf8")
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/^\s*\/\/.*$/gm, "");
-    expect(pane).toContain("useConfirmByName");
-    expect(pane).toContain("name: copy.WORD");
+    expect(hook).toContain("useConfirmByName");
+    expect(hook).toContain("name: copy.WORD");
     expect(copy.WORD).toBe("DELETE");
     /* The swap that would pass every render assertion above. */
-    expect(pane).not.toMatch(/\buseConfirm\b(?!ByName)/);
+    expect(hook).not.toMatch(/\buseConfirm\b(?!ByName)/);
+  });
+
+  /**
+   * **And neither screen opens its own.**
+   *
+   * The assertion that makes the one above worth having now that there are
+   * two call sites. A paywall that built its own confirmation — a plain
+   * `window.confirm`, or `useConfirm` without the field — would pass every
+   * check in this file, because every check in this file reads the hook.
+   *
+   * The dialog is the only thing standing between a pointer movement and an
+   * unbounded, irreversible loss, and the one place it is configured is the
+   * hook.
+   */
+  /**
+   * **A refusal reaches the person in the server's words.**
+   *
+   * `why` reads the `message` off the `ApiError`, and these are written for
+   * somebody to read: *We could not reach Firetower Cloud to end the
+   * subscription. Nothing was deleted. Try again.* names the state the
+   * organisation is in, which a client-side *something went wrong* does
+   * not.
+   *
+   * This exists because that exact fault shipped in this chain — the client
+   * drew `PROVIDER_SILENT` over a real refusal and discarded the server's
+   * sentence. The delete path has a refusal worth reading for the same
+   * reason: the one thing somebody needs after a failed deletion is whether
+   * their organisation is still there.
+   *
+   * At the source, because there is no DOM to fail a request in.
+   */
+  it("shows the server's refusal rather than a sentence of its own", () => {
+    const hook = readFileSync(new URL("./use-delete-organisation.ts", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(hook).toContain("setSaid(why(e))");
+    /* The swap that would pass everything else: a literal in place of the
+       server's sentence. `setSaid(null)` is the reset and is not one. */
+    expect(hook).not.toMatch(/setSaid\(\s*["'`]/);
+  });
+
+  it("is the only place a confirmation is opened", () => {
+    for (const file of ["./DeleteOrganisation.tsx", "../BuyOrganisation.tsx"]) {
+      const source = readFileSync(new URL(file, import.meta.url), "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*\/\/.*$/gm, "");
+      expect(source, `${file} opens a confirmation of its own`).not.toMatch(
+        /\buseConfirm(ByName)?\b/,
+      );
+      expect(source, `${file} uses the browser's confirm`).not.toContain("window.confirm");
+    }
   });
 });
 
@@ -280,23 +366,44 @@ describe("what happens once the organisation is gone", () => {
   });
 
   /**
-   * **The pane hands the whole transition over** rather than keeping half of
-   * it. A component that invalidated here and navigated somewhere else, or
-   * navigated and forgot to invalidate, would pass the cases above — they
-   * test `deleted`, and this is what makes them test the button.
+   * **The hook hands the whole transition over** rather than keeping half of
+   * it, and **neither screen keeps any of it.**
+   *
+   * A caller that invalidated and navigated somewhere else, or navigated
+   * and forgot to invalidate, would pass every case above — those test
+   * `deleted`, and this is what makes them test the button.
+   *
+   * The second half is the part this change added. There are two screens
+   * now, and the second is the paywall, where getting this wrong is worse:
+   * that screen is drawn by `Gate` from `mustSubscribe`, so a delete that
+   * did not re-read `/auth/me` would redraw the payment flow for an
+   * organisation that no longer exists — the 0.82.0 dead end again, on the
+   * one screen somebody reached *because* they were already stuck.
    *
    * At the source, comments stripped, for the reason the typed-word case
-   * above gives: this file argues at length and a check that counted the
-   * explanation would be measuring the prose.
+   * above gives.
    */
-  it("is what the pane does on a success, and all of it", () => {
-    const pane = readFileSync(new URL("./DeleteOrganisation.tsx", import.meta.url), "utf8")
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/^\s*\/\/.*$/gm, "");
-    expect(pane).toContain("await deleted(cache)");
-    /* The two halves it used to do inline, neither of which may be left
+  it("is what the hook does on a success, and all of it", () => {
+    const strip = (file: string) =>
+      readFileSync(new URL(file, import.meta.url), "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*\/\/.*$/gm, "");
+
+    const hook = strip("./use-delete-organisation.ts");
+    expect(hook).toContain("await deleted(cache)");
+    /* The two halves it must not do inline, neither of which may be left
        behind doing half the job. */
-    expect(pane).not.toContain("invalidateQueries");
-    expect(pane).not.toContain("navigate(");
+    expect(hook).not.toContain("invalidateQueries");
+    expect(hook).not.toContain("navigate(");
+
+    /* And no screen may do the transition itself. `deleted` is imported by
+       the hook and by nothing that draws. */
+    for (const file of ["./DeleteOrganisation.tsx", "../BuyOrganisation.tsx"]) {
+      const source = strip(file);
+      expect(source, `${file} invalidates the cache itself`).not.toContain("invalidateQueries");
+      expect(source, `${file} runs the post-delete transition itself`).not.toContain(
+        "deleted(cache)",
+      );
+    }
   });
 });

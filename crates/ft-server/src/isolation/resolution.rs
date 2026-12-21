@@ -1447,10 +1447,14 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
          is the worst possible version of this defect: a destroy keyed to a \
          path and authorized against a different organisation. \
          Everything below that point is keyed to the resolved `Org` — \
-         `state.db.as_org(org)` for the rented-machine check and \
+         `Selling::cancel_subscription(org.as_str())` for the billing and \
          `Accounts::delete_organization(&org)` for the delete itself — so \
          nothing in this handler reads or writes through the installation's \
-         own organisation. It also refuses that organisation outright, \
+         own organisation. The organisation id that leaves this process to \
+         end somebody's subscription is that one, which is the sharpest \
+         version of why: a path-keyed cancellation authorized against a \
+         different organisation would stop the wrong customer's billing. \
+         It also refuses the installation's own organisation outright, \
          twice: here with the sentence a person reads, and again in \
          `delete_organization`",
     ),
