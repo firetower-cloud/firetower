@@ -11,7 +11,9 @@
  * settings one level up, so the setup script is that field's own textarea with
  * its shipped helper line and the variables divide the same way — the script
  * and the file behind `Save`, each variable written by its own button, because
- * a value cannot be held in a form and re-sent when nothing can read it back.
+ * the editor is never handed the values to begin with: a read returns names.
+ * One can be asked for — see `Variables` — and what comes back is for looking
+ * at, not a field `Save` re-sends.
  *
  * **The filing chip is on this header and not on the list's rows.** A list row
  * opens the environment, so it is a button, and a button cannot contain a
@@ -40,6 +42,7 @@ export function Editor({
   onSetRepos,
   onAddVariable,
   onPasteVariables,
+  onRevealVariable,
   onRemoveVariable,
   onRemove,
 }: {
@@ -54,6 +57,14 @@ export function Editor({
   onAddVariable: (name: string, value: string) => void;
   /** A whole `.env`, as text. Answers the refusal, or nothing when it worked. */
   onPasteVariables: (text: string) => Promise<string | null>;
+  /**
+   * One value, read back through the one route that hands one back.
+   *
+   * The value, or nothing when the read was refused — the refusal is already
+   * on the page's own `trouble` line by then, which is where this screen says
+   * every other one.
+   */
+  onRevealVariable: (name: string) => Promise<string | null>;
   onRemoveVariable: (name: string) => void;
   onRemove: () => void;
 }) {
@@ -64,6 +75,20 @@ export function Editor({
   const [file, setFile] = useState<string | null>(environment.envFile ?? null);
   const [adding, setAdding] = useState<HTMLElement | null>(null);
   const [saved, setSaved] = useState(false);
+  /**
+   * The values somebody has asked to see on this environment.
+   *
+   * **Here rather than in the row, because this component is the one keyed by
+   * the environment.** The setup script and the file path are held here for
+   * that reason already — React keeps an instance across a move from one
+   * environment to the next, and a value left over from the last one, under a
+   * variable of the same name, is worse than a stale script.
+   */
+  const [revealed, setRevealed] = useState<Record<string, string>>({});
+
+  /** Off the screen, and out of the state that keeps it there. */
+  const hide = (name: string) =>
+    setRevealed(({ [name]: _gone, ...rest }) => rest);
 
   /** `r_01…` → `acme/web`. A row says the name, never the id. */
   const slugOf = useMemo(() => {
@@ -223,10 +248,26 @@ export function Editor({
         mayAdminister={may}
         file={file}
         onFile={setFile}
+        revealed={revealed}
         onAdd={onAddVariable}
         onPaste={onPasteVariables}
-        onReplace={onAddVariable}
-        onRemove={onRemoveVariable}
+        onReveal={(name) => {
+          void onRevealVariable(name).then((value) => {
+            if (value !== null) setRevealed((held) => ({ ...held, [name]: value }));
+          });
+        }}
+        onHide={hide}
+        onReplace={(name, value) => {
+          /* The row has already taken it off the screen; this is the state
+             behind it. A value read before the write is not the value after
+             it. */
+          hide(name);
+          onAddVariable(name, value);
+        }}
+        onRemove={(name) => {
+          hide(name);
+          onRemoveVariable(name);
+        }}
       />
 
       {/* **A textarea and nothing else.** No highlighting, no gutter, no run

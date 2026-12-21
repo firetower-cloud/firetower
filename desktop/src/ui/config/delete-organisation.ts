@@ -58,7 +58,7 @@ export function deletableOrganisation({
 /**
  * Every sentence this screen says.
  *
- * ## What the three notes carry, and why none of them is cut
+ * ## What the four notes carry, and why none of them is cut
  *
  * A destructive confirmation is where "fewer words" and "say what matters"
  * pull hardest against each other. Each line here is one fact somebody needs
@@ -66,50 +66,72 @@ export function deletableOrganisation({
  *
  * - **what goes**, named concretely enough to recognise their own work in,
  *   and that there is no way back;
- * - **the money**, because an organisation that is still paying for
- *   anything cannot be deleted at all, and somebody who does not know that
- *   presses a button and reads a refusal;
+ * - **the machines**, because this is the only control in Firetower that
+ *   destroys a server at a supplier, and somebody who thinks they are
+ *   deleting records is not expecting that;
+ * - **the money**, because the button ends a subscription and moves an
+ *   amount back to a card. It used to be here for the opposite reason —
+ *   that an organisation still paying for anything could not be deleted at
+ *   all — which is the deadlock this change closes;
  * - **what survives**, because the one thing an administrator will not
  *   predict is whether they are about to destroy a colleague's login.
  *
  * What is deliberately absent: any reassurance, any count of how serious
  * this is, and any explanation of why a word has to be typed. The field
  * carries that instruction as its placeholder, which is where `Confirm`'s
- * own note says it belongs.
+ * own note says it belongs. **And no amount**, anywhere: what comes back is
+ * not known until after the deletion, and a figure on this screen would be
+ * a guess about somebody's money.
  */
 export const copy = {
   HEADING: "Delete organisation",
 
-  /** Named concretely, so somebody can recognise their own work in the list. */
+  /**
+   * Named concretely, so somebody can recognise their own work in the list.
+   *
+   * **Machines came off this list** and have a line of their own below. They
+   * were in it when *gone* meant *no longer this organisation's*; they are
+   * now destroyed at the supplier, which is a stronger fact and one that
+   * reads as an afterthought buried in a list of nine things.
+   */
   WHAT_GOES:
-    "Everything in it goes: workspaces, sessions and transcripts, agents and profiles, skills, connected repositories and machines, and every stored credential. There is no undo.",
+    "Everything in it goes: workspaces, sessions and transcripts, agents and profiles, skills, connected repositories, and every stored credential. There is no undo.",
 
   /**
-   * **What has to be true before this works**, which is a different
-   * sentence from the one that used to be here.
+   * **The machines, and they are destroyed rather than released.**
    *
-   * It said *The subscription ends now. The rest of the month already paid
-   * for is not refunded.* That was the server's behaviour: the delete
-   * cancelled the subscription on its way through. It no longer does —
-   * `api::selling::delete_my_organisation` refuses while an organisation
-   * holds a subscription or a live lease, on the owner's ruling that
-   * somebody should tear their own things down deliberately rather than
-   * have a delete do it for them.
+   * Its own sentence because it is the one consequence of this button that
+   * reaches outside Firetower: a server at a supplier stops existing. Ending
+   * the subscription is what performs it, which is Firetower Cloud's
+   * `subscription_ended` teardown, and that mechanism is deliberately not in
+   * the sentence — what the person needs is that the machines go, not which
+   * component takes them.
+   */
+  MACHINES_GO: "Rented machines are destroyed.",
+
+  /**
+   * **What this costs and what comes back.**
    *
-   * Left as it was, this screen would promise an ending that does not
-   * happen and then refuse the person on the same screen, with the two
-   * sentences contradicting each other.
+   * It said *Cancel the subscription and release any rented machines first.
+   * Deleting does not stop either of them.* — which was the server's
+   * behaviour and is the sentence that documented the deadlock this change
+   * closes: the subscription had to be cancelled first, and cancelling it
+   * put the paywall in front of the screen holding this button.
    *
-   * **The refund clause went with it.** Nothing is refunded when a
-   * subscription is cancelled, but that is the billing screen's
-   * consequence now rather than this one's, and stating it here would be
-   * describing a different button.
+   * Before that it said *The subscription ends now. The rest of the month
+   * already paid for is not refunded.* The first half is true again. The
+   * second is now the opposite, and that is the owner's decision rather than
+   * this file's.
    *
-   * The name survives the rewrite: both things in the way are things the
-   * organisation is being charged for.
+   * **"The unused part" rather than an amount**, and rather than a
+   * guarantee. The refund is prorated to the second, so an organisation
+   * deleted in the last hours of a period gets back little or nothing —
+   * which this phrasing is true of without needing a second sentence about
+   * the edge. No figure is shown because none is known until after the
+   * deletion; the provider's own receipt is where an amount belongs.
    */
   THE_MONEY:
-    "Cancel the subscription and release any rented machines first. Deleting does not stop either of them.",
+    "The subscription ends now. The unused part of the month is refunded.",
 
   /** The one outcome an administrator will not predict. */
   ACCOUNTS_STAY:
@@ -128,17 +150,23 @@ export const copy = {
   confirmTitle: (name: string) => `Delete ${name}?`,
 
   /**
-   * **The dialog stands on its own.** Somebody may have scrolled past the
-   * notes above, or arrived from a keyboard shortcut, so the fact that
-   * decides is repeated here — and only that one.
+   * **The dialog stands on its own, and now it has to.**
    *
-   * It carried a second sentence about the subscription ending and not
-   * being refunded. That is gone for [`THE_MONEY`]'s reason: the delete
-   * ends nothing, and an organisation only reaches this dialog's outcome
-   * once its subscription has already been cancelled elsewhere. What is
-   * left is the one thing somebody cannot undo.
+   * It said only *Everything in it goes and there is no undo.*, on the
+   * reasoning that the notes above it carried the rest. That reasoning was
+   * true of one screen and this dialog is now opened from two: the second
+   * is the paywall, where **there are no notes above it** — see
+   * `BuyOrganisation`. Somebody who has cancelled and is standing at the
+   * payment screen reaches this dialog and nothing else, so every
+   * consequence that decides has to be in it.
+   *
+   * Four facts, in two sentences, in the order somebody weighs them: what
+   * is destroyed, that it cannot be undone, what stops being billed, and
+   * what comes back. Nothing about accounts surviving, which is the one
+   * fact here that is not a cost.
    */
-  CONFIRM_BODY: "Everything in it goes and there is no undo.",
+  CONFIRM_BODY:
+    "Everything in it goes and there is no undo. The subscription ends now, rented machines are destroyed, and the unused part of the month is refunded.",
 
   CONFIRM_ACTION: "Delete organisation",
 } as const;

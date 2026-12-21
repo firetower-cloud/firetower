@@ -305,6 +305,36 @@ pub fn filed_where(alias: &str, person: usize, org: usize, at_least: Level) -> S
     )
 }
 
+/// Whether an **attached** row is sealed against a directory this person holds
+/// `at_least` on.
+///
+/// The other half of [`filed_where`], and only the other half: that predicate
+/// decides by `path`, and an attached row has none — `path IS NULL` is what
+/// *attached* means. An environment's variables and an agent account's
+/// credential are sealed against the root the thing they belong to is under,
+/// so the owner column is a root's id and the question "may this person reach
+/// it" is the question "do they hold the level on that root".
+///
+/// **`path IS NULL` is in the predicate rather than left to the caller**, so
+/// nothing with a path can be decided by two rules at once. A filed secret
+/// carries both an owner and a path, and [`filed_where`] is the answer for it;
+/// adding a second route to the same row is how two answers start disagreeing
+/// about one grant.
+///
+/// Only the directory half, because the personal half is already the owner
+/// equality every caller writes beside this — a row sealed against somebody's
+/// own root has their principal as its owner.
+///
+/// `owner` rather than an aliased column name, because the only table with one
+/// is `secrets`: this is a predicate about a vault row, written here with
+/// [`filed_where`] so the directory join is spelled once.
+pub fn sealed_under(alias: &str, person: usize, org: usize, at_least: Level) -> String {
+    let rank = at_least.rank();
+    format!(
+        "({alias}.path IS NULL           AND EXISTS (SELECT 1 FROM directories dd                         JOIN directory_access da ON da.directory_id = dd.id                        WHERE da.user_id = ${person} AND da.rank >= {rank}                          AND dd.org_id = ${org} AND dd.id = {alias}.owner))"
+    )
+}
+
 /// A level as the database spells it.
 ///
 /// Its own function so the error becomes this crate's, with the column named:

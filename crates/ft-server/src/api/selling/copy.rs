@@ -109,67 +109,26 @@ pub const THE_INSTALLATIONS_OWN_ORGANISATION: &str =
     "This is the installation's own organisation. Deleting it would delete \
      the installation.";
 
-/// Asked to delete an organisation that still has something running.
+/// The subscription could not be ended, so nothing was deleted.
 ///
-/// **A refusal that names what is in the way**, because *cannot delete* sends
-/// somebody looking for a button that does not exist while *2 machines and a
-/// subscription* sends them to the two screens that do.
+/// **Three sentences: what went wrong, what state things are in, what to
+/// do.** The middle one is the reason there are three. Somebody has just
+/// typed a word into a confirmation to destroy their company's work; the
+/// first thing they need to know is that it did not happen.
 ///
-/// ## Why both halves are refusals rather than things this handler undoes
+/// `CANNOT_TELL_WHAT_IS_RUNNING`'s shape, which this replaces. That one said
+/// Firetower Cloud could not be reached to *check* what an organisation was
+/// paying for, because this route used to read the subscription and refuse.
+/// It now ends it, so the sentence names the thing that failed.
 ///
-/// **The machines.** A rented machine is held by a lease on the `hosts` row,
-/// and `hosts` cascades from `organizations` — so deleting would destroy the
-/// only record of the lease while Firetower Cloud goes on charging for a
-/// Hetzner server, with nothing left anywhere that could release it.
-/// Releasing them here is not a substitute: a release can answer *at the end
-/// of the term already paid for*, which leaves exactly that orphan.
-///
-/// **The subscription.** This route used to cancel it on the way through.
-/// The owner's ruling is that it should not: *"the user should have no
-/// active subscription, no active machine, so the user has to destroy
-/// everything on his own before."* Cancelling somebody's billing as a side
-/// effect of a different request is a decision taken for them, and there is
-/// no undo — the remainder of a paid period is not credited back.
-///
-/// ## The counting
-///
-/// Machines are counted and named; the subscription is one or none, so it is
-/// named without a number. The remedy sentence lists only the parts that are
-/// actually in the way, which is why there are three shapes rather than one
-/// with everything in it.
-///
-/// Nothing here explains what a subscription is. Somebody who bought one
-/// knows, and the screen they need is the one the word points at.
-pub fn still_in_the_way(machines: usize, subscription: bool) -> String {
-    match (machines, subscription) {
-        (0, _) => "This organisation still has an active subscription. Cancel it first.".into(),
-        (1, false) => "This organisation is still renting a machine. Release it first.".into(),
-        (n, false) => {
-            format!("This organisation is still renting {n} machines. Release them first.")
-        }
-        (1, true) => "This organisation still has a machine and a subscription. Release the \
-             machine and cancel the subscription first."
-            .into(),
-        (n, true) => format!(
-            "This organisation still has {n} machines and a subscription. Release the machines \
-             and cancel the subscription first."
-        ),
-    }
-}
+/// **Not `PROVIDER_SILENT`.** That is for a payment that did not go through
+/// and says *try again* about a charge. This is about a delete, and the fact
+/// that carries is that the organisation is intact.
+pub const NOT_CANCELLED_SO_NOT_DELETED: &str =
+    "We could not reach Firetower Cloud to end the subscription. Nothing was \
+     deleted. Try again.";
 
-/// Firetower Cloud could not say whether this organisation is still being
-/// billed.
-///
-/// **Refused rather than deleted**, and the direction is the whole of it: a
-/// delete that went ahead on *we could not find out* would leave a
-/// subscription charging a card every month with nothing in this database
-/// naming the organisation it is for, and no screen that could cancel it.
-/// Waiting costs the person a few minutes.
-pub const CANNOT_TELL_WHAT_IS_RUNNING: &str =
-    "We could not reach Firetower Cloud to check what this organisation is \
-     still paying for. Nothing was deleted. Try again.";
-
-/// The delete itself failed.
+/// The delete itself failed, after the subscription was already ended.
 ///
 /// **Its own sentence rather than the error's.** `api::ApiError`'s
 /// `From<anyhow::Error>` would pass the database's words through to somebody
@@ -177,12 +136,36 @@ pub const CANNOT_TELL_WHAT_IS_RUNNING: &str =
 /// "error returned from database: ..." is not that. The detail stays in the
 /// log line beside it, which is where an operator looks.
 ///
-/// Two sentences and no third: nothing was taken away, nothing was
-/// cancelled, and the same request is safe to send again. It replaces
-/// `ENDED_BUT_NOT_DELETED`, whose whole content was that the billing had
-/// stopped and the delete had not — a window this route no longer has,
-/// because it no longer cancels anything.
-pub const NOT_DELETED: &str = "The organisation was not deleted. Try again.";
+/// ## Why this takes an argument
+///
+/// **The window where the billing has stopped and the rows are still here
+/// is back.** This route ends the subscription before it deletes anything —
+/// see `delete_my_organisation`, which argues that order — so a delete that
+/// fails at the last step leaves somebody cancelled and not deleted. The
+/// previous build could say *nothing was cancelled* unconditionally, because
+/// it cancelled nothing; this one cannot.
+///
+/// That fact is kept because it is about money and because it changes what
+/// the person does next. Somebody who thinks they are still being charged
+/// goes looking for a billing screen to cancel on; somebody who knows the
+/// billing has stopped presses the button again.
+///
+/// **And it is a function rather than one sentence covering both**, because
+/// an organisation that never had a subscription reaches this too, and
+/// telling that person *"the subscription has ended"* names something they
+/// never had. One sentence stretched over two outcomes is wrong at one of
+/// them.
+///
+/// The remedy is the same either way: the cancellation is safe to repeat, so
+/// the same request finishes the job.
+pub fn not_deleted(subscription_ended: bool) -> &'static str {
+    if subscription_ended {
+        "The subscription has ended, but the organisation was not deleted. \
+         Try again."
+    } else {
+        "The organisation was not deleted. Try again."
+    }
+}
 
 /// No session.
 ///

@@ -131,6 +131,13 @@ import { disk, gb } from "~/ui/config/CreateCloudMachine";
 import { Icon } from "~/components/ui";
 import * as copy from "~/ui/org-copy";
 import * as machines from "~/ui/config/machines-copy";
+/* **The delete screen's own sentences, not a second set written here.** The
+   confirmation this opens is the same one Configuration opens, word for
+   word, because it is the same irreversible thing — and a paywall with its
+   own phrasing of *everything in it goes* is a second thing to keep correct.
+   Aliased because this file already has a `copy`. */
+import { copy as removing } from "~/ui/config/delete-organisation";
+import { useDeleteOrganisation } from "~/ui/config/use-delete-organisation";
 
 /**
  * The seat ceiling, which is `Subscribe.seats`' maximum on the far side.
@@ -728,6 +735,25 @@ export function BuyOrganisation({
   const openPage = useOpenPaymentPage();
   const record = useRecordSubscription();
   const rent = useRentMachine();
+
+  /**
+   * **The way out, for somebody who is here because they cancelled.**
+   *
+   * `unpaid` is an organisation that exists and is not being paid for, and
+   * the person looking at it is its administrator — `useGate` has already
+   * decided both. They are the one person this screen can trap: there is no
+   * step 1 behind them to go *Back* from, every other screen in the
+   * application is replaced by this one, and the thing they came here to do
+   * may be to leave rather than to pay.
+   *
+   * `returning` is deliberately **not** offered this. Somebody on the
+   * return address has just been charged and is waiting for it to be
+   * recorded; a delete control on that screen is a control that destroys an
+   * organisation somebody has this minute paid for.
+   */
+  const leaving = useDeleteOrganisation(
+    unpaid && !returning ? { id: unpaid.orgId, name: unpaid.name } : null,
+  );
 
   /**
    * **Does this deployment rent machines at all?**
@@ -1357,6 +1383,34 @@ export function BuyOrganisation({
                 stands for is the provider's, and this element exists so the
                 hand-off is a state a test can assert. */}
             {pay === "redirecting" && <span data-testid="pay-hosted" hidden />}
+          </>
+        )}
+
+        {/* **The exit, on every step rather than on one.**
+            `step` is where somebody is in a purchase; wanting to stop
+            paying for an organisation is not a step in it, and an exit that
+            existed only on step 2 would vanish the moment somebody pressed
+            Continue to look at the price. It is last in the card for the
+            reason step 1's *Back* is last: it leaves, rather than moving.
+
+            **Quiet, and not a danger button.** The red one belongs in
+            Configuration, where somebody went looking for it. Here it is
+            the alternative to paying and should not read as the thing to
+            press — but it is named with the organisation, because a bare
+            *Delete* under a payment form is the one word somebody should
+            never press by accident. The confirmation carries the rest. */}
+        {unpaid && !returning && (
+          <>
+            <button
+              type="button"
+              data-testid="paywall-delete-organisation"
+              disabled={leaving.pending}
+              onClick={() => void leaving.go()}
+              className="alt block w-full bg-transparent hover:text-brick"
+            >
+              {leaving.pending ? removing.DELETING : removing.button(unpaid.name)}
+            </button>
+            {leaving.said && <Bad id="paywall-delete-error">{leaving.said}</Bad>}
           </>
         )}
       </div>

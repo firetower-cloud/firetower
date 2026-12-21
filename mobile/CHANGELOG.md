@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.41.1](https://github.com/firetower-cloud/firetower/compare/mobile-v0.41.0...mobile-v0.41.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **desktop:** a shared workspace works without its owner's machine or plan ([4e7ba08](https://github.com/firetower-cloud/firetower/commit/4e7ba08a25f51bc4b63b789372e7f49f72ef068c))
+* **desktop:** a shared workspace works without its owner's machine or plan ([3a1e6f9](https://github.com/firetower-cloud/firetower/commit/3a1e6f9efc3a7d4fd4fa2c9513a52aa264635a3a))
+* **selling:** deleting an organisation ends its subscription ([f0709b8](https://github.com/firetower-cloud/firetower/commit/f0709b81ef9cd2af412833a860dca52a5e4b28a1))
+
 ## [0.41.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.40.0...mobile-v0.41.0) (2026-12-21)
 
 

@@ -350,16 +350,34 @@ export function useHosts() {
  * knowing it is gone, and the difference is every workspace announcing that
  * its machine was removed for a moment after each restart.
  */
-export function useMachineGone(hostId: string | null | undefined): boolean {
-  return machineGone(hostId, useHosts());
+export function useMachineGone(hostId: string | null | undefined, mine = true): boolean {
+  return machineGone(hostId, useHosts(), mine);
 }
 
-/** The predicate itself, so it can be reasoned about without a cache. */
+/**
+ * The predicate itself, so it can be reasoned about without a cache.
+ *
+ * **`mine` is what stops absence being read as removal.** A workspace shared
+ * at `writer` runs on its owner's machine, which is filed in the owner's own
+ * space — so it is not in the reader's fleet, and the test below answers
+ * "gone" about a machine that is online and running the agent they are
+ * talking to. That is what a colleague saw: a healthy workspace reporting
+ * that its machine had been removed, with the composer shut behind it.
+ *
+ * Not knowing is not knowing. For somebody else's workspace this client
+ * cannot tell a removed machine from one it was never shown, so it says
+ * nothing and lets the work proceed — which is the whole of what sharing a
+ * workspace is supposed to buy. A machine that really is gone fails the next
+ * message, loudly and recoverably; the alternative blocks every message to a
+ * machine that is fine.
+ */
 export function machineGone(
   hostId: string | null | undefined,
   fleet: Feed<Host[]>,
+  mine = true,
 ): boolean {
   if (!hostId || fleet.loading || fleet.error !== null) return false;
+  if (!mine) return false;
   return !fleet.data.some((h) => h.id === hostId);
 }
 

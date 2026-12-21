@@ -167,6 +167,38 @@ pub struct RevealedSecret {
     pub value: String,
 }
 
+/// What reaching a row in this scope takes.
+///
+/// **`Writer` for a scope that names a kind of credential, `Admin` for one
+/// that names a resource**, and [`vault::names_a_resource`] is the test — the
+/// same structural question `replace_secret` asks, so the two cannot come to
+/// different conclusions about which shape a scope is.
+///
+/// A credential in a kind's namespace is a *filed* thing: somebody put it in a
+/// directory, which is what handing it over means, and the grant on that
+/// directory is the grant on it. `Writer` there is the level the Vault screen
+/// has always revealed its own entries at.
+///
+/// A row in a resource's scope is **attached** — no path, never filed on its
+/// own, never in a directory's contents — so there is no grant on it and the
+/// only one that exists is the grant on the thing in the scope's name. For an
+/// `environment:` that is `admin` at every write, because a variable *name*
+/// runs in a colleague's session (`crate::environments`' header has the
+/// argument), and admin is already the level at which the value itself can be
+/// had: point a project at the environment and start a session, and the
+/// variables are in its shell. So a reveal at `admin` is a **logged** route to
+/// something an administrator could already do unlogged, where a reveal at
+/// `writer` would be a disclosure nothing else in the product allows —
+/// `Access::set_exception` caps an exception at `writer` precisely so it
+/// cannot reach what runs in somebody else's session.
+fn reaching(scope: &str) -> Level {
+    if vault::names_a_resource(scope) {
+        Level::Admin
+    } else {
+        Level::Writer
+    }
+}
+
 /// Whose row a screen means by a scope and a name.
 ///
 /// A scope and a name do not identify a row — the owner is the third part of the
@@ -181,6 +213,12 @@ pub struct RevealedSecret {
 /// **Never anybody else's.** A member asking for `git/github` gets their own or
 /// nothing, which is what stops this route being a way to read a colleague's
 /// token by guessing its name.
+///
+/// **An attached row is found by the root it is sealed against**, which is
+/// `Vault::owner_for`'s third clause and the reason an environment's variables
+/// are addressable here at all: they have no path, and their owner is the
+/// environment's root rather than whoever is asking. [`reaching`] is the level
+/// that resolution is asked at.
 async fn whose(
     vault: &Vault,
     org: &crate::org::Org,
@@ -189,7 +227,7 @@ async fn whose(
     me: &User,
 ) -> Result<String, ApiError> {
     if let Some(owner) = vault
-        .owner_for(org, scope, name, me.id.as_str(), Level::Writer)
+        .owner_for(org, scope, name, me.id.as_str(), reaching(scope))
         .await?
     {
         return Ok(owner);
@@ -202,7 +240,7 @@ async fn whose(
 
 /// Which row a write means, and whether anything is there yet.
 ///
-/// Same order as [`which`], because a write has to land on the row the next read
+/// Same order as [`whose`], because a write has to land on the row the next read
 /// will find: yours if you have one, then the install's. A row that exists keeps
 /// its owner — storing a personal copy over the install's own value would leave
 /// the old one sitting there unread and unrotated. A name nothing holds yet
@@ -219,7 +257,7 @@ async fn which_to_store(
     me: &User,
 ) -> Result<(String, bool), ApiError> {
     if let Some(owner) = vault
-        .owner_for(org, scope, name, me.id.as_str(), Level::Writer)
+        .owner_for(org, scope, name, me.id.as_str(), reaching(scope))
         .await?
     {
         return Ok((owner, true));

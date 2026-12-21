@@ -1770,3 +1770,133 @@ describe("an organisation that was never paid for", () => {
     expect(html).toContain(ORDINARY);
   });
 });
+
+/* ── 7 · The way out of the paywall ───────────────────────────────────────
+
+   The owner, on the state this closes:
+
+     When you have a subscription running, you cannot delete your
+     organisation. But when you don't have a sub, you cannot access the
+     product. So in the end, you can never delete your organisation.
+
+   Both halves were real and they are fixed in two places. The server half
+   is `api::selling::delete_my_organisation`, which refused while an
+   organisation held a subscription and now ends it instead. This is the
+   client half, which is a different fault with the same effect: the only
+   delete control in the application is a pane under `#/configuration`, and
+   `Gate` replaces every screen except `/account` with this one while an
+   organisation is unpaid. So somebody who cancelled in order to delete
+   found the button gone.
+
+   **The API door was never shut.** `auth::require` has exempted
+   `DELETE /api/v1/organizations/{orgId}` from the paywall since the gate
+   was written, so a client that drew the control could always call it.
+   Only the drawing was missing, which is why this is the whole of the
+   client-side fix. */
+
+describe("deleting the organisation from the paywall", () => {
+  /* The same organisation, held by somebody who does not administer it.
+     Its own copy rather than the one in the block above, which is scoped to
+     that `describe` — and the role is the only field that differs, because
+     that is the only field the rule reads. */
+  const MEMBER = { id: "o_acme", name: "Acme Probe", role: "member" };
+
+  /**
+   * **The control is there, and it names the organisation.**
+   *
+   * The assertion the ticket turns on. A bare *Delete* under a payment form
+   * is the one word somebody should never press by accident, so the name is
+   * in it — and the name is also what a QA pass compares against the pane's
+   * own button, which reads identically.
+   */
+  it("offers the way out, named", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: true });
+    expect(html).toContain('data-testid="paywall-delete-organisation"');
+    expect(html).toContain(`Delete ${ACME.name}`);
+  });
+
+  /**
+   * **On every step, not just the one they land on.**
+   *
+   * `step` is a position in a purchase; wanting to stop paying is not one.
+   * An exit that existed only on step 2 would vanish the moment somebody
+   * pressed Continue to look at the price, which is a trap with an extra
+   * step in front of it rather than no trap.
+   *
+   * Driven by source because there is no DOM to press Continue with — the
+   * arrangement the rest of this file uses — and the control is placed
+   * outside every `step === …` block, which is what makes it true of all of
+   * them.
+   */
+  it("stays on the screen through the whole flow", () => {
+    const code = source();
+    /* Outside the step blocks: the guard is the organisation's state, not
+       the position in the purchase. */
+    expect(code).toContain("{unpaid && !returning && (");
+    expect(code).not.toMatch(/step === "seats" && unpaid/);
+  });
+
+  /**
+   * **Not for somebody who has just paid.**
+   *
+   * `returning` is a browser coming back from the provider with a charge
+   * already made, waiting for it to be recorded. A delete control on that
+   * screen destroys an organisation somebody has this minute paid for, and
+   * `/organisation/paid` is a URL that can be reloaded, bookmarked or
+   * landed on twice.
+   */
+  it("is not drawn over a payment that has just been made", async () => {
+    const held = JSON.stringify({ orgId: ACME.id, name: ACME.name, seats: 3 });
+    const html = await at("#/organisation/paid", {
+      orgs: [ACME],
+      mustSubscribe: true,
+      held,
+    });
+    /* The control that records the payment is what this screen is for. */
+    expect(html).toContain('data-testid="org-step"');
+    expect(html).not.toContain('data-testid="paywall-delete-organisation"');
+  });
+
+  /**
+   * **And not on the first-time purchase**, which has nothing to delete.
+   *
+   * Somebody at step 1 has no organisation yet. A delete control there
+   * would be a destructive button with no object, and `Gate` points that
+   * screen's *Back* at the no-organisation door, which is the way out that
+   * is true for them.
+   */
+  it("is not drawn where there is no organisation yet", async () => {
+    const html = await at("#/organisation/pay");
+    expect(html).toContain('data-step="1"');
+    expect(html).not.toContain('data-testid="paywall-delete-organisation"');
+  });
+
+  /**
+   * **An ordinary member is not offered it.**
+   *
+   * `useGate` answers `unpaid: null` for anybody who is not an
+   * administrator of the organisation being looked at, because the payment
+   * page is behind `administered()` on the server. The same `null` is what
+   * removes this control, so there is one rule rather than two — and the
+   * server refuses the delete again regardless.
+   */
+  it("is not offered to somebody who does not administer it", async () => {
+    const html = await at("#/", { orgs: [MEMBER], mustSubscribe: true });
+    expect(html).not.toContain('data-testid="paywall-delete-organisation"');
+  });
+
+  /**
+   * **And a self-hoster sees none of this.**
+   *
+   * `billingUrl` null is a deployment with no Firetower Cloud: no paywall,
+   * nothing sold, and `delete_my_organisation` not mounted at all. The
+   * whole screen is absent, and with it the control — asserted here rather
+   * than assumed, because this is the regression the house instructions
+   * name first.
+   */
+  it("does not exist on a deployment that sells nothing", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: true, billingUrl: null });
+    expect(html).not.toContain('data-testid="paywall-delete-organisation"');
+    expect(html).not.toContain('data-testid="org-step"');
+  });
+});

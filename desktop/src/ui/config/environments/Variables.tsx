@@ -1,10 +1,28 @@
 /**
- * One Variables list, the values covered, `replace` the only write.
+ * One Variables list, the values covered until somebody asks for one.
  *
- * **There is no flow for reading a value back**, so nothing here expects one: a
- * read returns names, the row draws dots where the value would be, and the one
- * thing a value gets is being written over. That is the whole of the model and
- * it is why there is no *Reveal*, no copy button and no resolution screen.
+ * **One route in the product hands a stored value back, and this list uses
+ * it** — `POST /api/v1/secrets/{scope}/{name}/reveal`, at the scope
+ * `environment:<id>`. It is a `POST` because it changes something: it writes a
+ * `Reveal` into the access log before it answers, and that trail is what makes
+ * putting a credential on screen defensible. So the row draws dots at rest, a
+ * value is on screen only because somebody pressed *Reveal*, and the line
+ * under it says the read was logged. The Vault screen has worked this way
+ * since it was written; `Secrets.tsx` is the control, the icons and the words
+ * this borrows, because two screens doing one thing should look like one
+ * decision.
+ *
+ * **This said there was no such flow.** There was, and there always had been —
+ * `api::secrets::reveal_secret` — so the sentence that read as a description
+ * of the model was a wrong premise that had closed the question. The rest of
+ * the model is unchanged: a read returns names, and `replace` is still the one
+ * write a value gets.
+ *
+ * **Revealing takes `mayAdminister`, which the server asks for too.** A
+ * variable name runs in a colleague's session, so every write here is admin;
+ * the value is already obtainable at that level by pointing a project at the
+ * environment and starting a session, which is why a reveal is the same level
+ * and not a lower one. `api::secrets::reaching` is the server's half.
  *
  * **Precedence is one struck line under the variable and nothing else.** A
  * repository can set the same name and this wins; there is no toggle, no
@@ -17,8 +35,8 @@
  * claim it.
  */
 import { useState } from "react";
-import { FileText, Variable as VariableGlyph, X } from "lucide-react";
-import { Icon } from "~/components/ui";
+import { Eye, EyeOff, FileText, ScrollText, Variable as VariableGlyph, X } from "lucide-react";
+import { Icon, IconButton } from "~/components/ui";
 import { Group } from "~/ui/config/bits";
 import { COPY } from "~/ui/config/environments/copy";
 import {
@@ -37,10 +55,13 @@ export function Variables({
   repos,
   repoVariables,
   mayAdminister,
+  revealed,
   file,
   onFile,
   onAdd,
   onPaste,
+  onReveal,
+  onHide,
   onReplace,
   onRemove,
 }: {
@@ -56,6 +77,19 @@ export function Variables({
    */
   repoVariables: Record<string, string[]>;
   mayAdminister: boolean;
+  /**
+   * The values somebody has asked to see, by name.
+   *
+   * **Empty until a reveal comes back, and that is the whole of why a value is
+   * ever on screen.** Nothing else fills it: the environment read carries names
+   * and no values, so there is no other place one could arrive from.
+   *
+   * Held by the editor rather than by the row, which is the one difference
+   * from `Secrets.tsx` and it is not cosmetic — the editor is keyed by the
+   * environment, so moving to the next one cannot leave a value from the last
+   * sitting under a variable of the same name.
+   */
+  revealed: Record<string, string>;
   /** The path the file is written at, or `null` for no file at all. */
   file: string | null;
   onFile: (next: string | null) => void;
@@ -69,6 +103,17 @@ export function Variables({
    * sentence naming a line in that file belongs.
    */
   onPaste: (text: string) => Promise<string | null>;
+  /**
+   * Ask for one value, which is a `POST` and a line in the access log.
+   *
+   * The refusal goes where this screen puts every other one — the page's own
+   * line under the sections — rather than onto the row. `Secrets.tsx` shows
+   * nothing at all when a reveal is refused, which is the "clicking it does
+   * nothing" its own header was written about.
+   */
+  onReveal: (name: string) => void;
+  /** Take one back off the screen. Nothing is asked and nothing is logged. */
+  onHide: (name: string) => void;
   onReplace: (name: string, value: string) => void;
   onRemove: (name: string) => void;
 }) {
@@ -96,8 +141,14 @@ export function Variables({
           name={variable}
           overridden={overriddenBy(repos, repoVariables, variable)}
           mayAdminister={mayAdminister}
+          /* `?? null`, not `|| null`. An empty value is a value somebody
+             stored, and `""` is falsy — a row that fell back to dots for it
+             would say the reveal had not happened. */
+          shown={revealed[variable] ?? null}
           editing={editing === variable}
           onEdit={() => setEditing(variable)}
+          onReveal={() => onReveal(variable)}
+          onHide={() => onHide(variable)}
           onDone={(next) => {
             if (next) onReplace(variable, next);
             setEditing(null);
@@ -183,16 +234,23 @@ function Row({
   name,
   overridden,
   mayAdminister,
+  shown,
   editing,
   onEdit,
+  onReveal,
+  onHide,
   onDone,
   onRemove,
 }: {
   name: string;
   overridden: string[];
   mayAdminister: boolean;
+  /** The value, if somebody asked for it. `null` is the dots. */
+  shown: string | null;
   editing: boolean;
   onEdit: () => void;
+  onReveal: () => void;
+  onHide: () => void;
   /** The new value, or nothing if they backed out. */
   onDone: (value: string | null) => void;
   onRemove: () => void;
@@ -206,10 +264,16 @@ function Row({
    */
   const done = (next: string | null) => {
     setValue("");
+    /* **And the revealed value goes with it.** It was read before this write;
+       leaving it up would put the old value beside a name that now holds a
+       new one. Cancelling clears it too, rather than leaving somebody to work
+       out which of the two they are looking at. */
+    onHide();
     onDone(next);
   };
 
   return (
+    <>
     <div className="r">
       <span className="g">
         <Icon of={VariableGlyph} size={16} />
@@ -218,9 +282,16 @@ function Row({
         <span className="flex min-w-0 items-baseline overflow-hidden font-mono text-code">
           <span className="shrink-0 whitespace-nowrap text-text">{name}</span>
           <span className="shrink-0 px-px text-mute">=</span>
-          {!editing && (
-            <span className="shrink-0 tracking-[0.14em] whitespace-nowrap text-mute">{COVERED}</span>
-          )}
+          {/* **Dots at rest.** A value is on screen because somebody asked for
+              it, and the line under the row says so. */}
+          {!editing &&
+            (shown === null ? (
+              <span className="shrink-0 tracking-[0.14em] whitespace-nowrap text-mute">{COVERED}</span>
+            ) : (
+              <code className="shown ml-1" data-testid="environment-variable-shown">
+                {shown}
+              </code>
+            ))}
         </span>
         {/* **No label, no control, nothing clickable.** What a repository sets
             and this overrides, struck through, and that is the whole of
@@ -274,6 +345,15 @@ function Row({
       ) : (
         mayAdminister && (
           <span className="hov flex shrink-0 items-center gap-0.5">
+            {/* **The Vault screen's control, its icons and its words.** Both
+                put a held value on screen through the one route that hands one
+                back, and the tooltip says what pressing it costs. */}
+            <IconButton
+              of={shown === null ? Eye : EyeOff}
+              onClick={() => (shown === null ? onReveal() : onHide())}
+              label={shown === null ? COPY.variables.reveal : COPY.variables.hide}
+              hint={shown === null ? COPY.variables.revealHint : COPY.variables.hideHint}
+            />
             <button
               onClick={onEdit}
               className="h-6 rounded-md px-2 text-meta text-dim hover:bg-overlay hover:text-text"
@@ -291,6 +371,16 @@ function Row({
         )
       )}
     </div>
+    {/* Said on the screen that revealed it, rather than left in a log somebody
+        has to know exists. The read already happened — this is the receipt,
+        and it is the Vault screen's own line. */}
+    {shown !== null && (
+      <p className="logged pl-[52px]" data-testid="environment-variable-logged">
+        <Icon of={ScrollText} size={12} />
+        {COPY.variables.revealed}
+      </p>
+    )}
+    </>
   );
 }
 
