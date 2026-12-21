@@ -799,6 +799,55 @@ impl Fixture {
         .expect("an access record");
     }
 
+    /// An organisation **the way the provisioning route makes one**, whose
+    /// administrator's identity is therefore filed inside it.
+    ///
+    /// [`Fixture::an_organisation`] is `adopt_organization`: an account that
+    /// already exists, which signed up and whose *first* principal is in the
+    /// installation's own organisation, given a **second** one here through
+    /// `Whose::PersonAlsoIn`. Nothing in that organisation is referenced by a
+    /// `users` row, so deleting it was never able to find
+    /// `users_are_principals` — which is why a full green suite shipped a
+    /// delete that failed on its first real use.
+    ///
+    /// `create_organization` is the other half of the product and the one
+    /// production used: it mints the organisation **and its administrator**
+    /// together, through `Whose::Person`, so `principals.id` *is* `users.id`
+    /// and the row is in the organisation being deleted. Every organisation
+    /// created through `POST /v1/organizations` is this shape.
+    ///
+    /// Returns the organisation id and the administrator's.
+    async fn a_provisioned_organisation(&self, name: &str, who: &str) -> (String, String) {
+        let made = self
+            .accounts
+            .create_organization(name, who, &format!("{who}@acme.example"))
+            .await
+            .expect("an organisation and its administrator");
+        let org = made.organization.id.as_str().to_string();
+        let admin = made.administrator.id.as_str().to_string();
+
+        // **The premise, asserted rather than assumed.** If
+        // `create_organization` ever stopped filing the administrator's
+        // identity inside the new organisation, every test built on this
+        // helper would go on passing while testing the easy shape — which is
+        // exactly the failure this helper exists to stop repeating.
+        let anchored: Option<String> =
+            sqlx::query_scalar("SELECT org_id FROM principals WHERE id = $1")
+                .bind(&admin)
+                .fetch_optional(&self.db.pool().unguarded())
+                .await
+                .expect("the administrator's identity");
+        assert_eq!(
+            anchored.as_deref(),
+            Some(org.as_str()),
+            "this fixture exists to build an organisation that holds its \
+             administrator's own principal — the row a `users` row \
+             references — and it does not, so everything built on it is \
+             testing the shape that already worked"
+        );
+        (org, admin)
+    }
+
     /// A profile, a team, and the team using the profile.
     ///
     /// Straight into the tables, for [`Fixture::a_credential_in`]'s reason:
@@ -850,6 +899,13 @@ impl Fixture {
         // finding.** Without this, a delete test built on it would be green
         // against a build with the blocker still in place.
         assert_eq!(placed, 1, "the team position this test turns on is absent");
+    }
+
+    /// Everything the organisation's own tables hold, plus the two rows
+    /// outside them that a `users` row and a team position reference.
+    async fn everything_an_organisation_accumulates(&self, org: &str) {
+        self.a_credential_in(org).await;
+        self.a_team_using_a_profile_in(org).await;
     }
 }
 
@@ -1526,6 +1582,249 @@ async fn a_refused_cancellation_deletes_nothing() {
     );
 }
 
+// ── the organisation that could not be deleted ─────────────────────────────
+//
+// Everything above was written against an organisation made by
+// `adopt_organization`, whose administrator's own principal is in the
+// *installation's* organisation. Production makes organisations the other
+// way — `create_organization`, which mints the administrator with the
+// organisation and files their identity inside it — and the first
+// organisation anybody deleted stopped on exactly that:
+//
+//   deleting an organisation: deleting the organisation: error returned from
+//   database: update or delete on table "principals" violates foreign key
+//   constraint "users_are_principals" on table "users"
+//
+// by which time the subscription had been ended and the money refunded. The
+// tests below are that shape.
+
+/// **An organisation holding its own administrator's identity is deleted,
+/// and the account survives it.**
+///
+/// The production failure, reproduced through the shipped application. Four
+/// assertions and the last two are the ones that say the fix is the right
+/// one rather than merely a passing one: the account is still here, and it
+/// still reads back — because `user_row_by_id` joins `principals` on the
+/// organisation `org::at_home` resolves, which for somebody with no
+/// membership is the installation's own. An identity filed anywhere else, or
+/// nowhere, is an account that keeps its sign-in row and is refused on every
+/// request it makes with it.
+#[tokio::test]
+async fn an_organisation_holding_its_administrators_identity_is_deleted() {
+    let stub = CloudStub::cancelling().await;
+    let fixture = fixture(Some(stub.selling.clone())).await;
+
+    let (mine, owner) = fixture.a_provisioned_organisation("Acme", "owner").await;
+    fixture.everything_an_organisation_accumulates(&mine).await;
+    let token = fixture.session_for("owner@acme.example").await;
+
+    let (status, body) = fixture
+        .call(
+            "DELETE",
+            &format!("/api/v1/organizations/{mine}"),
+            Some(&token),
+            None,
+        )
+        .await;
+
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "the organisation was not deleted, and by this line its subscription \
+         has already been ended and refunded — which is the state the owner \
+         was left in: {body}"
+    );
+    assert_eq!(
+        fixture.rows_of(&mine).await["organizations"],
+        0,
+        "the organisation is still here"
+    );
+
+    let account: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE id = $1")
+        .bind(&owner)
+        .fetch_optional(&fixture.db.pool().unguarded())
+        .await
+        .expect("looking for the account");
+    assert_eq!(
+        account.as_deref(),
+        Some(owner.as_str()),
+        "deleting an organisation deleted a person. An account outliving one \
+         of its organisations is the owner's own ruling and the reason \
+         `users` references no organisation at all"
+    );
+
+    let reads_back = fixture
+        .accounts
+        .user_by_id(&ft_core::UserId::from_stored(owner.clone()))
+        .await
+        .expect("reading the account");
+    assert!(
+        reads_back.is_some(),
+        "the account survived the delete and cannot be read. \
+         `user_by_id` resolves somebody with no membership through the \
+         installation's own organisation and joins `principals` on it, so an \
+         identity left anywhere else is a sign-in that 401s every request — \
+         a worse outcome than the refusal this replaced"
+    );
+}
+
+/// **Deleting one organisation leaves a member's other organisation
+/// working.**
+///
+/// The owner's reading of why `users` does not cascade: *"we don't want a
+/// user that belongs to many orgs to be deleted"*. Nothing pinned it.
+///
+/// **The person is in both organisations the two ways the product makes
+/// them**, which is what makes this the hard case rather than a restatement:
+/// their identity in Acme is the one a `users` row references, and their
+/// identity in Beech is a `PersonAlsoIn` with an id of its own. So the
+/// delete has to tell the two apart — move the first and let the second go —
+/// and getting that backwards leaves somebody a member of an organisation
+/// they have no identity in, which
+/// `invitations::tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`
+/// measures as an organisation you cannot use.
+///
+/// `user_by_id` is the assertion and not `memberships_of`: a membership row
+/// is cheap to keep and says nothing about whether the organisation works.
+/// That read resolves the organisation through `org::at_home` and joins
+/// `principals` on it, which is the join that fails.
+#[tokio::test]
+async fn deleting_one_organisation_leaves_a_members_other_organisation_working() {
+    let stub = CloudStub::cancelling().await;
+    let fixture = fixture(Some(stub.selling.clone())).await;
+
+    let (mine, owner) = fixture.a_provisioned_organisation("Acme", "owner").await;
+    let theirs = fixture
+        .accounts
+        .adopt_organization("Beech", "owner@acme.example")
+        .await
+        .expect("a second organisation")
+        .organization
+        .id
+        .as_str()
+        .to_string();
+    fixture.everything_an_organisation_accumulates(&mine).await;
+    let token = fixture.session_for("owner@acme.example").await;
+
+    let (status, body) = fixture
+        .call(
+            "DELETE",
+            &format!("/api/v1/organizations/{mine}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let held = fixture
+        .accounts
+        .memberships_of(&ft_core::UserId::from_stored(owner.clone()))
+        .await
+        .expect("their memberships");
+    assert_eq!(
+        held.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec![theirs.as_str()],
+        "deleting one organisation changed which others this person belongs to"
+    );
+
+    let there = fixture
+        .accounts
+        .user_of(
+            &crate::org::Org::resolved(theirs.clone()),
+            &ft_core::UserId::from_stored(owner),
+        )
+        .await
+        .expect("reading them in the organisation they are still in");
+    assert!(
+        there.is_some(),
+        "the person is a member of an organisation they can no longer be \
+         read in, so every screen in it refuses them. Their identity there \
+         was taken by a delete that was about a different organisation"
+    );
+    assert_eq!(
+        there.expect("them").role,
+        "admin",
+        "they administer the organisation they are left with and no longer do"
+    );
+}
+
+/// **An account whose only organisation was deleted signs in and creates
+/// another.**
+///
+/// The owner's stated outcome, end to end: *"the user should survive and
+/// then could create a new organization later maybe?"*. Three real
+/// surfaces — the session the delete left open, the state `Gate` reads to
+/// draw its no-organisation door, and `POST /api/v1/organizations/for-me`,
+/// whose whole rule is *an account with no organisation may create exactly
+/// one*.
+///
+/// **It is the same session token throughout.** `user_sessions.current_org_id`
+/// is `on delete set null`, so the delete leaves it looking at nothing rather
+/// than closing it — and a test that opened a fresh session afterwards would
+/// pass against a build where the surviving one had been left pointing at an
+/// organisation that no longer exists.
+#[tokio::test]
+async fn an_account_whose_only_organisation_was_deleted_can_create_another() {
+    let stub = CloudStub::cancelling().await;
+    let fixture = fixture(Some(stub.selling.clone())).await;
+
+    let (mine, owner) = fixture.a_provisioned_organisation("Acme", "owner").await;
+    fixture.everything_an_organisation_accumulates(&mine).await;
+    let token = fixture.session_for("owner@acme.example").await;
+
+    let (status, body) = fixture
+        .call(
+            "DELETE",
+            &format!("/api/v1/organizations/{mine}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // What `Gate` asks: in no organisation, rather than unplaced.
+    let (status, me) = fixture
+        .call("GET", "/api/v1/auth/me", Some(&token), None)
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the session the delete left open no longer identifies anybody, so \
+         there is nobody to draw the no-organisation door for: {me}"
+    );
+
+    let (status, made) = fixture
+        .call(
+            "POST",
+            "/api/v1/organizations/for-me",
+            Some(&token),
+            Some(json!({ "name": "Acme again", "billingEmail": "billing@acme.example" })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "somebody whose organisation was deleted cannot create another, so \
+         the delete is a one-way door out of the product: {made}"
+    );
+
+    let held = fixture
+        .accounts
+        .memberships_of(&ft_core::UserId::from_stored(owner))
+        .await
+        .expect("their memberships");
+    assert_eq!(
+        held.len(),
+        1,
+        "they created an organisation and are not in it: {held:?}"
+    );
+    assert_ne!(
+        held[0].id.as_str(),
+        mine.as_str(),
+        "the organisation they were given back is the one that was deleted"
+    );
+}
+
 /// **A profile a team uses does not stop the organisation being deleted.**
 ///
 /// `team_positions.role_id references roles(id) on delete restrict` — the
@@ -1569,6 +1868,55 @@ async fn a_profile_a_team_uses_does_not_block_deleting_the_organisation() {
          its subscription already ended: {body}"
     );
     assert_eq!(fixture.rows_of(&mine).await["organizations"], 0);
+}
+
+/// **The owner's retry: the subscription is already gone and the
+/// organisation is still here.**
+///
+/// `nothing_left_to_cancel_still_deletes` asserts the same answer against a
+/// bare organisation and was green while production was broken — the
+/// organisation it builds holds nothing that the delete stops on, so it
+/// measures the far side's `cancelled: false` and nothing else.
+///
+/// This is the state the owner is actually in: cancelled, refunded, machines
+/// gone, organisation present, him behind the paywall. The only way out is
+/// the same request succeeding, so this is the assertion that says he can
+/// leave it.
+#[tokio::test]
+async fn the_retry_after_a_delete_that_failed_at_its_last_step_finishes() {
+    let stub = CloudStub::nothing_to_cancel().await;
+    let fixture = fixture(Some(stub.selling.clone())).await;
+
+    let (mine, owner) = fixture.a_provisioned_organisation("Acme", "owner").await;
+    fixture.everything_an_organisation_accumulates(&mine).await;
+    let token = fixture.session_for("owner@acme.example").await;
+
+    let (status, body) = fixture
+        .call(
+            "DELETE",
+            &format!("/api/v1/organizations/{mine}"),
+            Some(&token),
+            None,
+        )
+        .await;
+
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "the retry was refused. The subscription has already ended, so there \
+         is no state left for this person to reach the product from — every \
+         further attempt gets this same answer: {body}"
+    );
+    assert_eq!(fixture.rows_of(&mine).await["organizations"], 0);
+    assert!(
+        fixture
+            .accounts
+            .user_by_id(&ft_core::UserId::from_stored(owner))
+            .await
+            .expect("reading the account")
+            .is_some(),
+        "the retry deleted the organisation and left the account unreadable"
+    );
 }
 
 // ── the paywall ────────────────────────────────────────────────────────────

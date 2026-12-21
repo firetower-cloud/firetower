@@ -246,18 +246,25 @@ pub struct AdoptedOrganization {
     pub email_already_proven: bool,
 }
 
-/// What deleting an organisation destroyed that the schema could not.
+/// What deleting an organisation destroyed that the schema could not, and
+/// what it moved out of the way.
 ///
-/// **One number, and it is the vault's.** Everything else goes by cascade and
-/// counting it would be counting rows nobody asked about; the credentials are
-/// the one thing a foreign key does not reach, so they are the one thing
-/// worth saying out loud in a log line that somebody will read after the
-/// fact.
+/// **Two numbers, and neither is a row count of the cascade.** Everything
+/// that goes by cascade would be rows nobody asked about. These are the two
+/// things this function does that a foreign key does not: the credentials no
+/// key reaches, and the identities it writes into **another organisation** to
+/// keep accounts alive. A write that reaches outside the organisation being
+/// deleted and reports nothing is the shape this programme keeps finding, so
+/// it is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeletedOrganization {
     /// Secrets destroyed: git tokens, agent credentials, anything the vault
     /// held for this organisation.
     pub credentials: u64,
+    /// Accounts whose identity this organisation held and which were moved to
+    /// the installation's own organisation so that they survive it — each one
+    /// a person who can still sign in and is now in no organisation.
+    pub identities_kept: u64,
 }
 
 /// An organisation somebody belongs to, and what they are in it.
@@ -1224,6 +1231,14 @@ impl Accounts {
     /// administrator deleted a workspace is not a thing an administrator
     /// asked for.
     ///
+    /// **And the identity each account is referenced by**, which is the part
+    /// that is not the schema's doing. `users.id references principals(id)`,
+    /// and `principals` cascades, so an organisation holding somebody's first
+    /// principal could not be deleted at all. That principal is **moved to
+    /// the installation's own organisation** rather than deleted — the place
+    /// a signup's identity already lives, and the only one an account with no
+    /// membership can sign in from. The statement below has the whole of why.
+    ///
     /// **Open sessions**, whose `current_org_id` is `on delete set null`
     /// rather than cascade. Somebody signed in stays signed in and is no
     /// longer anywhere, which is the same state a new account is in.
@@ -1346,6 +1361,97 @@ impl Accounts {
         .await
         .context("removing the organisation's team structure")?;
 
+        // ── the identity that has to outlive the organisation ─────────────
+        //
+        // **`users.id references principals(id)`**, with no action, written
+        // by `20260929120000_people_teams_and_paths.sql` when a person had
+        // exactly one principal and deliberately kept by
+        // `20261215120000_a_principal_is_a_membership.sql`. `principals.org_id`
+        // cascades from `organizations`. So deleting an organisation that
+        // holds somebody's **first** principal — the one whose id *is* their
+        // account id, which `Whose::Person` writes and which
+        // `create_organization` gives the administrator of every organisation
+        // it mints — takes the row a `users` row references, and the delete
+        // is refused:
+        //
+        //   update or delete on table "principals" violates foreign key
+        //   constraint "users_are_principals" on table "users"
+        //
+        // That is what the first organisation deleted in production stopped
+        // on, after its subscription had been ended and refunded.
+        //
+        // **The constraint is not the defect and nothing here touches it.**
+        // It survived `20261213120200_users_carry_no_organisation.sql`
+        // removing `users.org_id`, so what it now means is *the first
+        // principal ever minted for this account still exists* — and the
+        // owner's ruling is that the account survives: *"the user should
+        // survive and then could create a new organization later"*. Making
+        // it cascade, or deleting the organisation's `users` rows, would
+        // delete a person because one of their organisations went, which is
+        // the harm the rule exists to prevent. Deleting the organisation's
+        // `principals` rows first does not work either — measured; the
+        // constraint needs the row to *exist*, not to be unreferenced, so it
+        // refuses identically.
+        //
+        // **So the identity moves rather than going.** It goes to the
+        // installation's own organisation, which is not an invented state:
+        // it is exactly where `create_signup_user` and `create_invited_user`
+        // already file the identity of an account that is in no
+        // organisation, and — the half that matters more than the constraint
+        // — the only organisation `user_row_by_id` looks in for somebody with
+        // no membership, which it reaches through `org::at_home` answering
+        // `None`. An account whose identity were filed anywhere else would
+        // keep its `users` row and be unable to sign in at all. After this
+        // the account reads back exactly as a fresh signup does: a sign-in
+        // that works, no membership, and `Gate`'s no-organisation door,
+        // which is where a new organisation is created.
+        //
+        // **The slug carries the account id**, because the destination has
+        // its own `(org_id, slug)` uniqueness and the name this principal
+        // took in the organisation being deleted may be taken there.
+        // `Access::register`'s own last candidate is `{base}_{id}`, free
+        // *"unless the same id is written twice"*, and this is that
+        // argument reused rather than a second numbering policy. The slug is
+        // not read for an account with no membership — no People pane, no
+        // grants, no team — so a placeholder name costs nothing.
+        //
+        // **A person with a further membership is unaffected.** Their
+        // principal in *this* organisation has a minted id (`PersonAlsoIn`),
+        // nothing references it, and it cascades away with everything else;
+        // their principal in the other organisation, their membership and
+        // their row are all untouched.
+        //
+        // **Nothing happens on an installation that has no organisation of
+        // its own.** There is then nowhere to file an identity, this route
+        // cannot be reached — `api::selling` resolves the installation
+        // before it gets here — and an anchor would refuse loudly rather
+        // than be moved somewhere invented.
+        let identities_kept = if let Some(here) = here.as_deref() {
+            sqlx::query(
+                "UPDATE principals SET org_id = $2, slug = slug || '_' || id \
+                  WHERE org_id = $1 \
+                    AND EXISTS (SELECT 1 FROM users u WHERE u.id = principals.id)",
+            )
+            .bind(org.as_str())
+            .bind(here)
+            // **A unique violation here is the one shape this cannot
+            // resolve**: the account already holds an identity in the
+            // installation's own organisation, so
+            // `principals_person_per_org` refuses a second one and there is
+            // no other organisation to move to. It needs somebody to decide
+            // which of the two identities is the person's, so it refuses
+            // with nothing half-done rather than guessing.
+            .execute(&mut **tx.tx())
+            .await
+            .context(
+                "moving the identities this organisation holds to the \
+                 installation's own organisation, so the accounts survive it",
+            )?
+            .rows_affected()
+        } else {
+            0
+        };
+
         // And the row the other thirty-eight tables hang off.
         let gone = sqlx::query("DELETE FROM organizations WHERE id = $1")
             .bind(org.as_str())
@@ -1367,7 +1473,10 @@ impl Accounts {
         );
 
         tx.commit().await?;
-        Ok(DeletedOrganization { credentials })
+        Ok(DeletedOrganization {
+            credentials,
+            identities_kept,
+        })
     }
 
     /// Everyone in the organisation, administrators first, then by name.
@@ -7033,6 +7142,114 @@ mod tests {
             .await
             .expect("counting");
         assert_eq!(left, 0);
+    }
+
+    /// **The identity each account is referenced by, told apart from the one
+    /// it is not.**
+    ///
+    /// The route tests in `api::selling` assert the consequence — the
+    /// organisation goes, the account still reads back. This asserts the
+    /// mechanism, because the two kinds of principal in a deleted
+    /// organisation have to be told apart and a delete that moved *both*
+    /// would leave somebody an identity in the installation's organisation
+    /// for every organisation they ever left, each one holding a slug.
+    ///
+    /// Two people in one organisation, one of each kind:
+    ///
+    ///  * its administrator, minted with it by `create_organization`, whose
+    ///    `principals.id` **is** their `users.id` — the row
+    ///    `users_are_principals` names. It moves.
+    ///  * somebody who signed up first and was given a second identity here
+    ///    by `adopt_organization`, whose principal id was minted. Nothing
+    ///    references it. It goes.
+    ///
+    /// `identities_kept` is the count the delete reports, and it is one.
+    #[tokio::test]
+    async fn only_the_identity_an_account_is_referenced_by_outlives_the_organisation() {
+        let (db, _admin) = Db::open_for_test_owned().await.unwrap();
+        let accounts = Accounts::new(db.pool().clone());
+        let here = home(&accounts).await;
+
+        let made = accounts
+            .create_organization("Acme", "owner", "owner@acme.example")
+            .await
+            .expect("an organisation and its administrator");
+        let mine = crate::org::Org::resolved(made.organization.id.as_str());
+        let owner = made.administrator.id.as_str().to_string();
+
+        // The other kind: an account that already existed, given an identity
+        // in this organisation with an id of its own.
+        accounts
+            .create_signup_user("joiner@acme.example")
+            .await
+            .expect("an account with no organisation");
+        let joiner: String = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+            .bind("joiner@acme.example")
+            .fetch_one(&db.pool().unguarded())
+            .await
+            .expect("the account");
+        let plain = db.pool().unguarded();
+        crate::access::Access::provision_principal_on(
+            &mut plain.acquire().await.unwrap(),
+            &OrgId::from_stored(mine.as_str().to_string()),
+            crate::access::Whose::PersonAlsoIn(&ft_core::UserId::from_stored(joiner.clone())),
+            "joiner",
+        )
+        .await
+        .expect("their identity in this organisation");
+        sqlx::query("INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'member')")
+            .bind(&joiner)
+            .bind(mine.as_str())
+            .execute(&plain)
+            .await
+            .expect("a second person in the organisation");
+
+        let filed_in = |id: String| {
+            let pool = db.pool().unguarded();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT org_id FROM principals WHERE user_id = $1 ORDER BY created_at, org_id",
+                )
+                .bind(id)
+                .fetch_all(&pool)
+                .await
+                .expect("where this person's identities are")
+            }
+        };
+        assert_eq!(
+            filed_in(owner.clone()).await,
+            vec![mine.as_str().to_string()],
+            "the premise: the administrator's only identity is in the \
+             organisation about to be deleted"
+        );
+
+        let destroyed = accounts
+            .delete_organization(&mine)
+            .await
+            .expect("the organisation");
+        assert_eq!(
+            destroyed.identities_kept, 1,
+            "the delete moved {} identities. One account in this organisation \
+             is referenced by a `users` row and one is not, so moving both — \
+             or neither — is the wrong answer however the delete ends",
+            destroyed.identities_kept
+        );
+
+        assert_eq!(
+            filed_in(owner).await,
+            vec![here.as_str().to_string()],
+            "the administrator's identity is not in the installation's own \
+             organisation, which is the only one `user_row_by_id` looks in \
+             for somebody with no membership"
+        );
+        assert_eq!(
+            filed_in(joiner).await,
+            vec![here.as_str().to_string()],
+            "the joiner should be left with exactly the identity they had \
+             before this organisation existed — their own, in the \
+             installation's organisation. A second one here would be a slug \
+             taken for every organisation they ever left"
+        );
     }
 
     /// **Deleting an organisation that is not there is an error, not a quiet
