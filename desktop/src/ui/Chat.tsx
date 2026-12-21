@@ -56,6 +56,7 @@ import { delegating, useConversation, type Asked, type Item, type Questionnaire,
 import { delegated, fold, mainline, summarise } from "~/api/steps";
 import { relays, type Relay } from "~/api/relay";
 import { initials } from "~/ui/ProfileMenu";
+import { useIsMine } from "~/ui/limits/mine";
 import type { Artifact as ArtifactModel, Decision, Event, ItemKind, PlanStep, RequestKind, Session, SessionStatus } from "~/api/generated/model";
 import { useAnswerRequest, useRelaunchSession, getGetSessionQueryKey, sendTurn } from "~/api/generated/sessions/sessions";
 import { asMessage, useNotes, type Note } from "~/api/notes";
@@ -239,7 +240,10 @@ export function Chat({
      ending them would have taken this conversation with it — so the status
      says otherwise and the composer would stay live over a worker that does
      not exist. */
-  const gone = useMachineGone(session.hostId);
+  /* `mine` because the machine is the owner's: see `machineGone`. A shared
+     workspace's host is filed where a colleague cannot see it, so without
+     this the notice fires on a machine that is online. */
+  const gone = useMachineGone(session.hostId, useIsMine(session));
   const answerable = session.status !== "Ended" && !gone;
   /* Repositories being checked in, started from the toolbar's panel. Drawn
      here because this is where what happened to a workspace is written down. */

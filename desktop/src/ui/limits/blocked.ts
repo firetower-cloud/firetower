@@ -13,14 +13,38 @@
  * it already knows cannot succeed.
  */
 import { useLimitPolicy } from "~/api/limit-policy";
-import type { Session } from "~/api/generated/model";
+import type { Policy, Session } from "~/api/generated/model";
 import { COPY } from "./copy";
+import { useIsMine } from "./mine";
 
 export function useWorkBlocked(session: Session): string | null {
   const policy = useLimitPolicy(session).data;
+  return workBlocked(policy, useIsMine(session));
+}
+
+/** The predicate itself, so it can be reasoned about without a cache. */
+export function workBlocked(
+  policy: Policy | undefined,
+  mine: boolean,
+): string | null {
   /* Nothing is refused until the answer is in. A composer that locks itself
      while a read is in flight is a composer that locks itself on every
      reload, and an unanswered query is not an empty selection. */
   if (!policy) return null;
-  return policy.selection.length === 0 ? COPY.plan.cannotStart : null;
+  if (policy.selection.length > 0) return null;
+
+  /* **A plan you may not be told about is still a plan.** `limits::readable`
+     takes the owner's accounts out of the selection before it reaches a
+     colleague — correctly, since being shown that a subscription exists is a
+     different act from spending it — and leaves `hidden` in their place. Read
+     without it, a shared workspace with a ticked plan looks like one with
+     none, and the composer refuses work the server would have run. That is
+     what a colleague saw: `Work cannot start until a plan is ticked` over a
+     workspace whose agent was running on the owner's plan. */
+  if ((policy.hidden ?? 0) > 0) return null;
+
+  /* Genuinely nothing ticked. Which sentence depends on whose it is: ticking
+     is the owner's act, so telling a colleague to do it names a control they
+     do not have. */
+  return mine ? COPY.plan.cannotStart : COPY.plan.ownerHasNone;
 }
