@@ -23001,7 +23001,7 @@
           },
           "maySpeak": {
             "type": "boolean",
-            "description": "Whether whoever asked may speak *in this conversation*.\n\n`may_write` is about the place: it says you can work in this workspace\n— add an agent of your own, open a terminal, attach a repository.\nThis is about the conversation, and it is true only for the person who\nstarted it.\n\nThey are separate because what they protect is separate. A workspace is\na directory and can be shared, moved, handed to a team. A conversation\nis a running agent authenticated with one person's subscription, and\nits turns push with that person's git token under that person's name.\nSharing the room was never meant to hand over the account, and for a\nwhile it did."
+            "description": "Whether whoever asked may speak *in this conversation*.\n\nWriter on the workspace this session is in — the same answer\n`may_write` gives, asked about the conversation rather than the place.\nIt was once narrower: true only for the person who started the session,\nso a colleague with writer could open a terminal in the workspace and\nnot type into the agent sitting in it. Two people on one conversation\nis what that cost, and `docs/multiplayer.md` is why it was paid.\n\n**Still two fields, because they are still two questions.** A viewer\nmay read a conversation and may not speak in it, so neither field is\nderivable from the other for every reader — and an older client reads\nan absent field as `true`, which would put a composer in front of a\nviewer the day this one went away.\n\n`true` by default, for the same reason `may_write` is."
           },
           "mayWrite": {
             "type": "boolean",
@@ -25132,6 +25132,62 @@
                 "type": "string",
                 "enum": [
                   "SessionConfigured"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Who sent the turn this item belongs to, when it was not the session's\nowner.\n\n**Written by the control plane, never by an agent.** Every other\nvariant here is something the normaliser read out of an agent's log;\nthis one is Firetower saying something the log cannot, because the log\nrecords what the agent was sent and not who asked for it.\n\nEmitted beside the user message it describes rather than carried on it.\nA field on `ContentDelta` would have been tidier and would have touched\nevery construction site of the most common event in the system; this is\npurely additive, and a client that predates it falls through its\n`default` case and draws the conversation exactly as it did before.\n\nAbsent for the session owner. An unmarked turn is theirs, which is what\nmakes every conversation written before multiplayer read correctly.",
+            "required": [
+              "item",
+              "slug",
+              "name",
+              "type"
+            ],
+            "properties": {
+              "item": {
+                "$ref": "#/components/schemas/ItemId"
+              },
+              "name": {
+                "type": "string",
+                "description": "What to draw, and what initials come from."
+              },
+              "slug": {
+                "type": "string",
+                "description": "The `dennis` in `u/dennis`. Stable; the name is not."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "SpokenBy"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Who answered a permission prompt.\n\nThe sibling of [`SpokenBy`](TurnEvent::SpokenBy), and written by the\ncontrol plane for the same reason: the agent's log records that its\nrequest was resolved and cannot record who resolved it.\n\nKeyed by `req`, which is the one identifier both ends hold — the\nbrowser sends it when it answers and the log carries it back on\n`RequestResolved`. Absent where nobody is recorded, which is every\nprompt answered before this existed.",
+            "required": [
+              "req",
+              "slug",
+              "name",
+              "type"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "req": {
+                "$ref": "#/components/schemas/RequestId"
+              },
+              "slug": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "AnsweredBy"
                 ]
               }
             }

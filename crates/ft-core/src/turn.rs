@@ -369,6 +369,46 @@ pub enum TurnEvent {
         commands: Vec<SlashCommand>,
     },
 
+    /// Who sent the turn this item belongs to, when it was not the session's
+    /// owner.
+    ///
+    /// **Written by the control plane, never by an agent.** Every other
+    /// variant here is something the normaliser read out of an agent's log;
+    /// this one is Firetower saying something the log cannot, because the log
+    /// records what the agent was sent and not who asked for it.
+    ///
+    /// Emitted beside the user message it describes rather than carried on it.
+    /// A field on `ContentDelta` would have been tidier and would have touched
+    /// every construction site of the most common event in the system; this is
+    /// purely additive, and a client that predates it falls through its
+    /// `default` case and draws the conversation exactly as it did before.
+    ///
+    /// Absent for the session owner. An unmarked turn is theirs, which is what
+    /// makes every conversation written before multiplayer read correctly.
+    SpokenBy {
+        item: ItemId,
+        /// The `dennis` in `u/dennis`. Stable; the name is not.
+        slug: String,
+        /// What to draw, and what initials come from.
+        name: String,
+    },
+
+    /// Who answered a permission prompt.
+    ///
+    /// The sibling of [`SpokenBy`](TurnEvent::SpokenBy), and written by the
+    /// control plane for the same reason: the agent's log records that its
+    /// request was resolved and cannot record who resolved it.
+    ///
+    /// Keyed by `req`, which is the one identifier both ends hold — the
+    /// browser sends it when it answers and the log carries it back on
+    /// `RequestResolved`. Absent where nobody is recorded, which is every
+    /// prompt answered before this existed.
+    AnsweredBy {
+        req: RequestId,
+        slug: String,
+        name: String,
+    },
+
     TurnStarted {
         turn: TurnId,
     },

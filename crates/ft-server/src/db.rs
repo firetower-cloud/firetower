@@ -2529,6 +2529,81 @@ impl Db {
     /// A result is delivered between a lead's turns, never into one. When the
     /// lead is working, this is where it waits; `take_deliveries` is what
     /// sends it the moment the lead stops.
+    /// Record that somebody did something in a session.
+    ///
+    /// Speaking follows `writer` now, so a colleague's approval runs a command
+    /// under the owner's identity. That is the accepted trade, and this row is
+    /// what makes it accountable afterwards — see `docs/multiplayer.md`.
+    ///
+    /// **Best effort, and deliberately so.** An audit row that could refuse an
+    /// approval would mean a full disk stops somebody unblocking an agent. The
+    /// caller logs and carries on; the thing being recorded has already been
+    /// decided by a person either way.
+    ///
+    /// Idempotent per request: `session_acts_by_req` is unique, so a double
+    /// submit of the same answer records one act rather than two.
+    pub async fn record_act(
+        &self,
+        session_id: &SessionId,
+        user_id: &str,
+        kind: &str,
+        req: Option<&str>,
+        detail: Option<&str>,
+    ) -> Result<()> {
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "INSERT INTO session_acts (id, session_id, org_id, user_id, kind, req, detail)
+             SELECT $1, s.id, s.org_id, $3, $4, $5, $6
+               FROM sessions s
+              WHERE s.id = $2 AND s.org_id = $7
+             ON CONFLICT (session_id, req) WHERE req IS NOT NULL DO NOTHING",
+        )
+        .bind(ft_core::ActId::new().as_str())
+        .bind(session_id.as_str())
+        .bind(user_id)
+        .bind(kind)
+        .bind(req)
+        .bind(detail)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Who answered each of a session's prompts, by the agent's own request id.
+    ///
+    /// Keyed by `req` because that is the one identifier both ends of the
+    /// conversation hold: the browser sends it when it answers, and the agent's
+    /// log carries it back on `RequestResolved`. Nothing else about a resolved
+    /// prompt can be matched to a person.
+    pub async fn who_answered(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<std::collections::HashMap<String, (String, String)>> {
+        let scoped = self.scoped().await?;
+        let rows = sqlx::query(
+            "SELECT a.req, p.slug, u.username
+               FROM session_acts a
+               JOIN users u ON u.id = a.user_id
+               LEFT JOIN principals p ON p.user_id = a.user_id AND p.org_id = a.org_id
+              WHERE a.session_id = $1 AND a.org_id = $2 AND a.req IS NOT NULL",
+        )
+        .bind(session_id.as_str())
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let req: String = r.get("req");
+                let name: String = r.get("username");
+                let slug: Option<String> = r.try_get("slug").ok().flatten();
+                (req, (slug.unwrap_or_else(|| name.clone()), name))
+            })
+            .collect())
+    }
+
     pub async fn queue_delivery(
         &self,
         to: &SessionId,
@@ -2875,40 +2950,26 @@ impl Db {
     /// — and the level a directory was shared at is the only promise this
     /// system makes.
     ///
+    /// **Speaking is working.** This was once two methods: `session_to_speak_in`
+    /// added `s.user_id = $owner`, so a colleague with writer could open a
+    /// terminal in the workspace and not type into the agent sitting in it.
+    /// Two people on one conversation is what that filter cost, and the thing
+    /// it was protecting — "you are about to spend somebody's subscription and
+    /// commit under their name" — is already what a writer grant on a personal
+    /// workspace says out loud. `docs/multiplayer.md` has the whole of it, and
+    /// `docs/permissions.md` §6 is where the rule now reads.
+    ///
+    /// **Still no administrator bypass**, because there was never a branch for
+    /// one: `access::filed_where` has four routes and `role = 'admin'` is in
+    /// none of them, and an `extra_perms` exception can never be `admin`. An
+    /// organisation administrator reaches somebody's personal root only by
+    /// being named on it, same as anybody.
+    ///
     /// Absent rather than refused, for the same reason as `session_of`: what
     /// somebody may not touch, they are not told is there. A viewer asking to
     /// delete gets the same 404 as a stranger.
     pub async fn session_to_work_in(&self, owner: &str, id: &SessionId) -> Result<Option<Session>> {
         self.one_session(owner, id, Level::Writer).await
-    }
-
-    /// One session, if they may *speak in* it.
-    ///
-    /// Writer on the workspace **and** the person who started it. The second
-    /// half is the whole of this: a conversation runs on its owner's agent
-    /// subscription and pushes with their git token, so somebody given writer
-    /// on the place would otherwise spend a colleague's credit and commit
-    /// under their name by typing into a box.
-    ///
-    /// Not derivable from the path, and deliberately so. A path says who is
-    /// responsible for a resource and can be handed to a directory; this says
-    /// whose credentials are inside a running process, which cannot be handed
-    /// to anybody. A place can be given away. A conversation cannot — which is
-    /// why joining somebody else's work means starting your own agent beside
-    /// it rather than taking theirs over.
-    ///
-    /// **No administrator bypass**, for the same reason personal paths have
-    /// none: being able to administer an organisation is not being able to
-    /// spend somebody's subscription.
-    pub async fn session_to_speak_in(
-        &self,
-        owner: &str,
-        id: &SessionId,
-    ) -> Result<Option<Session>> {
-        Ok(self
-            .one_session(owner, id, Level::Writer)
-            .await?
-            .filter(|s| s.owner.as_str() == owner))
     }
 
     async fn one_session(
@@ -5313,11 +5374,20 @@ fn visible_project_id(person: usize, org: usize) -> String {
 /// a request: `child_by_req` and `session` are the fleet's, `children_of` is
 /// the control plane acting for a lead, and `live_sessions` is consumed by
 /// "end all", which sends back a count rather than the rows.
+///
+/// **`may_speak` is the same predicate as `may_write`, and still its own
+/// column.** It was `({visible}) AND s.user_id = ${n}` — writer, *and* the
+/// person who started it — until a conversation stopped being one person's.
+/// The field stays on the wire because the clients read it as
+/// `maySpeak !== false`, so removing it would make every one of them draw a
+/// composer for a viewer: "never draw a control the server will refuse"
+/// (`docs/permissions.md` §9). Two columns saying the same thing today is the
+/// price of the two questions staying askable apart.
 fn session_columns(asking: Option<(usize, usize)>) -> String {
     match asking {
         Some((n, org)) => format!(
             "{SESSION_FIELDS}, {project}, ({visible}) AS may_write, \
-             (({visible}) AND s.user_id = ${n}) AS may_speak",
+             ({visible}) AS may_speak",
             project = visible_project_id(n, org),
             visible = filed_where("w", n, org, Level::Writer)
         ),
@@ -5933,6 +6003,63 @@ mod tests {
         .await
         .unwrap();
         "s_w".to_string()
+    }
+
+    /// Who answered a prompt is recorded, and reads back by the agent's own
+    /// request id.
+    ///
+    /// The half of multiplayer that makes a colleague approving a command
+    /// under the owner's identity accountable. Without the record, the only
+    /// trace of that approval is a resolved request in a log that cannot say
+    /// who resolved it.
+    #[tokio::test]
+    async fn who_answered_a_prompt_is_recorded_and_reads_back_by_request() {
+        let (db, me) = Db::open_for_test_owned().await.unwrap();
+        let session = SessionId::from_stored(a_session(&db, me.as_str()).await);
+
+        db.record_act(
+            &session,
+            me.as_str(),
+            "approved",
+            Some("req-1"),
+            Some("allow"),
+        )
+        .await
+        .unwrap();
+
+        let answered = db.who_answered(&session).await.unwrap();
+        let (_slug, name) = answered.get("req-1").expect("the prompt that was answered");
+        assert!(!name.is_empty(), "the record must name somebody");
+
+        // **Idempotent per request.** The composer can submit the same answer
+        // twice — a double click, a retry after a slow response — and an audit
+        // trail that grew a second row for it would report two people
+        // approving where one did.
+        db.record_act(
+            &session,
+            me.as_str(),
+            "approved",
+            Some("req-1"),
+            Some("allow"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            db.who_answered(&session).await.unwrap().len(),
+            1,
+            "answering the same prompt twice is one act, not two"
+        );
+
+        // The bait. A lookup that returned everything it had would pass the
+        // assertions above while telling the interface that a prompt nobody
+        // has touched was answered.
+        assert!(
+            !db.who_answered(&session)
+                .await
+                .unwrap()
+                .contains_key("req-never-asked"),
+            "a prompt nobody answered must not come back as answered"
+        );
     }
 
     /// **Two hosts, one slug — whose row answers.**

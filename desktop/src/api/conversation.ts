@@ -84,6 +84,15 @@ export type Item = {
   input?: unknown;
   /** Pictures sent with a message, when there were any. */
   images?: Attached[];
+  /**
+   * Who sent this, when it was not the session's owner.
+   *
+   * Absent on the owner's own turns and on every conversation written before
+   * multiplayer, which is the same thing said twice: an unmarked turn is the
+   * owner's. So absence means "draw it the way it has always been drawn",
+   * never "author unknown".
+   */
+  by?: { slug: string; name: string };
 };
 
 /** What the account's limits allow, as far as the agent has said. */
@@ -107,6 +116,20 @@ export type Conversation = {
    * goes.
    */
   asked: Asked[];
+  /**
+   * Who answered each permission prompt, by the agent's own request id.
+   *
+   * Kept because the record is the half of multiplayer that makes a
+   * colleague approving a command under your identity accountable — see
+   * `docs/multiplayer.md`. Empty for every prompt answered before the record
+   * existed, and for every single-person session.
+   *
+   * **Nothing draws this yet.** A resolved approval is not an item in the
+   * transcript — `RequestResolved` only clears the live card — so there is no
+   * surface to put a name on without inventing one. Folded here so the data
+   * is a query away rather than a round trip, and so the wire is not dead.
+   */
+  answeredBy: Record<string, { slug: string; name: string }>;
   /**
    * Work handed to subagents, in the order it was handed over.
    *
@@ -254,6 +277,7 @@ export const nothing: Conversation = {
   items: [],
   plan: [],
   asked: [],
+  answeredBy: {},
   tasks: [],
   questions: [],
   settled: [],
@@ -466,6 +490,15 @@ export function apply(state: Conversation, event: ConversationEvent): Conversati
             : { ...item, text: item.text + event.delta },
       );
 
+    /* Written by the control plane rather than read out of the agent's log,
+       and sent just before the text it describes — so the author is on the
+       item by the time there is anything to draw beside. */
+    case "SpokenBy":
+      return change(event.item, (item) => ({
+        ...item,
+        by: { slug: event.slug, name: event.name },
+      }));
+
     case "PlanUpdated":
       return { ...state, plan: event.steps, lastLine };
 
@@ -573,6 +606,18 @@ export function apply(state: Conversation, event: ConversationEvent): Conversati
         ...state,
         lastLine,
         asked: state.asked.filter((a) => a.req !== event.req),
+      };
+
+    /* Written by the control plane, after the resolution it names: the
+       agent's log says its request was answered and cannot say by whom. */
+    case "AnsweredBy":
+      return {
+        ...state,
+        lastLine,
+        answeredBy: {
+          ...state.answeredBy,
+          [event.req]: { slug: event.slug, name: event.name },
+        },
       };
 
     default:

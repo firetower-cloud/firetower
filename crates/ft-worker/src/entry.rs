@@ -275,6 +275,11 @@ fn summarise(event: &ft_core::TurnEvent) -> String {
         E::ContentDelta { stream, delta, .. } => {
             format!("text      {stream:?} {:?}", trim(delta))
         }
+        // The control plane writes this one; a worker reading an agent's log
+        // will never see it. Named rather than swept into a wildcard so the
+        // next variant added still has to come past this match.
+        E::SpokenBy { name, .. } => format!("sent by   {name}"),
+        E::AnsweredBy { name, .. } => format!("answered  by {name}"),
         E::RequestOpened { kind, detail, .. } => format!("asks      {kind:?} {detail}"),
         E::RequestResolved { decision, .. } => format!("answered  {decision:?}"),
         E::UserInputRequested { questions, .. } => {

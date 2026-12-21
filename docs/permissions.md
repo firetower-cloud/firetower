@@ -152,43 +152,84 @@ directory they were granted `admin` on. The two are independent.
 
 ---
 
-## 6. A place is not a conversation
+## 6. A place is a conversation
 
 A workspace is a directory on a machine. A session is one agent working in it,
 authenticated with **one person's** subscription, pushing with **their** git
 token under **their** name.
 
-So the level on the workspace answers one question and not the other:
+Those facts have not changed. What changed is the conclusion drawn from them.
 
 | | Who |
 | --- | --- |
 | **may read** | viewer on the workspace |
 | **may work here** | writer on the workspace |
-| **may speak in this conversation** | writer **and** the session's owner |
+| **may speak in this conversation** | writer on the workspace |
 
-`may_speak` has **no administrator bypass**, for the reason personal paths have
-none: being able to administer an organisation is not being able to spend
-somebody's subscription.
+The third row used to read *writer **and** the session's owner*, and the whole
+of this section used to argue for that second half: a conversation spends its
+owner's subscription and commits under their name, so sharing the room was not
+meant to hand over the account.
 
-Sorted accordingly:
+**The answer is that sharing the room at `writer` is exactly that handover,
+and is meant to be.** A writer already has a shell in the worktree (§8), and
+through it everything an agent could have done anyway. The filter did not stop
+a colleague acting as you; it stopped two people holding one conversation,
+which is the only thing it ever really cost. Somebody you are not prepared to
+hand that to gets `viewer`, which is what `viewer` is for.
 
-- **The conversation's** — turns, answers to the agent's permission prompts,
-  interrupts, model and effort, attachments, preview notes. And committing,
-  pushing and opening a pull request, because all three go out under the
-  owner's git identity.
-- **The place's** — starting another agent, attaching a repository, renaming,
-  the compute share, the terminal. A shell in a shared worktree is the room's;
-  gating it would pretend the worktree is private when it is not.
-- **Ending** splits: one agent is its owner's; the whole workspace is
-  `may_share`.
+So, sorted by the one level:
 
-A path says *who is responsible for a resource* — transferable, grantable,
-movable into a directory. A session's `user_id` says *whose credentials are
-inside a running process*, and that is not transferable at all.
+- **Writer** — turns, answers to the agent's permission prompts, interrupts,
+  model and effort, attachments, preview notes. Committing, pushing and
+  opening a pull request, all three still under the owner's git identity.
+  Starting another agent, attaching a repository, renaming, the compute share,
+  the terminal.
+- **Ending still splits**, and is the one row of the old table that survives:
+  the whole workspace is `may_share`, and **one agent is its owner's alone**.
+  `destroy_as` enforces that with its own comparison rather than through the
+  shared helper, so widening the helper did not widen this. It is deliberate:
+  an interrupt stops an agent and leaves everything, ending takes the context
+  window with it, and a collaborator ending an agent mid-turn destroys work
+  nobody has seen. There is a test pinning it, because an inline check beside
+  a widened helper is exactly what a later tidy-up folds in "for consistency".
 
-**You can hand over a place. You cannot hand over a conversation.** Which is
-why joining somebody's work means starting your own agent beside theirs rather
-than taking theirs over.
+**There is still no administrator bypass**, and there never was a branch for
+one. `access::filed_where` has four routes and `role = 'admin'` is in none of
+them; an `extra_perms` exception can never be `admin` (§3). An organisation
+administrator reaches somebody's personal root by being named on it, the same
+as anybody else. Widening speak to writer did not change that, which is the
+property worth re-checking first if any of this is ever revisited.
+
+### What a turn is attributed to
+
+Two people in one conversation means every turn has to say who sent it, to the
+people reading and to the model.
+
+A turn from somebody who is not the session's owner is prefixed with
+`⟦ft:from:u/<slug>:<Name>⟧` — the same marker family a relayed hand-back uses,
+with a principal's path where a relay puts a session id. The agent reads it
+literally, because a turn reaches every engine as one `role: "user"` message
+and there is no second channel to put an author in.
+
+**An unmarked turn is the owner's.** That single rule is the whole of the
+backward compatibility: every conversation written before this reads correctly,
+with nothing backfilled and no migration.
+
+Two consequences worth keeping in mind before changing any of it:
+
+- **What a person typed is stripped of marks before Firetower adds its own.**
+  The channel is the turn's own text, so without that anybody could type a mark
+  naming a colleague and have the agent read their words as that colleague's.
+  It covers every kind, not only `from` — a forged `handback` is the same
+  defect, and was reachable from the day relays were written.
+- **Marks are removed server-side on the way out**, not by each client. There
+  is no client version negotiation and `docs/updates.md` says an update is a
+  button somebody presses, so a client from last month will keep talking to an
+  upgraded control plane indefinitely. Stripping here means it shows clean
+  prose with no attribution rather than a raw sentinel in a bubble. `handback`,
+  `update` and `steer` are deliberately left in the text, because `relay.ts`
+  is still looking for them in order to draw the card from the other agent.
 
 ---
 

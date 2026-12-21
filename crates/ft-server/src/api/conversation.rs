@@ -282,6 +282,13 @@ async fn paged(
     // a tool result means nothing without the call it answers, and the
     // normaliser holds that. Cheaper than it looks — this is a fold over lines
     // already in memory — and correct, which the alternative is not.
+    // Who answered which prompt. Read once rather than per event: it is a
+    // handful of rows, and a lookup inside the fold would be one query per
+    // resolved request. Empty for every session nobody has answered anything
+    // in, which is most of them, and for every prompt answered before the
+    // record existed — absence means "not recorded", and the card draws as it
+    // always did.
+    let answered = db.who_answered(id).await.unwrap_or_default();
     let mut all: Vec<ConversationEvent> = Vec::new();
     let mut pending = PendingPrompts::default();
     // Where each exchange starts, as an index into `all`.
@@ -302,7 +309,7 @@ async fn paged(
                 opens.push(began);
                 opened = true;
             }
-            all.push(ConversationEvent { line_no, event });
+            all.extend(displayed(line_no, event, &answered));
         }
     }
 
@@ -391,6 +398,13 @@ pub(crate) async fn conversation_events(
     // One normaliser for the whole connection: the backlog leaves it holding
     // the state the live lines are about to need.
     let mut normaliser = reader_for(state, id).await;
+    // Who answered which prompt. Read once rather than per event: it is a
+    // handful of rows, and a lookup inside the fold would be one query per
+    // resolved request. Empty for every session nobody has answered anything
+    // in, which is most of them, and for every prompt answered before the
+    // record existed — absence means "not recorded", and the card draws as it
+    // always did.
+    let answered = state.db.who_answered(id).await.unwrap_or_default();
     let mut backlog: Vec<Vec<ConversationEvent>> = Vec::new();
     let mut replayed = 0u64;
     let mut pending = PendingPrompts::default();
@@ -427,7 +441,7 @@ pub(crate) async fn conversation_events(
                 _ => {}
             }
             if line_no > resume_from {
-                batch.push(ConversationEvent { line_no, event });
+                batch.extend(displayed(line_no, event, &answered));
             }
         }
         deliver(&mut backlog, batch);
@@ -619,6 +633,94 @@ impl PendingPrompts {
     }
 }
 
+/// A turn event as a person should see it, and who sent it.
+///
+/// Takes Firetower's own person-marks out of the text before it leaves the
+/// control plane. The mark has to be *in* the turn for the agent to read it —
+/// that is the only channel every engine shares — and must not be in what a
+/// person reads.
+///
+/// **Here rather than in each client, and that is the point.** There is no
+/// client version negotiation and `docs/updates.md` says updates are a button
+/// somebody presses, so a desktop build from last month will keep talking to
+/// an upgraded control plane for as long as its owner likes. Stripping on the
+/// way out means that client shows clean prose with no attribution, instead of
+/// a raw `⟦ft:from:…⟧` sitting in a bubble for ever.
+///
+/// `handback`, `update` and `steer` are deliberately left in: those are still
+/// `relay.ts`'s to find, and a client that stops seeing them stops drawing the
+/// card from the other agent.
+///
+/// Operates per delta. A user message arrives as one log line and therefore
+/// one delta, so a mark cannot be split across two — if that ever stops being
+/// true this needs to buffer instead.
+///
+/// Returns a list because one event in can be two out: the attribution, then
+/// the text without it.
+fn displayed(
+    line_no: u64,
+    event: ft_core::TurnEvent,
+    answered: &std::collections::HashMap<String, (String, String)>,
+) -> Vec<ConversationEvent> {
+    // A resolved prompt says it was answered and cannot say by whom; the
+    // record does. Emitted after it, so a client folding in order has the card
+    // before the name that goes on it.
+    if let ft_core::TurnEvent::RequestResolved { req, .. } = &event {
+        if let Some((slug, name)) = answered.get(req.as_str()) {
+            return vec![
+                ConversationEvent {
+                    line_no,
+                    event: event.clone(),
+                },
+                ConversationEvent {
+                    line_no,
+                    event: ft_core::TurnEvent::AnsweredBy {
+                        req: req.clone(),
+                        slug: slug.clone(),
+                        name: name.clone(),
+                    },
+                },
+            ];
+        }
+    }
+
+    let ft_core::TurnEvent::ContentDelta {
+        item,
+        stream: ft_core::turn::StreamKind::UserText,
+        delta,
+    } = event
+    else {
+        return vec![ConversationEvent { line_no, event }];
+    };
+
+    // Who, before the mark naming them is taken out.
+    let who = crate::delegate::speaker_in(&delta);
+    let said = crate::delegate::strip_marks(&delta, crate::delegate::PERSON_KINDS);
+
+    let mut out = Vec::with_capacity(2);
+    // Before the text, so a client folding events in order has the author on
+    // the item by the time there is anything in it to draw beside.
+    if let Some((slug, name)) = who {
+        out.push(ConversationEvent {
+            line_no,
+            event: ft_core::TurnEvent::SpokenBy {
+                item: item.clone(),
+                slug,
+                name,
+            },
+        });
+    }
+    out.push(ConversationEvent {
+        line_no,
+        event: ft_core::TurnEvent::ContentDelta {
+            item,
+            stream: ft_core::turn::StreamKind::UserText,
+            delta: said,
+        },
+    });
+    out
+}
+
 /// Accept each durable log line once while keeping out-of-band events at the
 /// latest line that has actually been delivered on this connection.
 fn advance_live_cursor(cursor: &mut u64, line_no: u64) -> bool {
@@ -633,8 +735,19 @@ fn advance_live_cursor(cursor: &mut u64, line_no: u64) -> bool {
 /// of the next real line, which can be the ACP prompt opening a turn.
 fn pending_echo(line_no: u64, pending: crate::fleet::Typed) -> Vec<ConversationEvent> {
     let item = ft_core::turn::ItemId::new(format!("pending-{}", pending.at.timestamp_millis()));
-    vec![
-        ConversationEvent {
+    // The held text carries the mark, so a message still in flight is drawn
+    // with its author rather than gaining one when the agent echoes it back.
+    let spoken_by =
+        crate::delegate::speaker_in(&pending.text).map(|(slug, name)| ConversationEvent {
+            line_no,
+            event: ft_core::TurnEvent::SpokenBy {
+                item: item.clone(),
+                slug,
+                name,
+            },
+        });
+    [
+        Some(ConversationEvent {
             line_no,
             event: ft_core::TurnEvent::ItemStarted {
                 item: item.clone(),
@@ -642,23 +755,28 @@ fn pending_echo(line_no: u64, pending: crate::fleet::Typed) -> Vec<ConversationE
                 title: None,
                 task: None,
             },
-        },
-        ConversationEvent {
+        }),
+        spoken_by,
+        Some(ConversationEvent {
             line_no,
             event: ft_core::TurnEvent::ContentDelta {
                 item: item.clone(),
                 stream: ft_core::turn::StreamKind::UserText,
-                delta: pending.text.clone(),
+                // The mark is for the agent, not for the person who sent it.
+                delta: crate::delegate::strip_marks(&pending.text, crate::delegate::PERSON_KINDS),
             },
-        },
-        ConversationEvent {
+        }),
+        Some(ConversationEvent {
             line_no,
             event: ft_core::TurnEvent::ItemCompleted {
                 item,
                 status: ft_core::turn::ItemStatus::Completed,
             },
-        },
+        }),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Add a line's events to the backlog, keeping one batch per line number.
@@ -776,14 +894,44 @@ pub(super) async fn send_turn(
         ));
     }
     let who = owner(&principal)?.to_string();
-    // The owner's. A conversation is not the room it happens in.
+    // Writer on the workspace, which is now the whole of it. This read was
+    // `session_to_speak_in` — writer *and* the person who started it — and the
+    // comment here said "a conversation is not the room it happens in". It is
+    // the room's now: `docs/permissions.md` §6.
     let session = state
         .db
-        .session_to_speak_in(&who, &id)
+        .session_to_work_in(&who, &id)
         .await?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no such session"))?;
     super::accounts::ensure_not_switching(&state.db, &id).await?;
     let host = session.host_id.clone();
+
+    // What actually reaches the agent.
+    //
+    // Two steps, in this order. **Any mark the person typed comes out first**:
+    // the attribution channel is the turn's own text, so without this anybody
+    // may type `⟦ft:from:u/kevin:Kevin⟧` and have their words read as somebody
+    // else's. **Then Firetower's own mark goes on**, and only when the speaker
+    // is not whose session this is — an unmarked turn is the owner's, which is
+    // what lets every conversation written before multiplayer read correctly
+    // with nothing backfilled.
+    //
+    // Built here rather than inside the fleet because `Fleet::send_turn` holds
+    // this string for the optimistic echo and `Fleet::echoed` clears it by
+    // exact equality against what the agent echoes. Mark it after that point
+    // and the pending bubble never resolves.
+    let said = crate::delegate::without_marks(&turn.text);
+    let text = if session.owner.as_str() == who {
+        said
+    } else {
+        let slug = state.db.slug_of(&who).await.unwrap_or_else(|_| who.clone());
+        let name = principal
+            .user
+            .as_ref()
+            .map(|u| u.username.clone())
+            .unwrap_or_else(|| slug.clone());
+        format!("{}\n{}", crate::delegate::from_marker(&slug, &name), said)
+    };
 
     // Speaking to a session whose agent has gone brings it back first.
     //
@@ -813,12 +961,19 @@ pub(super) async fn send_turn(
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 
-    state
+    // Held rather than sent when the agent is mid-turn, so a second person
+    // typing does not land inside the turn the first one started.
+    let queued = state
         .fleet
-        .send_turn(&host, &id, &turn.text, &turn.images)
+        .send_or_queue_turn(&host, &id, &text, &turn.images)
         .await
         .map_err(|e| ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")))?;
 
+    // `sent` stays true either way. It answers "did Firetower take this", and
+    // a held message has been taken — it is durable, it is ordered, and it
+    // goes without anybody typing it again. Reporting false would read in the
+    // composer as a message that failed.
+    let _ = queued;
     Ok(Json(Sent { sent: true }))
 }
 
@@ -834,7 +989,7 @@ pub(super) async fn interrupt_session(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Sent>> {
     let id = SessionId::from_stored(id);
-    let host = host_to_speak_in(&state, &principal, &id).await?;
+    let host = host_to_work_in(&state, &principal, &id).await?;
 
     state
         .fleet
@@ -871,7 +1026,34 @@ pub(super) async fn answer_request(
     Json(answer): Json<Answer>,
 ) -> ApiResult<Json<Sent>> {
     let id = SessionId::from_stored(id);
-    let host = host_to_speak_in(&state, &principal, &id).await?;
+    let host = host_to_work_in(&state, &principal, &id).await?;
+
+    // Who answered, recorded before the answer goes.
+    //
+    // Approvals follow `writer` now, so this may be a colleague authorising a
+    // command that runs under the owner's identity, on the owner's machine.
+    // The record is the half of that trade which makes it accountable —
+    // `docs/multiplayer.md`, "What a writer can now do".
+    //
+    // **Best effort.** An audit row that could refuse an approval would let a
+    // full disk stop somebody unblocking an agent. Logged and carried past: a
+    // person has decided either way, and the agent is still stopped waiting
+    // to hear it.
+    if let Ok(who) = owner(&principal) {
+        let decided = match &answer.decision {
+            ft_core::turn::Decision::Allow => "allow",
+            ft_core::turn::Decision::AllowAlways => "allowAlways",
+            ft_core::turn::Decision::Deny { .. } => "deny",
+            ft_core::turn::Decision::Answered { .. } => "answered",
+        };
+        if let Err(e) = state
+            .db
+            .record_act(&id, who, "approved", Some(&answer.req), Some(decided))
+            .await
+        {
+            tracing::warn!(session = %id, "recording who answered: {e:#}");
+        }
+    }
 
     state
         .fleet
@@ -932,7 +1114,7 @@ pub(super) async fn choose_control(
     Json(chosen): Json<Chosen>,
 ) -> ApiResult<Json<Sent>> {
     let id = SessionId::from_stored(id);
-    let host = host_to_speak_in(&state, &principal, &id).await?;
+    let host = host_to_work_in(&state, &principal, &id).await?;
     super::accounts::ensure_not_switching(&state.db, &id).await?;
 
     state
@@ -1043,7 +1225,7 @@ pub(super) async fn attach_file(
     Json(file): Json<Attachment>,
 ) -> ApiResult<Json<Placed>> {
     let id = SessionId::from_stored(id);
-    let host = host_to_speak_in(&state, &principal, &id).await?;
+    let host = host_to_work_in(&state, &principal, &id).await?;
 
     let path = state
         .fleet
@@ -1089,21 +1271,25 @@ async fn host_of(
     Ok(session.host_id)
 }
 
-/// The same, for somebody about to speak in the conversation.
+/// The same, for somebody about to act in the conversation.
 ///
-/// **The owner, and nobody else.** A turn, an answer to a permission prompt,
-/// an interrupt, a change of model — every one of these drives an agent
-/// running on its owner's subscription. Writer on the workspace is a grant to
-/// work in the place; it was never a grant to spend somebody's account, and
-/// for a while it was both.
-pub(super) async fn host_to_speak_in(
+/// **Writer on the workspace, whoever started the session.** A turn, an answer
+/// to a permission prompt, an interrupt, a change of model — every one of these
+/// drives an agent running on its owner's subscription, and a writer grant on
+/// somebody's workspace is where that was agreed to. It was the owner alone
+/// until `docs/multiplayer.md`, which is the argument for the change.
+///
+/// Still `NotFound` rather than `Forbidden` for everybody else, which is the
+/// rule for a thing somebody was not meant to learn exists
+/// (`docs/permissions.md` §9).
+pub(super) async fn host_to_work_in(
     state: &AppState,
     principal: &Principal,
     id: &SessionId,
 ) -> ApiResult<ft_core::HostId> {
     let session = state
         .db
-        .session_to_speak_in(owner(principal)?, id)
+        .session_to_work_in(owner(principal)?, id)
         .await
         .map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no such session"))?;

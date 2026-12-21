@@ -55,6 +55,7 @@ import { stepLines } from "~/components/Steps";
 import { delegating, useConversation, type Asked, type Item, type Questionnaire, type Task } from "~/api/conversation";
 import { delegated, fold, mainline, summarise } from "~/api/steps";
 import { relays, type Relay } from "~/api/relay";
+import { initials } from "~/ui/ProfileMenu";
 import type { Artifact as ArtifactModel, Decision, Event, ItemKind, PlanStep, RequestKind, Session, SessionStatus } from "~/api/generated/model";
 import { useAnswerRequest, useRelaunchSession, getGetSessionQueryKey, sendTurn } from "~/api/generated/sessions/sessions";
 import { asMessage, useNotes, type Note } from "~/api/notes";
@@ -883,9 +884,24 @@ function Node({
        chips, and the handles in the sentence are drawn as handles. The text
        is still what the agent read; nothing here is a second copy of it. */
     const { said, mentions } = splitMentions(item.text ?? "");
+    /* A colleague's turn, drawn as a mark rather than a colour.
+       `STYLE.md` says colour is fully spent and anything new is told apart by
+       shape, weight or position — the same decision `.server-mark` already
+       makes. A per-person hue would be a fifth namespace and would put a
+       second loud thing next to ember.
+
+       It is still a raised card on the right: every person shares the one
+       human channel, and putting a colleague on the left would make this the
+       messaging app `STYLE.md` refuses by name. Only the monogram and the
+       name say whose it is, and both are absent on your own turns — the thing
+       worth noticing is that somebody *else* spoke. */
     return (
-      <li className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl rounded-br-md border border-line bg-raise px-4 py-2.5 text-read text-text shadow-(--shadow-raise)">
+      <li className="flex justify-end gap-2.5">
+        <div className="flex max-w-[85%] flex-col items-end">
+        {item.by && (
+          <p className="mb-1 text-meta text-bone">{item.by.name}</p>
+        )}
+        <div className="rounded-2xl rounded-br-md border border-line bg-raise px-4 py-2.5 text-read text-text shadow-(--shadow-raise)">
           {item.images && item.images.length > 0 && (
             <div className={`flex flex-wrap gap-1.5 ${item.text ? "mb-2" : ""}`}>
               {item.images.map((image, i) => (
@@ -913,6 +929,16 @@ function Node({
           )}
           {mentions.length > 0 && <Mentioned mentions={mentions} />}
         </div>
+        </div>
+        {item.by && (
+          <span
+            aria-hidden
+            title={item.by.name}
+            className="mt-6 grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line bg-raise font-narrow text-micro font-mid tracking-wide text-dim shadow-(--shadow-raise)"
+          >
+            {initials(item.by.slug)}
+          </span>
+        )}
       </li>
     );
   }

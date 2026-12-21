@@ -73,7 +73,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 48] = [
+const THE_PROGRAMME: [i64; 49] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -862,6 +862,20 @@ const THE_PROGRAMME: [i64; 48] = [
     // policy and comment names a table two statements above it, and
     // `projects.environment_id` names a table created in the same file.
     20261220120000, // environments                  what a session starts with
+    // **Can it refuse?** No. It creates a table nothing references yet, two
+    // indexes on it, and a policy on it. A `CREATE TABLE` cannot collide with
+    // data that does not exist, and the unique index is built on an empty
+    // table, so there is no row that could already violate it.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `session_acts`, which it
+    // has just created and which nothing else can be holding. It takes a
+    // `ROW EXCLUSIVE`-grade reference on `sessions`, `organizations` and
+    // `users` for the foreign keys — a catalogue write against each, not a
+    // scan, because the referencing table is empty.
+    //
+    // **May it share a transaction?** With itself, and it is four statements
+    // against one new table. Nothing else is in the file.
+    20261220130000, // who_did_this  who approved what, for shared sessions
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2713,6 +2727,12 @@ fn a_published_migration_is_never_edited() {
         // before it. Nothing has applied it, so it is still editable and the
         // version beside it is the one it will ship no earlier than.
         (20261220120000, "0.88.0"),
+        // `who_did_this`, renumbered to 20261220130000 on the merge: main
+        // took 20261220120000 for `environments` while this branch was open,
+        // and two migrations cannot share a version. Nothing has applied this
+        // one, so renumbering it is free — which is exactly what being on
+        // this list means.
+        (20261220130000, "0.88.0"),
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it

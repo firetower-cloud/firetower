@@ -69,17 +69,16 @@ fn owner(principal: &Principal) -> ApiResult<&str> {
         .owner()
         .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "Sign in to annotate a preview."))
 }
-/// Refuse unless this conversation is theirs.
+/// Refuse unless this conversation is one they may work in.
 ///
 /// A note is a draft turn: `send_annotations` below hands the selected ones to
-/// the agent, which spends the session owner's subscription. So the owner's,
-/// not the workspace's — a grant to look is not a grant to write on what you
-/// are looking at, and a grant to work in the room is not a grant to speak for
-/// somebody in it.
-async fn owned(state: &AppState, principal: &Principal, id: &str) -> ApiResult<()> {
+/// the agent. So it asks the question a turn asks — writer on the workspace —
+/// and a grant to *look* is still not a grant to write on what you are looking
+/// at.
+async fn writable(state: &AppState, principal: &Principal, id: &str) -> ApiResult<()> {
     state
         .db
-        .session_to_speak_in(owner(principal)?, &SessionId::from_stored(id.to_string()))
+        .session_to_work_in(owner(principal)?, &SessionId::from_stored(id.to_string()))
         .await?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no such session"))?;
     Ok(())
@@ -139,7 +138,7 @@ pub(super) async fn list_annotations(
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<PreviewAnnotation>>> {
-    owned(&state, &principal, &id).await?;
+    writable(&state, &principal, &id).await?;
     let scoped = state.db.scoped().await?;
     // A process crash can leave an in-flight marker behind. Make it reviewable,
     // never retryable, once an ordinary delivery would have completed.
@@ -161,7 +160,7 @@ pub(super) async fn keep_annotation(
     Path(id): Path<String>,
     Json(note): Json<KeepAnnotation>,
 ) -> ApiResult<Json<PreviewAnnotation>> {
-    owned(&state, &principal, &id).await?;
+    writable(&state, &principal, &id).await?;
     validate(&note)?;
     let who = owner(&principal)?;
     let scoped = state.db.scoped().await?;
@@ -208,7 +207,7 @@ pub(super) async fn drop_annotations(
     Path(id): Path<String>,
     Json(selection): Json<AnnotationSelection>,
 ) -> ApiResult<Json<bool>> {
-    owned(&state, &principal, &id).await?;
+    writable(&state, &principal, &id).await?;
     let scoped = state.db.scoped().await?;
     let mut tx = scoped.pool().begin().await.map_err(anyhow::Error::from)?;
     for note in selection.notes.iter().take(100) {

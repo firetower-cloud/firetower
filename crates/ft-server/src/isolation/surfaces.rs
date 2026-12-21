@@ -659,7 +659,13 @@ work {
             w.a.db.session_of(w.a.id("admin"), &theirs).await,
         );
         w.nothing(
-            "db::session_to_work_in",
+            // The speak gate as well as the work gate since multiplayer
+            // sessions: `session_to_speak_in` was this predicate plus
+            // `s.user_id = $owner`, and dropping that conjunct made this the
+            // only thing between somebody and typing into an agent. So the
+            // row that still holds when the policies do not is now holding
+            // more than it was.
+            "db::session_to_work_in — the gate on speaking as well as on working",
             w.a.db.session_to_work_in(w.a.id("admin"), &theirs).await,
         );
         w.denied(

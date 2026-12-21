@@ -8,7 +8,7 @@ use axum::{extract::Path, http::HeaderMap, Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::conversation::host_to_speak_in;
+use super::conversation::host_to_work_in;
 use super::sessions::session_context;
 use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
@@ -654,7 +654,7 @@ pub(super) async fn mention_artifact(
         .owner()
         .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "Sign in to mention an artifact."))?;
     let session = ft_core::SessionId::from_stored(id);
-    let host = host_to_speak_in(&state, &principal, &session).await?;
+    let host = host_to_work_in(&state, &principal, &session).await?;
 
     let artifact = ft_core::ArtifactId::from_stored(req.artifact_id);
     let row = state

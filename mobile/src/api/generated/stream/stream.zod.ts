@@ -35,37 +35,37 @@ export const StreamBody = zod.union([zod.object({
   "t": zod.enum(['ping'])
 })]).describe('What a client says.')
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoCacheReadTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoCacheReadTokensMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoCacheWrite1hTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoCacheWrite1hTokensMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoCacheWrite5mTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoCacheWrite5mTokensMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoCacheWriteTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoCacheWriteTokensMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoContextUsedMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoContextUsedMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoContextWindowMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoContextWindowMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoDurationMsMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoDurationMsMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoFirstTokenMsMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoFirstTokenMsMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoInputTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoInputTokensMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoModelsItemCacheReadTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoModelsItemCacheReadTokensMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoModelsItemCacheWriteTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoModelsItemCacheWriteTokensMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoModelsItemContextWindowMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoModelsItemContextWindowMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoModelsItemInputTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoModelsItemInputTokensMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoModelsItemOutputTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoModelsItemOutputTokensMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoOutputTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoOutputTokensMin = 0;
 
-export const streamResponseThreeEventsItemOneThreeUsageTwoThinkingTokensMin = 0;
+export const streamResponseThreeEventsItemOneFiveUsageTwoThinkingTokensMin = 0;
 
 export const streamResponseThreeEventsItemTwoLineNoMin = 0;
 
@@ -135,6 +135,16 @@ export const StreamResponse = zod.union([zod.object({
   "tools": zod.array(zod.string()),
   "type": zod.enum(['SessionConfigured'])
 }).describe('What this session can do, reported once when the agent starts.'),zod.object({
+  "item": zod.string().describe('One thing in the transcript — a message, a thought, a tool call.'),
+  "name": zod.string().describe('What to draw, and what initials come from.'),
+  "slug": zod.string().describe('The `dennis` in `u/dennis`. Stable; the name is not.'),
+  "type": zod.enum(['SpokenBy'])
+}).describe('Who sent the turn this item belongs to, when it was not the session\'s\nowner.\n\n**Written by the control plane, never by an agent.** Every other\nvariant here is something the normaliser read out of an agent\'s log;\nthis one is Firetower saying something the log cannot, because the log\nrecords what the agent was sent and not who asked for it.\n\nEmitted beside the user message it describes rather than carried on it.\nA field on `ContentDelta` would have been tidier and would have touched\nevery construction site of the most common event in the system; this is\npurely additive, and a client that predates it falls through its\n`default` case and draws the conversation exactly as it did before.\n\nAbsent for the session owner. An unmarked turn is theirs, which is what\nmakes every conversation written before multiplayer read correctly.'),zod.object({
+  "name": zod.string(),
+  "req": zod.string().describe('One thing the agent is blocked on and needs an answer to.'),
+  "slug": zod.string(),
+  "type": zod.enum(['AnsweredBy'])
+}).describe('Who answered a permission prompt.\n\nThe sibling of [`SpokenBy`](TurnEvent::SpokenBy), and written by the\ncontrol plane for the same reason: the agent\'s log records that its\nrequest was resolved and cannot record who resolved it.\n\nKeyed by `req`, which is the one identifier both ends hold — the\nbrowser sends it when it answers and the log carries it back on\n`RequestResolved`. Absent where nobody is recorded, which is every\nprompt answered before this existed.'),zod.object({
   "turn": zod.string().describe('One exchange: a prompt in, and everything that happened before the agent stopped.'),
   "type": zod.enum(['TurnStarted'])
 }),zod.object({
@@ -143,28 +153,28 @@ export const StreamResponse = zod.union([zod.object({
   "turn": zod.string().describe('One exchange: a prompt in, and everything that happened before the agent stopped.'),
   "type": zod.enum(['TurnCompleted']),
   "usage": zod.union([zod.null(),zod.object({
-  "cacheReadTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoCacheReadTokensMin).nullish().describe('Absent when the agent does not say.'),
-  "cacheWrite1hTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoCacheWrite1hTokensMin).nullish().describe('The two kinds of cache write, which are not the same price.\n\nA one-hour entry costs roughly twice what an input token does and a\nfive-minute one roughly a quarter more, so the split is most of what\ndecides whether a turn was expensive. The agent reports it per *turn*\nand not per model, so anything stored at a finer grain than that is an\napportionment rather than a measurement.'),
-  "cacheWrite5mTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoCacheWrite5mTokensMin).nullish(),
-  "cacheWriteTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoCacheWriteTokensMin).nullish().describe('What was written into the cache on this turn, and billed as such.\n\nReported apart from what was read because they cost different amounts\nand mean different things: reading is the session being cheap, writing\nis it having said something new and large.'),
-  "contextUsed": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoContextUsedMin).nullish().describe('Everything the model had in front of it on the last request.\n\nInput plus both kinds of cache plus what it wrote. This is the number\nthat matters to somebody deciding whether a session has room left —\ninput alone reads as almost nothing once caching is working, which is\nexactly when it is least true.'),
-  "contextWindow": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoContextWindowMin).nullish().describe('How much room the model has at all.'),
+  "cacheReadTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoCacheReadTokensMin).nullish().describe('Absent when the agent does not say.'),
+  "cacheWrite1hTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoCacheWrite1hTokensMin).nullish().describe('The two kinds of cache write, which are not the same price.\n\nA one-hour entry costs roughly twice what an input token does and a\nfive-minute one roughly a quarter more, so the split is most of what\ndecides whether a turn was expensive. The agent reports it per *turn*\nand not per model, so anything stored at a finer grain than that is an\napportionment rather than a measurement.'),
+  "cacheWrite5mTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoCacheWrite5mTokensMin).nullish(),
+  "cacheWriteTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoCacheWriteTokensMin).nullish().describe('What was written into the cache on this turn, and billed as such.\n\nReported apart from what was read because they cost different amounts\nand mean different things: reading is the session being cheap, writing\nis it having said something new and large.'),
+  "contextUsed": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoContextUsedMin).nullish().describe('Everything the model had in front of it on the last request.\n\nInput plus both kinds of cache plus what it wrote. This is the number\nthat matters to somebody deciding whether a session has room left —\ninput alone reads as almost nothing once caching is working, which is\nexactly when it is least true.'),
+  "contextWindow": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoContextWindowMin).nullish().describe('How much room the model has at all.'),
   "costUsd": zod.number().nullish().describe('The agent\'s own estimate, in dollars. Its arithmetic, not ours.'),
   "denied": zod.array(zod.string()).optional().describe('Tools the person refused during the turn.'),
-  "durationMs": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoDurationMsMin).nullish().describe('How long the turn took, wall clock.'),
-  "firstTokenMs": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoFirstTokenMsMin).nullish().describe('How long before it said anything.'),
-  "inputTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoInputTokensMin),
+  "durationMs": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoDurationMsMin).nullish().describe('How long the turn took, wall clock.'),
+  "firstTokenMs": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoFirstTokenMsMin).nullish().describe('How long before it said anything.'),
+  "inputTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoInputTokensMin),
   "models": zod.array(zod.object({
-  "cacheReadTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoModelsItemCacheReadTokensMin),
-  "cacheWriteTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoModelsItemCacheWriteTokensMin),
-  "contextWindow": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoModelsItemContextWindowMin).nullish(),
+  "cacheReadTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoModelsItemCacheReadTokensMin),
+  "cacheWriteTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoModelsItemCacheWriteTokensMin),
+  "contextWindow": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoModelsItemContextWindowMin).nullish(),
   "costUsd": zod.number().nullish(),
-  "inputTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoModelsItemInputTokensMin),
+  "inputTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoModelsItemInputTokensMin),
   "model": zod.string().describe('The canonical name where the agent gives one, so `claude-opus-5[1m]`\nand `claude-opus-5` are not two rows.'),
-  "outputTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoModelsItemOutputTokensMin)
+  "outputTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoModelsItemOutputTokensMin)
 }).describe('One model\'s share of a turn.')).optional().describe('What each model did, when more than one was involved.\n\nA turn is rarely one model: something small names things and summarises\nalongside the one doing the work, and it is on the bill. Totals hide\nthat; this does not.'),
-  "outputTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoOutputTokensMin),
-  "thinkingTokens": zod.int().min(streamResponseThreeEventsItemOneThreeUsageTwoThinkingTokensMin).nullish().describe('Of the output, how much was reasoning rather than answer.')
+  "outputTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoOutputTokensMin),
+  "thinkingTokens": zod.int().min(streamResponseThreeEventsItemOneFiveUsageTwoThinkingTokensMin).nullish().describe('Of the output, how much was reasoning rather than answer.')
 }).describe('What a turn cost, and how much room is left.\n\nNot `Eq`, because the cost is a float. Comparing two of these for equality\nis a test convenience, not something to build on.')]).optional()
 }),zod.object({
   "item": zod.string().describe('One thing in the transcript — a message, a thought, a tool call.'),

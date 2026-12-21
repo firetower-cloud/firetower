@@ -3715,14 +3715,18 @@ async fn environment_env(
 
 /// The session and its host, for somebody about to speak in it.
 ///
-/// **The owner, and nobody else.** Everything reached through this runs on the
-/// owner's agent subscription or pushes with their git token under their name,
-/// so writer on the workspace is not enough — that is a grant to work in the
-/// place, and the place is not the account.
+/// **Writer on the workspace**, which this asks for in the same breath as the
+/// session existing. Committing, pushing and opening a pull request go out
+/// under the owner's git identity, and for a while that was the argument for
+/// restricting these three to the owner — until a collaborator could type
+/// "commit this and push it" into the same conversation and get exactly that.
+/// A gate on the button and none on the sentence is a guard that shares no
+/// premise with the thing it guards: it stops nothing and reads as protection.
+/// `docs/multiplayer.md`, "What a writer can now do", is the whole argument.
 ///
-/// Somebody with writer who wants to work here starts their own agent beside
-/// this one, which is a second session with their own credentials in it. That
-/// path already existed; what was missing was refusing the other one.
+/// The other two checks below are untouched: a session that has ended takes
+/// nothing, and a session still choosing an account is not ready to be told
+/// anything.
 pub(super) async fn speaking_context(
     state: &AppState,
     principal: &Principal,
@@ -3730,7 +3734,7 @@ pub(super) async fn speaking_context(
 ) -> Result<(Session, ft_core::HostId), ApiError> {
     let session = state
         .db
-        .session_to_speak_in(owner(principal)?, id)
+        .session_to_work_in(owner(principal)?, id)
         .await?
         .ok_or_else(|| ApiError::not_found("session"))?;
 
