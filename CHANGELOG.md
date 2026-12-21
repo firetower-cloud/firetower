@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.90.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.89.0...firetower-v0.90.0) (2026-12-21)
+
+
+### Features
+
+* **server:** multiplayer sessions — two people, one conversation, every turn attributed ([228061c](https://github.com/firetower-cloud/firetower/commit/228061c9dff4f38ff3153c798434a25f3d560e81))
+
 ## [0.89.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.88.0...firetower-v0.89.0) (2026-12-21)
 
 

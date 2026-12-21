@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.41.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.40.0...mobile-v0.41.0) (2026-12-21)
+
+
+### Features
+
+* **server:** multiplayer sessions — two people, one conversation, every turn attributed ([228061c](https://github.com/firetower-cloud/firetower/commit/228061c9dff4f38ff3153c798434a25f3d560e81))
+
 ## [0.40.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.39.0...mobile-v0.40.0) (2026-12-21)
 
 
