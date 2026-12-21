@@ -5942,7 +5942,12 @@ mod tests {
         let host = it.host.clone();
         let queued = it
             .fleet
-            .send_or_queue_turn(&host, &it.lead, "⟦ft:from:u/dennis:Dennis Hu⟧\nlook at tax.rs", &[])
+            .send_or_queue_turn(
+                &host,
+                &it.lead,
+                "⟦ft:from:u/dennis:Dennis Hu⟧\nlook at tax.rs",
+                &[],
+            )
             .await
             .unwrap();
 
@@ -5969,7 +5974,11 @@ mod tests {
         it.fleet.drain_deliveries(&it.lead).await;
 
         let sent = it.turns_sent();
-        assert_eq!(sent.len(), 1, "it should go once the agent stops, got {sent:?}");
+        assert_eq!(
+            sent.len(),
+            1,
+            "it should go once the agent stops, got {sent:?}"
+        );
         assert!(
             sent[0].contains("look at tax.rs") && sent[0].contains("ft:from:u/dennis"),
             "and arrive whole, with its attribution intact: {sent:?}"

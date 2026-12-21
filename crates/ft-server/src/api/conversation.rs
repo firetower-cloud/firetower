@@ -737,14 +737,15 @@ fn pending_echo(line_no: u64, pending: crate::fleet::Typed) -> Vec<ConversationE
     let item = ft_core::turn::ItemId::new(format!("pending-{}", pending.at.timestamp_millis()));
     // The held text carries the mark, so a message still in flight is drawn
     // with its author rather than gaining one when the agent echoes it back.
-    let spoken_by = crate::delegate::speaker_in(&pending.text).map(|(slug, name)| ConversationEvent {
-        line_no,
-        event: ft_core::TurnEvent::SpokenBy {
-            item: item.clone(),
-            slug,
-            name,
-        },
-    });
+    let spoken_by =
+        crate::delegate::speaker_in(&pending.text).map(|(slug, name)| ConversationEvent {
+            line_no,
+            event: ft_core::TurnEvent::SpokenBy {
+                item: item.clone(),
+                slug,
+                name,
+            },
+        });
     [
         Some(ConversationEvent {
             line_no,
@@ -756,17 +757,13 @@ fn pending_echo(line_no: u64, pending: crate::fleet::Typed) -> Vec<ConversationE
             },
         }),
         spoken_by,
-        Some(
-        ConversationEvent {
+        Some(ConversationEvent {
             line_no,
             event: ft_core::TurnEvent::ContentDelta {
                 item: item.clone(),
                 stream: ft_core::turn::StreamKind::UserText,
                 // The mark is for the agent, not for the person who sent it.
-                delta: crate::delegate::strip_marks(
-                    &pending.text,
-                    crate::delegate::PERSON_KINDS,
-                ),
+                delta: crate::delegate::strip_marks(&pending.text, crate::delegate::PERSON_KINDS),
             },
         }),
         Some(ConversationEvent {
@@ -927,11 +924,7 @@ pub(super) async fn send_turn(
     let text = if session.owner.as_str() == who {
         said
     } else {
-        let slug = state
-            .db
-            .slug_of(&who)
-            .await
-            .unwrap_or_else(|_| who.clone());
+        let slug = state.db.slug_of(&who).await.unwrap_or_else(|_| who.clone());
         let name = principal
             .user
             .as_ref()

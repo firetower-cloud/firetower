@@ -1476,9 +1476,14 @@ async fn every_conversation_call(
         ),
         (
             "pushing with the owner's git token",
-            super::sessions::push_session(Acting(state.clone()), Extension(who.clone()), at(), None)
-                .await
-                .map(|_| ()),
+            super::sessions::push_session(
+                Acting(state.clone()),
+                Extension(who.clone()),
+                at(),
+                None,
+            )
+            .await
+            .map(|_| ()),
         ),
         (
             "committing",

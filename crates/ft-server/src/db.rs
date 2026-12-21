@@ -6000,9 +6000,15 @@ mod tests {
         let (db, me) = Db::open_for_test_owned().await.unwrap();
         let session = SessionId::from_stored(a_session(&db, me.as_str()).await);
 
-        db.record_act(&session, me.as_str(), "approved", Some("req-1"), Some("allow"))
-            .await
-            .unwrap();
+        db.record_act(
+            &session,
+            me.as_str(),
+            "approved",
+            Some("req-1"),
+            Some("allow"),
+        )
+        .await
+        .unwrap();
 
         let answered = db.who_answered(&session).await.unwrap();
         let (_slug, name) = answered.get("req-1").expect("the prompt that was answered");
@@ -6012,9 +6018,15 @@ mod tests {
         // twice — a double click, a retry after a slow response — and an audit
         // trail that grew a second row for it would report two people
         // approving where one did.
-        db.record_act(&session, me.as_str(), "approved", Some("req-1"), Some("allow"))
-            .await
-            .unwrap();
+        db.record_act(
+            &session,
+            me.as_str(),
+            "approved",
+            Some("req-1"),
+            Some("allow"),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             db.who_answered(&session).await.unwrap().len(),
             1,
