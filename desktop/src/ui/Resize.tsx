@@ -59,9 +59,9 @@
  *
  * A consequence worth knowing: because tao's border is below the webview, a
  * modal scrim cannot cover it. With a dialog up these strips are unreachable
- * — `z-40` is under the `z-[60]` overlay — and the window still resizes from
- * its outer 5px, which also dismisses the dialog the way any press outside it
- * does.
+ * — `z-40` is under every layer on the scale in `styles.css`, `sheet`
+ * included — and the window still resizes from its outer 5px, which also
+ * dismisses the dialog the way any press outside it does.
  *
  * **Siblings of the title bar, not children of it.** `drag.ts` starts a *move*
  * from anything inside the bar that is not a control, and a strip nested in
@@ -87,9 +87,9 @@
  * answer if anybody reports it is a scrollbar gutter under
  * `[data-platform="linux"]`, not a thinner strip.
  *
- * `z-40` is above the chrome and the sheet and below a dialog, which is the
- * prototype's number: a strip above a modal's scrim would be a strip above
- * the one thing asking to be answered. What that costs is written above, and
+ * `z-40` is above the chrome and below every layer on the scale in
+ * `styles.css`, which is the prototype's number: a strip above a modal's
+ * scrim would be a strip above the one thing asking to be answered. What that costs is written above, and
  * it is small because tao's border is not ours to cover.
  */
 import { useEffect, useState } from "react";

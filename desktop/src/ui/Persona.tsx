@@ -57,7 +57,7 @@ function PersonaSheet({ name, text, onClose }: { name: string; text: string; onC
   }, [onClose]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-ground/70 pt-[10vh] backdrop-blur-[3px]" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-(--z-sheet) flex items-start justify-center bg-ground/70 pt-[10vh] backdrop-blur-[3px]" onMouseDown={onClose}>
       <div onMouseDown={(e) => e.stopPropagation()} className="flex max-h-[70vh] w-[40rem] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-(--shadow-float)">
         <div className="flex items-center gap-3 border-b border-line px-5 py-3.5">
           <h2 className="text-title text-bone">{name}</h2>

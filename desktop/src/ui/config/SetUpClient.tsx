@@ -227,7 +227,7 @@ export function SetUpClientModal({
 }) {
   return (
     <div
-      className="fixed inset-0 z-[60] grid place-items-start justify-center bg-scrim pt-[12vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-(--z-sheet) grid place-items-start justify-center bg-scrim pt-[12vh] backdrop-blur-[2px]"
       onMouseDown={onCancel}
     >
       <div

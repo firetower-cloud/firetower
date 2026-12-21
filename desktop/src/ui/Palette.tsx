@@ -144,7 +144,7 @@ export function Palette({ open, onClose }: { open: boolean; onClose: () => void 
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-scrim pt-[14vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-(--z-sheet) flex items-start justify-center bg-scrim pt-[14vh] backdrop-blur-[2px]"
       onMouseDown={onClose}
     >
       <div

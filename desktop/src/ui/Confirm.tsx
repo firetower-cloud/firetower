@@ -10,6 +10,7 @@
  * wants an answer rather than a yes: a new name.
  */
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { overlay } from "~/ui/overlay";
 
 type Ask = {
   title: string;
@@ -138,8 +139,21 @@ function Dialog({ q, onSettle }: { q: Pending; onSettle: (answer: string | boole
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return (
-    <div className="fixed inset-0 z-[60] grid place-items-start justify-center bg-scrim pt-[18vh] backdrop-blur-[2px]" onMouseDown={() => onSettle(q.field ? null : false)}>
+  /* **On the body, and above everything that could have asked.** The dialog
+     was `z-[60]` inside `#root` and every sheet is `z-[60]` portalled to the
+     body, so at equal `z-index` paint order fell back to document order — the
+     portal is a later child than `#root`, and the sheet won. Pressing *Move
+     it* in the sharing sheet raised a question that painted underneath it,
+     and the move could not be completed at all.
+
+     Both halves are needed and neither is the other's spare. `ask` is the top
+     of the scale in `styles.css`, which settles it against a menu at `pop`
+     and the reading room at `room` as well as against a sheet. The portal is
+     what keeps that true: a `z-index` on any ancestor opens a stacking
+     context a child cannot leave however large its own is, and this is asked
+     from inside whatever is on top. See `~/ui/overlay`. */
+  return overlay(
+    <div className="fixed inset-0 z-(--z-ask) grid place-items-start justify-center bg-scrim pt-[18vh] backdrop-blur-[2px]" onMouseDown={() => onSettle(q.field ? null : false)}>
       <div onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal data-testid={q.testId} className="dlg">
         <div>
           <h2>{q.title}</h2>
@@ -167,6 +181,6 @@ function Dialog({ q, onSettle }: { q: Pending; onSettle: (answer: string | boole
           </button>
         </div>
       </div>
-    </div>
+    </div>,
   );
 }
