@@ -43,3 +43,32 @@ describe("a session whose machine is no longer in the fleet", () => {
     expect(machineGone("", fleet([host("build-box")]))).toBe(false);
   });
 });
+
+/**
+ * **Somebody else's machine, which this client was never shown.**
+ *
+ * A workspace shared at `writer` runs on its owner's machine, filed in the
+ * owner's own space — so it is absent from the reader's fleet for a reason
+ * that has nothing to do with it being removed. Read without that, a healthy
+ * workspace told a colleague its machine had been removed and shut the
+ * composer behind the notice.
+ */
+describe("a session belonging to somebody else", () => {
+  it("is never reported as having lost its machine", () => {
+    // The exact shape of the report: the host is real and online, and simply
+    // not in the list this person can see.
+    expect(machineGone("h_theirs", fleet([host("mine")]), false)).toBe(false);
+  });
+
+  /* The bait. `mine = false` returning false for everything would pass the
+     assertion above while making the notice unreachable for the person it was
+     written for — who is the only one who can act on it. */
+  it("still reports it for your own, which is who the notice is for", () => {
+    expect(machineGone("h_gone", fleet([host("mine")]), true)).toBe(true);
+  });
+
+  /* And the default stays what every existing caller means. */
+  it("treats an unstated owner as yours", () => {
+    expect(machineGone("h_gone", fleet([host("mine")]))).toBe(true);
+  });
+});

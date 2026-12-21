@@ -20,6 +20,7 @@ import { Pop } from "~/ui/Pop";
 import { useNow } from "~/ui/clock";
 import { useAccountSwitch } from "~/ui/AccountSwitcher";
 import { NoPlanFace, PlanFace } from "./PlanChip";
+import { useIsMine } from "./mine";
 import { SelectionSheet } from "./SelectionSheet";
 import { AccountPane, OnLimit, PlanHeadroom } from "./PlanMenu";
 import { COPY, clockSaid } from "./copy";
@@ -108,6 +109,7 @@ export function PlanControl({
   onChoosePlans?: () => void;
 }) {
   const button = useRef<HTMLButtonElement>(null);
+  const mine = useIsMine(session);
   const [open, setOpen] = useState(false);
   /* Which half of the card is showing. `null` is the menu; `account` is the
      pane `Switch now` swaps to. */
@@ -122,6 +124,15 @@ export function PlanControl({
   /* Nothing to say until the answer arrives. A control drawn before it would
      report headroom for an account that may not be the one in use. */
   if (!loaded || !policy) return null;
+
+  /* **Not drawn at all in somebody else's workspace.** The plan is the
+     owner's: a colleague cannot tick one, cannot switch, and may not even be
+     told which subscriptions exist. A control that opens onto all three is a
+     control the server will refuse, which reads as the product being broken
+     rather than as a permission somebody does not have
+     (`docs/permissions.md` §9). The work still runs — on the owner's plan,
+     which is what sharing at writer means. */
+  if (!mine) return null;
 
   const empty = policy.selection.length === 0;
   const label = account ? engineLabel(account.kind) : "";

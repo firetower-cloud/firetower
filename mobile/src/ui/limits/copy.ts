@@ -75,6 +75,9 @@ export const COPY = {
      * telling somebody they are safe when they are not.
      */
     cannotStart: "Work cannot start until a plan is ticked.",
+    /* The same state, read by somebody who cannot act on it. Says who must,
+       rather than naming a control they do not have. */
+    ownerHasNone: "This workspace has no plan. Its owner has to add one.",
   },
 
   /**
