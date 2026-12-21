@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.90.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.90.0...firetower-v0.90.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **selling:** deleting an organisation ends its subscription ([f0709b8](https://github.com/firetower-cloud/firetower/commit/f0709b81ef9cd2af412833a860dca52a5e4b28a1))
+* **selling:** deleting an organisation ends its subscription ([879722e](https://github.com/firetower-cloud/firetower/commit/879722e6f678931696fcfd0dbe9027fd0f15ce86))
+
 ## [0.90.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.89.0...firetower-v0.90.0) (2026-12-21)
 
 
