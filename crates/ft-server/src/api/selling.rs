@@ -838,6 +838,12 @@ pub(super) async fn delete_my_organisation(
     tracing::info!(
         organization = %org_id,
         credentials = destroyed.credentials,
+        // **Accounts that outlived it**, which is the one thing this delete
+        // does outside the organisation it was asked about: an identity each,
+        // moved into the installation's own organisation so that somebody
+        // whose only organisation this was can still sign in. See
+        // `Accounts::delete_organization`.
+        identities_kept = destroyed.identities_kept,
         "an organisation was deleted"
     );
     Ok(axum::http::StatusCode::NO_CONTENT)
