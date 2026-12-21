@@ -7363,16 +7363,22 @@ mod tests {
     /// would leave somebody an identity in the installation's organisation
     /// for every organisation they ever left, each one holding a slug.
     ///
-    /// Two people in one organisation, one of each kind:
+    /// Three people in one organisation, and the first two are the kind that
+    /// moves:
     ///
     ///  * its administrator, minted with it by `create_organization`, whose
     ///    `principals.id` **is** their `users.id` — the row
-    ///    `users_are_principals` names. It moves.
-    ///  * somebody who signed up first and was given a second identity here
-    ///    by `adopt_organization`, whose principal id was minted. Nothing
-    ///    references it. It goes.
+    ///    `users_are_principals` names;
+    ///  * a colleague the administrator added with `create_user`, which is
+    ///    `Whose::Person` **in this organisation** too. **So this is not one
+    ///    row but one per account created inside the organisation**, which is
+    ///    the real reach of the fault: an organisation whose People pane had
+    ///    ever been used was undeletable once for every person in it;
+    ///  * and somebody who signed up first and was given a second identity
+    ///    here by `adopt_organization`, whose principal id was minted.
+    ///    Nothing references it, so it goes with the rest.
     ///
-    /// `identities_kept` is the count the delete reports, and it is one.
+    /// `identities_kept` is the count the delete reports, and it is two.
     #[tokio::test]
     async fn only_the_identity_an_account_is_referenced_by_outlives_the_organisation() {
         let (db, _admin) = Db::open_for_test_owned().await.unwrap();
@@ -7385,6 +7391,20 @@ mod tests {
             .expect("an organisation and its administrator");
         let mine = crate::org::Org::resolved(made.organization.id.as_str());
         let owner = made.administrator.id.as_str().to_string();
+
+        // The colleague, added the way the People pane adds one: a new
+        // account whose own identity is minted **here**.
+        let (colleague, _password) = accounts
+            .create_user(
+                &mine,
+                "colleague",
+                "colleague@acme.example",
+                "member",
+                crate::billing::seats::Allowance::Unlimited,
+            )
+            .await
+            .expect("a colleague");
+        let colleague = colleague.id.as_str().to_string();
 
         // The other kind: an account that already existed, given an identity
         // in this organisation with an id of its own.
@@ -7437,10 +7457,11 @@ mod tests {
             .await
             .expect("the organisation");
         assert_eq!(
-            destroyed.identities_kept, 1,
-            "the delete moved {} identities. One account in this organisation \
-             is referenced by a `users` row and one is not, so moving both — \
-             or neither — is the wrong answer however the delete ends",
+            destroyed.identities_kept, 2,
+            "the delete moved {} identities. Two accounts in this \
+             organisation are referenced by a `users` row and one is not, so \
+             moving all three — or one, or none — is the wrong answer however \
+             the delete ends",
             destroyed.identities_kept
         );
 
@@ -7450,6 +7471,13 @@ mod tests {
             "the administrator's identity is not in the installation's own \
              organisation, which is the only one `user_row_by_id` looks in \
              for somebody with no membership"
+        );
+        assert_eq!(
+            filed_in(colleague).await,
+            vec![here.as_str().to_string()],
+            "a colleague added inside the organisation lost the identity \
+             their account is referenced by, so the delete refuses for every \
+             person the People pane ever added"
         );
         assert_eq!(
             filed_in(joiner).await,
