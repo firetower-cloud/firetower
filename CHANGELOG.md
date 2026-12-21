@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.91.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.90.1...firetower-v0.91.0) (2026-12-21)
+
+
+### Features
+
+* **desktop:** reveal an Environment variable's value, by asking ([9b0bd5d](https://github.com/firetower-cloud/firetower/commit/9b0bd5d8cf7460e84157fca3e53a8154279d9a5c))
+
+
+### Bug Fixes
+
+* **server:** a profile a team uses no longer blocks deleting the organisation ([1443a2e](https://github.com/firetower-cloud/firetower/commit/1443a2ec6678f473367cc12d991c5028e2d57f61))
+* **server:** an organisation can be deleted after its subscription has been cancelled ([1233f35](https://github.com/firetower-cloud/firetower/commit/1233f35ff89c9b30373c9e093aefc5b91a62a39e))
+* **server:** deleting an organisation keeps the accounts that were in it ([30ef713](https://github.com/firetower-cloud/firetower/commit/30ef713e55ef6fbe60eccb1b2ff03cc01c4c3d66))
+
 ## [0.90.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.90.0...firetower-v0.90.1) (2026-12-21)
 
 
