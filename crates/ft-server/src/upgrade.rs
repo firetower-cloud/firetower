@@ -2648,6 +2648,18 @@ fn a_published_migration_is_never_edited() {
             "fd1a3db3b3cae7e14738c7c522d34370f9f05eca03c600231dcfecdd795f169e\
              79fdf46bbf8f00ab7f9468e7fb39369e",
         ),
+        // **0.89.0, the release that carries shared environments.** It was
+        // written while `version.txt` said 0.87.0 and sat in `UNPUBLISHED`
+        // against 0.88.0 — the case that list's note invites, a file landing
+        // after a release commit rather than before it. 0.89.0 is the tag it
+        // actually shipped in, and the checksum below is of the file as that
+        // tag carries it, not as the working tree happens to hold it.
+        (
+            20261220120000,
+            "firetower-v0.89.0",
+            "77e79bdbbdd339be9a70189716a2d44e0034513cf4a2b9ac239c52032ee48b3b\
+             c24d7a0829d5abc8525575e77b673225",
+        ),
     ];
 
     /// The programme's migrations that have **not** shipped, and so are still
@@ -2701,18 +2713,11 @@ fn a_published_migration_is_never_edited() {
     // the tag that ships it — by whoever merges that release, which is the
     // arrangement the note above argues for.
     const UNPUBLISHED: &[(i64, &str)] = &[
-        // Environments, written against 0.88.0 and not yet carried by a
-        // release. It moves to `PUBLISHED` with its checksum and the tag that
-        // ships it — by whoever merges that release, which is the arrangement
-        // the note above argues for.
-        //
-        // **It was written against 0.87.0 and says 0.88.0**, which is the case
-        // the assertion below invites rather than a correction to it: the
-        // release that bumped `version.txt` went out while this branch was
-        // open, and this file landed after that release commit rather than
-        // before it. Nothing has applied it, so it is still editable and the
-        // version beside it is the one it will ship no earlier than.
-        (20261220120000, "0.88.0"),
+        // Empty, and that is the ordinary state between releases rather than
+        // a list someone forgot to fill. A migration is added here the day it
+        // merges, with the `version.txt` it was written against, and moves to
+        // `PUBLISHED` with its checksum and its tag by whoever merges the
+        // release that carries it.
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
