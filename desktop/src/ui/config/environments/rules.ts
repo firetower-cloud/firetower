@@ -167,3 +167,17 @@ export function landsIn(repos: string[], path: string): string[] {
   const file = path.trim();
   return repos.map((repo) => `${repo}/${file}`);
 }
+
+/**
+ * Where this environment's variables are in the vault.
+ *
+ * **The one place the client spells the scope**, because it is the address the
+ * reveal route is reached at and a second spelling of it would be a second
+ * thing to keep in step with the server. `crate::environments::env_scope` is
+ * the other half — by id rather than by name, because a name is free text, it
+ * changes, and this ends up in a URL path. `rules.test.ts` holds the two
+ * together.
+ */
+export function vaultScope(id: string): string {
+  return `environment:${id}`;
+}

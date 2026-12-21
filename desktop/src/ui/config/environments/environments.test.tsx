@@ -18,6 +18,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Environments } from "./Environments";
 import { Editor } from "./Editor";
 import { EnvironmentSection } from "./EnvironmentSection";
+import { Variables } from "./Variables";
 import { COPY } from "./copy";
 import {
   getListEnvironmentsQueryKey,
@@ -230,6 +231,7 @@ function editor(p: Partial<Environment> = {}) {
       onSetRepos={() => {}}
       onAddVariable={() => {}}
       onPasteVariables={async () => null}
+      onRevealVariable={async () => null}
       onRemoveVariable={() => {}}
       onRemove={() => {}}
     />,
@@ -259,14 +261,29 @@ describe("the editor", () => {
     expect(out).not.toContain("Used by");
   });
 
-  it("names every variable and no value", () => {
+  /**
+   * **This asserted there was no *Reveal*.**
+   *
+   * The premise was that no route hands a value back, and
+   * `api::secrets::reveal_secret` had been doing exactly that since before
+   * this screen was written. So the assertion was the false sentence in the
+   * place where it acted — it would have reddened the day somebody added the
+   * control, which is the one thing it should not have done.
+   *
+   * What is true is the pair below: dots at rest, and the control that asks.
+   * `No copy button` survives, because there still is not one.
+   */
+  it("names every variable, draws dots where a value would be, and offers the ask", () => {
     const out = editor();
     for (const name of VARIABLES) expect(out).toContain(name);
-    /* The dots are what a value is. There is no route that returns one and
-       nothing here may imply there is. */
     expect(out).toContain("••••••••");
-    expect(text(out)).not.toContain("Reveal");
-    expect(text(out)).not.toContain("Show");
+    /* No value, because none has been asked for: nothing on this screen has
+       one to draw. */
+    expect(out).not.toContain("environment-variable-shown");
+    expect(out).not.toContain(COPY.variables.revealed);
+    /* And the way to ask, named for whoever is not looking at the row. */
+    expect(text(out)).toContain(COPY.variables.reveal);
+    expect(text(out)).toContain(COPY.variables.revealHint);
     expect(text(out)).not.toContain("Copy");
   });
 
@@ -292,6 +309,7 @@ describe("the editor", () => {
         onSetRepos={() => {}}
         onAddVariable={() => {}}
         onPasteVariables={async () => null}
+        onRevealVariable={async () => null}
         onRemoveVariable={() => {}}
         onRemove={() => {}}
       />,
@@ -367,6 +385,12 @@ describe("the editor", () => {
       const said = text(html);
       expect(said).not.toContain(COPY.variables.paste);
       expect(said).not.toContain(COPY.variables.replace);
+      /* **Including the reveal.** A read of a value takes admin on the
+         environment — `api::secrets::reaching` — so a reader who cannot change
+         what runs in it cannot read what it holds either, and the control is
+         not drawn for them. */
+      expect(said).not.toContain(COPY.variables.reveal);
+      expect(said).not.toContain(COPY.variables.revealHint);
       expect(said).not.toContain(COPY.one.addRepository);
       expect(said).not.toContain(COPY.variables.file);
       /* `Add`, `Save` and `Remove` are substrings of nothing else on this
@@ -382,6 +406,88 @@ describe("the editor", () => {
     it("still carries the chip, which opens for everybody", () => {
       expect(text(out())).toContain("Who can access it");
     });
+  });
+});
+
+/**
+ * **A value reaches the screen only because somebody asked for it.**
+ *
+ * The two halves of that, as two renders of one component with one difference
+ * between them: whether a reveal has come back. Neither passes for the other's
+ * reason — a list that drew the value unconditionally fails the first, and one
+ * that never drew it fails the second.
+ *
+ * **`Variables` directly, and the value is the bait.** `postgres://…` is in
+ * both fixtures; what changes is whether this screen has been handed it. The
+ * row is where it would appear, so the row is what is rendered, and the suite's
+ * standing arrangement has no clicks in it — the gesture is the editor's own
+ * state and the thing worth pinning is what each state draws.
+ *
+ * The only producer of that state is the reveal route: an environment read
+ * carries variable *names*, `Environment.variables` is `string[]`, and there is
+ * no field on it a value could arrive in. `Editor` fills the map from
+ * `onRevealVariable` and from nothing else.
+ */
+describe("a value, before and after it is asked for", () => {
+  const SECRET = "postgres://ledger@db.internal:5432/ledger";
+
+  const list = (revealed: Record<string, string>) =>
+    draw(
+      seeded(),
+      <Variables
+        names={["DATABASE_URL", "NODE_ENV"]}
+        repos={[]}
+        repoVariables={{}}
+        mayAdminister
+        revealed={revealed}
+        file={null}
+        onFile={() => {}}
+        onAdd={() => {}}
+        onPaste={async () => null}
+        onReveal={() => {}}
+        onHide={() => {}}
+        onReplace={() => {}}
+        onRemove={() => {}}
+      />,
+    );
+
+  it("is dots until then, and the receipt is not on screen", () => {
+    const out = list({});
+    expect(out).toContain("••••••••");
+    expect(out).not.toContain(SECRET);
+    expect(out).not.toContain(COPY.variables.revealed);
+    /* The control reads *Reveal*, not *Hide*: there is nothing to hide. */
+    expect(text(out)).toContain(COPY.variables.reveal);
+    expect(text(out)).not.toContain(COPY.variables.hide);
+  });
+
+  it("is on screen once it has been asked for, and says the read was logged", () => {
+    const out = list({ DATABASE_URL: SECRET });
+    expect(out).toContain(SECRET);
+    /* Said on the screen that revealed it, rather than left in a log somebody
+       has to know exists. */
+    expect(out).toContain(COPY.variables.revealed);
+    /* The way back off the screen, in the place the ask was. */
+    expect(text(out)).toContain(COPY.variables.hide);
+
+    /* **And only that one.** The other row is still covered, so the reveal is
+       per variable rather than a switch over the list. */
+    expect(out).toContain("••••••••");
+    expect(out.split(COPY.variables.revealed).length - 1).toBe(1);
+  });
+
+  /**
+   * An empty value is a value somebody stored — `FOO=` is what the `.env`
+   * grammar means by one, and the bulk route keeps it. Drawing dots for it
+   * would say the reveal had not happened, which is the difference between
+   * `?? null` and `|| null` on the row.
+   */
+  it("says an empty value is empty rather than redrawing the dots", () => {
+    const out = list({ DATABASE_URL: "" });
+    expect(out).toContain("environment-variable-shown");
+    expect(out).toContain(COPY.variables.revealed);
+    /* One row is covered — `NODE_ENV` — and it is not this one. */
+    expect(out.split("••••••••").length - 1).toBe(1);
   });
 });
 
