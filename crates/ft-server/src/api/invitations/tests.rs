@@ -1069,3 +1069,336 @@ async fn somebody_already_proven_is_told_they_are_in() {
         "there is nothing left to expire: {body}"
     );
 }
+
+/// **A door that is a code and nothing else can invite somebody who has no
+/// account**, and could not.
+///
+/// This is the dead end the release that wired `code` and `google` left
+/// behind, and it is the half of it that lived on the server. The handler
+/// asked `SignIn::can_walk_a_first_signin`, which is `code+password` by
+/// another name, when what it needed to know was whether the account it was
+/// about to make — with no password — could get in and prove its address.
+/// On `FIRETOWER_AUTH_METHODS=code,google` those are different answers, so
+/// every invitation to a new colleague was refused with
+/// `NO_WAY_IN_FOR_A_NEW_ACCOUNT` — a sentence that points at *Add a person*,
+/// which the People pane does not draw where an address can be proven.
+///
+/// **The two premises are asserted before the act**, and they are the
+/// discriminating pair: the old question answers false here and the new one
+/// answers true. A fixture where both agreed could not tell the fix from the
+/// defect.
+///
+/// **Google is the other half of that door and is not exercised here.**
+/// `Reachable::google` is `state.google.is_some()` and this fixture
+/// registers no client, so `google` stands and is not completable — which
+/// the `modes` assertion below states rather than leaves implied.
+/// `auth::policy::tests::an_account_with_no_password_gets_in_by_a_code_or_by_google`
+/// is where that way's half is covered.
+#[tokio::test]
+async fn a_door_that_is_only_a_code_can_invite_somebody_who_has_no_account() {
+    let sink = Sink::open().await;
+    let mut f = fixture_with(Some(&format!("127.0.0.1:{}", sink.port))).await;
+    // `FIRETOWER_AUTH_METHODS=code,google`, which is what the hosted product
+    // stands since 0.92.0.
+    f.state.policy = crate::auth::Policy::permitting(&[Way::Code, Way::Google]);
+    f.state.sign_in = SignIn::opened(f.state.policy.clone(), f.state.db.pool().clone())
+        .await
+        .expect("the policy row");
+
+    let there = Reachable::of(&f.state).await;
+    assert_eq!(
+        f.state.sign_in.modes(&there).await,
+        vec!["code"],
+        "the door: a code, and no password step anywhere in it. Google is \
+         permitted and has no registered client here, so it is not offered"
+    );
+    assert!(
+        !f.state.sign_in.can_walk_a_first_signin(&there).await,
+        "the premise, and the defect: the question the handler used to ask \
+         is about `code+password`, which this deployment does not stand"
+    );
+    assert!(
+        f.state
+            .sign_in
+            .can_prove_an_address_with_no_password(&there)
+            .await,
+        "and the question it asks now, which is about the account rather \
+         than about a named way"
+    );
+
+    let written = invite(
+        Acting(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(asking("sam@westlabs.com", "member")),
+    )
+    .await
+    .expect("a colleague with no account can be invited on a passwordless door");
+    assert_eq!(written.outcome, InvitationOutcome::AccountCreated);
+
+    // **And it is not a dead end**, which is the thing the refusal was
+    // wrong about. The account that was just made has no password, and the
+    // one read behind both `POST /auth/code` and the Google callback —
+    // `account_a_code_may_sign_in` — finds it anyway, because it carries no
+    // password term. That read is why `code` belongs in the set at all.
+    let waiting = f
+        .state
+        .accounts
+        .account_without_a_password_at("sam@westlabs.com")
+        .await
+        .expect("asking")
+        .expect("the account was made and has never had a password");
+    assert_eq!(waiting.1, "sam@westlabs.com");
+    assert!(
+        f.state
+            .accounts
+            .account_a_code_may_sign_in("sam@westlabs.com")
+            .await
+            .expect("asking")
+            .is_some(),
+        "a code can sign this account in, so the invitation it is waiting on \
+         can complete. Without this the invitation above is a row nobody can \
+         ever take up"
+    );
+
+    // And the whole way round: the code's own endpoint proves the address
+    // and the membership lands.
+    let who = ft_core::UserId::from_stored(waiting.0.as_str().to_string());
+    let proof = f
+        .state
+        .accounts
+        .prove_email(&who, "sam@westlabs.com")
+        .await
+        .expect("the address is proven, as answering a code does it");
+    assert_eq!(
+        proof.joined.len(),
+        1,
+        "and the invitation becomes a membership"
+    );
+}
+
+/// **The message to a brand-new colleague says what this door will actually
+/// ask them for.**
+///
+/// It ended *You choose your own password*, which was true of every
+/// deployment that could reach it while `code+password` was the only way in
+/// for an account with no password. On a door that is a code or Google it is
+/// false, and it is the first thing somebody reads about a product they have
+/// never used.
+///
+/// **Both deployments are driven here**, because the claim is a difference
+/// and one of them alone cannot show one. The self-hosted body is asserted
+/// **whole**, not by a substring: that message must not move at all, and a
+/// `contains` would stay green over a reworded sentence beside the one it
+/// quotes.
+#[tokio::test]
+async fn the_message_says_what_this_door_asks_for_and_no_more() {
+    // ── The self-hosted door: a password is chosen, and the message has
+    //    not changed by one character ──────────────────────────────────
+    let sink = Sink::open().await;
+    let f = fixture_with(Some(&format!("127.0.0.1:{}", sink.port))).await;
+    let there = Reachable::of(&f.state).await;
+    assert!(
+        f.state
+            .sign_in
+            .a_first_signin_ends_in_a_password(&there)
+            .await,
+        "the premise: here the only way in for an account with no password \
+         ends by setting one"
+    );
+
+    let written = invite(
+        Acting(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(asking("sam@westlabs.com", "member")),
+    )
+    .await
+    .expect("an invitation");
+    let on = written
+        .invitation
+        .expires_at
+        .format("%-d %B %Y")
+        .to_string();
+    let body = sink.only().body().replace("=\r\n", "").replace("=\n", "");
+    assert_eq!(
+        body.trim_end(),
+        format!(
+            "admin invited you to Firetower as a member.\n\n\
+             Set up your account at https://ft.westlabs.com\n\n\
+             Firetower emails you a code to confirm this address. You choose your own \
+             password, and you join Firetower when you do.\n\n\
+             The invitation expires on {on}."
+        ),
+        "a self-hosted invitation is the message it has always been"
+    );
+
+    // ── The passwordless door: the same act, and no password in it ─────
+    let sink = Sink::open().await;
+    let mut f = fixture_with(Some(&format!("127.0.0.1:{}", sink.port))).await;
+    f.state.policy = crate::auth::Policy::permitting(&[Way::Code, Way::Google]);
+    f.state.sign_in = SignIn::opened(f.state.policy.clone(), f.state.db.pool().clone())
+        .await
+        .expect("the policy row");
+    let there = Reachable::of(&f.state).await;
+    assert!(
+        !f.state
+            .sign_in
+            .a_first_signin_ends_in_a_password(&there)
+            .await,
+        "the premise: nothing here will ever ask them for a password"
+    );
+
+    let written = invite(
+        Acting(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(asking("sam@westlabs.com", "member")),
+    )
+    .await
+    .expect("an invitation");
+    let on = written
+        .invitation
+        .expires_at
+        .format("%-d %B %Y")
+        .to_string();
+    let body = sink.only().body().replace("=\r\n", "").replace("=\n", "");
+    assert_eq!(
+        body.trim_end(),
+        format!(
+            "admin invited you to Firetower as a member.\n\n\
+             Sign in at https://ft.westlabs.com\n\n\
+             You join Firetower when you confirm this address.\n\n\
+             The invitation expires on {on}."
+        ),
+        "and it names no mechanism: this door can be a code, or Google, or \
+         both, and the page handles whichever it is"
+    );
+    assert!(
+        !body.to_lowercase().contains("password"),
+        "the word must not survive anywhere in it: {body}"
+    );
+
+    // ── And a door standing both, which is the case `all` is for ───────
+    //
+    // **`code+password` and `code` together.** The client draws the
+    // passwordless door wherever `code` is offered — `signin.ts`'s
+    // `atTheDoor` — so the person walks the bare code and is never asked to
+    // choose anything. An `any` over the ways would promise a password here
+    // and be wrong; this is the fixture that tells the two apart, and
+    // neither deployment above can.
+    let sink = Sink::open().await;
+    let mut f = fixture_with(Some(&format!("127.0.0.1:{}", sink.port))).await;
+    f.state.policy = crate::auth::Policy::permitting(&[Way::CodeThenPassword, Way::Code]);
+    f.state.sign_in = SignIn::opened(f.state.policy.clone(), f.state.db.pool().clone())
+        .await
+        .expect("the policy row");
+    let there = Reachable::of(&f.state).await;
+    assert_eq!(
+        f.state.sign_in.modes(&there).await,
+        vec!["code+password", "code"],
+        "the premise: both are offered, and only one of them sets a password"
+    );
+    assert!(
+        !f.state
+            .sign_in
+            .a_first_signin_ends_in_a_password(&there)
+            .await,
+        "a door that offers a bare code is a door somebody gets through          without choosing a password, whatever else is standing beside it"
+    );
+    let _ = invite(
+        Acting(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(asking("sam@westlabs.com", "member")),
+    )
+    .await
+    .expect("an invitation");
+    let body = sink.only().body().replace("=\r\n", "").replace("=\n", "");
+    assert!(
+        !body.to_lowercase().contains("password"),
+        "so the message promises none: {body}"
+    );
+}
+
+/// **A deployment standing `password` and `password+code` is untouched by
+/// all of this.**
+///
+/// The owner's hardest standing constraint, as a test rather than as a line
+/// in a pull request. Three things have to be identical on the self-hosted
+/// door, and they fail differently:
+///
+/// 1. the **refusal** — a `password+code` door still cannot invite an
+///    address with no account, because the account it would make has no
+///    password to open that way with, and it is still told the same
+///    sentence;
+/// 2. what the **default** door does — `password` with `code+password`
+///    behind it still invites, still makes the account, and still ends in a
+///    password the person chooses;
+/// 3. the **message**, which
+///    `the_message_says_what_this_door_asks_for_and_no_more` asserts whole.
+///
+/// The widened predicate adds `code` and `google` and takes nothing away,
+/// which is the claim this drives rather than asserts.
+#[tokio::test]
+async fn a_self_hosted_door_answers_exactly_as_it_did() {
+    // 1. `password+code` alone: refused, and by the same sentence.
+    let mut f = fixture().await;
+    f.state.policy = crate::auth::Policy::permitting(&[Way::Password, Way::PasswordCode]);
+    f.state.sign_in = SignIn::opened(f.state.policy.clone(), f.state.db.pool().clone())
+        .await
+        .expect("the policy row");
+    let there = Reachable::of(&f.state).await;
+    assert!(
+        !f.state
+            .sign_in
+            .can_prove_an_address_with_no_password(&there)
+            .await,
+        "every way standing here asks for a password the new account has not \
+         got"
+    );
+    let refused = invite(
+        Acting(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(asking("sam@westlabs.com", "member")),
+    )
+    .await
+    .expect_err("the account this would make could never get in");
+    assert_eq!(refused.message, copy::NO_WAY_IN_FOR_A_NEW_ACCOUNT);
+    assert!(
+        f.state
+            .accounts
+            .account_at("sam@westlabs.com")
+            .await
+            .unwrap()
+            .is_none(),
+        "and nothing was written for somebody who could never use it"
+    );
+
+    // 2. The default self-hosted door: `password`, with `code+password`
+    //    behind it. It invites, as it always has.
+    let mut f = fixture().await;
+    f.state.policy =
+        crate::auth::Policy::permitting(&[Way::Password, Way::PasswordCode, Way::CodeThenPassword]);
+    f.state.sign_in = SignIn::opened(f.state.policy.clone(), f.state.db.pool().clone())
+        .await
+        .expect("the policy row");
+    let there = Reachable::of(&f.state).await;
+    assert!(
+        f.state
+            .sign_in
+            .can_prove_an_address_with_no_password(&there)
+            .await
+    );
+    assert!(
+        f.state
+            .sign_in
+            .a_first_signin_ends_in_a_password(&there)
+            .await,
+        "and the message it sends is still the one about choosing a password"
+    );
+    let written = invite(
+        Acting(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(asking("sam@westlabs.com", "member")),
+    )
+    .await
+    .expect("the default self-hosted door still invites");
+    assert_eq!(written.outcome, InvitationOutcome::AccountCreated);
+}

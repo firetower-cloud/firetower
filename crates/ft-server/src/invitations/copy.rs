@@ -120,10 +120,22 @@ pub struct Invited {
 /// now has no password at all and chooses its own, so the message sends
 /// them to the product rather than to a person.
 ///
-/// **It names a code, which is true of every deployment that can reach
-/// this.** An invitation is refused where no way that proves an address is
-/// offered — `api::invitations::invite` asks before anything is written. The
-/// day Google is wired, this is one of the places that has to change.
+/// **The third says what this deployment will actually ask them for, and
+/// that is what `chooses_a_password` decides.** The sentence *You choose
+/// your own password* was true of every deployment that could reach this
+/// line while `code+password` was the only way in for an account with no
+/// password. `code` and `google` are two more, and on a deployment standing
+/// either the walk ends in a session and no password is ever asked for — so
+/// the sentence was a false statement in the first message a new colleague
+/// reads. `SignIn::a_first_signin_ends_in_a_password` is the question and
+/// `api::invitations::invite` asks it.
+///
+/// **The paragraph that stands where it is false says less rather than
+/// something else**, and names no mechanism at all: a deployment can offer
+/// a code, or Google, or both, and the door handles whichever it is. What
+/// the message owes a stranger is where to go, what joins them, and when the
+/// offer runs out. *The day Google is wired, this is one of the places that
+/// has to change* is what the note here used to say; this is that change.
 pub fn invited(
     outcome: InvitationOutcome,
     organization: Option<&str>,
@@ -131,6 +143,7 @@ pub fn invited(
     role: &str,
     origin: &str,
     expires_on: &str,
+    chooses_a_password: bool,
 ) -> Invited {
     // Two names for one organisation, deliberately. `whose` says which
     // *product* as well as which company, which is what a subject line in a
@@ -169,13 +182,22 @@ pub fn invited(
                  The invitation expires on {expires_on}.\n"
             ),
         },
-        InvitationOutcome::AccountCreated => Invited {
+        InvitationOutcome::AccountCreated if chooses_a_password => Invited {
             subject: format!("{inviter} invited you to {whose}"),
             body: format!(
                 "{inviter} invited you to {whose} as {what}.\n\n\
                  Set up your account at {origin}\n\n\
                  Firetower emails you a code to confirm this address. You choose your \
                  own password, and you join {here} when you do.\n\n\
+                 The invitation expires on {expires_on}.\n"
+            ),
+        },
+        InvitationOutcome::AccountCreated => Invited {
+            subject: format!("{inviter} invited you to {whose}"),
+            body: format!(
+                "{inviter} invited you to {whose} as {what}.\n\n\
+                 Sign in at {origin}\n\n\
+                 You join {here} when you confirm this address.\n\n\
                  The invitation expires on {expires_on}.\n"
             ),
         },
