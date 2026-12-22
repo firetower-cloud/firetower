@@ -1604,7 +1604,7 @@ pub(super) async fn first_signin(
     // **Handed over, not awaited.** See [`post_a_first_signin_code`] for why
     // the rest of this path cannot be on the clock this answer is measured
     // against.
-    post_a_first_signin_code(state.clone(), who, address, opened);
+    post_a_first_signin_code(state.clone(), who, address, opened, Saying::SettingUp);
 
     same_answer_after(started).await;
     Ok(same_either_way)
@@ -1641,11 +1641,43 @@ pub(super) async fn first_signin(
 /// learns that it failed — which was already true of this endpoint, whose
 /// answer never depended on the send. The operator's copy is still the
 /// `error` line, and it is still the only place the truth appears.
+/// Which of the two whole-credential codes this is.
+///
+/// **A parameter rather than a second copy of [`post_a_first_signin_code`],
+/// which is the call that function's own documentation makes about itself:
+/// the challenge has to be put back on every failure below, and a second
+/// copy of that handling is a second chance to forget it.** What differs
+/// between the two paths is one function call — the words — and everything
+/// around it is identical.
+///
+/// It decides nothing else. Both are built after the answer has gone, both
+/// keep their digits out of the subject, and neither says anything that
+/// depends on what was found.
+#[derive(Clone, Copy)]
+enum Saying {
+    /// `code+password`. Ends *lets you choose your password*, which is
+    /// true there and false on the other one.
+    SettingUp,
+    /// `code`. Ends *nothing happens without the code*, which is the only
+    /// honest warning on a door anybody can cause a send from.
+    SigningIn,
+}
+
+impl Saying {
+    fn written(self, org: Option<&str>, code: &str, minutes: u64) -> crate::mail::copy::SignInCode {
+        match self {
+            Saying::SettingUp => crate::mail::copy::first_signin_code(org, code, minutes),
+            Saying::SigningIn => crate::mail::copy::code_sign_in(org, code, minutes),
+        }
+    }
+}
+
 fn post_a_first_signin_code(
     state: AppState,
     who: ft_core::UserId,
     address: String,
     opened: challenge::Opened,
+    saying: Saying,
 ) {
     tokio::spawn(async move {
         // **The challenge goes with every failure below**, for
@@ -1682,7 +1714,7 @@ fn post_a_first_signin_code(
             }
         };
 
-        let written = crate::mail::copy::first_signin_code(
+        let written = saying.written(
             organization.as_ref().map(|o| o.name.as_str()),
             &opened.code,
             opened.good_for.as_secs() / 60,
@@ -2274,11 +2306,13 @@ pub(super) async fn code_signin(
         return Ok(same_either_way);
     };
 
-    // Handed over, not awaited. See [`post_a_first_signin_code`], which this
-    // reuses whole: the message is the same message, and a second copy of
-    // that function would be a second chance to forget `challenge::forget`
-    // on a send that failed.
-    post_a_first_signin_code(state.clone(), who, address, opened);
+    // **Handed over, not awaited, and the message is not the same
+    // message.** `post_a_first_signin_code` is reused whole — a second copy
+    // of it would be a second chance to forget `challenge::forget` on a
+    // send that failed — and [`Saying`] is the one thing that differs.
+    // `first_signin_code` ends *lets you choose your password*, which is
+    // false here: this code opens a session and the walk is over.
+    post_a_first_signin_code(state.clone(), who, address, opened, Saying::SigningIn);
 
     same_answer_after(started).await;
     Ok(same_either_way)
@@ -6969,6 +7003,70 @@ mod tests {
             ana.email_proven,
             "a code that reached the mailbox and came back did not prove it"
         );
+    }
+
+    /// **The message says what this code is actually worth**, which is
+    /// neither of the two sentences already in `mail::copy`.
+    ///
+    /// Reusing `first_signin_code` was the obvious thing and would have
+    /// been false in its most important line: *entering it confirms this
+    /// address and lets you choose your password*, sent to somebody who is
+    /// about to be signed in and never asked for a password. Reusing
+    /// `sign_in_code` is false the other way — *somebody else has your
+    /// password* is the right warning for a code that only goes out after
+    /// one matched, and here anybody who knows an address can cause a
+    /// send.
+    ///
+    /// **Read off the bytes that reached a mail server**, which is what
+    /// the sink is for: a test that asked `mail::copy` directly could not
+    /// notice the handler calling the wrong function, and the handler
+    /// calling the wrong function is exactly what this is about.
+    #[tokio::test]
+    async fn the_message_a_code_arrives_in_promises_no_password() {
+        let (f, sink) = signing_in_with_a_code().await;
+        ask_for_a_code(&f, "ana@westlabs.com").await.expect("asked");
+        let delivered = sink.only_settled().await;
+
+        // What it must not say, and each is a real sentence from one of
+        // the two neighbouring messages.
+        let unwrapped = delivered.body().replace("=\n", "").replace("=\r\n", "");
+        assert!(
+            !unwrapped.contains("choose your password"),
+            "the set-up message went out on a way that sets no password: {unwrapped}"
+        );
+        assert!(
+            !unwrapped.contains("somebody else has your password"),
+            "a code anybody can ask for was sent with the warning that \
+             belongs to one that follows a password: {unwrapped}"
+        );
+
+        // **Soft line breaks taken out first.** The body is
+        // quoted-printable, so the relay sees a sentence this long split
+        // across two lines by an `=` — and a `carries` against the raw
+        // bytes passes or fails on where the wrap happened to land rather
+        // than on what was written. The existing cases get away with
+        // `carries` because their phrases are short.
+        let read = unwrapped;
+        assert!(read.contains("works once"), "{read}");
+        assert!(
+            read.contains("Nothing happens without the code"),
+            "the one warning that is true on a door anybody can trigger: {read}"
+        );
+
+        // **And the digits are not in the subject**, which is
+        // `first_signin_code`'s rule and is worth more here: that code
+        // opens a password form and this one opens a session.
+        let subject = delivered.header("Subject").expect("a subject line");
+        assert!(
+            !subject.chars().any(|c| c.is_ascii_digit()),
+            "the whole credential is in the subject, which travels to lock \
+             screens and relay logs: {subject}"
+        );
+        assert!(subject.contains("Sign-in code"), "{subject}");
+
+        // The control: the code is in the message somewhere, or every
+        // assertion above is about an email nobody can use.
+        assert_eq!(first_code_in(&delivered).len(), 8);
     }
 
     /// **A wrong code does not sign anybody in**, which is the control the

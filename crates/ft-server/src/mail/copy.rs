@@ -216,6 +216,59 @@ pub fn first_signin_code(organization: Option<&str>, code: &str, minutes: u64) -
     }
 }
 
+/// The code that **is** the sign-in, for [`crate::auth::policy::Way::Code`].
+///
+/// ## Why neither of the two beside it would do
+///
+/// This was nearly [`first_signin_code`] reused, and the message would have
+/// been false in its most important sentence. That one ends *entering it
+/// confirms this address and lets you choose your password*, and on this
+/// way there is no password to choose — the code opens a session and the
+/// walk is over. Its subject says *Set-up code*, which is wrong for
+/// somebody who has had the account for a year.
+///
+/// [`sign_in_code`] is false in the other direction. Its last line —
+/// *somebody else has your password* — is the right warning for a code
+/// that only ever goes out **after** a password matched. Here anybody who
+/// knows an address can cause one to be sent, so an unexpected message is
+/// not evidence of anything and saying it is would send people to change a
+/// password some of them do not have.
+///
+/// ## The code is not in the subject, for [`first_signin_code`]'s reason
+///
+/// That argument is about what the code is worth on its own, and it is
+/// worth more here than anywhere else in the product: this one is the
+/// whole credential, and what it opens is a session rather than a password
+/// form. A subject travels further than a body — lock screens, watch
+/// notifications, relay logs — so it carries the organisation and nothing
+/// else.
+///
+/// ## One message for an account that exists and one made a moment ago
+///
+/// `api::auth::code_signin` creates an account where there is none, so
+/// this message is read both by somebody signing in again and by somebody
+/// who has just arrived. It says nothing that distinguishes them, which is
+/// a property of the send path rather than a nicety: the message is built
+/// after the answer has already gone, and a branch here would be a second
+/// thing that varies with what was found.
+///
+/// It also means the sentence cannot welcome anybody or greet them back.
+/// What it can do is the only thing either reader needs, which is give
+/// them the digits and say what they are worth.
+pub fn code_sign_in(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {
+    let whose = whose(organization);
+    SignInCode {
+        subject: format!("Sign-in code for {whose}"),
+        body: format!(
+            "Your sign-in code for {whose}:\n\n\
+             {code}\n\n\
+             It expires in {minutes} minutes and works once.\n\n\
+             If you did not ask to sign in, ignore this. Nothing happens \
+             without the code.\n",
+        ),
+    }
+}
+
 pub fn sign_in_code(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {
     let whose = whose(organization);
     SignInCode {
