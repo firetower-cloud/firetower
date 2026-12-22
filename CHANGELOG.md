@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.92.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.92.0...firetower-v0.92.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **auth:** an invitation asks whether the account it makes can get in ([f1784e7](https://github.com/firetower-cloud/firetower/commit/f1784e764a549e817fecb7d6246b4534a185e93c))
+* **auth:** inviting somebody on a deployment with no password door ([6c7e0b3](https://github.com/firetower-cloud/firetower/commit/6c7e0b3d9e60c202ab93b470cb13136e03bd43d1))
+
 ## [0.92.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.91.1...firetower-v0.92.0) (2026-12-22)
 
 
