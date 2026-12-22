@@ -84,6 +84,15 @@ const boot = (authModes: string[]) => ({ authModes }) as Bootstrap;
  * Both come from `match self` arms in `impl Way`, which is the one spelling
  * this file understands. `implemented`'s arms are `Way::X => true` and match
  * neither pattern.
+ *
+ * **A way named here with no steps is dropped, and that state cannot exist
+ * in a tree that compiles** — `Way::steps` is a `match self` over a closed
+ * enum, so a sixth way with no arm is a Rust compile error rather than a way
+ * this parser silently loses. It is worth saying because mutating the Rust
+ * as *text* can produce exactly that state, and did: the first version of
+ * the sixth-way mutation arm added only the `name` arm and this file stayed
+ * green, which looked like a hole and is an artefact of mutating without
+ * compiling.
  */
 function waysOf(source: string): Map<string, string[]> {
   const steps = new Map<string, string[]>();
@@ -115,9 +124,12 @@ describe("which ways prove an address", () => {
    * a sixth raises it deliberately rather than slipping under.
    */
   it("reads the server's ways and what each is made of", () => {
-    expect([...ways.keys()].sort()).toEqual(
-      ["code", "code+password", "google", "password", "password+code"].sort(),
-    );
+    expect(
+      [...ways.keys()].sort(),
+      "a way was added or removed on the server. Whether it proves an address \
+for an account that already has a password is a decision, and this file is \
+where the client makes it",
+    ).toEqual(["code", "code+password", "google", "password", "password+code"].sort());
     expect(ways.get("password+code")).toEqual(["Password", "Code"]);
     expect(ways.get("code+password")).toEqual(["Code", "SetPassword"]);
     expect(ways.get("google")).toEqual(["Google"]);
