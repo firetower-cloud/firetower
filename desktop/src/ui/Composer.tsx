@@ -17,6 +17,7 @@
  * finished turn. Adding up deltas here would drift.
  */
 import { useEffect, useRef, useState } from "react";
+import { useMe } from "~/api/generated/auth/auth";
 import type { RefObject } from "react";
 import { ArrowUp, Diamond, Loader2, Paperclip, Plus, Square, X } from "lucide-react";
 import { interruptible, type Conversation } from "~/api/conversation";
@@ -75,7 +76,7 @@ export function Composer({
 }: {
   session: Session;
   conversation: Conversation;
-  onEcho: (text: string, images: Attached[]) => void;
+  onEcho: (text: string, images: Attached[], by?: { slug: string; name: string }) => void;
   onRemember: (of: "model" | "mode" | "effort", value: string) => void;
   /** Stop was pressed, or the request to stop came back refused. */
   onStopping: (asked: boolean) => void;
@@ -211,6 +212,14 @@ export function Composer({
      line goes as soon as a query is typed. */
   const libraryEmpty = library.isSuccess && (library.data?.length ?? 0) === 0;
   const panel = open && token !== undefined && (token.kind === "/" ? suggestions.length > 0 : suggestions.length > 0 || token.query !== "" || libraryEmpty);
+
+  /* Who is about to speak. Read here rather than guessed downstream: an
+     optimistic bubble with no author is read as the owner's. */
+  const me = useMe();
+  const mySelf =
+    me.data?.user?.slug && me.data.user.username
+      ? { slug: me.data.user.slug, name: me.data.user.username }
+      : undefined;
 
   const mentioned = () => chips.flatMap((c) => (c.artifact && c.handle ? [{ artifact: c.artifact, handle: c.handle }] : []));
 
@@ -375,7 +384,11 @@ export function Composer({
     const message = [said.trim(), named, mentionBlock(mentions, session.id)].filter(Boolean).join("\n\n");
     if (!message && images.length === 0) return;
 
-    onEcho(message, images);
+    /* Named here, where it is known. The optimistic bubble is drawn before
+       anything has been anywhere, so a turn with no author on it falls back to
+       the owner — and a colleague watched their own message appear under
+       somebody else's name until the round trip finished. */
+    onEcho(message, images, mySelf);
     send.mutate({ id: session.id, data: { text: message, images } });
     setText("");
     setChips([]);

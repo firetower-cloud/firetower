@@ -1000,7 +1000,7 @@ export function useConversation(sessionId: string) {
 
   /** Optimistically show what somebody just sent, before it comes back. */
   const echo = useCallback(
-    (text: string, images: Attached[] = []) =>
+    (text: string, images: Attached[] = [], by?: { slug: string; name: string }) =>
       change((c) => ({
         ...c,
         working: true,
@@ -1015,6 +1015,13 @@ export function useConversation(sessionId: string) {
             // message a moment later. Without this a picture vanishes between
             // pressing send and the round trip finishing.
             images,
+            /* **Who, said rather than inferred.** A turn with no author is
+               read as the owner's — which is right for everything written
+               before turns carried names, and wrong for one being typed right
+               now. Left out, a colleague's own message appeared under the
+               owner's name for the length of the round trip and then corrected
+               itself, which reads as the product guessing. */
+            ...(by ? { by } : {}),
           },
         ],
       })),

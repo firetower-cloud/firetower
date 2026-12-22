@@ -55,7 +55,7 @@ import { stepLines } from "~/components/Steps";
 import { delegating, useConversation, type Asked, type Item, type Questionnaire, type Task } from "~/api/conversation";
 import { delegated, fold, mainline, summarise } from "~/api/steps";
 import { relays, type Relay } from "~/api/relay";
-import { initials } from "~/ui/ProfileMenu";
+import { useMe } from "~/api/generated/auth/auth";
 import { useIsMine } from "~/ui/limits/mine";
 import type { Artifact as ArtifactModel, Decision, Event, ItemKind, PlanStep, RequestKind, Session, SessionStatus } from "~/api/generated/model";
 import { useAnswerRequest, useRelaunchSession, getGetSessionQueryKey, sendTurn } from "~/api/generated/sessions/sessions";
@@ -195,12 +195,17 @@ export function Chat({
      `!== false` on both: a control plane older than this app sends neither,
      and reading their absence as "you may only watch" would take every control
      away from the person whose work it is. */
+  const me = useMe();
+  const mySelf =
+    me.data?.user?.slug && me.data.user.username
+      ? { slug: me.data.user.slug, name: me.data.user.username }
+      : undefined;
   const mayAct = session.maySpeak !== false;
   const mayWorkHere = session.mayWrite !== false;
   const post = useMutation({
     mutationFn: () => sendTurn(session.id, { text: asMessage(notes), images: [] }),
     onSuccess: () => {
-      echo(asMessage(notes));
+      echo(asMessage(notes), [], mySelf);
       clear();
     },
   });
@@ -917,12 +922,14 @@ function Node({
        A turn with no mark is the owner's: that is every turn written before
        turns carried names, and `ownerName` is what it is drawn with. */
     const whose = item.by?.name ?? ownerName;
-    const monogram = item.by?.slug ?? ownerName;
+    /* Named once at the top of a run, in the quietest ink that still reads.
+       The label is about the message; it must not outweigh it. */
+    const opens = authored && whose && startsARun(items, items.indexOf(item));
     return (
-      <li className="flex justify-end gap-2.5">
+      <li className={`flex justify-end ${opens ? "" : "-mt-1.5"}`}>
         <div className="flex max-w-[85%] flex-col items-end">
-        {authored && whose && (
-          <p className="mb-1 text-meta text-bone">{whose}</p>
+        {opens && (
+          <p className="mb-1 pr-0.5 text-meta text-mute">{shortName(whose)}</p>
         )}
         <div className="rounded-2xl rounded-br-md border border-line bg-raise px-4 py-2.5 text-read text-text shadow-(--shadow-raise)">
           {item.images && item.images.length > 0 && (
@@ -953,15 +960,6 @@ function Node({
           {mentions.length > 0 && <Mentioned mentions={mentions} />}
         </div>
         </div>
-        {authored && monogram && (
-          <span
-            aria-hidden
-            title={whose ?? undefined}
-            className="mt-6 grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line bg-raise font-narrow text-micro font-mid tracking-wide text-dim shadow-(--shadow-raise)"
-          >
-            {initials(monogram)}
-          </span>
-        )}
       </li>
     );
   }
@@ -1027,6 +1025,41 @@ const SessionContext = createContext<{
 });
 
 /**
+ * A person, short enough to sit over a message.
+ *
+ * The local part of an address and nothing else. `@gmail.com` identifies a
+ * mail provider, repeated down a column that is about who is talking — and
+ * the two hardest names this product has to tell apart, `kevin.piac` and
+ * `kevinpiac1`, are already distinct without it.
+ */
+export function shortName(who: string): string {
+  const at = who.indexOf("@");
+  return at > 0 ? who.slice(0, at) : who;
+}
+
+/**
+ * Whether this turn starts a run, or continues the one above it.
+ *
+ * **Somebody sending three lines in a row is one person speaking once.** A
+ * label on each of them is the same word three times, which is what made a
+ * four-turn exchange read as a column of addresses.
+ *
+ * A run breaks on a different speaker and on anything that is not a person —
+ * the agent answering, a tool call, a relayed hand-back — so a name never
+ * carries past the turns it belongs to.
+ */
+export function startsARun(items: Item[], at: number): boolean {
+  const here = items[at];
+  if (!here || here.kind !== "UserMessage") return false;
+  const before = items[at - 1];
+  if (!before || before.kind !== "UserMessage") return true;
+  return (before.by?.slug ?? OWNER) !== (here.by?.slug ?? OWNER);
+}
+
+/** The key an unmarked turn counts under: every one of them is the owner's. */
+const OWNER = "\u0000the owner";
+
+/**
  * Whether this conversation is worth putting names on.
  *
  * **One person is not a conversation with authors in it.** Every turn now
@@ -1042,7 +1075,7 @@ export function speakers(items: Item[]): number {
   const who = new Set<string>();
   for (const item of items) {
     if (item.kind !== "UserMessage") continue;
-    who.add(item.by?.slug ?? "\u0000the owner");
+    who.add(item.by?.slug ?? OWNER);
   }
   return who.size;
 }
