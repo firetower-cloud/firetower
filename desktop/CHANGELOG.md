@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.61.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.61.0...desktop-v0.61.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **server:** strip the mark on the live tail, and name everybody ([79ff35e](https://github.com/firetower-cloud/firetower/commit/79ff35e5718abaa78da24ebb5f7bba0d5330d049))
+* **server:** strip the mark on the live tail, and name everybody ([c88c99e](https://github.com/firetower-cloud/firetower/commit/c88c99eba790f8cd4add0cb9acbccb6a6bc17fe7))
+
 ## [0.61.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.60.1...desktop-v0.61.0) (2026-12-21)
 
 
