@@ -513,9 +513,18 @@ pub(crate) async fn conversation_events(
                         normaliser
                             .push(&line)
                             .into_iter()
-                            .map(|event| {
+                            .flat_map(|event| {
                                 pending.observe(&event);
-                                ConversationEvent { line_no, event }
+                                /* **Through `displayed`, like the two reads
+                                above it.** This is the live tail, and it
+                                was the one path that built its events
+                                directly — so a turn from a colleague
+                                arrived with `⟦ft:from:…⟧` sitting in the
+                                bubble, and came out clean only after a
+                                reload put it through the stored read. The
+                                mark is for the agent; a person must never
+                                see one. */
+                                displayed(line_no, event, &answered)
                             })
                             .collect()
                     } else {
@@ -921,17 +930,24 @@ pub(super) async fn send_turn(
     // exact equality against what the agent echoes. Mark it after that point
     // and the pending bubble never resolves.
     let said = crate::delegate::without_marks(&turn.text);
-    let text = if session.owner.as_str() == who {
-        said
-    } else {
-        let slug = state.db.slug_of(&who).await.unwrap_or_else(|_| who.clone());
-        let name = principal
-            .user
-            .as_ref()
-            .map(|u| u.username.clone())
-            .unwrap_or_else(|| slug.clone());
-        format!("{}\n{}", crate::delegate::from_marker(&slug, &name), said)
-    };
+    /* **Every turn is marked, the owner's included.**
+    It was only the ones that were not the owner's, on the rule that an
+    unmarked turn is theirs — which is true of everything written before
+    this and is still how that history reads. It was a bad rule going
+    forward: in a conversation with two people in it, one of them had a
+    name over their messages and the other had nothing, so the question
+    "who said this" had a different answer depending on who said it.
+    Marking everybody is what makes the answer uniform.
+    The agent benefits more than the interface does. A colleague joining a
+    workspace somebody has been working in alone leaves every earlier turn
+    unattributed, and the model reading back over them has to guess. */
+    let slug = state.db.slug_of(&who).await.unwrap_or_else(|_| who.clone());
+    let name = principal
+        .user
+        .as_ref()
+        .map(|u| u.username.clone())
+        .unwrap_or_else(|| slug.clone());
+    let text = format!("{}\n{}", crate::delegate::from_marker(&slug, &name), said);
 
     // Speaking to a session whose agent has gone brings it back first.
     //
