@@ -632,7 +632,14 @@ export function Chat({
           at.current = el.scrollTop;
         }}
       >
-        <SessionContext.Provider value={{ session: session.id, mayAct }}>
+        <SessionContext.Provider
+          value={{
+            session: session.id,
+            mayAct,
+            ownerName: session.ownerName ?? null,
+            authored: speakers(items) > 1,
+          }}
+        >
         <MentionsContext.Provider value={mentionable}>
         <ImagesFrom.Provider value={{ session: session.id, onOpen: onOpenFile }}>
         <NotesContext.Provider value={{ notes, drop }}>
@@ -868,6 +875,8 @@ function Node({
   onOpenDiff,
   onOpenFile,
 }: { item: Item; items: Item[]; tasks: Task[] } & Open) {
+  /* Read unconditionally: hooks cannot sit behind the branch below. */
+  const { ownerName, authored } = useContext(SessionContext);
   if (item.kind === "UserMessage") {
     /* A result a child handed back, or a steer from a lead, arrives as a user
        turn — the only thing an agent reads as input — so without this it would
@@ -888,7 +897,7 @@ function Node({
        chips, and the handles in the sentence are drawn as handles. The text
        is still what the agent read; nothing here is a second copy of it. */
     const { said, mentions } = splitMentions(item.text ?? "");
-    /* A colleague's turn, drawn as a mark rather than a colour.
+    /* A person's turn, drawn as a mark rather than a colour.
        `STYLE.md` says colour is fully spent and anything new is told apart by
        shape, weight or position — the same decision `.server-mark` already
        makes. A per-person hue would be a fifth namespace and would put a
@@ -896,14 +905,24 @@ function Node({
 
        It is still a raised card on the right: every person shares the one
        human channel, and putting a colleague on the left would make this the
-       messaging app `STYLE.md` refuses by name. Only the monogram and the
-       name say whose it is, and both are absent on your own turns — the thing
-       worth noticing is that somebody *else* spoke. */
+       messaging app `STYLE.md` refuses by name. The monogram and the name are
+       what say whose it is.
+
+       **Everybody is named, the owner included.** It was only colleagues, on
+       the reading that your own turns need no label — which is true until the
+       moment somebody else is in the room, and then it leaves one half of a
+       conversation named and the other half anonymous. `authored` is what
+       keeps a workspace nobody shares free of labels it has no use for.
+
+       A turn with no mark is the owner's: that is every turn written before
+       turns carried names, and `ownerName` is what it is drawn with. */
+    const whose = item.by?.name ?? ownerName;
+    const monogram = item.by?.slug ?? ownerName;
     return (
       <li className="flex justify-end gap-2.5">
         <div className="flex max-w-[85%] flex-col items-end">
-        {item.by && (
-          <p className="mb-1 text-meta text-bone">{item.by.name}</p>
+        {authored && whose && (
+          <p className="mb-1 text-meta text-bone">{whose}</p>
         )}
         <div className="rounded-2xl rounded-br-md border border-line bg-raise px-4 py-2.5 text-read text-text shadow-(--shadow-raise)">
           {item.images && item.images.length > 0 && (
@@ -934,13 +953,13 @@ function Node({
           {mentions.length > 0 && <Mentioned mentions={mentions} />}
         </div>
         </div>
-        {item.by && (
+        {authored && monogram && (
           <span
             aria-hidden
-            title={item.by.name}
+            title={whose ?? undefined}
             className="mt-6 grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line bg-raise font-narrow text-micro font-mid tracking-wide text-dim shadow-(--shadow-raise)"
           >
-            {initials(item.by.slug)}
+            {initials(monogram)}
           </span>
         )}
       </li>
@@ -993,10 +1012,40 @@ function Reached({ item }: { item: Item }) {
  * needs the id, and the alternative was a second prop threaded through four
  * components that have no other reason to know about permissions.
  */
-const SessionContext = createContext<{ session: string | null; mayAct: boolean }>({
+const SessionContext = createContext<{
+  session: string | null;
+  mayAct: boolean;
+  /** What to call the owner, for turns written before turns carried a name. */
+  ownerName: string | null;
+  /** Whether more than one person has spoken here. See `speakers`. */
+  authored: boolean;
+}>({
   session: null,
   mayAct: true,
+  ownerName: null,
+  authored: false,
 });
+
+/**
+ * Whether this conversation is worth putting names on.
+ *
+ * **One person is not a conversation with authors in it.** Every turn now
+ * carries who sent it, the owner's included — so without this a workspace
+ * somebody has been working in alone would grow a name over every message it
+ * has, which is noise about a question nobody is asking.
+ *
+ * An unmarked turn counts as the owner's, which is what makes a conversation
+ * that predates marking read correctly: Kevin's old turns carry nothing and
+ * Dennis's carry his name, and that is two people, not one.
+ */
+export function speakers(items: Item[]): number {
+  const who = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== "UserMessage") continue;
+    who.add(item.by?.slug ?? "\u0000the owner");
+  }
+  return who.size;
+}
 
 /** The notes so far, and how to take one back — read by the turn it is on. */
 const NotesContext = createContext<{ notes: Note[]; drop: (id: string) => void }>({ notes: [], drop: () => {} });
