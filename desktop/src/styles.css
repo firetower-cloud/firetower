@@ -3384,6 +3384,25 @@ html[data-shell="browser"] .panel-float {
   .first .code .box:disabled {
     color: var(--color-dim);
   }
+  /* ── Between the two ways in ─────────────────────────────────────
+     A rule either side of the word, drawn only where there are two things
+     to be between. `--color-line` is the same hairline the card's border
+     is, so the divider reads as part of the card rather than as content. */
+  .first .or {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    margin: 16px 0;
+    font-size: var(--text-meta);
+    color: var(--color-mute);
+  }
+  .first .or::before,
+  .first .or::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--color-line);
+  }
   .first .go {
     width: 100%;
     justify-content: center;

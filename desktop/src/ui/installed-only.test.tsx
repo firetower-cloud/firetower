@@ -212,6 +212,7 @@ type Parts = {
   Resize: typeof import("~/ui/Resize").Resize;
   Workbench: typeof import("~/ui/Workbench").Workbench;
   StartProvider: typeof import("~/start").StartProvider;
+  Who: typeof import("~/ui/Connect").Who;
 };
 
 /**
@@ -235,17 +236,19 @@ async function draw(
   stubWindow();
   shell.bridge.native = installed;
   fleet.rows = [{ backend: here, sessions: [], error: null } satisfies Fleet];
-  const [titlebar, menu, account, updates, rail, palette, resize, workbench, start] = await Promise.all([
-    import("~/ui/Titlebar"),
-    import("~/ui/ProfileMenu"),
-    import("~/ui/Account"),
-    import("~/ui/Updates"),
-    import("~/ui/Rail"),
-    import("~/ui/Palette"),
-    import("~/ui/Resize"),
-    import("~/ui/Workbench"),
-    import("~/start"),
-  ]);
+  const [titlebar, menu, account, updates, rail, palette, resize, workbench, start, connect] =
+    await Promise.all([
+      import("~/ui/Titlebar"),
+      import("~/ui/ProfileMenu"),
+      import("~/ui/Account"),
+      import("~/ui/Updates"),
+      import("~/ui/Rail"),
+      import("~/ui/Palette"),
+      import("~/ui/Resize"),
+      import("~/ui/Workbench"),
+      import("~/start"),
+      import("~/ui/Connect"),
+    ]);
   const client = cache();
   seed?.(client);
   return renderToStaticMarkup(
@@ -261,6 +264,7 @@ async function draw(
         Resize: resize.Resize,
         Workbench: workbench.Workbench,
         StartProvider: start.StartProvider,
+        Who: connect.Who,
       })}
     </QueryClientProvider>,
   );
@@ -345,6 +349,17 @@ const COVERED: Record<string, { how: "rendered" | "called" | "rule"; by: string;
   "src/ui/Shell.tsx": { how: "rule", by: "terminalKey — the gate is inside xterm's key handler" },
   "src/ui/Titlebar.tsx": { how: "rendered", by: "the whole bar — it draws nothing at all in a browser" },
   "src/ui/Updates.tsx": { how: "rendered", by: "the This app section" },
+  "src/ui/Connect.tsx": {
+    how: "rendered",
+    /* The Google button. It is the one control in the product whose gate is
+       not *this window can do more* but *this window can do a thing the app
+       cannot*, so the pair reads the other way round from every other row
+       here: present in a browser, absent in the app. The reason is the one
+       `Connect`'s own proxy branch has said in prose since it was written —
+       a redirect needs somewhere to land, and an installed app has no
+       address bar. */
+    by: "the Continue with Google button, which only a browser can finish",
+  },
   "src/ui/Workbench.tsx": {
     how: "rendered",
     /* The terminal button is the one of its three keycaps a render at rest
@@ -560,6 +575,85 @@ describe("what only a window can do", () => {
     expect(dockBadge(0, true)).toBe(null);
     expect(dockBadge(3, false)).toBe(undefined);
     expect(dockBadge(0, false)).toBe(undefined);
+  });
+});
+
+/* ── 2b · The one thing only a browser can do ─────────────────────────── */
+
+/**
+ * **The pair that runs the other way round**, and the only one in this file.
+ *
+ * Every other row here is *the app can do more than the tab*. This is the
+ * opposite: Google sign-in is a redirect out of this origin and back, and
+ * the thing that receives it is an address bar. An installed app has none,
+ * which is the same fact `Connect`'s proxy branch states in prose — *that
+ * needs a browser, and the app cannot do it yet*.
+ *
+ * It is a pair for this file's whole reason. *The button is absent in the
+ * app* passes just as well against a build where it is absent everywhere,
+ * which is the shipped-nothing failure, so the browser half is what says
+ * the feature exists at all.
+ */
+describe("signing in with Google", () => {
+  /** A cloud deployment: the two passwordless ways, and no password. */
+  const cloud = {
+    version: "0.91.1",
+    authModes: ["code", "google"],
+    organization: "Acme",
+    billingUrl: "https://acme.example/buy",
+  };
+
+  const door = (modes: string[]) =>
+    both((m) => (
+      <m.Who
+        url="https://acme.example"
+        boot={{ ...cloud, authModes: modes } as never}
+        onIn={() => {}}
+        onLocked={() => {}}
+      />
+    ));
+
+  it("draws the Google button in a browser and not in the app", async () => {
+    const { app, tab } = await door(["code", "google"]);
+    expect(tab).toContain("Continue with Google");
+    expect(app).not.toContain("Continue with Google");
+  });
+
+  /**
+   * **And the email half is drawn on both**, which is what makes the row
+   * above a statement about Google rather than about the whole page.
+   *
+   * Without this, a build that drew nothing at all in the installed app
+   * would satisfy the pair — and that is a real failure mode here, because
+   * the installed app reaching a cloud Firetower has to have a way in.
+   */
+  it("draws the address field in both, so the app is not left with nothing", async () => {
+    const { app, tab } = await door(["code", "google"]);
+    for (const half of [app, tab]) {
+      expect(half).toContain("Sign in to Firetower");
+      expect(half).toContain("you@company.com");
+    }
+  });
+
+  /* A deployment that offers Google and no code is the one where the app
+     genuinely has nothing — and it must still not draw a button it cannot
+     finish. The browser half is the control. */
+  it("draws no button where Google is all there is, rather than a dead one", async () => {
+    const { app, tab } = await door(["google"]);
+    expect(tab).toContain("Continue with Google");
+    expect(app).not.toContain("Continue with Google");
+    expect(app).not.toContain("you@company.com");
+  });
+
+  /* And a deployment offering neither draws the password form it always
+     drew, in both. The self-hoster's half of this release. */
+  it("is the password form on a deployment that offers neither", async () => {
+    const { app, tab } = await door(["password"]);
+    for (const half of [app, tab]) {
+      expect(half).toContain("Who are you here?");
+      expect(half).not.toContain("Continue with Google");
+      expect(half).not.toContain("Sign in to Firetower");
+    }
   });
 });
 

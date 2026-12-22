@@ -1870,6 +1870,7 @@ mod tests {
             api_url: "http://localhost".into(),
             machines: None,
             selling: None,
+            google: None,
         }
     }
 

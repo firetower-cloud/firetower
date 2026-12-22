@@ -275,6 +275,22 @@ pub struct AppState {
     /// same: no configuration field, no default to override, nothing logged
     /// at start-up and no route mounted. See `billing::cloud`.
     pub selling: Option<Arc<billing::cloud::Selling>>,
+    /// The Google application this installation signs people in with.
+    ///
+    /// **`None` on every installation that has not set the two environment
+    /// variables**, which is every self-hosted one. `selling` and `machines`
+    /// above are the precedent and the arrangement is the same: no
+    /// configuration field, no default to override, and nothing that fails.
+    /// What reads it is `auth::policy::Reachable`, which answers `google:
+    /// false` without one — so `Way::Google` is never completable, never in
+    /// `/bootstrap`'s `authModes`, and the button is never drawn.
+    ///
+    /// An `Option` rather than a `Client` with an empty id, because an empty
+    /// client id is a value every call site has to remember to check.
+    ///
+    /// See `oauth::google` for why this is the environment rather than a
+    /// registered-client table.
+    pub google: Option<Arc<oauth::google::Client>>,
     /// Whether an organisation has been paid for, and what to do if not.
     ///
     /// Built from [`Self::selling`] and therefore **off on every self-hosted
@@ -473,6 +489,7 @@ impl AppState {
             api_url: self.api_url.clone(),
             forwards: self.forwards.clone(),
             previews: self.previews.clone(),
+            google: self.google.clone(),
         }
     }
 
@@ -576,6 +593,13 @@ pub async fn run(config: Config) -> Result<()> {
     // Firetower Cloud to sell them through is a button that 404s.
     let selling = billing::cloud::from_env();
     let billing = billing::Billing::load(policy.allowed(), selling.is_some())?;
+
+    // **Absent is the ordinary case and never stops a boot**, which is
+    // every self-hosted installation. Half of it is warned about and
+    // answers `None`, so the way is simply not advertised and no button is
+    // drawn. `oauth::google::Client::from_env` argues the line it takes
+    // against `Billing::load` above, which does refuse.
+    let google = oauth::google::Client::from_env().map(Arc::new);
 
     if !config.bind.is_loopback() && policy.is_open() {
         anyhow::bail!(
@@ -762,6 +786,7 @@ pub async fn run(config: Config) -> Result<()> {
         // And the seat ceiling, from the same `Option`, so a deployment with
         // nothing to ask counts nobody — `billing::seats`.
         seats: billing::seats::Seats::selling(selling, db.clone()),
+        google,
     };
     // In the background: it fetches a few hundred megabytes, and nothing else
     // start-up does should wait on somebody's connection to npm.

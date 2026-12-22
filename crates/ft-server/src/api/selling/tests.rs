@@ -67,6 +67,9 @@ async fn fixture_with(
         .await
         .expect("the policy row the migration seeds");
     let state = crate::AppState {
+        // No Google client: these tests are about selling, and
+        // `Reachable::google` is false without one.
+        google: None,
         // **The real one, built from the same `selling`**, so these tests
         // drive the gate the shipped application runs rather than a
         // default that refuses nobody. `fixture(None)` is a self-hoster and

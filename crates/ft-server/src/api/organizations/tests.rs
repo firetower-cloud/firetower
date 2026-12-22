@@ -97,6 +97,7 @@ async fn fixture(provisioning: Provisioning) -> Fixture {
         // Renting is off, as it is on almost every installation.
         machines: None,
         selling: None,
+        google: None,
     };
 
     // `dev: true`, so the router does not try to serve an interface bundle
@@ -2419,8 +2420,22 @@ async fn every_path_outside_the_gate_carries_only_the_operations_it_declares() {
         ("/api/v1/auth/first-signin", &["post"]),
         ("/api/v1/auth/first-signin/answer", &["post"]),
         ("/api/v1/auth/first-signin/password", &["post"]),
+        // Signing in with a code and nothing else. Both are `POST` for
+        // `signup`'s reason one line up and it bites harder here: a `GET`
+        // on either would put an address in a URL, where it reaches
+        // history, referrers and access logs — and on the first of them a
+        // `GET` would also be an account creation somebody could cause
+        // with a link.
+        ("/api/v1/auth/code", &["post"]),
+        ("/api/v1/auth/code/answer", &["post"]),
+        // Google. `start` answers where to go and `claim` trades a
+        // one-time handle for a session, so both are `POST` — a `GET` on
+        // `claim` would spend the handle on a prefetch.
+        ("/api/v1/auth/google/start", &["post"]),
+        ("/api/v1/auth/google/claim", &["post"]),
         // A browser arriving back from a provider follows a link, so this
         // one is a `GET` and cannot be anything else.
+        ("/api/v1/auth/google/callback", &["get"]),
         ("/api/v1/bootstrap", &["get"]),
         ("/api/v1/connectors/callback", &["get"]),
         ("/api/v1/organizations", &["post"]),

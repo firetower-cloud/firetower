@@ -2252,6 +2252,7 @@ mod live {
             api_url: "http://localhost".into(),
             machines: None,
             selling: None,
+            google: None,
         };
         (state, host.id, id, says)
     }

@@ -430,14 +430,40 @@ describe("the same assertions on a Windows checkout", () => {
    a tenth added later without a branch is caught rather than drawn blank. */
 describe("the door's states", () => {
   /**
-   * **It was nine and is eight.** `signup-address` stood beside
+   * **It was nine, then eight, and is ten.** `signup-address` stood beside
    * `first-address` and was declared here without ever being reachable on
-   * this client; the two have merged into one state on both. This file is a
-   * verbatim port of `desktop/src/signin.ts` — `signin-copy-port.test.ts`
-   * compares the two whole — so every state the desk's door can be in is
-   * declared here whether or not the phone can reach it.
+   * this client; the two merged into one state on both. The two added are
+   * the passwordless door and its code form.
+   *
+   * This file is a verbatim port of `desktop/src/signin.ts` —
+   * `signin-copy-port.test.ts` compares the two whole — so every state the
+   * desk's door can be in is declared here whether or not the phone can
+   * reach it. `first-password` has always been one of those.
+   *
+   * ## `door` and `sent` are declared here and **`connect.tsx` does not
+   * draw them yet**
+   *
+   * Said plainly rather than left for somebody to discover, because the
+   * consequence is real and is not this file's to fix: on a Firetower whose
+   * only ways in are `code` and `google`, this screen falls through to the
+   * password form and there is no password to type. **A phone cannot sign
+   * in to such a deployment at all.**
+   *
+   * Nothing is broken by *this* release — every installation that exists
+   * still stands `password` or `password+code`, and the phone draws those
+   * exactly as it did. What would break it is an operator setting
+   * `FIRETOWER_AUTH_METHODS=code,google`, which is a deliberate act on one
+   * deployment. The screen is the follow-up; the sequencer is here because
+   * the two clients are one file and a fork of it would be worse than a
+   * screen that is late.
+   *
+   * **Google is a third thing and is not coming to this client soon.** It
+   * is a browser redirect and the phone has nowhere to receive one, which
+   * is also true of the packaged desk app — `installed-only.test.tsx`
+   * holds that half, and the work that changes it is a loopback redirect
+   * through the system browser.
    */
-  it("are the eight this screen knows about", () => {
+  it("are the ten this screen knows about", () => {
     const flow = readFileSync(new URL("./signin.ts", import.meta.url), "utf8");
     const declared = [...flow.matchAll(/^\s+\|?\s*\{\s*\n?\s*at: "([a-z-]+)"/gm)].map((m) => m[1]);
     expect(new Set(declared)).toEqual(
@@ -449,6 +475,8 @@ describe("the door's states", () => {
         "first-address",
         "first-code",
         "first-password",
+        "door",
+        "sent",
         "in",
       ]),
     );

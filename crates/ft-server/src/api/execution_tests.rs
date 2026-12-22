@@ -489,6 +489,7 @@ async fn frames_fixture() -> (
         // that is not Firetower Cloud's customer has.
         machines: None,
         selling: None,
+        google: None,
     };
     state
         .db
@@ -645,6 +646,7 @@ async fn watched_fixture() -> (
         api_url: "http://localhost".into(),
         machines: None,
         selling: None,
+        google: None,
     };
     (state, principal, host, ready, owner, launched)
 }

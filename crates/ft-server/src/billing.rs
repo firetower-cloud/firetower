@@ -142,8 +142,15 @@ impl Billing {
         // proved, are facts in the database that change without a restart —
         // so they belong to `signup_is_offered`, which asks them per request
         // and answers a sentence somebody can act on.
+        //
+        // **It names a shape rather than a way, and it used to name
+        // `code+password`.** `Way::Code` is a second way a stranger can
+        // walk from an address alone, and a cloud deployment allowlisting
+        // `code,google` would have been refused at boot by a check written
+        // when there was only one. `Way::a_stranger_can_walk` is the
+        // question both of them answer.
         if let Some(allowed) = allowed {
-            if !allowed.contains(&Way::CodeThenPassword) {
+            if !allowed.iter().any(|w| w.a_stranger_can_walk()) {
                 bail!("{}", copy::signup_has_no_door(allowed));
             }
         }

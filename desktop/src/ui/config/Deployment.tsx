@@ -103,9 +103,18 @@ export const SIGN_IN: Record<string, { label: string; says: string; loud?: boole
       "Somebody invited who has never had a password chooses one, with a code emailed to " +
       "their address. An account that has a password cannot use it.",
   },
+  code: {
+    label: "Emailed code",
+    says:
+      "An eight-digit code emailed to the address, and nothing else. Anybody who can read " +
+      "an account's email can sign in as them, including accounts that have a password.",
+    loud: true,
+  },
   google: {
     label: "Google",
-    says: "Permitted, and not built yet, so nobody can sign in with it.",
+    says:
+      "Google signs somebody in, and makes them an account if this deployment sells " +
+      "organisations. Needs a client id and secret in the environment.",
   },
   proxy: {
     label: "Trusted proxy",

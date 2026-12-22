@@ -73,12 +73,18 @@ pub enum Way {
     PasswordCode,
     /// Google, which proves the address as a side effect of working.
     ///
-    /// **Modelled and not wired.** There is no OIDC exchange, no `id_token`
-    /// handling and no registered-client table anywhere in this build, so
-    /// [`Reachable::of`] answers `false` for it and it is never advertised.
-    /// The ticket after this one replaces that one arm; everything else it
-    /// needs — a name, a place in the stored row, a refusal that can name
-    /// it — is already here.
+    /// **Wired, and it was not.** What stood here said *modelled and not
+    /// wired — there is no OIDC exchange, no `id_token` handling and no
+    /// registered-client table anywhere in this build*. All three are here
+    /// now: `crate::oauth::google` is the exchange and the `id_token`, and
+    /// the client is the operator's two environment variables rather than a
+    /// table — see [`google_client_registered`] for why it is deliberately
+    /// not a table.
+    ///
+    /// **It is still off on every installation that does not configure
+    /// it**, by the same two gates as before and not by this arm:
+    /// [`Reachable::google`] is false with no client registered, so
+    /// [`Way::completable`] is false, so `/bootstrap` never names it.
     #[serde(rename = "google")]
     Google,
     /// An emailed code, **then** a password the person chooses. The first
@@ -105,6 +111,42 @@ pub enum Way {
     /// is where that is enforced.
     #[serde(rename = "code+password")]
     CodeThenPassword,
+    /// An emailed code, and nothing else. Repeatable, and it ends in a
+    /// session.
+    ///
+    /// **The second way whose first step is a code, and it is not the
+    /// exception [`Way::CodeThenPassword`] is.** That one is argued on
+    /// [`Step::Code`] as *an account that has never had a password has no
+    /// weaker credential for a code to stand in front of*, and it ends by
+    /// giving the account the password it was missing. This one ends in a
+    /// session and may be walked again tomorrow, so on an account that holds
+    /// a password it genuinely **is** the downgrade that rule forbids:
+    /// whoever reads the mailbox is in, password or no password.
+    ///
+    /// **So the rule is not bent — the deployment is.** A Firetower where
+    /// this stands is one where a password is not a credential anybody has,
+    /// because nothing here ever issues one. That is Firetower Cloud, and it
+    /// is the whole of the argument:
+    ///
+    /// | | |
+    /// |---|---|
+    /// | it is **off unless somebody asks for it** | [`on_by_default`] answers `false`, so a self-hosted installation that configures nothing never stands it — see the argument there |
+    /// | it is **never the only way in by accident** | an operator permits it in `FIRETOWER_AUTH_METHODS` beside whatever else they want standing |
+    /// | it **says what it costs** | an administrator permitting it next to `password` is told, by `copy::a_code_is_a_whole_way_in` |
+    ///
+    /// The third is the one worth reading twice. An administrator who
+    /// permits this beside `password` has made every account on their
+    /// installation reachable by its mailbox, and the pane says so in those
+    /// words rather than leaving it to be worked out.
+    ///
+    /// **It is not [`Way::CodeThenPassword`] with the last step deleted**,
+    /// although that is nearly what the handlers are. The difference is who
+    /// may walk it: that way is for an account that has never had a
+    /// password and this one is for everybody, which is
+    /// [`Way::only_without_a_password`] and is read off the steps rather
+    /// than off the name.
+    #[serde(rename = "code")]
+    Code,
 }
 
 /// What a person is asked for, at one step of a [`Way`].
@@ -212,7 +254,8 @@ pub struct Reachable {
     /// is a locked door on a deployment whose sequence needs a code.
     pub mail: bool,
     /// Whether there is a Google application registered for this
-    /// installation.
+    /// installation — a client id and secret in the environment. See
+    /// [`google_client_registered`].
     pub google: bool,
 }
 
@@ -240,8 +283,9 @@ impl Reachable {
         }
     }
 
-    /// A deployment that can send email and has no Google client — which is
-    /// every deployment with a working relay, in this build.
+    /// A deployment that can send email and has registered no Google
+    /// client — which is every self-hosted installation with a working
+    /// relay.
     pub fn with_mail() -> Self {
         Self {
             mail: true,
@@ -272,13 +316,27 @@ async fn mail_is_available(state: &crate::AppState) -> bool {
 
 /// Whether there is a Google application registered for this installation.
 ///
-/// **`false`, and knowably so.** There is no registered-client table, no
-/// ID-token validation and no code path that could complete a Google sign-in
-/// anywhere in this build, so answering anything else would advertise a button
-/// that does nothing. The next ticket replaces the body; the tests either side
-/// of it are what say the arm is read.
-async fn google_client_registered(_state: &crate::AppState) -> bool {
-    false
+/// **The operator's environment, and nothing in the database.** It was a
+/// hardcoded `false` with its own note saying *the next ticket replaces the
+/// body*; this is that ticket. What replaces it is
+/// `FIRETOWER_GOOGLE_CLIENT_ID` and `FIRETOWER_GOOGLE_CLIENT_SECRET`, read
+/// once at start-up into [`crate::AppState::google`] — the shape
+/// `crate::billing::Billing` already has for `FIRETOWER_BILLING_URL`, and
+/// for its reason: a credential an operator put in the container is not
+/// something an administrator should be able to change from a pane.
+///
+/// **There is deliberately no registered-client *table*.** One was modelled
+/// in the note this replaces, and it would be a second place for a hosted
+/// deployment's identity to live — one an administrator could edit, and one
+/// that would survive the variable leaving the container. The allowlist
+/// makes the same argument one layer up and it is the same answer:
+/// configuration that must not outlive the environment is read from the
+/// environment.
+///
+/// A self-hosted installation sets neither variable, so this answers `false`
+/// there, `Way::Google` is never completable, and the button is never drawn.
+async fn google_client_registered(state: &crate::AppState) -> bool {
+    state.google.is_some()
 }
 
 impl Way {
@@ -292,6 +350,7 @@ impl Way {
         Way::Password,
         Way::PasswordCode,
         Way::CodeThenPassword,
+        Way::Code,
         Way::Google,
     ];
 
@@ -301,6 +360,7 @@ impl Way {
             Way::Password => "password",
             Way::PasswordCode => "password+code",
             Way::CodeThenPassword => "code+password",
+            Way::Code => "code",
             Way::Google => "google",
         }
     }
@@ -316,6 +376,7 @@ impl Way {
             Way::Password => &[Step::Password],
             Way::PasswordCode => &[Step::Password, Step::Code],
             Way::CodeThenPassword => &[Step::Code, Step::SetPassword],
+            Way::Code => &[Step::Code],
             Way::Google => &[Step::Google],
         }
     }
@@ -333,21 +394,63 @@ impl Way {
     /// Whether this way may **only** be walked by an account that has never
     /// had a password.
     ///
-    /// **The other half of [`Step::Code`]'s exception, expressed where it
-    /// can be read off rather than remembered.** A way that opens with a
-    /// code is a way that asks for nothing but a mailbox, so offering it to
-    /// an account that holds a password would be a downgrade of that
-    /// account — the whole thing the rule under `Step::Code` exists to
-    /// forbid. Asked of the first step rather than of the `Way`, for
-    /// [`Way::proves_email`]'s reason: a second way in with this shape is a
-    /// sequence with an answer rather than a branch somebody has to
-    /// remember to add.
+    /// **Read off [`Step::SetPassword`], and it used to be read off the
+    /// first step being a code.** That spelling was right for exactly as
+    /// long as `code+password` was the only way that opened with one, and
+    /// [`Way::Code`] makes it wrong: a bare code is walkable by anybody,
+    /// and the old reading would have put it in this class and hidden it
+    /// from every account on the deployment it was added for.
+    ///
+    /// The rewrite is said here rather than quietly applied, because this
+    /// repository has produced around fifteen assertions that could not
+    /// fail by letting a comment and the code drift.
+    ///
+    /// **Why the last step is the honest question.** What makes
+    /// `code+password` unwalkable by an account with a password is not that
+    /// it starts with a code — it is that it **ends by setting a first
+    /// password**, and an account that has one has no first password to
+    /// set. The step is the fact; the opening was a correlation. So a way
+    /// is in this class exactly when it contains the step that only exists
+    /// for an account with no password, which is a property a way added
+    /// later answers correctly without being touched.
     ///
     /// **Not a check on a person.** It says which *ways* are in this class;
     /// which *accounts* may walk them is `users.has_had_a_password`, which
     /// is a database fact with a trigger behind it.
     /// `api::auth::first_signin` is where the two meet.
     pub fn only_without_a_password(self) -> bool {
+        self.steps().contains(&Step::SetPassword)
+    }
+
+    /// Whether somebody with no account anywhere could walk this way in
+    /// from an address alone.
+    ///
+    /// **What `FIRETOWER_BILLING_URL` needs to exist before it can offer to
+    /// sell anybody anything.** A deployment that takes a stranger's address
+    /// and has no way to finish has dead-ended them at the one step they
+    /// cannot work around, and `billing::Billing::from_env` refuses to start
+    /// into it. That check used to name [`Way::CodeThenPassword`], because
+    /// it was the only way with this shape.
+    ///
+    /// Read off the first step rather than listed, so the next way that
+    /// opens with a code answers correctly without this being touched —
+    /// which is the mistake the named version made and this one is written
+    /// to avoid.
+    ///
+    /// **Not [`Way::only_without_a_password`], which it used to be spelt
+    /// as.** Those two were the same set until [`Way::Code`] and are now
+    /// different questions: this one asks *can a stranger get in*, and that
+    /// one asks *is this way closed to everybody who already has a
+    /// password*. `code` answers yes to the first and no to the second,
+    /// which is the whole of what it is.
+    ///
+    /// **Google is not in this set**, and the omission is deliberate rather
+    /// than an oversight. It signs a stranger in and creates their account
+    /// on the way, so it is a door for somebody with no account — but it
+    /// does not take an *address*, which is what `POST /auth/signup` and the
+    /// code steps after it are. A deployment standing `google` alone has no
+    /// email signup to dead-end anybody in.
+    pub fn a_stranger_can_walk(self) -> bool {
         self.steps().first() == Some(&Step::Code)
     }
 
@@ -388,18 +491,37 @@ impl Way {
     /// ## Why this is not just `Reachable::google`
     ///
     /// It was, and that was an accident waiting. `google_client_registered`
-    /// answers a hardcoded `false` today and its own documentation says *the
-    /// next ticket replaces the body* — and on the day it does, `google`
-    /// becomes completable on any deployment with a registered client while
-    /// there is still no OIDC exchange on the server and no Google screen in
-    /// either client. That is the exact failure this build already shipped
-    /// once, with `password+code`: a way the policy permitted, the server
-    /// insisted on, and no client could walk, which locked an owner out of
-    /// his own Firetower. The two facts are separated here so that wiring
-    /// the deployment's half cannot accidentally claim the build's.
+    /// answered a hardcoded `false`, and on the day it stopped, `google`
+    /// would have become completable on any deployment with a registered
+    /// client while there was still no OIDC exchange on the server and no
+    /// Google screen in either client. That is the exact failure this build
+    /// shipped once, with `password+code`: a way the policy permitted, the
+    /// server insisted on, and no client could walk, which locked an owner
+    /// out of his own Firetower. The two facts are separated here so that
+    /// wiring the deployment's half cannot accidentally claim the build's.
     ///
     /// **Flip the arm in the same commit that adds the handler**, and the
-    /// whole product follows.
+    /// whole product follows. That has now happened for both of the arms
+    /// that were false.
+    ///
+    /// ## Every arm is `true` today, and that is worth saying out loud
+    ///
+    /// `google` was the last `false`, and this release wires it. So this
+    /// function currently answers `true` for every way and no test can
+    /// distinguish it from a function that returns `true` — which is a guard
+    /// with nothing behind it, and this repository's own defining defect.
+    ///
+    /// It is kept rather than deleted, and the reason is the direction of
+    /// the next change rather than this one. A way is added to [`Way::EVERY`]
+    /// before its handler exists — that is how both of the last two were
+    /// built — and the arm here is where the half-built state is declared.
+    /// Delete it and the next way is advertised by `/bootstrap` the moment
+    /// somebody names it in an environment variable.
+    ///
+    /// **What holds it:** `a_way_added_before_its_handler_is_never_offered`
+    /// below drives `completable` over a way whose arm is `false`, through
+    /// a parameter rather than through this `match`, so the mechanism is
+    /// exercised on a build where no real way is in that state.
     pub const fn implemented(self) -> bool {
         match self {
             // `POST /auth/login`, and the password form on both clients.
@@ -410,9 +532,12 @@ impl Way {
             // `POST /auth/first-signin`, its two follow-ons, and the
             // address, code and password steps on both clients.
             Way::CodeThenPassword => true,
-            // Modelled, named, storable — and there is no sign-in for it
-            // anywhere. See the note on [`Way::Google`].
-            Way::Google => false,
+            // `POST /auth/code` and `POST /auth/code/answer`, and the one
+            // page both clients draw for them.
+            Way::Code => true,
+            // `POST /auth/google/start` and `GET /auth/google/callback`,
+            // and the button on that same page.
+            Way::Google => true,
         }
     }
 
@@ -437,7 +562,7 @@ impl Way {
     /// behind it can never be advertised, however well configured the
     /// deployment is. The two are different questions — see that function.
     pub fn completable(self, there: &Reachable) -> bool {
-        self.implemented() && self.steps().iter().all(|s| s.reached(there))
+        completable_when(self.implemented(), self.steps(), there)
     }
 
     /// The first step of this way that cannot be completed, if any.
@@ -449,6 +574,23 @@ impl Way {
     pub fn blocked_by(self, there: &Reachable) -> Option<Step> {
         self.steps().iter().copied().find(|s| !s.reached(there))
     }
+}
+
+/// The rule behind [`Way::completable`], with both of its inputs supplied.
+///
+/// **Split out so the `implemented` half can be driven.** Every arm of
+/// [`Way::implemented`] answers `true` in this build — see the note there —
+/// so a test written over real ways cannot tell `completable` from one that
+/// never consults it. This takes the answer as a parameter, so the state
+/// every future way passes through on its way in (named, orderable,
+/// storable, no handler yet) is exercised on a build that has no way in it.
+///
+/// Called by nothing else. It is not a second rule: `completable` is this
+/// function with its first argument bound, which is `challenge::open_for`'s
+/// shape and for the same reason — a test that passes its own value is
+/// exercising the comparison production runs, not a branch written for it.
+fn completable_when(implemented: bool, steps: &[Step], there: &Reachable) -> bool {
+    implemented && steps.iter().all(|s| s.reached(there))
 }
 
 /// Put ways into [`Way::EVERY`]'s order, with no repeats.
@@ -481,7 +623,8 @@ pub(super) fn allowed_from_env(list: Option<String>) -> Result<Option<Arc<[Way]>
                 format!(
                     "{METHODS_ENV}: `{name}` is not a way in. The ways are {}. \
                      `password+code` is one entry — a password and then an emailed \
-                     code — rather than two.",
+                     code — rather than two, and it is not `code`, which is an \
+                     emailed code and nothing else.",
                     names(Way::EVERY)
                 )
             })
@@ -738,6 +881,31 @@ pub fn standing(allowed: Option<&[Way]>, disabled: bool, stored: &Stored) -> Vec
 ///
 /// An administrator who wants it off forbids it, and that is recorded as an
 /// opinion like any other.
+///
+/// ## And `code` is **not** on by default, which is the self-hoster's guard
+///
+/// [`Way::Code`] is a session from a mailbox and nothing else, so an
+/// installation where it stands is one where every account is reachable by
+/// whoever reads its email. On Firetower Cloud that is the product. On a
+/// self-hosted installation it would be a door that appeared on somebody's
+/// sign-in screen because they upgraded.
+///
+/// **The argument that carried `code+password` does not carry this one**,
+/// and that is the comparison worth making rather than taking. That way is
+/// on by default because the set of accounts that can walk it is empty on
+/// every installation that upgrades — `users.has_had_a_password` is `not
+/// null default true` — so a door with nothing behind it is not a door. This
+/// way can be walked by **every** account on the installation. There is no
+/// equivalent fact making it harmless, so there is no equivalent default.
+///
+/// It stands where an operator names it in `FIRETOWER_AUTH_METHODS`, which
+/// is a deliberate act with a container restart behind it, or where an
+/// administrator permits it in the pane and is told what it costs —
+/// `copy::a_code_is_a_whole_way_in`.
+///
+/// `policy::tests::a_self_hosted_installation_is_not_offered_a_bare_code` is
+/// what holds this, and it is the assertion to read before changing the line
+/// below.
 const fn on_by_default(way: Way) -> bool {
     matches!(way, Way::Password | Way::CodeThenPassword)
 }
@@ -991,6 +1159,31 @@ impl SignIn {
             .await
             .into_iter()
             .any(|w| w.only_without_a_password() && w.completable(there))
+    }
+
+    /// Whether this deployment offers **this** way, as `/bootstrap` reports
+    /// it.
+    ///
+    /// **Not `ways().contains(w) && w.completable(there)`**, which is what
+    /// the two handlers that need this were written as first and is subtly
+    /// the wrong question. [`SignIn::ways_offered`] has a last-resort
+    /// branch: when nothing the administrator left standing can be
+    /// completed, it offers what the **operator** permits and can be
+    /// finished, loudly, rather than an empty list that makes a client
+    /// guess. A door asked the narrower question refuses in exactly that
+    /// state — so `/bootstrap` would name a way, the client would draw it,
+    /// and the handler behind it would answer *this Firetower doesn't sign
+    /// in with a code*.
+    ///
+    /// That is the defect this codebase already shipped once, with
+    /// `password+code`, and it is the reason `Way::implemented` exists. One
+    /// source of truth for *what is offered*, and this is it.
+    ///
+    /// `can_prove_an_address` and `can_walk_a_first_signin` are the same
+    /// question asked of a class of ways rather than of one; this is the
+    /// one-way form, for the two doors that are each about a single way.
+    pub async fn offers(&self, way: Way, there: &Reachable) -> bool {
+        self.offered_ways(there).await.contains(&way) && way.completable(there)
     }
 
     /// [`SignIn::ways_offered`] as `Way`s rather than as names.
@@ -1333,13 +1526,26 @@ mod tests {
 
         assert_eq!(Way::PasswordCode.name(), "password+code");
         assert_eq!(Way::parse("password+code"), Some(Way::PasswordCode));
-        // The misreading this spelling exists to prevent.
-        assert_eq!(Way::parse("code"), None, "a code is a step, not a way in");
         assert_eq!(
             Way::PasswordCode.steps(),
             &[Step::Password, Step::Code],
             "and the order is part of it"
         );
+
+        // **`code` is a way in now, and it was `None` here.** The assertion
+        // that stood said *a code is a step, not a way in*, which was true
+        // of a build with no passwordless door. `Way::Code` is that door,
+        // and the three names are held apart rather than left to read
+        // alike: the spelling is the whole of what tells an operator which
+        // of them they have asked for.
+        assert_eq!(Way::parse("code"), Some(Way::Code));
+        assert_eq!(Way::Code.steps(), &[Step::Code]);
+        assert_eq!(
+            Way::CodeThenPassword.steps(),
+            &[Step::Code, Step::SetPassword]
+        );
+        assert_ne!(Way::Code, Way::CodeThenPassword);
+        assert_ne!(Way::Code, Way::PasswordCode);
     }
 
     /// **The upgrade story, as one assertion.** A deployment that has
@@ -1507,6 +1713,7 @@ mod tests {
                 Way::Password,
                 Way::PasswordCode,
                 Way::CodeThenPassword,
+                Way::Code,
                 Way::Google
             ],
             "a running process offers what the operator permits rather than nothing"
@@ -1550,6 +1757,58 @@ mod tests {
         assert_eq!(&*fine, &[Way::Password, Way::CodeThenPassword]);
     }
 
+    /// **An allowlist of `code` alone starts, and an allowlist of
+    /// `code+password` alone does not.**
+    ///
+    /// The pair is the test, and writing only the first half would have let
+    /// the mutation through. `allowed_from_env` refuses a ceiling where
+    /// every implemented way is [`Way::only_without_a_password`], because
+    /// that is a building every account with a password is locked out of.
+    /// Two ways open with a code and **only one of them is in that class**:
+    /// `code+password` ends by setting a first password, which an account
+    /// that has one cannot do; `code` ends in a session, which anybody can
+    /// have.
+    ///
+    /// Reading the class off the *first* step rather than off
+    /// [`Step::SetPassword`] puts both of them in it, and the visible
+    /// consequence is this: a deployment configured
+    /// `FIRETOWER_AUTH_METHODS=code` refuses to boot, with a refusal
+    /// telling the operator that only an account which has never had a
+    /// password could use it — which is the opposite of true.
+    #[test]
+    fn an_allowlist_of_a_bare_code_is_a_door_everybody_can_walk() {
+        let fine = allowed_from_env(Some("code".to_string()))
+            .expect("every account on the installation can walk a bare code")
+            .expect("an allowlist");
+        assert_eq!(&*fine, &[Way::Code]);
+
+        assert!(
+            !Way::Code.only_without_a_password(),
+            "a bare code ends in a session, which an account with a password \
+             can have — putting it in this class locks that deployment out \
+             at boot"
+        );
+
+        // The half that must stay refused, and the reason the class exists.
+        let refused = allowed_from_env(Some("code+password".to_string()))
+            .expect_err("a building nobody with a password can enter");
+        assert!(
+            Way::CodeThenPassword.only_without_a_password(),
+            "{refused:#}"
+        );
+
+        // And the two are told apart by their last step rather than by
+        // their first, which is what this is really asserting.
+        assert_eq!(
+            Way::Code.steps().first(),
+            Way::CodeThenPassword.steps().first()
+        );
+        assert_ne!(
+            Way::Code.steps().last(),
+            Way::CodeThenPassword.steps().last()
+        );
+    }
+
     /// Nothing stands in front of an open deployment, and the fallback does
     /// not invent a way in for it.
     #[test]
@@ -1574,6 +1833,11 @@ mod tests {
         );
         assert!(Way::PasswordCode.proves_email());
         assert!(Way::Google.proves_email());
+        assert!(
+            Way::Code.proves_email(),
+            "a code that came back out of a mailbox is a demonstration of \
+             control over it, whatever else the way does or does not ask for"
+        );
 
         // Which is the same question the steps answer, so a way added later
         // cannot disagree with this list.
@@ -1599,26 +1863,69 @@ mod tests {
         assert_eq!(Way::PasswordCode.blocked_by(&nothing), Some(Step::Code));
         assert_eq!(Way::Google.blocked_by(&nothing), Some(Step::Google));
 
+        assert!(!Way::Code.completable(&nothing));
+        assert_eq!(Way::Code.blocked_by(&nothing), Some(Step::Code));
+
         let with_mail = Reachable::with_mail();
         assert!(Way::PasswordCode.completable(&with_mail));
         assert_eq!(Way::PasswordCode.blocked_by(&with_mail), None);
         assert!(
+            Way::Code.completable(&with_mail),
+            "a bare code needs a relay and nothing else"
+        );
+        assert!(
             !Way::Google.completable(&with_mail),
-            "Google is modelled and not wired in this build"
+            "a relay is not a registered Google client"
         );
 
-        // **`Reachable::all()` no longer makes Google completable**, and
-        // that is [`Way::implemented`]'s whole point: a deployment can have
-        // everything a way needs and still be running a build with no code
-        // to finish it.
-        assert!(Way::EVERY
-            .iter()
-            .filter(|w| w.implemented())
-            .all(|w| w.completable(&Reachable::all())));
+        assert!(Way::EVERY.iter().all(|w| w.completable(&Reachable::all())));
+    }
+
+    /// **A way that is named before its handler exists is never offered.**
+    ///
+    /// This is the half of [`Way::completable`] that no real way can
+    /// exercise any more: every arm of [`Way::implemented`] answers `true`
+    /// in this build, so a test written over `Way::EVERY` cannot tell
+    /// `implemented() && …` from `…` alone. Mutating the `&&` away passes
+    /// every other assertion in this module.
+    ///
+    /// So the rule is driven where both of its inputs can be supplied. The
+    /// state modelled is the one every way so far has passed through on its
+    /// way in — named, canonical, storable, and with nothing on the server
+    /// that can finish it — which `google` was in the release before this
+    /// one and `code+password` was in the release before that.
+    #[test]
+    fn a_way_added_before_its_handler_is_never_offered() {
+        let everything = Reachable::all();
+
+        // A deployment with everything a way could need, running a build
+        // that cannot finish it.
         assert!(
-            !Way::Google.completable(&Reachable::all()),
+            !completable_when(false, &[Step::Google], &everything),
             "a registered client does not conjure a sign-in handler"
         );
+        assert!(
+            !completable_when(false, &[Step::Password], &everything),
+            "and neither does a step that needs nothing at all — which is \
+             the case a check written over `Reachable` alone would miss"
+        );
+
+        // The control, and without it every assertion above would pass
+        // against a function that returned `false`.
+        assert!(completable_when(true, &[Step::Google], &everything));
+        assert!(completable_when(
+            true,
+            &[Step::Password],
+            &Reachable::default()
+        ));
+
+        // And the other half still bites: implemented is a ceiling, not a
+        // replacement.
+        assert!(!completable_when(
+            true,
+            &[Step::Google],
+            &Reachable::with_mail()
+        ));
     }
 
     /// What this build can finish, and what the answer is a ceiling on.
@@ -1641,28 +1948,132 @@ mod tests {
              steps on both clients"
         );
         assert!(
-            !Way::Google.implemented(),
-            "there is no OIDC exchange and no Google screen anywhere in this build"
+            Way::Code.implemented(),
+            "two endpoints on the server, and one page on both clients"
         );
-        assert_eq!(
-            Way::every_implemented(),
-            vec![Way::Password, Way::PasswordCode, Way::CodeThenPassword]
+        assert!(
+            Way::Google.implemented(),
+            "`crate::oauth::google` is the exchange, and the button is on \
+             the same page"
         );
 
-        // **The ceiling, not a parallel rule.** Whatever a deployment has,
-        // a way this build cannot finish is not offered — which is what
-        // keeps `/bootstrap`, `password_way` and the write path right on the
-        // day `google_client_registered` starts answering `true`.
-        for there in [
-            Reachable::default(),
-            Reachable::with_mail(),
-            Reachable::all(),
-        ] {
-            assert!(
-                !Way::Google.completable(&there),
-                "a way nothing can finish must never be completable"
-            );
-        }
+        // **Every way this build knows, which is the state to notice.**
+        // `google` was the last arm answering `false` and this release
+        // wires it, so `implemented` is currently an identity and cannot
+        // fail on any real way. `a_way_added_before_its_handler_is_never_
+        // offered` is what holds the mechanism; this is what will go red
+        // the day somebody adds a sixth way and forgets the arm.
+        assert_eq!(Way::every_implemented(), Way::EVERY.to_vec());
+
+        // **The ceiling, not a parallel rule**, asked of the one way that
+        // still has an unmet need on a deployment with no Google client.
+        assert!(
+            !Way::Google.completable(&Reachable::with_mail()),
+            "a relay is not a registered client"
+        );
+    }
+
+    /// **A self-hosted installation is never offered a bare code**, which is
+    /// the regression this whole release is shaped around.
+    ///
+    /// Signing in with an emailed code and nothing else turns mailbox access
+    /// into account access for **every** account on the installation. That is
+    /// the product on Firetower Cloud and it would be a door that appeared on
+    /// somebody's screen because they upgraded.
+    ///
+    /// Three claims, and each one has to hold on its own:
+    ///
+    /// 1. **Silence does not stand it.** An installation that has configured
+    ///    nothing permits what it always permitted.
+    /// 2. **A working relay does not stand it.** `code+password` appears on
+    ///    a self-hosted installation the day its relay is proved; this must
+    ///    not come with it.
+    /// 3. **The upgrade changes nothing.** What stands before this release
+    ///    and after it is the same list.
+    #[test]
+    fn a_self_hosted_installation_is_not_offered_a_bare_code() {
+        let (allowed, off) = plain();
+        let untouched = Stored::default();
+
+        assert!(
+            !on_by_default(Way::Code),
+            "`code` on by default is every account on every self-hosted \
+             installation reachable by its mailbox, on upgrade, with nobody \
+             asked"
+        );
+        assert!(
+            !standing(allowed, off, &untouched).contains(&Way::Code),
+            "a self-hoster who has configured nothing has it standing"
+        );
+        assert!(
+            !effective(allowed, off, &untouched).contains(&Way::Code),
+            "and the running process does not fall back into it either"
+        );
+
+        // A self-hosted installation with a proved relay, which is the one
+        // that gains `code+password` and must not gain this.
+        let offered: Vec<Way> = standing(allowed, off, &untouched)
+            .into_iter()
+            .filter(|w| w.completable(&Reachable::with_mail()))
+            .collect();
+        assert_eq!(
+            offered,
+            vec![Way::Password, Way::CodeThenPassword],
+            "the relay buys the invited person's first sign-in and nothing \
+             else"
+        );
+
+        // And with no relay, exactly what every installation did before any
+        // of this existed.
+        assert_eq!(
+            standing(allowed, off, &untouched)
+                .into_iter()
+                .filter(|w| w.completable(&Reachable::default()))
+                .collect::<Vec<_>>(),
+            vec![Way::Password],
+        );
+
+        // **The control.** Every assertion above would pass against a build
+        // where `Way::Code` did not exist or could never be stood at all,
+        // which is not the claim: it is standable, by an operator who asks
+        // for it.
+        let hosted: &[Way] = &[Way::Code, Way::Google];
+        assert_eq!(
+            standing(Some(hosted), off, &untouched),
+            vec![Way::Code, Way::Google],
+            "the cloud's own allowlist has to work, or this test is \
+             asserting that the feature was not built"
+        );
+        assert!(Way::Code.completable(&Reachable::with_mail()));
+    }
+
+    /// An administrator can permit it, and that is a decision rather than a
+    /// default.
+    ///
+    /// The pair with the test above: *off unless asked for* is only a
+    /// meaningful guarantee if asking works. `copy::a_code_is_a_whole_way_in`
+    /// is what the pane says when they do.
+    #[test]
+    fn an_administrator_can_permit_a_bare_code_and_is_told_what_it_costs() {
+        let (allowed, off) = plain();
+        let asked = Stored::default().with(&Change {
+            permit: vec![Way::Code],
+            ..Default::default()
+        });
+
+        assert_eq!(asked.opinion(Way::Code), Some(true));
+        assert_eq!(
+            standing(allowed, off, &asked),
+            vec![Way::Password, Way::CodeThenPassword, Way::Code],
+            "permitting one way leaves the defaults beside it alone"
+        );
+
+        let said = super::super::copy::a_code_is_a_whole_way_in();
+        assert!(said.contains("email"), "{said}");
+        assert!(
+            said.contains("password"),
+            "it has to say what it does to the accounts that have one: {said}"
+        );
     }
 
     /// The hole this ticket was asked to look at: an allowlist nobody can
@@ -1673,27 +2084,53 @@ mod tests {
     /// variable is read, at start-up, before the process has done anything.
     #[test]
     fn an_allowlist_of_ways_this_build_cannot_finish_is_refused() {
-        let said = format!(
+        // **`google` is no longer the example, because it is wired now.**
+        // Every way this build knows is implemented, so there is no real
+        // name that reaches this refusal — which is the same hole
+        // `a_way_added_before_its_handler_is_never_offered` covers one
+        // layer down, and it is said here rather than left as a test that
+        // quietly stopped testing anything.
+        //
+        // What is still reachable, and is what an operator actually types,
+        // is a name this build has never heard of.
+        let unknown = format!(
             "{:#}",
-            allowed_from_env(Some("google".into())).expect_err("a door onto nothing is not a door")
+            allowed_from_env(Some("passkey".into())).expect_err("not a way in")
         );
+        assert!(
+            unknown.contains("passkey") && unknown.contains("not a way in"),
+            "{unknown}"
+        );
+        assert!(
+            unknown.contains("code") && unknown.contains("password+code"),
+            "the refusal has to say what the ways are: {unknown}"
+        );
+
+        // **The refusal itself, driven over its own argument.** The
+        // condition is *nothing in the list is implemented*, and no list of
+        // real names satisfies it any more, so the sentence is asserted
+        // where it is built. `nothing_this_build_can_finish` is what
+        // `allowed_from_env` raises.
+        let said = super::super::copy::nothing_this_build_can_finish(&[Way::Google]);
         assert!(
             said.contains("google") && said.contains("nobody could sign in"),
             "the refusal has to say what would happen: {said}"
         );
-        assert!(
-            said.contains("password") && said.contains("password+code"),
-            "and what would work instead: {said}"
-        );
 
         // **The control, and it is the half that decides this is a rule
-        // rather than a ban on one word.** The same way, beside one that
-        // works, is permitted: there is a door, and refusing to boot over the
-        // second entry would shut a deployment that is fine.
+        // rather than a ban on one word.** A list with a door in it comes
+        // up — refusing to boot over one entry would shut a deployment
+        // that is fine.
         let mixed = allowed_from_env(Some("password,google".into()))
             .expect("a list with a door in it comes up")
             .expect("named");
         assert_eq!(&*mixed, &[Way::Password, Way::Google]);
+
+        // And the cloud's own, which is the list this release exists for.
+        let cloud = allowed_from_env(Some("code,google".into()))
+            .expect("the hosted deployment's allowlist")
+            .expect("named");
+        assert_eq!(&*cloud, &[Way::Code, Way::Google]);
     }
 
     /// Ways come back in one order whatever order they went in, with no
@@ -1720,12 +2157,25 @@ mod tests {
             .expect("named");
         assert_eq!(&*read, &[Way::PasswordCode, Way::Google]);
 
-        let misspelt = allowed_from_env(Some("password,code".into()))
-            .expect_err("`code` is a step, not a way in");
+        // **`password,code` is a real list now and no longer a typo.** It
+        // used to be refused with *`code` is a step, not a way in*; what
+        // reaches that refusal is a name this build does not know.
+        let both = allowed_from_env(Some("password,code".into()))
+            .expect("two ways, and a deployment may permit both")
+            .expect("named");
+        assert_eq!(&*both, &[Way::Password, Way::Code]);
+
+        let misspelt =
+            allowed_from_env(Some("password,password-code".into())).expect_err("not a way in");
         let said = format!("{misspelt:#}");
         assert!(
             said.contains("password+code") && said.contains("rather than two"),
             "the refusal has to say what the right spelling is: {said}"
+        );
+        assert!(
+            said.contains("not `code`"),
+            "and that the one-word name is a different way rather than a \
+             short form of this one: {said}"
         );
 
         // Fail closed. A variable that parsed to nothing is a deployment that

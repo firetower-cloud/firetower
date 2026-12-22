@@ -254,6 +254,7 @@ impl Standing {
             api_url: "http://localhost".into(),
             machines: None,
             selling: None,
+            google: None,
         };
 
         let standing = Self {
@@ -1302,6 +1303,58 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
          there is no organisation to act in until after it has run, and the \
          ones it writes are whichever were waiting on the address. \
          `answer_challenge` is the same shape for the same reason",
+    ),
+    (
+        "api/auth.rs",
+        "code_signin",
+        "The first step of `code`, and `first_signin`'s reasoning with one \
+         thing added. There is no principal, no session and no organisation \
+         — and on a deployment that sells organisations this is also the \
+         request that *makes the account*, through the same \
+         `accounts::create_signup_user` `signup` uses. So the correction on \
+         that entry holds here word for word: the identity it writes is a \
+         principal in **the installation's own organisation, with no \
+         membership**, read from `org::of_installation` and written through \
+         `acting_in`, so this handler's lack of a resolved organisation \
+         never becomes a free choice of one. `auth::require` lists the path \
+         beside `login`'s",
+    ),
+    (
+        "api/auth.rs",
+        "answer_code_signin",
+        "The step that finishes it, and `choose_first_password`'s shape \
+         without the password: it proves the address and seats whatever \
+         invitations were waiting on it, in `accounts::prove_email`'s one \
+         transaction. So there is no organisation to act in until after it \
+         has run, and the ones it writes are whichever the address was \
+         invited to. It opens the session, which is what records one",
+    ),
+    (
+        "api/auth.rs",
+        "start_google",
+        "It mints two handles and answers a URL that is Google's. No \
+         principal, no session, no database read at all — the only state it \
+         touches is `oauth::google`'s own in-memory map of sign-ins waiting \
+         on a browser, which is keyed by a random handle and belongs to no \
+         organisation",
+    ),
+    (
+        "api/auth.rs",
+        "google_callback",
+        "A browser coming back from Google, carrying nothing of ours but a \
+         handle. **It is not unauthenticated** — the `state` is 24 random \
+         bytes minted when the flow started and deleted on first use, which \
+         is `connectors/callback`'s shape exactly — and it is outside the \
+         gate for that one's reason: the request was started outside the \
+         app, so there is no header and no session to present. What it may \
+         write is `create_signup_user`'s account, on `code_signin`'s terms",
+    ),
+    (
+        "api/auth.rs",
+        "claim_google",
+        "The page trading a one-time handle for a session, which is where \
+         that round trip records an organisation. `answer_code_signin` is \
+         the same shape one door along and for the same reason",
     ),
     (
         "api/setup.rs",

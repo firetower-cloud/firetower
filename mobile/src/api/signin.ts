@@ -40,6 +40,9 @@ import {
   CODE_EXPIRED,
   COULD_NOT_SEND,
   FIRST_SIGNIN_OVER,
+  GOOGLE_DID_NOT_SIGN_YOU_IN,
+  GOOGLE_DOMAIN_NOT_ACCEPTED,
+  GOOGLE_SIGNIN_OVER,
   NEEDS_A_CODE,
   NO_ADDRESS_TO_SEND_TO,
   NO_CODE_NEEDED,
@@ -189,6 +192,31 @@ export type Door =
    * be reached.
    */
   | { at: "first-password"; setup: string; expiresInSeconds: number; said?: string }
+  /**
+   * The one page: Google, or an address.
+   *
+   * **Where a cloud door opens, and it replaces the password form rather
+   * than standing beside it.** A deployment offering `code` holds no
+   * password worth asking for, so a username field there is a dead end
+   * somebody would type into first. [`atTheDoor`] is what chooses.
+   *
+   * It is not [`first-address`], and the two are held apart deliberately
+   * even though both are one address field. That one is the first of three
+   * steps and ends in a password; this one is the first of two and ends in
+   * a session. A shared state would mean [`FirstStep`]'s third screen is
+   * reachable from a door that has no third screen.
+   */
+  | { at: "door"; said?: string }
+  /**
+   * The code, for a door that signs in with one.
+   *
+   * No `challenge`, because `POST /auth/code` deliberately hands back
+   * nothing that depends on the address it was given — the same reason
+   * [`first-code`] carries an address instead. No `left`, because the
+   * server answers every refusal on this path with one sentence, so there
+   * is no count to keep.
+   */
+  | { at: "sent"; email: string; expiresInSeconds: number; said?: string }
   /** In. */
   | { at: "in"; token: string; user: string; mustChangePassword: boolean };
 
@@ -209,6 +237,18 @@ export type FirstCodeDoor = Extract<Door, { at: "first-code" }>;
 
 /** The first-sign-in password form, narrowed. */
 export type FirstPasswordDoor = Extract<Door, { at: "first-password" }>;
+
+/** The code form of a passwordless door, narrowed. */
+export type SentDoor = Extract<Door, { at: "sent" }>;
+
+/**
+ * Where a passwordless door opens.
+ *
+ * [`AT_THE_PASSWORD`]'s counterpart, and a named constant for its reason:
+ * the state a whole flow returns to should be one thing rather than a
+ * literal at each site.
+ */
+export const AT_THE_DOOR: Door = { at: "door" };
 
 /** Whether this deployment asks for a code after the password. */
 export function asksForACode(boot: Pick<Bootstrap, "authModes">): boolean {
@@ -235,6 +275,64 @@ export function asksForACode(boot: Pick<Bootstrap, "authModes">): boolean {
  */
 export function canSetUpAnAccount(boot: Pick<Bootstrap, "authModes">): boolean {
   return boot.authModes.includes("code+password");
+}
+
+/**
+ * Whether this deployment signs people in with an emailed code and nothing
+ * else.
+ *
+ * A fourth named function beside [`asksForACode`] and [`canSetUpAnAccount`],
+ * and the one that decides which door is drawn at all — see [`atTheDoor`].
+ *
+ * **`code` is not `code+password` and not the second step of
+ * `password+code`.** Three tokens, one word apart, and the server holds them
+ * apart for exactly this reason: a client that read `includes("code")` as
+ * *this deployment sends codes* would draw a passwordless door on every
+ * installation with a relay. The token is matched whole.
+ */
+export function signsInWithACode(boot: Pick<Bootstrap, "authModes">): boolean {
+  return boot.authModes.includes("code");
+}
+
+/**
+ * Whether this deployment signs people in with Google.
+ *
+ * **It says nothing about whether *this client* can walk it**, which is the
+ * half a caller has to add. Google is a browser redirect and an installed
+ * app has nowhere to receive one — `Connect`'s proxy branch already says so
+ * in those words — so the button is drawn where [`inABrowser`] is true and
+ * nowhere else. The server offers the way; the client knows whether it has
+ * a browser.
+ */
+export function signsInWithGoogle(boot: Pick<Bootstrap, "authModes">): boolean {
+  return boot.authModes.includes("google");
+}
+
+/**
+ * Whether this deployment's door is the passwordless one.
+ *
+ * **One question asked once**, rather than two conditions spread over the
+ * card. A deployment offering either `code` or `google` is one where the
+ * password form is the wrong first thing to draw: it holds no password worth
+ * asking for, and a username field would be a dead end somebody types into
+ * before reading anything.
+ *
+ * It is `||` rather than `&&` on purpose. A deployment standing `google`
+ * alone has no email door and still must not draw a password form; one
+ * standing `code` alone has no Google button and the same is true.
+ */
+export function atTheDoor(boot: Pick<Bootstrap, "authModes">): boolean {
+  return signsInWithACode(boot) || signsInWithGoogle(boot);
+}
+
+/**
+ * Whether the door has moved past the one page.
+ *
+ * [`pastThePassword`]'s counterpart for the passwordless door, and asked for
+ * its reason: the heading belongs to the step.
+ */
+export function atTheCode(door: Door): boolean {
+  return door.at === "sent";
 }
 
 /**
@@ -358,7 +456,7 @@ export async function knock(
   username: string,
   password: string,
 ): Promise<Door> {
-  if (asksForACode(boot)) return (await askForACode(url, username, password)).door;
+  if (asksForACode(boot)) return (await askAfterAPassword(url, username, password)).door;
 
   const out = await signIn(url, username, password);
   if (out.ok) return admitted(out);
@@ -367,7 +465,7 @@ export async function knock(
   // an open door. Walking the step it is asking for is the answer; telling
   // somebody to update a client that already knows how is the defect this
   // ticket was opened for.
-  if (out.why === NEEDS_A_CODE) return (await askForACode(url, username, password)).door;
+  if (out.why === NEEDS_A_CODE) return (await askAfterAPassword(url, username, password)).door;
   return { at: "password", said: out.why };
 }
 
@@ -434,7 +532,7 @@ export async function again(
   username: string,
   password: string,
 ): Promise<Door> {
-  const { door: fresh, status } = await askForACode(url, username, password);
+  const { door: fresh, status } = await askAfterAPassword(url, username, password);
   if (fresh.at === "code") return { ...fresh, said: ANOTHER_CODE_SENT, left: door.left };
   if (fresh.at === "password" && (fresh.said === TOO_MANY_CODES || status === undefined)) {
     return { ...door, said: fresh.said };
@@ -689,8 +787,188 @@ export async function chooseFirstPassword(
   return { ...door, said: out.why };
 }
 
-/** The password check and the send, as a door state and what answered it. */
-async function askForACode(
+/* ── The one page: an address and a code, or Google ──────────────────── */
+
+/**
+ * Ask for a sign-in code.
+ *
+ * **A success here says nothing about what was found, and this door has one
+ * more thing to be quiet about than [`askForAFirstCode`] does.** That one
+ * answers identically for an address with an invited account and one it has
+ * never heard of. This one, on a deployment that signs people up, *creates*
+ * an account for an address it does not know — so it must also not say
+ * which addresses it already had. The server builds one answer before any
+ * lookup; this moves to the code form on every one of them.
+ *
+ * The refusal branch is reached by an address `check_address` would not
+ * take, by `NO_CODE_SIGNIN_HERE` where the deployment changed under an open
+ * page, by the network budget's 429, and by the transport.
+ */
+export async function askForACode(url: string, email: string): Promise<Door> {
+  const typed = email.trim();
+  const out = await post(url, "/api/v1/auth/code", { email: typed });
+  if (!out.ok) return { at: "door", said: out.why };
+  const body = out.body as { expiresInSeconds?: number };
+  return { at: "sent", email: typed, expiresInSeconds: body?.expiresInSeconds ?? 0 };
+}
+
+/**
+ * Ask for another one.
+ *
+ * **It keeps the form on a refusal**, which is [`anotherFirstCode`]'s rule
+ * and for its reason: the code already in somebody's inbox still works when
+ * the server is over its allowance, so dropping them back to the address
+ * would throw away a code that is fine.
+ */
+export async function anotherCode(url: string, door: SentDoor): Promise<Door> {
+  const next = await askForACode(url, door.email);
+  if (next.at === "sent") return { ...next, said: ANOTHER_CODE_SENT };
+  if (next.at === "door") return { ...door, said: next.said };
+  return next;
+}
+
+/**
+ * Answer it, and be signed in.
+ *
+ * **Every refusal keeps the form**, which is [`answerFirstCode`]'s rule and
+ * the opposite of [`answer`]'s three-of-four. The server will not say
+ * whether a guess was spent — it answers one sentence for six states — so
+ * the only honest thing to do is leave somebody where the remedy is, and
+ * *Send another code* is on this screen.
+ */
+export async function answerACode(url: string, door: SentDoor, code: string): Promise<Door> {
+  const out = await post(url, "/api/v1/auth/code/answer", {
+    email: door.email,
+    code: code.trim(),
+  });
+  if (!out.ok) return { ...door, said: out.why };
+
+  const body = out.body as SignedIn;
+  if (!body?.token) return { at: "door", said: NO_TOKEN };
+  return {
+    at: "in",
+    token: body.token,
+    user: body.user?.username ?? "",
+    // Never true on this path — nobody chose this account a password — and
+    // read off the response rather than assumed, because assuming it is a
+    // second place that has to agree with the server.
+    mustChangePassword: !!body.user?.mustChangePassword,
+  };
+}
+
+/**
+ * Where to send the browser for Google, or a refusal to draw.
+ *
+ * **It answers a URL and navigates nothing.** Leaving the page is the
+ * caller's act, so that a test can drive the whole sequence without a
+ * `location` to assign to — which is this file's rule and is the only
+ * reason any of it is testable.
+ */
+export async function startGoogle(url: string, backTo: string): Promise<Leaving> {
+  const out = await post(url, "/api/v1/auth/google/start", { backTo });
+  if (!out.ok) return { go: false, door: { at: "door", said: out.why } };
+  const body = out.body as { authorizeUrl?: string };
+  if (!body?.authorizeUrl) return { go: false, door: { at: "door", said: NO_GOOGLE_URL } };
+  return { go: true, to: body.authorizeUrl };
+}
+
+/**
+ * Either somewhere to go, or the door to go back to.
+ *
+ * **A `Door` rather than a sentence, so the card never builds one.** Every
+ * state this flow can be in is constructed in this file, which is what lets
+ * a test drive the whole sequence — and `connect-stages.test.ts` reads
+ * `Connect.tsx` for `{ at: "…" }` literals to find the card's own stages, so
+ * a door built there is a stage that does not exist.
+ */
+export type Leaving = { go: true; to: string } | { go: false; door: Door };
+
+/**
+ * The query parameters a finished Google round trip lands with.
+ *
+ * **Declared on the server and quoted here**, like the refusals above:
+ * `api::auth::HANDLE` and `api::auth::PROBLEM` are what the callback
+ * appends, and a client that spelt either differently would be a sign-in
+ * that silently never completes. `signin-copy-port.test.ts` reads the Rust.
+ */
+export const GOOGLE_HANDLE = "ftGoogle";
+export const GOOGLE_PROBLEM = "ftGoogleProblem";
+
+/**
+ * What a page should do about the query string it was loaded with.
+ *
+ * **A pure function of the search string**, so the one piece of this flow
+ * that is about a URL can be driven in a test without a browser. The caller
+ * strips the parameter afterwards — see [`landedFromGoogle`]'s note.
+ */
+export type Landed =
+  | { what: "nothing" }
+  | { what: "claim"; handle: string }
+  /** The door to go back to, built here for [`Leaving`]'s reason. */
+  | { what: "problem"; door: Door };
+
+/**
+ * Read what the Google callback left in the address bar.
+ *
+ * **The handle has to be taken out of the URL by whoever acts on this.** It
+ * is spent on first use, so a page that reloaded with it still there would
+ * answer *this sign-in has expired* to somebody who had just signed in
+ * successfully — and until it is stripped it sits in history and in any
+ * referrer the page sends.
+ *
+ * **A token is turned into a sentence here rather than carried as one.**
+ * The server sends `refused`, `expired` or `domain` and not prose, because
+ * this value travels in a URL anybody can edit: a sentence would let
+ * somebody put their own words on this Firetower's sign-in page with a
+ * link. Anything this build does not recognise reads as `refused`, which is
+ * the sentence that offers the other way in.
+ */
+export function landedFromGoogle(search: string): Landed {
+  const q = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const handle = q.get(GOOGLE_HANDLE);
+  if (handle) return { what: "claim", handle };
+  const problem = q.get(GOOGLE_PROBLEM);
+  if (!problem) return { what: "nothing" };
+  const said =
+    problem === "expired"
+      ? GOOGLE_SIGNIN_OVER
+      : problem === "domain"
+        ? GOOGLE_DOMAIN_NOT_ACCEPTED
+        : GOOGLE_DID_NOT_SIGN_YOU_IN;
+  return { what: "problem", door: { at: "door", said } };
+}
+
+/**
+ * Trade the handle the redirect carried for a session.
+ *
+ * A refusal goes back to the door rather than staying anywhere, because
+ * there is no form to stay on: whatever went wrong, the next thing to do is
+ * press the button again.
+ */
+export async function claimGoogle(url: string, handle: string): Promise<Door> {
+  const out = await post(url, "/api/v1/auth/google/claim", { handle });
+  if (!out.ok) return { at: "door", said: out.why };
+
+  const body = out.body as SignedIn;
+  if (!body?.token) return { at: "door", said: NO_TOKEN };
+  return {
+    at: "in",
+    token: body.token,
+    user: body.user?.username ?? "",
+    mustChangePassword: !!body.user?.mustChangePassword,
+  };
+}
+
+/**
+ * The password check and the send, as a door state and what answered it.
+ *
+ * **Named for the step before it rather than for the code**, because
+ * [`askForACode`] above is a different request on a different way in: this
+ * one is `POST /auth/challenge`, which checks a password first, and that one
+ * is `POST /auth/code`, which asks for nothing. The two were both called
+ * *ask for a code* for one commit and the compiler is what noticed.
+ */
+async function askAfterAPassword(
   url: string,
   username: string,
   password: string,
@@ -746,6 +1024,7 @@ const admitted = (out: {
 const NO_TOKEN = "no token came back";
 const NO_CHALLENGE = "no challenge came back";
 const NO_SETUP = "no setup handle came back";
+const NO_GOOGLE_URL = "no address to send you to came back";
 
 type Answered = { ok: true; body: unknown } | { ok: false; why: string; status?: number };
 

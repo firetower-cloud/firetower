@@ -268,6 +268,104 @@ fn in_minutes(wait: std::time::Duration) -> String {
     format!("{minutes} {unit}")
 }
 
+/* ── Read by somebody signing in with a code and nothing else ────────── */
+//
+// `code`, which asks for an address, sends a code, and opens a session. Two
+// sentences, and both are written for the group above this one's reader
+// rather than for an administrator: somebody at a sign-in page who has
+// never seen this product.
+//
+// **The enumeration rule is the same rule and is stricter here.** The group
+// above answers one sentence for seven states so that a refusal cannot say
+// which addresses have been invited. This door *creates* an account for an
+// address it does not know, so it must not say which addresses it knows
+// either — and the two refusals below are written so that the same words
+// come back for an address that is somebody's, an address that is nobody's,
+// and an address that is about to become somebody's.
+
+/// A code that will not sign anybody in.
+///
+/// **Deliberately the same sentence as [`NOT_THE_FIRST_CODE`]**, and a
+/// constant of its own rather than that one reused. The sentence is shared
+/// because the reader and the remedy are: eight digits that did not work,
+/// and a *Send another code* control on the same screen. The constant is
+/// separate because the two doors are, and a shared one is how a reword for
+/// one path silently changes the other.
+/// `copy::tests::the_two_code_refusals_are_one_sentence` is what keeps them
+/// together while they should be together.
+///
+/// **Six states, one sentence**: no live code, a code that expired, a wrong
+/// code, a wrong code that was the last guess, an account switched off
+/// between the code and the answer, and an address that never had one. The
+/// remedy is the same for all six, and four of them would say whether this
+/// Firetower knows the address.
+pub const NOT_THE_CODE: &str = "That code is wrong or has expired. Send another code.";
+
+/// A code asked for on a deployment that does not sign anybody in with one.
+///
+/// Reached by a client that did not read `/bootstrap`, and by one whose
+/// deployment changed under an open page. **Every self-hosted installation
+/// answers this**, which is the ordinary case rather than a fault.
+///
+/// It points at a person rather than at a setting, on
+/// [`NO_FIRST_SIGNIN_HERE`]'s reasoning: there is no sign-in pane in either
+/// client, and the remedy that works is a password.
+pub const NO_CODE_SIGNIN_HERE: &str =
+    "This Firetower doesn't sign in with a code. Ask an administrator for a password.";
+
+/* ── Read by somebody signing in with Google ─────────────────────────── */
+
+/// Google asked for on a deployment with no registered client.
+///
+/// [`NO_CODE_SIGNIN_HERE`]'s shape and its reasoning, one door along.
+pub const NO_GOOGLE_HERE: &str =
+    "This Firetower doesn't sign in with Google. Ask an administrator for a password.";
+
+/// The round trip to Google did not come back with an account.
+///
+/// **Five states and one sentence, for the group above's reason and one
+/// more.** Google refused, the person pressed *Cancel*, the code would not
+/// exchange, the token came back without an address, and the address came
+/// back unverified. None of them is a fact about this Firetower, and none of
+/// them is actionable past trying again.
+///
+/// It names the other way in, because there is one on the same page and
+/// somebody whose Google account will not work needs to know they are not
+/// stuck.
+pub const GOOGLE_DID_NOT_SIGN_YOU_IN: &str =
+    "Google didn't sign you in. Try again, or use your email address.";
+
+/// The handle minted when the round trip started is gone.
+///
+/// Spent, past its ten minutes, or lost to a restart of the control plane.
+/// All three are answered by starting again, which costs nothing.
+/// [`FIRST_SIGNIN_OVER`] is the same sentence one door along, and this one
+/// does not name an address because this path never asked for one.
+pub const GOOGLE_SIGNIN_OVER: &str = "This sign-in has expired. Start again.";
+
+/// A Google account on a domain this installation does not accept.
+///
+/// **Said plainly rather than folded into [`GOOGLE_DID_NOT_SIGN_YOU_IN`]**,
+/// which is the one place this path parts from the uniform answers above
+/// it. `auth_policy.google_domains` is the administrator's list, and
+/// somebody refused by it has proved an address to Google already — there is
+/// nothing left to keep from them, and *try again* would be advice that can
+/// never work. It is the same call `ALREADY_HAS_A_PASSWORD` makes.
+///
+/// It does not name the domains. Which ones are accepted is a fact about the
+/// installation, and the person reading this cannot act on it.
+pub const GOOGLE_DOMAIN_NOT_ACCEPTED: &str =
+    "That Google account isn't on a domain this Firetower accepts. Ask an administrator.";
+
+/// A code sign-in on a deployment that has a Google domain list.
+///
+/// **A refusal rather than a quiet admission**, because the list is the
+/// administrator's statement about who may be here and a code door beside it
+/// would be the way round it. Reached only where both are standing, which
+/// the write path warns about.
+pub const CODE_IS_NOT_IN_THE_DOMAIN_LIST: &str =
+    "This Firetower signs in with Google. Use Continue with Google.";
+
 /// An allowlist that permits only the first sign-in.
 ///
 /// **Read by an operator at start-up, and it refuses to come up**, which is
@@ -411,6 +509,36 @@ pub fn would_not_prove(ways: &[Way]) -> String {
 pub const NO_ADDRESS_OF_YOUR_OWN: &str =
     "A code goes to your own address, and your account has none. Add one in Account first.";
 
+/// Permitting a code that is the whole way in.
+///
+/// **A warning, not a refusal, and the consequence is the first sentence.**
+/// What an administrator has just done is make every account on this
+/// installation reachable by whoever reads its email. That is the product on
+/// a deployment that issues no passwords; it is a change of kind on one that
+/// does, and the person making it should read the kind rather than the
+/// mechanism.
+///
+/// Refusing was considered and is wrong: it is a legitimate policy, it is the
+/// one Firetower Cloud runs on, and an administrator who means it has nowhere
+/// else to say so.
+///
+/// **It names the accounts with passwords because that is the surprise.**
+/// Somebody permitting this beside `password` is likely to read it as a
+/// second door for people who have not set one up — the shape
+/// `code+password` actually has. It is not that, and the sentence says so
+/// before they have to find out.
+///
+/// Said at the write path and at start-up, which is `not_wired_here`'s
+/// line: both are read by whoever made the change, and neither stops a
+/// deployment that meant it.
+pub fn a_code_is_a_whole_way_in() -> String {
+    format!(
+        "{} signs somebody in with an emailed code and nothing else. Anybody who can read \
+         an account's email can sign in as them, including accounts that have a password.",
+        Way::Code.name(),
+    )
+}
+
 /// Other accounts that no code can reach.
 ///
 /// A warning rather than a refusal. Refusing on their behalf would make the
@@ -550,8 +678,13 @@ mod tests {
             any_of(&[Way::Password, Way::PasswordCode, Way::Google]),
             "password, password+code or google"
         );
-        assert!(nothing_this_build_can_finish(&[Way::Google])
-            .ends_with("Permit password, password+code or code+password instead."));
+        assert!(
+            nothing_this_build_can_finish(&[Way::Google]).ends_with(
+                "Permit password, password+code, code+password, code or google instead."
+            ),
+            "{}",
+            nothing_this_build_can_finish(&[Way::Google])
+        );
     }
 
     /// The wait the signup refusal quotes is the window, and it is a
@@ -620,5 +753,97 @@ mod tests {
         assert!(
             would_not_prove(&[Way::Password, Way::Google]).contains("password and google don't")
         );
+    }
+
+    /// **The two code doors refuse in one sentence.**
+    ///
+    /// They are two constants because they are two doors and a reword of one
+    /// must not silently change the other. They hold the same words because
+    /// the reader is the same person looking at the same field with the same
+    /// control under it, and three names for one failure on two screens is
+    /// how somebody starts wondering which of them they have got.
+    ///
+    /// Compared rather than written out twice, on
+    /// `the_two_network_refusals_are_one_sentence_with_one_noun_changed`'s
+    /// model: the day somebody rewrites one of them, this is what says the
+    /// other has to move with it or stop being a pair.
+    #[test]
+    fn the_two_code_refusals_are_one_sentence() {
+        assert_eq!(NOT_THE_CODE, NOT_THE_FIRST_CODE);
+
+        // And the sentence names the control that fixes it, which is the
+        // property that would survive a reword and is worth holding apart
+        // from the equality above.
+        assert!(NOT_THE_CODE.contains("Send another code"), "{NOT_THE_CODE}");
+    }
+
+    /// **Every refusal a stranger can reach says what this Firetower does,
+    /// and none of them says anything about the address.**
+    ///
+    /// The group these belong to is the one enumeration rule applies to:
+    /// a door that creates an account for an address it has never seen must
+    /// not become a way to ask which addresses it knows. The sentences are
+    /// the last place that could leak, so they are checked as a set rather
+    /// than one at a time — a sixth refusal added to the group and left out
+    /// of this list is the way the set stops being a set.
+    #[test]
+    fn nothing_a_stranger_is_told_depends_on_the_address() {
+        let at_the_door = [
+            NOT_THE_CODE,
+            NO_CODE_SIGNIN_HERE,
+            NO_GOOGLE_HERE,
+            GOOGLE_DID_NOT_SIGN_YOU_IN,
+            GOOGLE_SIGNIN_OVER,
+            GOOGLE_DOMAIN_NOT_ACCEPTED,
+            CODE_IS_NOT_IN_THE_DOMAIN_LIST,
+        ];
+        for said in at_the_door {
+            assert!(!said.is_empty());
+            for leak in ["account exists", "no account", "already", "not registered"] {
+                assert!(
+                    !said.to_lowercase().contains(leak),
+                    "`{said}` says whether this Firetower knows the address"
+                );
+            }
+            // Every one of them is a whole sentence a person can read.
+            assert!(
+                said.ends_with('.') && said.chars().next().is_some_and(char::is_uppercase),
+                "`{said}` is not a sentence"
+            );
+        }
+
+        // **The control.** The loop above passes against an empty list and
+        // against a list of strings that happen not to contain four
+        // substrings, so the thing it is checking is stated separately: the
+        // refusals exist, and one of them would fail the check if it said
+        // what it must not.
+        assert_eq!(at_the_door.len(), 7);
+        assert!(
+            "That address already has an account."
+                .to_lowercase()
+                .contains("already"),
+            "the check cannot detect the leak it is written for"
+        );
+    }
+
+    /// The warning an administrator reads when they permit a bare code.
+    ///
+    /// **The consequence is first and the mechanism is second**, which is
+    /// the whole of why this sentence is not *code is now permitted*.
+    #[test]
+    fn permitting_a_bare_code_says_what_it_does_to_an_existing_account() {
+        let said = a_code_is_a_whole_way_in();
+        assert!(said.starts_with("code "), "{said}");
+        assert!(
+            said.contains("Anybody who can read an account's email can sign in as them"),
+            "{said}"
+        );
+        assert!(
+            said.contains("including accounts that have a password"),
+            "the surprise is the accounts that already have one: {said}"
+        );
+        // It is not a refusal, so it must not tell anybody to do something
+        // else instead.
+        assert!(!said.contains("Permit"), "{said}");
     }
 }

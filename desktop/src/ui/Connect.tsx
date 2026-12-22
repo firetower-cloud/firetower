@@ -22,17 +22,31 @@ import { remember, servers } from "~/servers";
 import { holdTemporary } from "~/ui/NewPassword";
 import { SecondStep } from "~/ui/SignInCode";
 import { FirstStep } from "~/ui/FirstSignIn";
+import { CloudDoor } from "~/ui/CloudSignIn";
 import { FIRST_TIME_HERE } from "~/ui/signin-copy";
+import { installedApp } from "~/installed-app";
 import {
   again,
   answer,
+  answerACode,
   answerFirstCode,
+  anotherCode,
   anotherFirstCode,
+  askForACode,
+  atTheDoor,
   AT_THE_ADDRESS,
+  AT_THE_DOOR,
   canSetUpAnAccount,
   chooseFirstPassword,
+  claimGoogle,
+  GOOGLE_HANDLE,
+  GOOGLE_PROBLEM,
+  landedFromGoogle,
   settingUp,
   setUpAnAccount,
+  signsInWithACode,
+  signsInWithGoogle,
+  startGoogle,
   AT_THE_PASSWORD,
   knock,
   onward,
@@ -464,7 +478,16 @@ export function Who({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
-  const [door, setDoor] = useState<Door>(from ?? AT_THE_PASSWORD);
+  /* **Where the door opens is the deployment's, not this component's.** A
+     Firetower that holds no passwords must not draw a username field, and
+     one that holds nothing else must not draw an address field. `from` is
+     the test seam and overrides both. */
+  const [door, setDoor] = useState<Door>(from ?? (atTheDoor(boot) ? AT_THE_DOOR : AT_THE_PASSWORD));
+  /* Whether another code has just been asked for, so the resend control can
+     say so. Not on the `Door`: nothing about it survives a request, and a
+     field on the state would have to be carried through every branch that
+     builds one. */
+  const [sentAgain, setSentAgain] = useState(false);
   /* The first sign-in's own three fields. Separate from `username` and
      `password` above because they are a different form: somebody who gets
      half way through setting up and goes back to sign in should not find
@@ -475,6 +498,22 @@ export function Who({
 
   const open = boot.authModes.includes("open");
   const proxyOnly = !boot.authModes.includes("password") && boot.authModes.includes("proxy");
+  /**
+   * Whether to draw the Google button.
+   *
+   * **Two conditions, and only the first is the server's.** `/bootstrap`
+   * says whether the deployment offers Google; whether *this* client can
+   * receive a browser redirect is a fact about the shell. An installed app
+   * has no address bar for Google to come back to, which is the same thing
+   * the proxy branch below has said in those words since it was written —
+   * *that needs a browser, and the app cannot do it yet*.
+   *
+   * So the button is drawn on a served page and nowhere else, and the
+   * phone and the packaged app go on drawing what they drew. A loopback
+   * redirect through the system browser is the piece of work that changes
+   * this, and it is not this one.
+   */
+  const withGoogle = signsInWithGoogle(boot) && !installedApp();
 
   useEffect(() => {
     // Nothing stands in front of this one; there is nobody to be.
@@ -615,6 +654,101 @@ export function Who({
     apply(next);
   };
 
+  /* ── The one page: Google, or an address and a code ──────────────── */
+
+  /**
+   * Ask for a code, and ask again.
+   *
+   * One handler for both controls, because they are one request —
+   * `sendAFirstCode`'s shape one door along, and `sending` rather than
+   * `busy` once there is a code form so asking again does not grey out the
+   * field somebody is typing in.
+   */
+  const sendACode = async () => {
+    const asking = door.at === "sent";
+    if (asking) setSending(true);
+    else setBusy(true);
+    const next = asking && door.at === "sent" ? await anotherCode(url, door) : await askForACode(url, email);
+    setSending(false);
+    setBusy(false);
+    if (next.at === "sent") {
+      setCode("");
+      setSentAgain(asking);
+    }
+    apply(next);
+  };
+
+  /** The code, answered. The parameter defaults to the field, as `send`. */
+  const answerTheCode = async (typed: string = code) => {
+    if (door.at !== "sent") return;
+    setBusy(true);
+    const next = await answerACode(url, door, typed);
+    setBusy(false);
+    if (next.at === "sent") setCode("");
+    apply(next);
+  };
+
+  /** Back to the address, from the code. */
+  const toTheDoor = () => {
+    setCode("");
+    setSentAgain(false);
+    setDoor(AT_THE_DOOR);
+  };
+
+  /**
+   * Leave for Google.
+   *
+   * **The navigation is here and the decision is in the sequencer**, which
+   * is this split's whole rule: `startGoogle` answers where to go or a
+   * sentence saying why not, and assigning `location` is the one thing a
+   * test cannot do. `back_to` is this page's own path so somebody who was
+   * sent a deep link lands back on it.
+   */
+  const goToGoogle = async () => {
+    setBusy(true);
+    const leaving = await startGoogle(url, globalThis.location?.pathname ?? "/");
+    if (!leaving.go) {
+      setBusy(false);
+      apply(leaving.door);
+      return;
+    }
+    globalThis.location?.assign(leaving.to);
+  };
+
+  /**
+   * Finish a Google round trip the browser has just come back from.
+   *
+   * **The handle is taken out of the address bar before it is spent**, and
+   * that order is the point: it is good for one use, so a page that
+   * reloaded with it still there would answer *this sign-in has expired*
+   * to somebody who had in fact just signed in. Until it is stripped it is
+   * also in history and in any referrer this page sends.
+   *
+   * Runs once, on mount. Nothing else in this component can put a handle
+   * in the URL, so there is nothing to re-run for.
+   */
+  useEffect(() => {
+    const landed = landedFromGoogle(globalThis.location?.search ?? "");
+    if (landed.what === "nothing") return;
+
+    const url_ = new URL(globalThis.location!.href);
+    url_.searchParams.delete(GOOGLE_HANDLE);
+    url_.searchParams.delete(GOOGLE_PROBLEM);
+    globalThis.history?.replaceState({}, "", url_.toString());
+
+    if (landed.what === "problem") {
+      setDoor(landed.door);
+      return;
+    }
+    setBusy(true);
+    void claimGoogle(url, landed.handle).then((next) => {
+      setBusy(false);
+      apply(next);
+    });
+    // Once, on mount. See above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <>
       {/* **What was found, before you say who you are.** It was a sage-ringed
@@ -646,9 +780,26 @@ export function Who({
           password the question has been answered, and leaving *Who are you
           here?* over a code form is the screen describing the step before the
           one somebody is on. */}
-      {!pastThePassword(door) && <h1 className="mt-6">Who are you here?</h1>}
+      {!pastThePassword(door) && !atTheDoor(boot) && <h1 className="mt-6">Who are you here?</h1>}
 
-      {settingUp(door) ? (
+      {door.at === "door" || door.at === "sent" ? (
+        <CloudDoor
+          door={door}
+          email={email}
+          onEmail={setEmail}
+          code={code}
+          onCode={setCode}
+          withGoogle={withGoogle}
+          withACode={signsInWithACode(boot)}
+          onGoogle={goToGoogle}
+          onSend={sendACode}
+          onAnswer={answerTheCode}
+          onBack={toTheDoor}
+          busy={busy}
+          sending={sending}
+          sent={sentAgain}
+        />
+      ) : settingUp(door) ? (
         <FirstStep
           door={door}
           email={email}
@@ -739,7 +890,10 @@ export function Who({
           actually asking. Only while the password is the question: the code
           step offers its own way back, and a forgotten password is not what
           anybody is stuck on there. */}
-      {!pastThePassword(door) && (
+      {/* **Not on the passwordless door**, which has neither a password to
+          have forgotten nor an account to set up: the one page does both,
+          and `CloudDoor` draws its own two lines. */}
+      {!pastThePassword(door) && !atTheDoor(boot) && (
         <>
           <p className="alt">Forgotten it? Ask an administrator to reset it.</p>
           {/* **One line, and only where the deployment offers it.**

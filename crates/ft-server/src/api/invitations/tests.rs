@@ -127,6 +127,7 @@ async fn fixture_with(relay: Option<&String>) -> Fixture {
         // Renting is off, as it is on almost every installation.
         machines: None,
         selling: None,
+        google: None,
     };
 
     Fixture {

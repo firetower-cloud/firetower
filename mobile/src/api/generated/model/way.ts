@@ -29,4 +29,5 @@ export const Way = {
   'password+code': 'password+code',
   google: 'google',
   'code+password': 'code+password',
+  code: 'code',
 } as const;

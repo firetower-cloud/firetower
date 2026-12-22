@@ -1957,6 +1957,55 @@ impl Accounts {
         }))
     }
 
+    /// The account at this address that an emailed code may sign in, if
+    /// there is one.
+    ///
+    /// **[`Self::account_without_a_password_at`] with the password term
+    /// taken out, and that one term is the whole difference between the two
+    /// ways.** `code+password` is for an account that has never had a
+    /// password; [`crate::auth::policy::Way::Code`] is for anybody. Two
+    /// terms are left and each closes something:
+    ///
+    /// ```text
+    /// lower(email) = lower($1)   an address, matched the way every other
+    ///                            statement here matches one
+    /// disabled IS NOT TRUE       an account somebody switched off is not
+    ///                            one a code may open
+    /// ```
+    ///
+    /// **A separate statement rather than a flag on the other one.** They
+    /// are read by two doors with two different arguments behind them, and
+    /// a boolean parameter is how `NOT has_had_a_password` comes to be
+    /// dropped from the first door by somebody editing the second.
+    ///
+    /// **`None` is not a refusal the caller may describe**, which is this
+    /// door's version of the rule on the statement above: an address with
+    /// no account and an account that has been switched off are one answer,
+    /// and `api::auth::code_signin` answers both exactly as it answers an
+    /// address it did find.
+    ///
+    /// Not filtered by organisation, for [`Self::account_at`]'s reason.
+    pub async fn account_a_code_may_sign_in(
+        &self,
+        email: &str,
+    ) -> Result<Option<(UserId, String)>> {
+        let row = sqlx::query(
+            "SELECT id, email FROM users
+              WHERE lower(email) = lower($1)
+                AND disabled IS NOT TRUE",
+        )
+        .bind(email.trim())
+        .fetch_optional(&self.pool)
+        .await
+        .context("looking for an account a code could sign in")?;
+        Ok(row.map(|r| {
+            (
+                UserId::from_stored(r.get::<String, _>("id")),
+                r.get::<String, _>("email"),
+            )
+        }))
+    }
+
     /// An account for somebody who has been invited, with **no membership**.
     ///
     /// [`Self::create_user`] with one statement left out, and that statement

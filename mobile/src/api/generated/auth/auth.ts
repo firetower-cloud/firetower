@@ -29,13 +29,18 @@ import type {
   ApiError,
   ChangeSignInPolicy,
   CodeAnswer,
+  CodeOnItsWay,
   CodeSent,
+  CodeSignIn,
+  CodeSignInAnswer,
   Credentials,
   FirstCodeAccepted,
   FirstCodeAnswer,
   FirstCodeSent,
   FirstPasswordChoice,
   FirstSignIn,
+  GoogleClaim,
+  GoogleStarted,
   Me,
   NewEmail,
   NewPassword,
@@ -43,6 +48,7 @@ import type {
   SignInPolicy,
   SignUp,
   SignedIn,
+  StartGoogle,
   SwitchTo,
   User
 } from '../model';
@@ -250,6 +256,188 @@ export const useAnswerChallenge = <TError = ApiError,
         TContext
       > => {
       return useMutation(getAnswerChallengeMutationOptions(options), queryClient);
+    }
+    export const getCodeSigninUrl = () => {
+
+
+
+
+  return `/api/v1/auth/code`
+}
+
+/**
+ * **Answers 200 whatever it finds**, including for an address this
+ * Firetower has never heard of and for one whose account is switched off,
+ * and takes the same time over it either way. See the note above this
+ * group.
+ * @summary Email a code to this address, making an account for it if there is none.
+ */
+export const codeSignin = async (codeSignIn: CodeSignIn, options?: Parameters<typeof http>[1]): Promise<CodeOnItsWay> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<CodeOnItsWay>(getCodeSigninUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(codeSignIn)
+  }
+);}
+
+
+
+
+
+export const getCodeSigninMutationKey = () => ['codeSignin'] as const;
+
+export const getCodeSigninMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof codeSignin>>, TError,CodeSigninMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof codeSignin>>, TError,CodeSigninMutationVariables, TContext> => {
+
+const mutationKey = getCodeSigninMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof codeSignin>>, CodeSigninMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  codeSignin(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CodeSigninMutationResult = NonNullable<Awaited<ReturnType<typeof codeSignin>>>
+    export type CodeSigninMutationBody = CodeSignIn
+    export type CodeSigninMutationError = ApiError
+    export type CodeSigninMutationVariables = {data: CodeSignIn}
+
+    /**
+ * @summary Email a code to this address, making an account for it if there is none.
+ */
+export const useCodeSignin = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof codeSignin>>, TError,CodeSigninMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof codeSignin>>,
+        TError,
+        CodeSigninMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCodeSigninMutationOptions(options), queryClient);
+    }
+    export const getAnswerCodeSigninUrl = () => {
+
+
+
+
+  return `/api/v1/auth/code/answer`
+}
+
+/**
+ * **This is where the way finishes.** The code came out of the mailbox on
+ * the account, so the address is proven and every invitation waiting on it
+ * becomes a membership — `accounts::prove_email`, the same transaction
+ * `password+code` runs.
+ * @summary Answer the code, and be signed in.
+ */
+export const answerCodeSignin = async (codeSignInAnswer: CodeSignInAnswer, options?: Parameters<typeof http>[1]): Promise<SignedIn> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<SignedIn>(getAnswerCodeSigninUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(codeSignInAnswer)
+  }
+);}
+
+
+
+
+
+export const getAnswerCodeSigninMutationKey = () => ['answerCodeSignin'] as const;
+
+export const getAnswerCodeSigninMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof answerCodeSignin>>, TError,AnswerCodeSigninMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof answerCodeSignin>>, TError,AnswerCodeSigninMutationVariables, TContext> => {
+
+const mutationKey = getAnswerCodeSigninMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof answerCodeSignin>>, AnswerCodeSigninMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  answerCodeSignin(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AnswerCodeSigninMutationResult = NonNullable<Awaited<ReturnType<typeof answerCodeSignin>>>
+    export type AnswerCodeSigninMutationBody = CodeSignInAnswer
+    export type AnswerCodeSigninMutationError = ApiError
+    export type AnswerCodeSigninMutationVariables = {data: CodeSignInAnswer}
+
+    /**
+ * @summary Answer the code, and be signed in.
+ */
+export const useAnswerCodeSignin = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof answerCodeSignin>>, TError,AnswerCodeSigninMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof answerCodeSignin>>,
+        TError,
+        AnswerCodeSigninMutationVariables,
+        TContext
+      > => {
+      return useMutation(getAnswerCodeSigninMutationOptions(options), queryClient);
     }
     export const getChangeEmailUrl = () => {
 
@@ -617,6 +805,316 @@ export const useChooseFirstPassword = <TError = ApiError,
         TContext
       > => {
       return useMutation(getChooseFirstPasswordMutationOptions(options), queryClient);
+    }
+    export const getGoogleCallbackUrl = () => {
+
+
+
+
+  return `/api/v1/auth/google/callback`
+}
+
+/**
+ * **Every exit is a redirect to this installation's own interface**,
+ * including every failure, and that is the whole shape of this handler. A
+ * person who pressed *Continue with Google* and changed their mind is
+ * looking at Google's screen; what they should find when they come back is
+ * the sign-in page they left, not a bare error document on an API path with
+ * no way back to the product.
+ *
+ * `api::connectors::connector_callback` renders a page instead, and the
+ * difference is who is reading. That one is a tab somebody opened out of a
+ * settings pane and will close; this one is the one window they are trying
+ * to get into Firetower through.
+ * @summary Where Google sends the browser back to.
+ */
+export const googleCallback = async ( options?: Parameters<typeof http>[1]): Promise<unknown> => {
+
+  return http<unknown>(getGoogleCallbackUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGoogleCallbackQueryKey = () => {
+    return [
+    `/api/v1/auth/google/callback`
+    ] as const;
+    }
+
+
+export const getGoogleCallbackQueryOptions = <TData = Awaited<ReturnType<typeof googleCallback>>, TError = void>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof googleCallback>>, TError, TData>>, request?: SecondParameter<typeof http>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGoogleCallbackQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof googleCallback>>> = ({ signal }) => googleCallback({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof googleCallback>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GoogleCallbackQueryResult = NonNullable<Awaited<ReturnType<typeof googleCallback>>>
+export type GoogleCallbackQueryError = void
+
+
+export function useGoogleCallback<TData = Awaited<ReturnType<typeof googleCallback>>, TError = void>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof googleCallback>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof googleCallback>>,
+          TError,
+          Awaited<ReturnType<typeof googleCallback>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGoogleCallback<TData = Awaited<ReturnType<typeof googleCallback>>, TError = void>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof googleCallback>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof googleCallback>>,
+          TError,
+          Awaited<ReturnType<typeof googleCallback>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGoogleCallback<TData = Awaited<ReturnType<typeof googleCallback>>, TError = void>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof googleCallback>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Where Google sends the browser back to.
+ */
+
+export function useGoogleCallback<TData = Awaited<ReturnType<typeof googleCallback>>, TError = void>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof googleCallback>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGoogleCallbackQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+/**
+ * @summary Where Google sends the browser back to.
+ */
+export const useSetGoogleCallbackQueryData = () => {
+  const queryClient = useQueryClient();
+  return (updater: Awaited<ReturnType<typeof googleCallback>> | undefined | ((old: Awaited<ReturnType<typeof googleCallback>> | undefined) => Awaited<ReturnType<typeof googleCallback>> | undefined), $exactMatch: boolean = true) => {
+    queryClient.setQueriesData<Awaited<ReturnType<typeof googleCallback>>>({ exact: $exactMatch, queryKey: getGoogleCallbackQueryKey() }, updater);
+  };
+}
+
+/**
+ * @summary Where Google sends the browser back to.
+ */
+export const useGetGoogleCallbackQueryData = () => {
+  const queryClient = useQueryClient();
+  return () =>
+    queryClient.getQueryData<Awaited<ReturnType<typeof googleCallback>>>(getGoogleCallbackQueryKey());
+}
+
+
+export const getClaimGoogleUrl = () => {
+
+
+
+
+  return `/api/v1/auth/google/claim`
+}
+
+/**
+ * **The handle is spent on first use**, so a page that reloads with it
+ * still in the address bar gets the same refusal a replay does — which is
+ * why the client strips it the moment it has read it.
+ * @summary Trade the handle the redirect carried for a session.
+ */
+export const claimGoogle = async (googleClaim: GoogleClaim, options?: Parameters<typeof http>[1]): Promise<SignedIn> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<SignedIn>(getClaimGoogleUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(googleClaim)
+  }
+);}
+
+
+
+
+
+export const getClaimGoogleMutationKey = () => ['claimGoogle'] as const;
+
+export const getClaimGoogleMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof claimGoogle>>, TError,ClaimGoogleMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof claimGoogle>>, TError,ClaimGoogleMutationVariables, TContext> => {
+
+const mutationKey = getClaimGoogleMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof claimGoogle>>, ClaimGoogleMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  claimGoogle(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ClaimGoogleMutationResult = NonNullable<Awaited<ReturnType<typeof claimGoogle>>>
+    export type ClaimGoogleMutationBody = GoogleClaim
+    export type ClaimGoogleMutationError = ApiError
+    export type ClaimGoogleMutationVariables = {data: GoogleClaim}
+
+    /**
+ * @summary Trade the handle the redirect carried for a session.
+ */
+export const useClaimGoogle = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof claimGoogle>>, TError,ClaimGoogleMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof claimGoogle>>,
+        TError,
+        ClaimGoogleMutationVariables,
+        TContext
+      > => {
+      return useMutation(getClaimGoogleMutationOptions(options), queryClient);
+    }
+    export const getStartGoogleUrl = () => {
+
+
+
+
+  return `/api/v1/auth/google/start`
+}
+
+/**
+ * **Answers a URL rather than redirecting**, because the caller is a page
+ * script rather than a navigation: it reads this and sets `location`, which
+ * keeps the decision to leave on the client where a person pressed a
+ * button. `api::connectors::start_connector_authorization` answers the same
+ * shape one door along.
+ * @summary Begin a Google sign-in.
+ */
+export const startGoogle = async (startGoogleBody: StartGoogle, options?: Parameters<typeof http>[1]): Promise<GoogleStarted> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<GoogleStarted>(getStartGoogleUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(startGoogleBody)
+  }
+);}
+
+
+
+
+
+export const getStartGoogleMutationKey = () => ['startGoogle'] as const;
+
+export const getStartGoogleMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startGoogle>>, TError,StartGoogleMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof startGoogle>>, TError,StartGoogleMutationVariables, TContext> => {
+
+const mutationKey = getStartGoogleMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startGoogle>>, StartGoogleMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  startGoogle(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartGoogleMutationResult = NonNullable<Awaited<ReturnType<typeof startGoogle>>>
+    export type StartGoogleMutationBody = StartGoogle
+    export type StartGoogleMutationError = ApiError
+    export type StartGoogleMutationVariables = {data: StartGoogle}
+
+    /**
+ * @summary Begin a Google sign-in.
+ */
+export const useStartGoogle = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startGoogle>>, TError,StartGoogleMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startGoogle>>,
+        TError,
+        StartGoogleMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartGoogleMutationOptions(options), queryClient);
     }
     export const getLoginUrl = () => {
 

@@ -411,6 +411,7 @@ mod tests {
             // Not read by the rule under test, deliberately. See the comment
             // in `set_telemetry_settings` on why it is `billing` and not this.
             selling: None,
+            google: None,
         };
 
         Fixture {
