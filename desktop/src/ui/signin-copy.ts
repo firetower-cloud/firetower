@@ -392,3 +392,116 @@ export const BACK_TO_SIGN_IN = "Sign in with a password";
  */
 export const codeSentTo = (email: string, minutes: number) =>
   `A code sent to ${email} expires in ${minutes} minutes.`;
+
+/* ── The one page: Google, or an address and a code ───────────────────── */
+//
+// **The approved prototype's words, character for character.** Everything in
+// this block is drawn on the cloud sign-in page and was settled before any
+// of it was built; `cloud-signin.test.tsx` compares the markup against these
+// constants, so a reword here is a reword of the page and nothing else is
+// needed to make it one.
+//
+// Five of them are the server's and are quoted the way the eight above are —
+// see the head of this file for why that is not merely tidiness.
+
+/** The page's heading. */
+export const SIGN_IN_TO_FIRETOWER = "Sign in to Firetower";
+
+/** What Firetower is, under the heading. */
+export const RUN_ANY_CODING_AGENT = "Run any coding agent, on your own servers";
+
+/** The Google button. Google's own wording, which their brand terms ask for. */
+export const CONTINUE_WITH_GOOGLE = "Continue with Google";
+
+/**
+ * Between the two ways in.
+ *
+ * Upper case because it is a divider rather than a word in a sentence, and
+ * it is in here rather than inline so the page has no strings of its own.
+ */
+export const OR = "OR";
+
+/** What the address field expects. A placeholder, not a label. */
+export const EMAIL_PLACEHOLDER = "you@company.com";
+
+/**
+ * The terms, under the two controls.
+ *
+ * **It is on the first screen and not the second**, because that is where
+ * the decision is: *continuing* is pressing either of the two controls above
+ * it, and a notice under a code field would be after the fact.
+ *
+ * The two links are the page's; this is the sentence they sit in.
+ */
+export const BY_CONTINUING = "By continuing you agree to the";
+export const TERMS = "Terms";
+export const PRIVACY_POLICY = "Privacy Policy";
+
+/**
+ * What a code sent by the one page says.
+ *
+ * **It states the send plainly where `codeMaybeSent` hedges**, and the
+ * difference is what each one must not say rather than how sure either is.
+ * That one hedges on whether the address *has an account waiting*, which
+ * `/auth/first-signin` must not disclose. This door makes an account for an
+ * address it does not know, so there is no such fact to protect: a code goes
+ * to every address that can receive one, and saying so is true for the
+ * reader and discloses nothing about this Firetower.
+ *
+ * **What it still does not claim** is that the message arrived. An account
+ * switched off, a relay that refused and an allowance already spent all
+ * answer exactly as a send does — which is four outcomes behind one
+ * sentence, and the one the person can act on is a typo. The address is
+ * echoed for that reason and for `codeMaybeSent`'s: it is their own input
+ * handed back.
+ *
+ * The expiry is read from the response rather than written down, so a server
+ * that changes how long a code lives changes this sentence with it.
+ */
+export const weSentACodeTo = (email: string, minutes: number) =>
+  `We sent a code to ${email}. It expires in ${minutes} minutes.`;
+
+/* The heading over the code and the button that asks for one are
+   [`CHECK_YOUR_EMAIL`] and [`SEND_A_CODE`] above, reused rather than
+   restated. The prototype's words for both are already this file's words
+   for them, and two constants holding one string is how one of them comes
+   to be reworded alone. */
+
+/** Answer it. Not *Confirm this address*, which is `code+password`'s word
+    for a step that is not the last one: this one signs you in. */
+export const SIGN_IN = "Sign in";
+
+/** Start again with a different address. */
+export const USE_A_DIFFERENT_ADDRESS = "Use a different address";
+
+/** What the resend control says once it has been pressed. */
+export const CODE_SENT = "Code sent";
+
+/* ── The server's, quoted verbatim from crates/ft-server/src/auth/copy.rs ── */
+
+/** A code that will not sign anybody in. Six states, one sentence. */
+export const NOT_THE_CODE = "That code is wrong or has expired. Send another code.";
+
+/** A code sign-in asked for where the deployment does not offer one. */
+export const NO_CODE_SIGNIN_HERE =
+  "This Firetower doesn't sign in with a code. Ask an administrator for a password.";
+
+/** Google asked for where there is no registered client. */
+export const NO_GOOGLE_HERE =
+  "This Firetower doesn't sign in with Google. Ask an administrator for a password.";
+
+/**
+ * The round trip to Google did not come back with an account.
+ *
+ * Five states, one sentence, and it names the other way in because there is
+ * one on the same page.
+ */
+export const GOOGLE_DID_NOT_SIGN_YOU_IN =
+  "Google didn't sign you in. Try again, or use your email address.";
+
+/** The handle the redirect carried is spent, expired, or lost to a restart. */
+export const GOOGLE_SIGNIN_OVER = "This sign-in has expired. Start again.";
+
+/** A Google account on a domain this installation does not accept. */
+export const GOOGLE_DOMAIN_NOT_ACCEPTED =
+  "That Google account isn't on a domain this Firetower accepts. Ask an administrator.";

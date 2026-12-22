@@ -1,0 +1,267 @@
+/**
+ * The one page: Google, or an address and a code.
+ *
+ * Drawn by `Connect`'s `Who` in place of the password fields, on a
+ * deployment whose `/bootstrap` offers `code` or `google`. It is a function
+ * of the [`Door`] and nothing else — no state, no requests — for
+ * `SignInCode.tsx`'s reason: the question worth asking of a sign-in screen
+ * is what it *draws*, and a test can only ask that of a component it can
+ * call and walk the output of.
+ *
+ * ## Two screens and one card, which is the approved design
+ *
+ * The prototype is two states of one page: the address and the code. There
+ * is no third. `code+password`'s third screen — *Choose your password* —
+ * is the whole of what this way does not have, and `FirstSignIn.tsx` is
+ * still where it lives for the deployments that do.
+ *
+ * **`FirstSignIn.tsx` is not deleted, and that is deliberate against the
+ * letter of the request.** The page the owner wants gone is the second
+ * screen *on the cloud*, and on the cloud there is no second screen: this
+ * file is the whole door. That component is also the invitation screen a
+ * self-hosted installation draws for `code+password`, and deleting it would
+ * take the only way an invited colleague completes their account on every
+ * installation that is not the cloud — which is the regression the whole
+ * release is shaped around avoiding. Nothing routes to it from here.
+ *
+ * ## The words are the prototype's
+ *
+ * Every string is a constant in `ui/signin-copy.ts` and every one of them
+ * was settled before this was built. `cloud-signin.test.tsx` compares the
+ * markup against those constants, so the page cannot drift from the design
+ * without a red suite.
+ */
+import { Loader2 } from "lucide-react";
+import { CodeBoxes } from "~/ui/SignInCode";
+import { DIGITS, digits, minutes, type Door } from "~/signin";
+import {
+  BY_CONTINUING,
+  CHECK_YOUR_EMAIL,
+  CODE_SENT,
+  CONTINUE_WITH_GOOGLE,
+  EMAIL_FIELD,
+  EMAIL_PLACEHOLDER,
+  OR,
+  PRIVACY_POLICY,
+  RUN_ANY_CODING_AGENT,
+  SEND_A_CODE,
+  SENDING,
+  SIGN_IN,
+  SIGN_IN_TO_FIRETOWER,
+  TERMS,
+  USE_A_DIFFERENT_ADDRESS,
+  weSentACodeTo,
+} from "~/ui/signin-copy";
+
+/**
+ * Google's mark, as their brand guidelines require it: the four-colour G,
+ * unmodified, beside the words *Continue with Google*.
+ *
+ * Inline rather than from `lucide-react`, which has no brand marks and
+ * should not: a lucide glyph recoloured to look like this would be a
+ * trademark we drew ourselves.
+ */
+function GoogleMark() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true" className="shrink-0">
+      <path
+        fill="#4285F4"
+        d="M45.1 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h11.8c-.5 2.7-2 5-4.4 6.6v5.5h7.1c4.1-3.8 6.6-9.4 6.6-16.1z"
+      />
+      <path
+        fill="#34A853"
+        d="M24 46c6 0 11-2 14.6-5.4l-7.1-5.5c-2 1.3-4.5 2.1-7.5 2.1-5.8 0-10.6-3.9-12.4-9.1H4.3v5.7C7.9 41 15.4 46 24 46z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M11.6 28.1c-.4-1.3-.7-2.7-.7-4.1s.3-2.8.7-4.1v-5.7H4.3C2.8 17.1 2 20.4 2 24s.8 6.9 2.3 9.8l7.3-5.7z"
+      />
+      <path
+        fill="#EA4335"
+        d="M24 10.8c3.3 0 6.2 1.1 8.5 3.3l6.3-6.3C35 4.3 30 2 24 2 15.4 2 7.9 7 4.3 14.2l7.3 5.7c1.8-5.2 6.6-9.1 12.4-9.1z"
+      />
+    </svg>
+  );
+}
+
+export function CloudDoor({
+  door,
+  email,
+  onEmail,
+  code,
+  onCode,
+  withGoogle,
+  withACode,
+  onGoogle,
+  onSend,
+  onAnswer,
+  onBack,
+  busy,
+  sending,
+  sent,
+}: {
+  door: Door;
+  email: string;
+  onEmail: (v: string) => void;
+  code: string;
+  onCode: (v: string) => void;
+  /**
+   * Whether to draw the Google button.
+   *
+   * **Two conditions and the caller holds both**, because one of them is
+   * not the server's. `/bootstrap` says whether the deployment offers
+   * Google; whether *this client* can receive a browser redirect is a fact
+   * about the shell, and an installed app cannot. See `Connect`'s `Who`.
+   */
+  withGoogle: boolean;
+  /** Whether to draw the address field at all. */
+  withACode: boolean;
+  onGoogle: () => void;
+  onSend: () => void;
+  /**
+   * Answer the code.
+   *
+   * Takes the code rather than reading it off `code`, for `SecondStep`'s
+   * reason: the eighth digit sends the request itself, and the state
+   * holding it has not been written at the moment that happens.
+   */
+  onAnswer: (code?: string) => void;
+  /** Back to the address. Clears the code with it. */
+  onBack: () => void;
+  busy: boolean;
+  sending: boolean;
+  /** Whether another code has just been asked for, for the resend control. */
+  sent: boolean;
+}) {
+  if (door.at === "sent") {
+    const ready = digits(code).length === DIGITS;
+    return (
+      <>
+        <h1 className="mt-6">{CHECK_YOUR_EMAIL}</h1>
+        <p>{weSentACodeTo(door.email, minutes(door.expiresInSeconds))}</p>
+
+        {/* Remounted when the attempt moves on, which is what puts the
+            cursor back — `SignInCode`'s note has the whole of it. The key
+            is the address and whatever was last said, because those are
+            the two things that change when the field is emptied. */}
+        <CodeBoxes
+          key={`${door.email}:${door.said ?? ""}`}
+          code={code}
+          onCode={onCode}
+          onFull={onAnswer}
+          busy={busy}
+        />
+
+        {door.said && (
+          <p className="mt-2.5 text-center text-meta text-brick" data-testid="code-said">
+            {door.said}
+          </p>
+        )}
+
+        {/* Still here with the code sending itself, for `SecondStep`'s
+            reason: a form with no visible way to submit it is a screen you
+            have to have been told about. */}
+        <button
+          disabled={busy || !ready}
+          onClick={() => onAnswer()}
+          data-testid="sign-in"
+          className="btn primary go"
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} /> : SIGN_IN}
+        </button>
+
+        <button
+          disabled={sending || busy}
+          onClick={onSend}
+          data-testid="another-code"
+          className="alt block w-full hover:text-bone"
+        >
+          {sending ? SENDING : sent ? CODE_SENT : SEND_A_CODE}
+        </button>
+
+        <button
+          onClick={onBack}
+          data-testid="different-address"
+          className="alt block w-full hover:text-bone"
+        >
+          {USE_A_DIFFERENT_ADDRESS}
+        </button>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <h1 className="mt-6">{SIGN_IN_TO_FIRETOWER}</h1>
+      <p>{RUN_ANY_CODING_AGENT}</p>
+
+      {withGoogle && (
+        <button
+          disabled={busy}
+          onClick={onGoogle}
+          data-testid="continue-with-google"
+          className="btn plain go"
+        >
+          <GoogleMark />
+          {CONTINUE_WITH_GOOGLE}
+        </button>
+      )}
+
+      {/* **Only between two things.** A deployment standing one of the two
+          ways draws one control, and a rule saying OR over nothing is the
+          screen describing a choice it is not offering. */}
+      {withGoogle && withACode && <div className="or">{OR}</div>}
+
+      {withACode && (
+        <>
+          <label className="in" aria-label={EMAIL_FIELD}>
+            <input
+              autoFocus
+              type="email"
+              value={email}
+              onChange={(e) => onEmail(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && email.trim() && onSend()}
+              placeholder={EMAIL_PLACEHOLDER}
+              aria-label={EMAIL_FIELD}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="email"
+              data-testid="email"
+              className="bg-transparent placeholder:text-mute focus:outline-none"
+            />
+          </label>
+
+          <button
+            disabled={busy || sending || !email.trim()}
+            onClick={onSend}
+            data-testid="send-a-code"
+            className="btn primary go"
+          >
+            {busy || sending ? (
+              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+            ) : (
+              SEND_A_CODE
+            )}
+          </button>
+        </>
+      )}
+
+      {/* Everything the server said about the address, including a refusal
+          carried back from a Google round trip that did not finish. */}
+      {door.at === "door" && door.said && (
+        <p className="mt-2.5 text-center text-meta text-brick" data-testid="door-said">
+          {door.said}
+        </p>
+      )}
+
+      {/* **Under the controls, not the code field**, because *continuing*
+          is pressing one of the two above it and a notice on the second
+          screen is after the fact. */}
+      <p className="alt" data-testid="terms">
+        {BY_CONTINUING} <a href="https://usefiretower.com/terms">{TERMS}</a> and{" "}
+        <a href="https://usefiretower.com/privacy">{PRIVACY_POLICY}</a>.
+      </p>
+    </>
+  );
+}

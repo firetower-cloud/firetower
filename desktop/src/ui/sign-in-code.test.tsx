@@ -531,9 +531,16 @@ describe("the card's handlers", () => {
     expect(source).toContain("const apply = (next: Door) => {");
     expect(source).toContain("setDoor(next);");
     // go, send, resend, anyway, and the first sign-in's three: ask for a
-    // code, answer it, choose a password. An eighth that forgot to `apply`
+    // code, answer it, choose a password. A ninth that forgot to `apply`
     // would show up here as a count that no longer matches.
-    expect([...source.matchAll(/\n    apply\(next\);/g)]).toHaveLength(7);
+    //
+    // **It was seven and the one page added two**, which is the whole of
+    // the change: asking for a sign-in code and answering it. Google's two
+    // are not in the count and that is not an omission — `goToGoogle`
+    // leaves the page rather than moving the door, and the one that
+    // finishes it is inside an effect and indented further, which is what
+    // the leading newline and four spaces are matching.
+    expect([...source.matchAll(/\n    apply\(next\);/g)]).toHaveLength(9);
   });
 
   it("moves the door nowhere else", () => {
@@ -550,9 +557,24 @@ describe("the card's handlers", () => {
     // cannot be three of something else. The rule they are an exception to
     // is that a door the *server* moved goes through `apply`; these two
     // move it without asking anybody.
-    expect([...source.matchAll(/setDoor\(/g)]).toHaveLength(3);
+    //
+    // **It is five now, and the two that were added are the same kind of
+    // exception as the two that were there.** The passwordless door has a
+    // way back out of its code form, which is `AT_THE_DOOR`; and a Google
+    // round trip that did not finish lands with a reason in the URL and
+    // nothing to ask anybody, so the effect that reads it sets the door
+    // directly. Both move it without a request having been answered, which
+    // is what this count is about.
+    expect([...source.matchAll(/setDoor\(/g)]).toHaveLength(5);
     expect(source).toContain("setDoor(AT_THE_PASSWORD);");
     expect(source).toContain("setDoor(AT_THE_ADDRESS);");
+    expect(source).toContain("setDoor(AT_THE_DOOR);");
+    /* **The door a Google round trip lands on is built in the sequencer**,
+       not here, which is why this is `setDoor(landed.door)` and not a
+       literal. `connect-stages.test.ts` scrapes this file for `{ at: "…" }`
+       to find the card's own stages, so a `Door` written here would read as
+       a stage with no case to draw it. */
+    expect(source).toContain("setDoor(landed.door);");
     expect(source).not.toContain("AT_THE_SIGNUP");
   });
 

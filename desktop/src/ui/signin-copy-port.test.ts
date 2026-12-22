@@ -111,6 +111,20 @@ const FROM_THE_SERVER = [
   "FIRST_SIGNIN_OVER",
   "ALREADY_HAS_A_PASSWORD",
   "NO_FIRST_SIGNIN_HERE",
+  /* The one page: `code` and `google`. Six more sentences the clients show
+     as the server sent them, held to `auth/copy.rs` by the same comparison
+     as the thirteen above.
+
+     `NOT_THE_CODE` is deliberately the same words as `NOT_THE_FIRST_CODE`
+     and is a separate name at both ends, because the two doors are
+     separate: `copy::tests::the_two_code_refusals_are_one_sentence` is
+     what keeps them together while they should be. */
+  "NOT_THE_CODE",
+  "NO_CODE_SIGNIN_HERE",
+  "NO_GOOGLE_HERE",
+  "GOOGLE_DID_NOT_SIGN_YOU_IN",
+  "GOOGLE_SIGNIN_OVER",
+  "GOOGLE_DOMAIN_NOT_ACCEPTED",
 ];
 
 /**
