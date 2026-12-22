@@ -1183,6 +1183,116 @@
         }
       }
     },
+    "/api/v1/auth/code": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Email a code to this address, making an account for it if there is none.",
+        "description": "**Answers 200 whatever it finds**, including for an address this\nFiretower has never heard of and for one whose account is switched off,\nand takes the same time over it either way. See the note above this\ngroup.",
+        "operationId": "code_signin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeSignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "A code is on its way, if that address can be signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeOnItsWay"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an address, or this deployment does not sign in with a code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "This network address has asked for too many codes lately. Only on a deployment that signs people up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/auth/code/answer": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Answer the code, and be signed in.",
+        "description": "**This is where the way finishes.** The code came out of the mailbox on\nthe account, so the address is proven and every invitation waiting on it\nbecomes a membership — `accounts::prove_email`, the same transaction\n`password+code` runs.",
+        "operationId": "answer_code_signin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeSignInAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "This deployment does not sign in with a code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/api/v1/auth/email": {
       "put": {
         "tags": [
@@ -1379,6 +1489,124 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/auth/google/callback": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Where Google sends the browser back to.",
+        "description": "**Every exit is a redirect to this installation's own interface**,\nincluding every failure, and that is the whole shape of this handler. A\nperson who pressed *Continue with Google* and changed their mind is\nlooking at Google's screen; what they should find when they come back is\nthe sign-in page they left, not a bare error document on an API path with\nno way back to the product.\n\n`api::connectors::connector_callback` renders a page instead, and the\ndifference is who is reading. That one is a tab somebody opened out of a\nsettings pane and will close; this one is the one window they are trying\nto get into Firetower through.",
+        "operationId": "google_callback",
+        "responses": {
+          "303": {
+            "description": "Back to the interface, with a handle or a reason"
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/auth/google/claim": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Trade the handle the redirect carried for a session.",
+        "description": "**The handle is spent on first use**, so a page that reloads with it\nstill in the address bar gets the same refusal a replay does — which is\nwhy the client strips it the moment it has read it.",
+        "operationId": "claim_google",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoogleClaim"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "This deployment does not sign in with Google",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "That handle is spent or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/auth/google/start": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Begin a Google sign-in.",
+        "description": "**Answers a URL rather than redirecting**, because the caller is a page\nscript rather than a navigation: it reads this and sets `location`, which\nkeeps the decision to leave on the client where a person pressed a\nbutton. `api::connectors::start_connector_authorization` answers the same\nshape one door along.",
+        "operationId": "start_google",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartGoogle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "This deployment does not sign in with Google",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
       }
     },
     "/api/v1/auth/login": {
@@ -14999,6 +15227,21 @@
           }
         }
       },
+      "CodeOnItsWay": {
+        "type": "object",
+        "description": "What asking for a code gets, whatever was found.\n\n**One field, and deliberately nothing that depends on the address.** No\nhandle, no masked address, no account, and nothing that says whether one\nwas created. See the note above this group.",
+        "required": [
+          "expiresInSeconds"
+        ],
+        "properties": {
+          "expiresInSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long a code is good for, if one went. A constant, so it says\nnothing about whether one did.",
+            "minimum": 0
+          }
+        }
+      },
       "CodeSent": {
         "type": "object",
         "description": "What a correct password gets on a deployment that sends a code.",
@@ -15021,6 +15264,35 @@
           "sentTo": {
             "type": "string",
             "description": "Where it went, with most of the address hidden. `k•••@gmail.com`.\n\nShown so somebody can tell a code that is on its way from one that\nwent to an address they no longer read. Masked because whoever got the\npassword right is not necessarily the owner of the mailbox."
+          }
+        }
+      },
+      "CodeSignIn": {
+        "type": "object",
+        "description": "Where to send the code. Nothing else identifies anybody.\n\nA type of its own rather than [`FirstSignIn`] reused, for that type's own\nreason: two endpoints with two meanings, and a shared request type is how\na field added for one of them turns up on the other.",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        }
+      },
+      "CodeSignInAnswer": {
+        "type": "object",
+        "description": "The address and the code that went to it.",
+        "required": [
+          "email",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Eight digits. Whitespace anywhere in it is ignored, so a code pasted\nout of the message is accepted whatever came with it."
+          },
+          "email": {
+            "type": "string"
           }
         }
       },
@@ -17026,6 +17298,30 @@
           "source": {
             "type": "string",
             "description": "`host` — read from your token. `set` — you typed it, and nothing\noverwrites it."
+          }
+        }
+      },
+      "GoogleClaim": {
+        "type": "object",
+        "description": "What a page trades for a session.",
+        "required": [
+          "handle"
+        ],
+        "properties": {
+          "handle": {
+            "type": "string"
+          }
+        }
+      },
+      "GoogleStarted": {
+        "type": "object",
+        "description": "Where to send the browser.",
+        "required": [
+          "authorizeUrl"
+        ],
+        "properties": {
+          "authorizeUrl": {
+            "type": "string"
           }
         }
       },
@@ -24232,6 +24528,19 @@
           }
         }
       },
+      "StartGoogle": {
+        "type": "object",
+        "description": "Where to come back to once Google is done.",
+        "properties": {
+          "backTo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A path on this installation's own interface, such as `/`.\n\n**A path and never a URL**, checked by [`safe_back_to`]. A caller who\ncould put an absolute address here would have an open redirector on\nan unauthenticated endpoint, which is how a phishing page comes to be\nreached through a link that genuinely starts at this Firetower."
+          }
+        }
+      },
       "StartedRun": {
         "type": "object",
         "description": "Which run a press of Run now started.\n\n**Not `Done`.** `sessions::Done` already owns that name in the contract,\nand two schemas of one name there means the second quietly becomes the\nfirst — the generated client would have typed this as `{ detail }` and\nnothing would have said so until a field read `undefined`.",
@@ -26271,7 +26580,8 @@
           "password",
           "password+code",
           "google",
-          "code+password"
+          "code+password",
+          "code"
         ]
       },
       "Weekday": {
