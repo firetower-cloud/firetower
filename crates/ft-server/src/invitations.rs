@@ -39,35 +39,31 @@
 //! [`InvitationOutcome`] is which of the three happened, and it is what
 //! decides what the notification says.
 //!
-//! **And a fourth, which is refused.** An address whose account is filed in
-//! *another* organisation is not invited at all — `api::invitations::invite`
-//! stops before anything is written. See the seam below.
+//! **There is no fourth, and this paragraph used to say there was.** It read:
+//! *an address whose account is filed in another organisation is not invited
+//! at all — `api::invitations::invite` stops before anything is written*, and
+//! a section under it argued the seam that made the refusal necessary. Both
+//! described a build where `principals.id` was a primary key tied to
+//! `users.id`, so a person had one principal in one organisation and a
+//! membership of a second was a switcher entry leading nowhere.
 //!
-//! ## The seam this could not close, and refuses rather than walks into
+//! All of it is gone. `20261215120000_a_principal_is_a_membership.sql` made a
+//! principal per `(person, organisation)` possible, [`seat`] mints one
+//! alongside the membership through `access::Whose::PersonAlsoIn`, and
+//! `access::filed_where` takes the organisation from the request rather than
+//! from the asker's single principal. An address whose account is in another
+//! organisation is **an ordinary invitation** and takes the same three states
+//! above as any other. `tests::an_organisation_you_can_use` and
+//! `api::invitations::tests::an_address_in_another_organisation_is_invited`
+//! are that measured from both sides.
 //!
-//! `principals.id` is a primary key and `users_id_is_a_principal` ties it to
-//! `users.id`, so **a person has exactly one principal, in one
-//! organisation** — and everything that decides what somebody may see is
-//! built from that row. `access::filed_where`'s first clause pins every
-//! candidate to `(SELECT me.org_id FROM principals me WHERE me.id =
-//! $person)`, their personal root is `u.<their slug>`, and `users_of` joins
-//! it.
-//!
-//! So a membership of an organisation they have no principal in is a row
-//! that says they belong and nothing that lets them act. Driven rather than
-//! argued, in
-//! `tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`:
-//! the switcher offers the organisation, the person sees nothing in it, has
-//! no personal root, and does not appear on its list of people — so the
-//! administrator who invited them never sees them arrive.
-//!
-//! `20261208120000_memberships.sql` named this as the seam M4 has to close.
-//! M4 closes half of it — an account **created** by an invitation gets its
-//! principal in the inviting organisation, which is every reachable case on
-//! every installation that exists — and **refuses the other half** rather
-//! than writing a membership that leads somewhere empty. A second principal
-//! per person is a change to the primary key of a table sixteen others
-//! reference, not a branch in a handler.
+//! **It is rewritten rather than deleted because the stale version cost a
+//! day.** A document that records a limitation outlives the limitation, and
+//! then its presence is what stops anybody looking again — which is
+//! `AGENTS.md`'s opening rule, and this is an instance of it. Work was
+//! scoped against these two paragraphs after the thing they describe had
+//! shipped, and the real defect was a client reading `authModes` for a way
+//! that no longer stands on the deployment in question.
 //!
 //! ## The third case, and the paradox that used to sit in it
 //!

@@ -391,6 +391,29 @@ impl Way {
         self.steps().first() == Some(&Step::Password)
     }
 
+    /// Whether this way asks for a password the person **already has**.
+    ///
+    /// The half of walkability that an account with no password fails: there
+    /// is nothing it could type at a [`Step::Password`], so a way holding one
+    /// is closed to it whatever else the way does.
+    ///
+    /// **[`Step::SetPassword`] is not this and is nearly its opposite.** That
+    /// step is a password being *chosen*, and a way holding it exists
+    /// precisely for an account that has none.
+    ///
+    /// **Not [`Way::starts_with_password`], which it agrees with across all
+    /// five ways today.** That one asks what the door draws *first*, for a
+    /// screen that collects one password for however many password-bearing
+    /// ways are standing; this one asks whether the way can be walked at all
+    /// without one. A way spelled `[Code, Password]` would answer no to that
+    /// one and yes to this. The step is the fact and the opening is a
+    /// correlation — which is the rewrite [`Way::only_without_a_password`]
+    /// already carries the whole argument for, and the reason this is not
+    /// spelled as that function with a different name.
+    pub fn asks_for_a_password(self) -> bool {
+        self.steps().contains(&Step::Password)
+    }
+
     /// Whether this way may **only** be walked by an account that has never
     /// had a password.
     ///
@@ -1132,18 +1155,50 @@ impl SignIn {
             .any(|w| w.proves_email() && w.completable(there) && !w.only_without_a_password())
     }
 
+    /// Whether **the `code+password` walk** is offered here.
+    ///
+    /// **Its name is broader than what it asks, and that cost an owner his
+    /// invite flow.** It read *whether an account that has never had a
+    /// password could get in here, and prove its address on the way* — a
+    /// question [`Way::Code`] and [`Way::Google`] both answer yes to, and
+    /// which this does not ask. What it asks is `only_without_a_password`,
+    /// which is `code+password` and nothing else, and the two were the same
+    /// set until 0.92.0 wired the other two ways.
+    ///
+    /// `api::invitations::invite` was reading it for the broad question and
+    /// is the caller that moved, to
+    /// [`SignIn::can_prove_an_address_with_no_password`]. The two that are
+    /// left want this narrow one and are correct as they stand:
+    ///
+    /// | | |
+    /// |---|---|
+    /// | `api::auth::first_signin_is_offered` | these **are** the `code+password` endpoints. A walk started where the third step cannot be finished is the shipped defect `Way::implemented` exists for |
+    /// | `api::auth::signup_is_offered` | a signup is an address, an account with no password, and `code+password` after it. A deployment standing `code` signs a stranger up through `POST /auth/code` instead, which makes its own account |
+    ///
+    /// It is deliberately **not** rewritten as `offers(Way::CodeThenPassword,
+    /// there)`, which it is exactly equal to while that is the only way
+    /// holding [`Step::SetPassword`]. Read off the step, a sixth way of that
+    /// shape is answered correctly here without this being touched; named,
+    /// it would not be.
+    pub async fn can_walk_a_first_signin(&self, there: &Reachable) -> bool {
+        self.offered_ways(there)
+            .await
+            .into_iter()
+            .any(|w| w.only_without_a_password() && w.completable(there))
+    }
+
     /// Whether an account that has **never had a password** could get in
     /// here, and prove its address on the way.
     ///
-    /// **A different question from [`SignIn::can_prove_an_address`], and the
-    /// `!only_without_a_password` on that one is why both exist.** An
-    /// invitation completes when the address is proven, and *who* has to
-    /// prove it decides which way has to be standing:
+    /// **A different question from [`SignIn::can_prove_an_address`], and
+    /// which of the two is asked depends on who is at the address.** An
+    /// invitation completes when the address is proven, and the account an
+    /// invitation makes has no password:
     ///
     /// | the address | what has to be walkable |
     /// |---|---|
-    /// | is on an account with a password | a way that proves an address and that such an account can walk — `password+code` today |
-    /// | is on no account at all | this one, because the account an invitation makes has no password |
+    /// | is on an account with a password | a way that proves an address and that such an account can walk — [`SignIn::can_prove_an_address`] |
+    /// | is on no account at all | this one |
     ///
     /// Reading one question for both would be wrong in both directions. A
     /// deployment standing only `code+password` would accept an invitation
@@ -1152,13 +1207,69 @@ impl SignIn {
     /// prevent; and a deployment standing only `password+code` would refuse
     /// to invite a stranger it could in fact have got all the way in.
     ///
-    /// `api::invitations::invite` asks whichever of the two the address in
-    /// front of it calls for.
-    pub async fn can_walk_a_first_signin(&self, there: &Reachable) -> bool {
+    /// **The two terms, and why neither is [`Way::only_without_a_password`].**
+    /// That is what `api::invitations::invite` used to ask here, through
+    /// [`SignIn::can_walk_a_first_signin`], and it names `code+password`
+    /// rather than describing anything about the account:
+    ///
+    /// | | |
+    /// |---|---|
+    /// | [`Way::proves_email`] | an invitation completes on `users.email_proven_at` and on nothing else |
+    /// | `!`[`Way::asks_for_a_password`] | the account has none, so a way that asks for one is closed to it |
+    ///
+    /// `code` and `google` both pass both, and **that is a fact about the
+    /// reads rather than an inference from the names**:
+    /// `accounts::account_a_code_may_sign_in` is the one statement behind
+    /// each of them — `api::auth::code_signin` and `api::auth::google_account`
+    /// — and it carries no password term at all, by its own documentation:
+    /// *`code+password` is for an account that has never had a password;
+    /// `Way::Code` is for anybody*. Both finish at `accounts::prove_email`,
+    /// which is where `invitations::complete_for` runs.
+    ///
+    /// **What it cost while it was wrong.** On
+    /// `FIRETOWER_AUTH_METHODS=code,google` the old reading answered false,
+    /// so inviting an address with no account was refused with
+    /// `copy::NO_WAY_IN_FOR_A_NEW_ACCOUNT` — which points at *Add a person*,
+    /// a pane the People pane does not draw where an address can be proven.
+    /// A dead end with a signpost to a door that is not there.
+    pub async fn can_prove_an_address_with_no_password(&self, there: &Reachable) -> bool {
         self.offered_ways(there)
             .await
             .into_iter()
-            .any(|w| w.only_without_a_password() && w.completable(there))
+            .any(|w| w.proves_email() && w.completable(there) && !w.asks_for_a_password())
+    }
+
+    /// Whether an account with no password that gets in here **ends up
+    /// choosing one**.
+    ///
+    /// **Asked by one caller, and it is a sentence in a mailbox.** The
+    /// invitation sent to an address with no account used to say *You choose
+    /// your own password*, which was true of every deployment that could
+    /// reach it while `code+password` was the only way an account with no
+    /// password could walk. It is false on a deployment standing `code` or
+    /// `google`, where the walk ends in a session and no password is ever
+    /// asked for. `invitations::copy::invited` branches on this.
+    ///
+    /// **`all` over the ways rather than `any`, and the difference is a
+    /// deployment standing both.** With `code+password` and `code` both
+    /// offered the client draws the passwordless door — `signin.ts`'s
+    /// `atTheDoor` — so the person walks `code` and never chooses a password.
+    /// An `any` here would promise one. So the sentence is only said where
+    /// **every** way in for such an account ends by setting a password, which
+    /// is the default self-hosted shape and is where it is true.
+    ///
+    /// Empty is false: a deployment where no such account can get in at all
+    /// cannot send this message, because
+    /// [`SignIn::can_prove_an_address_with_no_password`] refused the
+    /// invitation before it was written.
+    pub async fn a_first_signin_ends_in_a_password(&self, there: &Reachable) -> bool {
+        let ways: Vec<Way> = self
+            .offered_ways(there)
+            .await
+            .into_iter()
+            .filter(|w| w.proves_email() && w.completable(there) && !w.asks_for_a_password())
+            .collect();
+        !ways.is_empty() && ways.iter().all(|w| w.only_without_a_password())
     }
 
     /// Whether this deployment offers **this** way, as `/bootstrap` reports
@@ -1820,6 +1931,107 @@ mod tests {
             "`open` is the answer, and a fallback here would describe a door \
              that is not there"
         );
+    }
+
+    /// **Which ways an account that has never had a password can walk**, and
+    /// which of those prove its address.
+    ///
+    /// The set an invitation to an address with **no account** depends on:
+    /// that account is made with no password, so a way holding
+    /// [`Step::Password`] is closed to it, and an invitation completes on
+    /// `users.email_proven_at` and nothing else.
+    ///
+    /// **Asserted as a named list rather than by re-running the rule.** A
+    /// loop filtering `Way::EVERY` by the same two predicates the product
+    /// filters by is a test that agrees with itself; the list is a known
+    /// answer, so a change to any way's steps, to `proves_email`, or to
+    /// `asks_for_a_password` moves it and reddens this.
+    ///
+    /// **One thing here is deliberately not tested, and saying so is the
+    /// point.** [`Way::asks_for_a_password`] is
+    /// `steps().contains(&Step::Password)` and
+    /// [`Way::starts_with_password`] is `steps().first() == Password`, and
+    /// across all five ways **no input distinguishes them** — a way spelled
+    /// `[Code, Password]` would, and none exists. So there is no assertion
+    /// below claiming the two differ: it would pass against either spelling
+    /// and read as coverage. The choice is argued at the definition instead.
+    #[test]
+    fn an_account_with_no_password_gets_in_by_a_code_or_by_google() {
+        let can: Vec<Way> = Way::EVERY
+            .iter()
+            .copied()
+            .filter(|w| w.proves_email() && !w.asks_for_a_password())
+            .collect();
+        assert_eq!(
+            can,
+            vec![Way::CodeThenPassword, Way::Code, Way::Google],
+            "the three ways in for an account that has never had a password"
+        );
+
+        // **And each exclusion by its own reason**, because the two terms
+        // reject different ways and a list alone cannot say which did what.
+        assert!(
+            !Way::Password.proves_email(),
+            "a password proves an account, not the address beside it"
+        );
+        assert!(
+            Way::PasswordCode.proves_email() && Way::PasswordCode.asks_for_a_password(),
+            "password+code proves an address and is still no use here: the \
+             account has no password to open it with"
+        );
+        assert!(
+            !Way::Code.asks_for_a_password(),
+            "a bare code asks for nothing the account has not got, which is \
+             what makes it the way in on a deployment with no password door"
+        );
+        assert!(
+            !Way::Google.asks_for_a_password(),
+            "and Google asks for nothing from this Firetower at all"
+        );
+
+        // **The pair that is the whole defect.** `only_without_a_password`
+        // is what `api::invitations::invite` used to filter by, and it is a
+        // strictly smaller set — `code` and `google` are in one and not the
+        // other. A deployment standing either was refused an invitation to
+        // an address it could in fact have got all the way in.
+        let narrower: Vec<Way> = Way::EVERY
+            .iter()
+            .copied()
+            .filter(|w| w.only_without_a_password())
+            .collect();
+        assert_eq!(narrower, vec![Way::CodeThenPassword]);
+        assert!(
+            can.iter().any(|w| !narrower.contains(w)),
+            "if these ever become the same set again, the two questions have \
+             collapsed and one of them is wrong"
+        );
+
+        // **`proves_email` is inert in that filter today, and this is what
+        // says so rather than letting it read as covered.** Every way that
+        // can be walked without a password happens to prove an address, so
+        // deleting the term from
+        // `SignIn::can_prove_an_address_with_no_password` changes no answer
+        // and **no mutation of the product can redden it** — measured, as
+        // arm S8. It is kept because it is a guard against a way that does
+        // not exist yet: one that sets a first password with nothing
+        // proving the address in front of it, which would hand somebody a
+        // membership at an address nobody has demonstrated they hold.
+        //
+        // This assertion fails on the day that way is added, which is the
+        // day the term starts doing work. Whoever sees it red should read
+        // that predicate rather than delete this.
+        for way in Way::EVERY {
+            if !way.asks_for_a_password() {
+                assert!(
+                    way.proves_email(),
+                    "{} can be walked with no password and proves no address. \
+                     The `proves_email` term in \
+                     `can_prove_an_address_with_no_password` is load-bearing \
+                     from now on",
+                    way.name()
+                );
+            }
+        }
     }
 
     /// **Which ways prove an address, expressed over steps.** This is what

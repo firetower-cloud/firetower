@@ -139,14 +139,22 @@ pub(super) async fn invite(
     // refused rather than written.
     //
     // The two questions are different and reading one for both is wrong in
-    // both directions — `SignIn::can_walk_a_first_signin` carries the table.
-    // In short: an address with **no account** needs the way an account with
-    // no password can walk, because that is the account this is about to
-    // make; an address on an account that **already has a password** needs a
-    // way that proves an address and that such an account can walk.
+    // both directions — `SignIn::can_prove_an_address_with_no_password`
+    // carries the table. In short: an address with **no account** needs a way
+    // the account this is about to make can walk, and it will have no
+    // password; an address on an account that **already has a password**
+    // needs a way that proves an address and that such an account can walk.
     //
     // An address already proven needs neither: the membership is written
     // when this answers and nobody has to go anywhere.
+    //
+    // **The second of these used to be `can_walk_a_first_signin`**, which
+    // asks whether `code+password` is offered and not whether an account
+    // with no password can get in. On `FIRETOWER_AUTH_METHODS=code,google`
+    // those are different answers, and the wrong one refused every
+    // invitation to an address with no account — on the deployment where
+    // `code` lets exactly such an account in and prove its address. See that
+    // function for what the refusal pointed at.
     let there = Reachable::of(&state).await;
     match &found {
         Some(account) if account.email_proven => {}
@@ -159,7 +167,11 @@ pub(super) async fn invite(
             }
         }
         None => {
-            if !state.sign_in.can_walk_a_first_signin(&there).await {
+            if !state
+                .sign_in
+                .can_prove_an_address_with_no_password(&there)
+                .await
+            {
                 return Err(ApiError::new(
                     ErrorCode::InvalidRequest,
                     copy::NO_WAY_IN_FOR_A_NEW_ACCOUNT,
@@ -236,7 +248,16 @@ pub(super) async fn invite(
     // A deployment with a broken relay therefore has a feature that works and
     // a notification that did not — which is the right trade, and the reason
     // `mail::available` is consulted above rather than depended on here.
-    notify(&state, &written, &email).await;
+
+    // **Which sentence the message ends on, decided here because `there` is
+    // in hand.** It is a fact about the deployment's door rather than about
+    // this invitation, and asking it after the commit would mean a second
+    // `Reachable::of` for an answer that cannot have changed in between.
+    let chooses_a_password = state
+        .sign_in
+        .a_first_signin_ends_in_a_password(&there)
+        .await;
+    notify(&state, &written, &email, chooses_a_password).await;
 
     tracing::info!(
         by = %me.username,
@@ -326,7 +347,12 @@ fn only_an_administrator(said: &'static str) -> impl Fn(ApiError) -> ApiError {
 /// Every failure here is logged and swallowed. The invitation stands either
 /// way, so refusing the request because a relay is down would throw away work
 /// that is already committed and correct.
-async fn notify(state: &AppState, written: &crate::invitations::Written, address: &str) {
+async fn notify(
+    state: &AppState,
+    written: &crate::invitations::Written,
+    address: &str,
+    chooses_a_password: bool,
+) {
     let config = match crate::mail::configured(state.db.pool(), &state.vault, &state.mail).await {
         Ok(Some(config)) => config,
         Ok(None) => {
@@ -354,6 +380,7 @@ async fn notify(state: &AppState, written: &crate::invitations::Written, address
             .expires_at
             .format("%-d %B %Y")
             .to_string(),
+        chooses_a_password,
     );
     let to = match address.parse() {
         Ok(to) => to,
