@@ -28,6 +28,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Who } from "./Connect";
 import { askForACode, anotherCode, answerACode, landedFromGoogle, startGoogle, type Door, type SentDoor } from "~/signin";
 import {
+  ANOTHER_CODE,
   ANOTHER_CODE_SENT,
   BY_CONTINUING,
   CHECK_YOUR_EMAIL,
@@ -197,7 +198,14 @@ describe("the code", () => {
     const html = draw(door);
     expect(html).toContain(CHECK_YOUR_EMAIL);
     expect(html).toContain(weSentACodeTo(ANA, 10));
+    /* **The prototype's three controls, in its order.** The middle one
+       says *Send another code* and not *Send a code*: the first screen's
+       button asks for the first one, this one asks again, and they are two
+       different sentences in the approved design. */
+    expect(html).toContain(SIGN_IN);
+    expect(html).toContain(ANOTHER_CODE);
     expect(html).toContain(USE_A_DIFFERENT_ADDRESS);
+    expect(html.indexOf(ANOTHER_CODE)).toBeLessThan(html.indexOf(USE_A_DIFFERENT_ADDRESS));
     // Eight boxes, which is the field `SignInCode` draws for both ways.
     expect([...html.matchAll(/data-at="\d"/g)]).toHaveLength(8);
     // And not the address screen it came from.

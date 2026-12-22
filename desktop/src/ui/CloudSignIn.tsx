@@ -35,6 +35,7 @@ import { Loader2 } from "lucide-react";
 import { CodeBoxes } from "~/ui/SignInCode";
 import { DIGITS, digits, minutes, type Door } from "~/signin";
 import {
+  ANOTHER_CODE,
   BY_CONTINUING,
   CHECK_YOUR_EMAIL,
   CODE_SENT,
@@ -176,7 +177,7 @@ export function CloudDoor({
           data-testid="another-code"
           className="alt block w-full hover:text-bone"
         >
-          {sending ? SENDING : sent ? CODE_SENT : SEND_A_CODE}
+          {sending ? SENDING : sent ? CODE_SENT : ANOTHER_CODE}
         </button>
 
         <button
