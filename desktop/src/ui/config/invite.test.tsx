@@ -4,13 +4,22 @@
  * ## The two things that would ship broken
  *
  * **The gate is two questions, not one.** `can_prove_an_address` is about an
- * address that already has an account; `can_walk_a_first_signin` is about one
- * that has none, because the account an invitation makes has no password. A
- * deployment can answer yes to one and no to the other, and a pane that
- * conflates them either draws an invite door that refuses half the addresses
- * typed into it or withholds one that would have worked. So the control is
- * drawn when **either** is true, and both single-way deployments are asserted
- * here rather than only the one that is easy to imagine.
+ * address that already has an account; `can_prove_an_address_with_no_password`
+ * is about one that has none, because the account an invitation makes has no
+ * password. A deployment can answer yes to one and no to the other, and a pane
+ * that conflates them either draws an invite door that refuses half the
+ * addresses typed into it or withholds one that would have worked. So the
+ * control is drawn when **either** is true, and both single-way deployments
+ * are asserted here rather than only the one that is easy to imagine.
+ *
+ * **And the questions have to be the ones they are named for.** Both were
+ * written as *is this specific password-era way standing* — `password+code`
+ * and `code+password` — which was the same answer until 0.92.0 wired `code`
+ * and `google`. On the hosted product, which stands neither of the first
+ * two, the client answered no to both and drew the self-hoster's *Add a
+ * person*: a username for the inviter to choose and a password this
+ * deployment never issues. `invite-door-port.test.ts` is what holds the
+ * client half to `policy.rs` from here on.
  *
  * **A deployment that cannot invite must say nothing about it.** No banner,
  * no greyed control, no sentence explaining what this installation lacks. A
@@ -72,6 +81,14 @@ const PROVES = ["password+code"];
 const FIRST_SIGNIN = ["code+password"];
 const BOTH = ["password+code", "code+password"];
 const PASSWORD_ONLY = ["password"];
+/** What `cloud.usefiretower.com` stands today: no password door at all. */
+const CLOUD = ["code", "google"];
+/** The two shapes a self-hosted door actually takes. */
+const SELF_HOSTED = ["password", "password+code"];
+const SELF_HOSTED_DEFAULT = ["password", "code+password"];
+/** Each half of it alone, because neither is the other's reason. */
+const CODE_ONLY = ["code"];
+const GOOGLE_ONLY = ["google"];
 
 const mail = (of: Partial<MailSettings>): MailSettings => ({
   available: false,
@@ -185,6 +202,48 @@ describe("the pane's one primary action", () => {
   });
 
   /**
+   * **The passwordless door, which is what this cloud stands and what the
+   * pane got wrong.** `FIRETOWER_AUTH_METHODS=code,google` has no
+   * `password+code` and no `code+password` in it, and the gate read the first
+   * of those tokens by name — so the one deployment with no password door at
+   * all drew the door whose whole content is a password: *Add a person*, a
+   * username for the inviter to choose, and *the server makes them a password
+   * and shows it to you once*.
+   *
+   * It is asserted by the words as well as by the id, for the reason the
+   * self-hoster case below is: an owner reads the sentence, not the testid,
+   * and the sentence is the half that was false.
+   */
+  it("offers inviting on a deployment whose door is a code and Google", async () => {
+    const html = await people({ ways: CLOUD });
+    expect(html).toContain('data-testid="people-invite"');
+    expect(html).toContain("Invite somebody");
+    expect(html).not.toContain('data-testid="people-add"');
+    expect(html).not.toContain("Add a person");
+    /* The two things the owner was shown on a deployment that has neither. */
+    expect(html).not.toContain("The server makes them a password and shows it to you once.");
+    expect(html).not.toContain("What they sign in with. It cannot be changed later.");
+  });
+
+  /**
+   * **Each half alone, because `||` is not a thing one fixture can check.**
+   * A gate repaired to read `code` would pass the test above on a `google`
+   * deployment's behalf and vice versa — the two tokens arrive together on
+   * this cloud and separately on somebody else's.
+   */
+  it("offers it where an emailed code is the only way in", async () => {
+    const html = await people({ ways: CODE_ONLY });
+    expect(html).toContain('data-testid="people-invite"');
+    expect(html).not.toContain('data-testid="people-add"');
+  });
+
+  it("offers it where Google is the only way in", async () => {
+    const html = await people({ ways: GOOGLE_ONLY });
+    expect(html).toContain('data-testid="people-invite"');
+    expect(html).not.toContain('data-testid="people-add"');
+  });
+
+  /**
    * **And the fallback is not drawn as a fallback.** This is the whole of the
    * self-hoster decision: *Add a person*, and not one word about what this
    * installation cannot do. The assertion is the words rather than the
@@ -211,6 +270,29 @@ describe("the pane's one primary action", () => {
     expect(html).toContain('data-testid="people-add"');
     expect(html).not.toContain('data-testid="people-invite"');
     expect(html).not.toContain('data-testid="people-mail-unproven"');
+  });
+
+  /**
+   * **The self-hosted door, which must answer exactly as it did.**
+   *
+   * The constraint this whole change is held to, asserted rather than
+   * argued. Both shapes a self-hoster actually stands are here, and neither
+   * goes through the token this release moved: `password+code` answered
+   * `canProveAnAddress` before and answers it now, and `code+password`
+   * answers `canSetUpAnAccount`, which is untouched.
+   *
+   * The password-only deployment below is the third shape and keeps its own
+   * test, because what it must show is a different thing — *Add a person*,
+   * and not one word about what this installation cannot do.
+   */
+  it("answers exactly as it did on a self-hosted door", async () => {
+    for (const ways of [SELF_HOSTED, SELF_HOSTED_DEFAULT]) {
+      const html = await people({ ways });
+      expect(html, ways.join(",")).toContain('data-testid="people-invite"');
+      expect(html, ways.join(",")).toContain("Invite somebody");
+      expect(html, ways.join(",")).not.toContain('data-testid="people-add"');
+      expect(html, ways.join(",")).not.toContain("Add a person");
+    }
   });
 
   /** Neither door for somebody the server will not take an account from. */

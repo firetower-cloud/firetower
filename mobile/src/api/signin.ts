@@ -366,6 +366,25 @@ export function canSignUp(boot: Pick<Bootstrap, "authModes" | "billingUrl">): bo
 }
 
 /**
+ * The ways whose end is a demonstration that somebody holds the address.
+ *
+ * `Way::proves_email() && !only_without_a_password()`, evaluated over the
+ * five ways the server declares and written down rather than derived because
+ * a client has no steps to read them off.
+ *
+ * **`code+password` is deliberately not in it.** It proves an address, and
+ * only an account that has **never had a password** may walk it — so it is no
+ * use to the colleague who already has one. That is [`canSetUpAnAccount`]'s
+ * question, and merging the two would strand every invitation sent to an
+ * existing account on a deployment standing only that way.
+ *
+ * `ui/config/invite-door-port.test.ts` derives the same set from the steps
+ * each way is made of in `crates/ft-server/src/auth/policy.rs`, so a sixth
+ * way is a red suite on the commit that adds it.
+ */
+const PROVES_AN_ADDRESS = ["password+code", "code", "google"];
+
+/**
  * Whether anybody who already has an account here could prove their address.
  *
  * A third named function beside [`asksForACode`] and [`canSetUpAnAccount`],
@@ -382,19 +401,30 @@ export function canSignUp(boot: Pick<Bootstrap, "authModes" | "billingUrl">): bo
  * no caller there — *"Mobile reads and starts work. It writes no access of
  * any kind."*
  *
- * **It answers the same token as [`asksForACode`] today, and is not that
- * function.** That one asks whether the password form has a second step; this
- * one asks whether finishing a way demonstrates control of a mailbox. They
- * coincide because `password+code` is the only standing way that proves an
- * address — Google is the other and is not implemented — and they would come
- * apart the day it is.
+ * **It is not [`asksForACode`], and for a while it could not be told from
+ * it.** That one asks whether the password form has a second step; this one
+ * asks whether finishing a way demonstrates control of a mailbox. Both read
+ * `password+code` and nothing else, and the note that stood here said they
+ * *would come apart the day Google is implemented*. They did, in 0.92.0, and
+ * this one was not moved: on `FIRETOWER_AUTH_METHODS=code,google` — the
+ * hosted product, which has no password door in it at all — it answered
+ * false, the People pane fell back to *Add a person*, and an owner was asked
+ * to choose a colleague's username and hand over a password this deployment
+ * never issues.
  *
- * **A transcription of a server rule, which is the defect in it.**
+ * **A transcription of a server rule, and now a checked one.**
  * `SignIn::can_prove_an_address` asks `Way::proves_email() &&
  * completable(there) && !only_without_a_password()` over the ways this
- * deployment offers. `/bootstrap` already filters to what can be finished, so
- * the completable half is free here; the rest is this one token. The honest
- * fix is a first-class field beside `authModes`, as `MailSettings.available`
+ * deployment offers. `/bootstrap` has already applied the middle term by the
+ * time `authModes` arrives here, and [`PROVES_AN_ADDRESS`] is the other two —
+ * held to `policy.rs` by `ui/config/invite-door-port.test.ts` rather than to
+ * a comment, which is what the paragraph this replaces lacked.
+ *
+ * **One gap is left open deliberately.** `SignIn::ways_offered` has a
+ * last-resort branch that advertises ways nothing here can finish, loudly,
+ * rather than an empty list; in that state the server answers false and this
+ * answers true, and the sheet takes the server's refusal at submit. Closing
+ * it needs a first-class field beside `authModes`, as `MailSettings.available`
  * is for mail — written down and ticketed, not made here.
  *
  * **It says nothing about the person at the address**, and cannot. Which of
@@ -403,7 +433,7 @@ export function canSignUp(boot: Pick<Bootstrap, "authModes" | "billingUrl">): bo
  * this or [`canSetUpAnAccount`] is true and takes the refusal at submit.
  */
 export function canProveAnAddress(boot: Pick<Bootstrap, "authModes">): boolean {
-  return boot.authModes.includes("password+code");
+  return PROVES_AN_ADDRESS.some((way) => boot.authModes.includes(way));
 }
 
 /**
