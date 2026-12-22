@@ -1029,6 +1029,7 @@ mod tests {
                 api_url: "http://localhost:4400".into(),
                 machines: None,
                 selling: None,
+                google: None,
             },
             principal,
             id,

@@ -97,6 +97,7 @@ async fn fixture(provisioning: Provisioning) -> Fixture {
         // Renting is off, as it is on almost every installation.
         machines: None,
         selling: None,
+        google: None,
     };
 
     // `dev: true`, so the router does not try to serve an interface bundle

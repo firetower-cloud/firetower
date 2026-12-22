@@ -30,6 +30,10 @@ mod gitea;
 mod github;
 mod gitlab;
 
+/// Signing in **to Firetower** with Google, which is not what the three
+/// modules above do. See its own header.
+pub mod google;
+
 pub mod grant;
 pub use grant::{Grant, Renewals};
 

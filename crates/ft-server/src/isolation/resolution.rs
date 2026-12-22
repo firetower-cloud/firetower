@@ -254,6 +254,7 @@ impl Standing {
             api_url: "http://localhost".into(),
             machines: None,
             selling: None,
+            google: None,
         };
 
         let standing = Self {

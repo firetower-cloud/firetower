@@ -5027,6 +5027,7 @@ async fn app_over(
         // Renting is off, as it is on almost every installation.
         machines: None,
         selling: None,
+        google: None,
     };
     crate::build_router(state, true, policy, accounts)
 }
