@@ -832,6 +832,39 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
     // answer, the code is `challenge.rs`'s with `challenge.rs`'s limits, and
     // nothing opens a session until a password has been chosen.
     //
+    // The two `auth/code` paths are the whole of `code`, and they are the
+    // hole that needs reading hardest, because this one asks for no
+    // credential at the first step **and** is open to an account that has
+    // one. `first-signin` is safe because `users.has_had_a_password` shuts
+    // it to every account that has ever held a credential; nothing like
+    // that is true here, and nothing like it is claimed.
+    //
+    // What makes it safe is one layer up and is a deployment's own
+    // decision: `Way::Code` is off unless an operator names it in
+    // `FIRETOWER_AUTH_METHODS` or an administrator permits it, and
+    // `policy::on_by_default` answers `false` for it precisely so that no
+    // installation acquires this door by upgrading. On a deployment that
+    // has not asked for it, both paths answer *this Firetower doesn't sign
+    // in with a code* and reach nothing. `auth::policy::Way::Code` carries
+    // the argument, and `auth::copy` the sentences.
+    //
+    // What one call can do where it *is* standing: send one code, out of
+    // `challenge.rs` with `challenge.rs`'s limits — eight digits, five
+    // guesses, five codes a window, ten minutes — and, on a deployment that
+    // sells organisations, create the same no-password, no-membership
+    // account `auth/signup` below creates. The second request opens a
+    // session and nothing else.
+    //
+    // The three `auth/google` paths are holes for `connectors/callback`'s
+    // reason rather than for `login`'s, and the middle one is the same
+    // shape exactly: **it is not unauthenticated.** What authorizes
+    // `callback` is the `state` handle — 24 random bytes, minted when the
+    // flow started, held in this process and deleted on first use — and
+    // what authorizes `claim` is a second handle of the same size that only
+    // a completed callback mints. `start` is the one that genuinely takes
+    // nothing, and all it does is mint a handle and answer a URL that is
+    // Google's.
+    //
     // `auth/signup` is the step in front of those three, and it is a hole for
     // their reason: it is reached by somebody who has no account anywhere, so
     // requiring one would be requiring the thing it exists to create.
@@ -881,6 +914,11 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
             | "/api/v1/auth/first-signin"
             | "/api/v1/auth/first-signin/answer"
             | "/api/v1/auth/first-signin/password"
+            | "/api/v1/auth/code"
+            | "/api/v1/auth/code/answer"
+            | "/api/v1/auth/google/start"
+            | "/api/v1/auth/google/callback"
+            | "/api/v1/auth/google/claim"
             | "/api/v1/bootstrap"
             | "/api/v1/connectors/callback"
             | "/api/v1/organizations"

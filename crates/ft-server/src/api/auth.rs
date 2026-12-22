@@ -10,6 +10,7 @@ use crate::auth::copy;
 use crate::auth::policy::{standing, Change, Reachable, Step, Way};
 use crate::auth::{challenge, Principal};
 use crate::AppState;
+use axum::response::IntoResponse;
 use axum::{extract::State, http::StatusCode, Extension, Json};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -2112,6 +2113,743 @@ async fn signup_is_offered(state: &AppState, there: &Reachable) -> Result<(), Ap
     ))
 }
 
+// ── Signing in with a code and nothing else ─────────────────────────────
+//
+// `code`. Two endpoints, and they are `first-signin`'s first two with the
+// third deleted and one term taken out of a `WHERE` clause. What that leaves
+// is the whole way in: an address, a code, a session.
+//
+// **Why it is two endpoints and not three.** `code+password` cannot end at
+// the code, because a session on an account with no password is a state that
+// design does not have — the way finishes by giving the account the password
+// it was missing. This way has nothing to give it. The code came out of the
+// mailbox on the account and that is the credential, so the second request
+// returns a session and there is nothing left to ask for.
+//
+// **The enumeration rule is the same rule and is stricter here.** The
+// `first-signin` group answers one body, one status and one elapsed time for
+// every address so that nobody can learn which addresses have been invited.
+// This door does that and has one more thing to hide: on a deployment that
+// signs people up it *creates* an account for an address it does not know,
+// so it must not say which addresses it already had either. What makes that
+// affordable is that the two cases converge — found or created, the next
+// thing that happens is a code to that mailbox — so there is one path below
+// the lookup rather than two held to the same clock.
+//
+// **It is not a fourth way for a self-hoster to worry about.**
+// `code_signin_is_offered` is `Way::Code` standing and completable, and
+// `policy::on_by_default` answers `false` for it. An installation that has
+// not been configured for this answers `NO_CODE_SIGNIN_HERE` to every call
+// here, exactly as it answers `NO_SIGNUP_HERE` today.
+
+/// Where to send the code. Nothing else identifies anybody.
+///
+/// A type of its own rather than [`FirstSignIn`] reused, for that type's own
+/// reason: two endpoints with two meanings, and a shared request type is how
+/// a field added for one of them turns up on the other.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeSignIn {
+    pub email: String,
+}
+
+/// What asking for a code gets, whatever was found.
+///
+/// **One field, and deliberately nothing that depends on the address.** No
+/// handle, no masked address, no account, and nothing that says whether one
+/// was created. See the note above this group.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeOnItsWay {
+    /// How long a code is good for, if one went. A constant, so it says
+    /// nothing about whether one did.
+    pub expires_in_seconds: u64,
+}
+
+/// The address and the code that went to it.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeSignInAnswer {
+    pub email: String,
+    /// Eight digits. Whitespace anywhere in it is ignored, so a code pasted
+    /// out of the message is accepted whatever came with it.
+    pub code: String,
+}
+
+/// Email a code to this address, making an account for it if there is none.
+///
+/// **Answers 200 whatever it finds**, including for an address this
+/// Firetower has never heard of and for one whose account is switched off,
+/// and takes the same time over it either way. See the note above this
+/// group.
+// Not in the doc comment, for `first_signin`'s reason: utoipa publishes that
+// as the endpoint's description and these are private Rust names.
+//
+// **An account is created only where this deployment signs people up**,
+// which is `billing.is_on()` — the same single condition `signup_is_offered`
+// rests on and the one that separates a deployment anybody may mint an
+// account on from one where every account arrives by invitation. A
+// self-hoster who deliberately permits `code` gets passwordless sign-in for
+// the accounts they already have and **not** a public account factory, and
+// that is a deliberate narrowing rather than an oversight: the owner asked
+// for self-serve signup on the cloud, and widening it to every installation
+// that turns a sign-in method on is not the same decision.
+#[utoipa::path(
+    post, path = "/api/v1/auth/code", tag = "auth",
+    request_body = CodeSignIn,
+    responses(
+        (status = 200, body = CodeOnItsWay, description = "A code is on its way, if that address can be signed in"),
+        (status = 400, body = ApiError, description = "Not an address, or this deployment does not sign in with a code"),
+        (status = 429, body = ApiError, description = "This network address has asked for too many codes lately. Only on a deployment that signs people up"),
+    ),
+    security(()),
+)]
+pub(super) async fn code_signin(
+    State(state): State<AppState>,
+    caller: crate::auth::Caller,
+    Json(request): Json<CodeSignIn>,
+) -> ApiResult<Json<CodeOnItsWay>> {
+    let there = Reachable::of(&state).await;
+    code_signin_is_offered(&state, &there).await?;
+
+    // Shape first, and it is not an oracle: it is a fact about the string
+    // that was typed rather than about this Firetower. `first_signin` and
+    // `signup` take it in the same order for the same reason.
+    let email = crate::accounts::check_address(&request.email)
+        .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?
+        .to_string();
+
+    // **`first_signins`' budget rather than a fourth one**, and that is a
+    // decision rather than reuse for its own sake. That module bounds *how
+    // many codes one network address may have this deployment send*, which
+    // is exactly what this endpoint spends, and it is sized on the case this
+    // one has too — a company onboarding a team from one office network. Two
+    // budgets over one relay would mean a caller refused by neither could
+    // still send twice what either allows.
+    //
+    // Behind `billing.is_on()` for its reason, which holds here unchanged: a
+    // self-hosted installation never reaches it, counts nothing, and
+    // remembers nothing.
+    //
+    // After the two checks above and before `started`, on `first_signin`'s
+    // three reasons — a deployment that offers nothing records nothing, a
+    // typo does not spend an office's allowance, and a refusal keyed on the
+    // caller has nothing for the uniform answer to protect.
+    if state.billing.is_on() {
+        crate::auth::first_signins::take(caller.0).map_err(
+            |crate::auth::first_signins::TooMany| {
+                tracing::info!("a network address asked for more sign-in codes than one window allows");
+                ApiError::new(
+                    ErrorCode::TooManyFirstCodes,
+                    copy::too_many_first_codes(crate::auth::first_signins::WINDOW),
+                )
+            },
+        )?;
+    }
+
+    // **The one answer, built before anything is looked up.**
+    let same_either_way = Json(CodeOnItsWay {
+        expires_in_seconds: challenge::good_for().as_secs(),
+    });
+
+    // Everything from here answers the same way, so the clock starts before
+    // the first statement whose cost depends on the address.
+    let started = std::time::Instant::now();
+
+    let found = who_to_send_to(&state, &email).await;
+    let Some((who, address)) = found else {
+        tracing::info!("a sign-in code was asked for by an address with nothing to send to");
+        same_answer_after(started).await;
+        return Ok(same_either_way);
+    };
+
+    // Over the allowance. The code already in their inbox still works, so
+    // there is nothing to tell them that asking again would not — and saying
+    // it would single this address out.
+    let Ok(opened) = challenge::open(who.as_str(), &address) else {
+        tracing::info!("a sign-in code was asked for too many times in one window");
+        same_answer_after(started).await;
+        return Ok(same_either_way);
+    };
+
+    // Handed over, not awaited. See [`post_a_first_signin_code`], which this
+    // reuses whole: the message is the same message, and a second copy of
+    // that function would be a second chance to forget `challenge::forget`
+    // on a send that failed.
+    post_a_first_signin_code(state.clone(), who, address, opened);
+
+    same_answer_after(started).await;
+    Ok(same_either_way)
+}
+
+/// The account a code should go to, creating one where this deployment
+/// signs people up and there is none.
+///
+/// **Its own function because the uniform answer depends on it having
+/// exactly one exit.** Written inline, the create arm acquires a `?` sooner
+/// or later and a database failure starts answering a different status for
+/// the addresses that reach it — which is the oracle the envelope above
+/// exists to shut, rebuilt out of error handling.
+/// `first_signin`'s `No `?` on this read` note is the same argument on the
+/// read, and this is it on the write.
+///
+/// **Every failure is `None`, which is answered exactly as *nothing to send
+/// to* is.** There is nothing the person could do about any of them and the
+/// operator's copy is the log line.
+async fn who_to_send_to(
+    state: &AppState,
+    email: &str,
+) -> Option<(ft_core::UserId, String)> {
+    match state.accounts.account_a_code_may_sign_in(email).await {
+        Ok(Some(found)) => return Some(found),
+        Ok(None) => {}
+        Err(e) => {
+            // The address is not in this line, for `signup`'s reason.
+            tracing::error!("looking for an account to send a sign-in code to failed: {e:#}");
+            return None;
+        }
+    }
+
+    // **No account, and whether to make one is a fact about the
+    // deployment.** `billing.is_on()` is `signup_is_offered`'s own
+    // condition; a self-hosted installation stops here and sends nothing,
+    // which is the same answer it gives today at `POST /auth/signup`.
+    if !state.billing.is_on() {
+        return None;
+    }
+
+    match state.accounts.create_signup_user(email).await {
+        Ok(crate::accounts::SignedUp::Created(_)) => {
+            tracing::info!("an account was made at a sign-in code's address and has no organisation yet");
+        }
+        // **Raced, and the answer is to read again rather than to refuse.**
+        // Between the read above and this write, something else created the
+        // account — or it was there all along and switched off, in which
+        // case the read below finds nothing and the caller is answered
+        // exactly as an unknown address is.
+        Ok(crate::accounts::SignedUp::AlreadyAnAccount) => {
+            tracing::info!("a sign-in code's address already had an account");
+        }
+        Err(e) => {
+            tracing::error!("making an account for a sign-in code failed: {e:#}");
+            return None;
+        }
+    }
+
+    state
+        .accounts
+        .account_a_code_may_sign_in(email)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("reading back the account a sign-in code was for failed: {e:#}");
+            None
+        })
+}
+
+/// Answer the code, and be signed in.
+///
+/// **This is where the way finishes.** The code came out of the mailbox on
+/// the account, so the address is proven and every invitation waiting on it
+/// becomes a membership — `accounts::prove_email`, the same transaction
+/// `password+code` runs.
+#[utoipa::path(
+    post, path = "/api/v1/auth/code/answer", tag = "auth",
+    request_body = CodeSignInAnswer,
+    responses(
+        (status = 200, body = SignedIn),
+        (status = 400, body = ApiError, description = "This deployment does not sign in with a code"),
+        (status = 401, body = ApiError, description = "Not the code"),
+    ),
+    security(()),
+)]
+pub(super) async fn answer_code_signin(
+    State(state): State<AppState>,
+    Json(answer): Json<CodeSignInAnswer>,
+) -> ApiResult<Json<SignedIn>> {
+    let there = Reachable::of(&state).await;
+    code_signin_is_offered(&state, &there).await?;
+
+    let not_the_code = || ApiError::new(ErrorCode::Unauthorized, copy::NOT_THE_CODE);
+
+    let email = crate::accounts::check_address(&answer.email)
+        .map_err(|_| not_the_code())?
+        .to_string();
+
+    // **An address with nothing waiting on it is refused exactly as a wrong
+    // code is**, which is `answer_first_code`'s rule and is why there are
+    // not four sentences here. An account switched off since the code was
+    // sent lands here too.
+    let Some((who, _)) = state
+        .accounts
+        .account_a_code_may_sign_in(&email)
+        .await
+        .map_err(|_| not_the_code())?
+    else {
+        return Err(not_the_code());
+    };
+
+    // One sentence for all four of `challenge::Refused`, for
+    // `answer_first_code`'s reason: the remedy is the same for every one of
+    // them, and the four this path could distinguish are the four that would
+    // say whether this address had a live code.
+    let answered = challenge::answer_as(who.as_str(), &answer.code).map_err(|_| not_the_code())?;
+
+    // **The address is proven here and the invitations complete with it**,
+    // in one transaction. A code that came back out of a mailbox is the
+    // demonstration `Way::proves_email` is about, and it is the same write
+    // `answer_challenge` makes for `password+code`.
+    let who = ft_core::UserId::from_stored(answered.user_id.clone());
+    let proven = state.accounts.prove_email(&who, &answered.address).await?;
+    for seat in &proven.joined {
+        tracing::info!(
+            org = %seat.org,
+            role = %seat.role,
+            "an invitation completed on a code sign-in"
+        );
+    }
+
+    let Some(user) = state.accounts.user_by_id(&who).await? else {
+        tracing::error!("a code was answered for an account that is gone");
+        return Err(not_the_code());
+    };
+
+    // **No organisation is not a refusal here.** It is the ordinary state of
+    // an account this endpoint has just created: `create_signup_user` writes
+    // no membership, and what gives them one is buying an organisation or
+    // being invited to one. `Gate`'s no-organisation door is where they
+    // land. `login` and `choose_first_password` say the same thing in the
+    // same state.
+    let home = state.accounts.home_org(&who).await?;
+    if home.is_none() {
+        tracing::info!(
+            user = %user.username,
+            "signed in with a code and belongs to no organisation yet"
+        );
+    }
+    let token = state.accounts.open_session(&who, home.as_ref()).await?;
+
+    tracing::info!(user = %user.username, "signed in with a code");
+    Ok(Json(SignedIn { token, user }))
+}
+
+/// Whether this deployment signs anybody in with a code alone, as a refusal.
+///
+/// **Asked at both steps rather than carried**, which is
+/// `first_signin_is_offered`'s rule: the two are minutes apart, and an
+/// administrator forbidding the way or a relay that stops being proved
+/// should stop the walk rather than be overtaken by it.
+///
+/// It discloses what `/bootstrap` already answers, on purpose, so there is
+/// nothing here for the uniform answers above to protect.
+async fn code_signin_is_offered(state: &AppState, there: &Reachable) -> Result<(), ApiError> {
+    let ways = state.sign_in.ways().await;
+    if ways.contains(&Way::Code) && Way::Code.completable(there) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        ErrorCode::InvalidRequest,
+        copy::NO_CODE_SIGNIN_HERE,
+    ))
+}
+
+// ── Signing in with Google ──────────────────────────────────────────────
+//
+// Three endpoints, and the shape is forced by the one fact that makes this
+// different from every other way in: **the person leaves.** A password, a
+// code and a first sign-in are all one browser talking to one server. This
+// is a browser sent to Google and sent back, and the request that comes back
+// carries no session, no header and nothing of ours but a handle.
+//
+// `POST /auth/google/start`     mint the handles, answer where to go
+// `GET  /auth/google/callback`  Google returns here; exchange, and redirect
+// `POST /auth/google/claim`     the page swaps a one-time handle for a session
+//
+// **Why the callback does not return a session.** It is a navigation, not a
+// fetch: what it can return is a page or a redirect, and a token in either
+// of those is a token in the browser's history and in any referrer that
+// follows. So it mints what `code+password` already uses between its own two
+// steps — `challenge::prove`, a 24-byte handle spent on first use with ten
+// minutes on it — puts *that* in the redirect, and the page trades it for a
+// session over `POST`. The handle is worth one session to whoever holds it
+// for one use; the token would be worth every request that account can make,
+// for thirty days.
+//
+// **It is Google that is one-shot here, not just the token.** Nothing Google
+// issues is stored: no refresh token is asked for, no grant is written to the
+// vault, and `oauth::grant::Renewals` is never reached. The `id_token` is
+// read once, inside the request that fetched it, and dropped. Once the
+// session exists this account has no relationship with Google at all — the
+// next sign-in is a fresh round trip, exactly as the next sign-in with a
+// password is a fresh password.
+
+/// Where to come back to once Google is done.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StartGoogle {
+    /// A path on this installation's own interface, such as `/`.
+    ///
+    /// **A path and never a URL**, checked by [`safe_back_to`]. A caller who
+    /// could put an absolute address here would have an open redirector on
+    /// an unauthenticated endpoint, which is how a phishing page comes to be
+    /// reached through a link that genuinely starts at this Firetower.
+    #[serde(default)]
+    pub back_to: Option<String>,
+}
+
+/// Where to send the browser.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleStarted {
+    pub authorize_url: String,
+}
+
+/// What a page trades for a session.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleClaim {
+    pub handle: String,
+}
+
+/// Begin a Google sign-in.
+///
+/// **Answers a URL rather than redirecting**, because the caller is a page
+/// script rather than a navigation: it reads this and sets `location`, which
+/// keeps the decision to leave on the client where a person pressed a
+/// button. `api::connectors::start_connector_authorization` answers the same
+/// shape one door along.
+#[utoipa::path(
+    post, path = "/api/v1/auth/google/start", tag = "auth",
+    request_body = StartGoogle,
+    responses(
+        (status = 200, body = GoogleStarted),
+        (status = 400, body = ApiError, description = "This deployment does not sign in with Google"),
+    ),
+    security(()),
+)]
+pub(super) async fn start_google(
+    State(state): State<AppState>,
+    Json(request): Json<StartGoogle>,
+) -> ApiResult<Json<GoogleStarted>> {
+    let there = Reachable::of(&state).await;
+    let client = google_is_offered(&state, &there).await?;
+
+    let begun = crate::oauth::google::begin(
+        &client,
+        &state.api_url,
+        &safe_back_to(request.back_to.as_deref()),
+    );
+    Ok(Json(GoogleStarted {
+        authorize_url: begun.url,
+    }))
+}
+
+/// Where Google sends the browser back to.
+///
+/// **Every exit is a redirect to this installation's own interface**,
+/// including every failure, and that is the whole shape of this handler. A
+/// person who pressed *Continue with Google* and changed their mind is
+/// looking at Google's screen; what they should find when they come back is
+/// the sign-in page they left, not a bare error document on an API path with
+/// no way back to the product.
+///
+/// `api::connectors::connector_callback` renders a page instead, and the
+/// difference is who is reading. That one is a tab somebody opened out of a
+/// settings pane and will close; this one is the one window they are trying
+/// to get into Firetower through.
+#[utoipa::path(
+    get, path = "/api/v1/auth/google/callback", tag = "auth",
+    responses((status = 303, description = "Back to the interface, with a handle or a reason")),
+    security(()),
+)]
+pub(super) async fn google_callback(
+    State(state): State<AppState>,
+    axum::extract::Query(back): axum::extract::Query<GoogleReturned>,
+) -> axum::response::Response {
+    let landing = |back_to: &str, said: (&str, &str)| -> axum::response::Response {
+        axum::response::Redirect::to(&landing_at(&state.public_url, back_to, said))
+            .into_response()
+    };
+
+    let there = Reachable::of(&state).await;
+    let Ok(client) = google_is_offered(&state, &there).await else {
+        // The deployment stopped offering Google while somebody was at
+        // Google. There is nothing to exchange the code with.
+        return landing("/", (PROBLEM, "refused"));
+    };
+
+    // **Google's own `error` first**, which is what *Cancel* sends and is
+    // not a failure of ours. It is answered as every other refusal is: there
+    // is nothing for a person to do about `access_denied` that *try again*
+    // does not cover.
+    if back.error.is_some() || back.code.is_none() || back.state.is_none() {
+        tracing::info!(
+            reason = back.error.as_deref().unwrap_or("no code"),
+            "a Google sign-in came back without one"
+        );
+        return landing("/", (PROBLEM, "refused"));
+    }
+    let (code, handle) = (back.code.unwrap_or_default(), back.state.unwrap_or_default());
+
+    let who = match crate::oauth::google::finish(&client, &state.api_url, &handle, &code).await {
+        Ok(who) => who,
+        Err(crate::oauth::google::Refused::Unknown) => {
+            // Never started here, already spent, past its ten minutes, or
+            // lost to a restart. There is no `back_to` to honour, because
+            // the thing that held it is the thing that has gone.
+            tracing::info!("a Google sign-in came back on a handle this Firetower does not hold");
+            return landing("/", (PROBLEM, "expired"));
+        }
+        Err(crate::oauth::google::Refused::NotSignedIn(why)) => {
+            // **The operator's copy, and the only place it appears.** What
+            // reaches the person is one sentence on the sign-in page.
+            tracing::error!("a Google sign-in did not complete: {why}");
+            return landing("/", (PROBLEM, "refused"));
+        }
+    };
+
+    // **The administrator's domain list, honoured at last.**
+    // `auth_policy.google_domains` has been stored, normalised and shown in
+    // the pane since before Google was wired, and nothing read it because
+    // nothing could. It is read here: an empty list is no restriction, and a
+    // non-empty one is the administrator saying who may be in this
+    // Firetower.
+    let stored = state.sign_in.stored().await;
+    if !allowed_domain(&stored.google_domains, &who.email) {
+        tracing::info!("a Google sign-in was refused by this deployment's domain list");
+        return landing(&who.back_to, (PROBLEM, "domain"));
+    }
+
+    let Some((user, _)) = google_account(&state, &who.email).await else {
+        return landing(&who.back_to, (PROBLEM, "refused"));
+    };
+
+    // **The same handle `code+password` uses between its own two steps.**
+    // See the note above this group for why a session does not travel in
+    // the redirect.
+    let proof = challenge::prove(user.as_str(), &who.email);
+    tracing::info!(
+        subject = %who.subject,
+        "a Google sign-in completed and is waiting to be claimed"
+    );
+    landing(&who.back_to, (HANDLE, &proof.handle))
+}
+
+/// Trade the handle the redirect carried for a session.
+///
+/// **The handle is spent on first use**, so a page that reloads with it
+/// still in the address bar gets the same refusal a replay does — which is
+/// why the client strips it the moment it has read it.
+#[utoipa::path(
+    post, path = "/api/v1/auth/google/claim", tag = "auth",
+    request_body = GoogleClaim,
+    responses(
+        (status = 200, body = SignedIn),
+        (status = 400, body = ApiError, description = "This deployment does not sign in with Google"),
+        (status = 401, body = ApiError, description = "That handle is spent or expired"),
+    ),
+    security(()),
+)]
+pub(super) async fn claim_google(
+    State(state): State<AppState>,
+    Json(request): Json<GoogleClaim>,
+) -> ApiResult<Json<SignedIn>> {
+    let there = Reachable::of(&state).await;
+    google_is_offered(&state, &there).await?;
+
+    let over = || ApiError::new(ErrorCode::Unauthorized, copy::GOOGLE_SIGNIN_OVER);
+    let claimed = challenge::claim(request.handle.trim()).map_err(|_| over())?;
+    let who = ft_core::UserId::from_stored(claimed.user_id.clone());
+
+    // **The address is proven and the invitations complete**, in one
+    // transaction, exactly as the code path does it. Google asserting an
+    // address is the demonstration `Way::proves_email` is about.
+    let proven = state.accounts.prove_email(&who, &claimed.address).await?;
+    for seat in &proven.joined {
+        tracing::info!(
+            org = %seat.org,
+            role = %seat.role,
+            "an invitation completed on a Google sign-in"
+        );
+    }
+
+    let Some(user) = state.accounts.user_by_id(&who).await? else {
+        tracing::error!("a Google sign-in was claimed for an account that is gone");
+        return Err(over());
+    };
+
+    let home = state.accounts.home_org(&who).await?;
+    if home.is_none() {
+        tracing::info!(
+            user = %user.username,
+            "signed in with Google and belongs to no organisation yet"
+        );
+    }
+    let token = state.accounts.open_session(&who, home.as_ref()).await?;
+
+    tracing::info!(user = %user.username, "signed in with Google");
+    Ok(Json(SignedIn { token, user }))
+}
+
+/// What Google puts in the query string on the way back.
+#[derive(Debug, Default, Deserialize)]
+pub struct GoogleReturned {
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    /// `access_denied` is *Cancel*. Anything else is Google refusing.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Whether this deployment signs anybody in with Google, as the client to
+/// do it with.
+///
+/// **Returns the client rather than a `bool`**, so a caller cannot ask the
+/// question and then reach for `state.google` with an `unwrap`. There is one
+/// place the `Option` is opened.
+async fn google_is_offered(
+    state: &AppState,
+    there: &Reachable,
+) -> Result<std::sync::Arc<crate::oauth::google::Client>, ApiError> {
+    let ways = state.sign_in.ways().await;
+    let offered = ways.contains(&Way::Google) && Way::Google.completable(there);
+    match (offered, state.google.clone()) {
+        // `Reachable::google` *is* `state.google.is_some()`, so the second
+        // arm is unreachable — and it is written rather than unwrapped
+        // because the day those two come apart, this should refuse rather
+        // than panic on a sign-in page.
+        (true, Some(client)) => Ok(client),
+        _ => Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            copy::NO_GOOGLE_HERE,
+        )),
+    }
+}
+
+/// Whether this address is on a domain the administrator accepts.
+///
+/// **An empty list is no restriction**, which is what every installation has
+/// and is why this is not a refusal by default.
+///
+/// Matched on the part after the last `@`, lower-cased, against a list
+/// `api::auth::domains_of` has already trimmed and lower-cased. A subdomain
+/// is **not** a match: `acme.test` does not admit `evil.acme.test.co`, and
+/// a suffix comparison is exactly how it would.
+fn allowed_domain(domains: &[String], email: &str) -> bool {
+    if domains.is_empty() {
+        return true;
+    }
+    let Some((_, domain)) = email.rsplit_once('@') else {
+        return false;
+    };
+    let domain = domain.trim().to_lowercase();
+    domains.iter().any(|d| d.trim().to_lowercase() == domain)
+}
+
+/// The account this Google address names, making one if there is none.
+///
+/// **Google signs up as well as signing in**, which is what the owner asked
+/// for and is the same find-or-create [`who_to_send_to`] does for a code.
+/// The difference is that there is no uniform answer to protect: whoever is
+/// here has just proved to Google that they hold this address, so there is
+/// nobody to keep anything from — but every failure is still the same
+/// refusal, because none of them is a thing a person can act on.
+///
+/// **An account is created only where this deployment signs people up**,
+/// `who_to_send_to`'s condition and for its reason.
+async fn google_account(state: &AppState, email: &str) -> Option<(ft_core::UserId, String)> {
+    match state.accounts.account_a_code_may_sign_in(email).await {
+        Ok(Some(found)) => return Some(found),
+        Ok(None) => {}
+        Err(e) => {
+            tracing::error!("looking for the account a Google sign-in named failed: {e:#}");
+            return None;
+        }
+    }
+
+    if !state.billing.is_on() {
+        tracing::info!("a Google sign-in named an address with no account, and this deployment signs nobody up");
+        return None;
+    }
+
+    match state.accounts.create_signup_user(email).await {
+        Ok(_) => {}
+        Err(e) => {
+            tracing::error!("making an account for a Google sign-in failed: {e:#}");
+            return None;
+        }
+    }
+
+    state
+        .accounts
+        .account_a_code_may_sign_in(email)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("reading back the account a Google sign-in made failed: {e:#}");
+            None
+        })
+}
+
+/// A `back_to` that cannot leave this installation.
+///
+/// **One rule: it is a path on this interface or it is `/`.** An
+/// unauthenticated endpoint that will redirect a browser wherever a caller
+/// asks is an open redirector, and the link it produces genuinely starts at
+/// this Firetower — which is what makes one worth building a phishing page
+/// around.
+///
+/// `//evil.test` is the case a `starts_with('/')` check alone admits: a
+/// browser reads a protocol-relative URL as another origin. A backslash is
+/// the same trick in the browsers that normalise it.
+fn safe_back_to(asked: Option<&str>) -> String {
+    let asked = asked.unwrap_or("/").trim();
+    let safe = asked.starts_with('/')
+        && !asked.starts_with("//")
+        && !asked.starts_with("/\\")
+        && !asked.contains(['\\', '\n', '\r']);
+    if safe { asked.to_string() } else { "/".to_string() }
+}
+
+/// The query parameter a finished Google sign-in lands with.
+///
+/// **Named on the server rather than agreed by convention**, because two
+/// clients and one handler have to spell it the same way and a typo is a
+/// sign-in that silently never completes. `signin-copy-port.test.ts` reads
+/// this file for both of them.
+pub const HANDLE: &str = "ftGoogle";
+
+/// The query parameter an unfinished one lands with.
+///
+/// Three values — `refused`, `expired`, `domain` — and the client turns each
+/// into one of `auth::copy`'s sentences. **A token rather than a sentence**,
+/// which is the opposite of what the rest of this path does, and the reason
+/// is the channel: this one travels in a URL a person can see and edit, so a
+/// sentence here would be a sentence anybody could put on this Firetower's
+/// own sign-in page by sending somebody a link.
+pub const PROBLEM: &str = "ftGoogleProblem";
+
+/// Where the browser lands when Google is done, carrying one parameter.
+///
+/// **Built here rather than formatted at four call sites**, because every
+/// one of those is a redirect an unauthenticated caller can reach and the
+/// rule that keeps it on this origin has to be one rule.
+/// [`safe_back_to`] is the other half and runs at the other end of the
+/// round trip, on the value the caller supplied.
+fn landing_at(public_url: &str, back_to: &str, (key, value): (&str, &str)) -> String {
+    let base = public_url.trim_end_matches('/');
+    let path = if back_to.starts_with('/') { back_to } else { "/" };
+    let mut url = match reqwest::Url::parse(&format!("{base}{path}")) {
+        Ok(url) => url,
+        // `public_url` is the operator's own and is checked at start-up, so
+        // this is unreachable — and a sign-in page is not the place to
+        // panic about it.
+        Err(_) => return format!("{base}/?{key}={value}"),
+    };
+    url.query_pairs_mut().append_pair(key, value);
+    url.to_string()
+}
+
 fn bearer(headers: &axum::http::HeaderMap) -> Option<String> {
     let value = headers
         .get(axum::http::header::AUTHORIZATION)?
@@ -2370,6 +3108,118 @@ mod tests {
         }
     }
 
+    /// **An empty domain list is no restriction, and the inversion of this
+    /// is a silent lockout.**
+    ///
+    /// `auth_policy.google_domains` has been stored, normalised and drawn in
+    /// the Sign-in pane since before Google could be finished, and **nothing
+    /// read it** — on `main` every reference is the struct field, the merge
+    /// in `Stored::with`, and the two `SELECT`s. This release is where it
+    /// starts deciding something, which makes an installation that typed a
+    /// domain in once and forgot it a deployment whose behaviour changes
+    /// under an upgrade.
+    ///
+    /// Every installation that never touched the setting has `[]`, so the
+    /// empty case is the one that decides whether this is a quiet change or
+    /// an outage. `domains.is_empty() -> true` is one line and reads as
+    /// obviously right; written the other way round it is a deny-all that
+    /// nobody would notice until a customer did.
+    #[test]
+    fn an_empty_domain_list_admits_everybody() {
+        assert!(allowed_domain(&[], "ana@acme.test"));
+        assert!(allowed_domain(&[], "ana@anything-at-all.example"));
+
+        // **The control.** The two above pass against a function that
+        // always answers `true`, which is the mutation worth killing: a
+        // non-empty list has to be capable of refusing somebody, or this
+        // test is asserting that the feature does nothing.
+        let only_acme = vec!["acme.test".to_string()];
+        assert!(allowed_domain(&only_acme, "ana@acme.test"));
+        assert!(!allowed_domain(&only_acme, "ana@evil.test"));
+    }
+
+    /// A domain is matched whole, and a suffix comparison is how it would
+    /// not be.
+    ///
+    /// `acme.test` must not admit `evil.acme.test.co` or
+    /// `notacme.test` — the first is what `ends_with` gives you and the
+    /// second is what a bare `contains` does.
+    #[test]
+    fn a_domain_is_matched_whole_and_not_by_its_ending() {
+        let list = vec!["acme.test".to_string()];
+        assert!(allowed_domain(&list, "ana@acme.test"));
+        assert!(allowed_domain(&list, "ana@ACME.TEST"), "case is not a domain");
+
+        for refused in [
+            "ana@evil.acme.test.co",
+            "ana@notacme.test",
+            "ana@acme.test.evil.example",
+            "ana@sub.acme.test",
+            "not-an-address",
+        ] {
+            assert!(!allowed_domain(&list, refused), "{refused}");
+        }
+    }
+
+    /// **A stale domain list cannot deny a way that is not Google**, which
+    /// is the self-hoster's guarantee and the reason this is a test rather
+    /// than a sentence.
+    ///
+    /// The failure it is written for: an installation set `google_domains`
+    /// once, nothing ever read it, and it then adopts `code` or keeps
+    /// `password`. If the enforcement had been put anywhere but the Google
+    /// callback — a shared helper on the way to `open_session`, say — that
+    /// stale value would become a gate on every sign-in on the deployment,
+    /// set by somebody who has forgotten doing it.
+    ///
+    /// **Asserted on the call sites rather than on behaviour**, because
+    /// behaviour cannot show the absence of a check. There is one caller
+    /// and it is the Google callback. A second one appearing is what this
+    /// goes red for.
+    #[test]
+    fn the_domain_list_gates_google_and_nothing_else() {
+        // **The shipped half of the file only.** Everything below
+        // `mod tests` calls this function on purpose and would make the
+        // count meaningless — including the lines of this test.
+        let source = include_str!("auth.rs");
+        let (shipped, suite) = source
+            .split_once("\nmod tests {")
+            .expect("this file has a test module");
+
+        let called: Vec<&str> = shipped
+            .lines()
+            .filter(|l| l.contains("allowed_domain(") && !l.trim_start().starts_with("//"))
+            .filter(|l| !l.contains("fn allowed_domain("))
+            .collect();
+
+        assert_eq!(
+            called.len(),
+            1,
+            "the domain list is read somewhere other than the Google \
+             callback, so a stale value now gates a way that is not \
+             Google: {called:?}"
+        );
+        assert!(
+            called[0].contains("stored.google_domains"),
+            "{:?}",
+            called[0]
+        );
+
+        // **Two controls, and the count is worthless without them.** The
+        // first says the function the call sites are counted *of* still
+        // exists; the second says the split actually divided the file,
+        // because a `split_once` that put everything on one side would make
+        // `called` empty and the count would then be asserting nothing.
+        assert!(
+            shipped.contains("fn allowed_domain("),
+            "the function this counts call sites of is gone"
+        );
+        assert!(
+            suite.contains("allowed_domain(&[]"),
+            "the split did not separate the suite from the shipped code"
+        );
+    }
+
     async fn fixture() -> Fixture {
         with_policy(crate::auth::Policy::signing_in()).await
     }
@@ -2449,6 +3299,7 @@ mod tests {
             api_url: "http://localhost:4400".into(),
             machines: None,
             selling: None,
+            google: None,
         };
 
         Fixture {
@@ -6006,5 +6857,372 @@ mod tests {
             assert_eq!(status, first_status, "{what} differs from {first_what}");
             assert_eq!(body, first_body, "{what} differs from {first_what}");
         }
+    }
+
+    /* ── Signing in with a code and nothing else ───────────────────── */
+
+    /// A deployment configured the way Firetower Cloud is: the two
+    /// passwordless ways standing, a proved relay, and organisations for
+    /// sale.
+    ///
+    /// **Permitted through the stored policy rather than through
+    /// `FIRETOWER_AUTH_METHODS`**, which is how the cloud is actually
+    /// turned on: narrowing the operator's ceiling is a container restart
+    /// and an administrator's opinion is not. It also keeps `password`
+    /// standing beside them, which is the shape the deployment runs in.
+    async fn signing_in_with_a_code() -> (Fixture, Sink) {
+        let sink = Sink::open().await;
+        let f = fixture().await;
+        f.sends_through(&sink).await;
+        f.change(ChangeSignInPolicy {
+            permit: vec![Way::Code],
+            ..Default::default()
+        })
+        .await
+        .expect("an administrator permits the way");
+
+        assert!(
+            f.modes().await.contains(&"code"),
+            "the fixture has to actually offer the way, or nothing below is \
+             testing one"
+        );
+        (f, sink)
+    }
+
+    /// Ask for a code, from a fresh network address every time.
+    ///
+    /// `somewhere_new` for `ask_to_set_up`'s reason: `auth::first_signins`
+    /// keeps one map for the whole program, and this endpoint spends the
+    /// same budget, so an address reused between two cases is one case
+    /// spending another's allowance.
+    async fn ask_for_a_code(f: &Fixture, email: &str) -> ApiResult<CodeOnItsWay> {
+        code_signin(
+            State(f.state.clone()),
+            somewhere_new(),
+            Json(CodeSignIn {
+                email: email.into(),
+            }),
+        )
+        .await
+        .map(|Json(it)| it)
+    }
+
+    async fn answer_a_code(f: &Fixture, email: &str, code: &str) -> ApiResult<SignedIn> {
+        answer_code_signin(
+            State(f.state.clone()),
+            Json(CodeSignInAnswer {
+                email: email.into(),
+                code: code.into(),
+            }),
+        )
+        .await
+        .map(|Json(it)| it)
+    }
+
+    /// **The whole way in, end to end, on the bytes that reached a mail
+    /// server** — for an account that already exists and already has a
+    /// password.
+    ///
+    /// That last clause is the difference from `code+password` and is the
+    /// whole of what `Way::Code` is: `account_without_a_password_at` would
+    /// find nothing for this account, and this door finds it.
+    #[tokio::test]
+    async fn an_account_with_a_password_signs_in_with_a_code_alone() {
+        let (f, sink) = signing_in_with_a_code().await;
+
+        ask_for_a_code(&f, "ana@westlabs.com")
+            .await
+            .expect("asking is never refused");
+
+        let delivered = sink.only_settled().await;
+        assert_eq!(delivered.rcpt_to, vec!["ana@westlabs.com".to_string()]);
+        let code = first_code_in(&delivered);
+
+        let signed_in = answer_a_code(&f, "ana@westlabs.com", &code)
+            .await
+            .expect("the code that was emailed");
+        assert_eq!(signed_in.user.username, "ana");
+        assert!(!signed_in.token.is_empty());
+
+        // **The password was never involved and still works.** This way
+        // does not replace a credential, it stands beside one.
+        f.sign_in("ana", &f.member_password)
+            .await
+            .expect("the password is untouched");
+
+        // And the address comes out proven, because a code that came back
+        // out of a mailbox is what `Way::proves_email` is about.
+        let ana = f.user(&signed_in.user.id).await;
+        assert!(
+            ana.email_proven,
+            "a code that reached the mailbox and came back did not prove it"
+        );
+    }
+
+    /// **A wrong code does not sign anybody in**, which is the control the
+    /// case above is worth nothing without.
+    #[tokio::test]
+    async fn a_code_that_is_not_the_one_sent_signs_nobody_in() {
+        let (f, sink) = signing_in_with_a_code().await;
+        ask_for_a_code(&f, "ana@westlabs.com").await.expect("asked");
+        let code = first_code_in(&sink.only_settled().await);
+
+        let wrong: String = code
+            .chars()
+            .map(|c| if c == '0' { '1' } else { '0' })
+            .collect();
+        assert_ne!(wrong, code);
+
+        let refused = answer_a_code(&f, "ana@westlabs.com", &wrong)
+            .await
+            .expect_err("eight digits that were not the eight sent");
+        assert_eq!(refused.message, copy::NOT_THE_CODE);
+
+        // And the real one still works afterwards, so the refusal above is
+        // about the digits rather than about the attempt being over.
+        answer_a_code(&f, "ana@westlabs.com", &code)
+            .await
+            .expect("the code that was sent");
+    }
+
+    /// **An address with no account gets one**, which is the self-serve
+    /// half the owner asked for.
+    ///
+    /// The account arrives with no password and **no organisation**, which
+    /// is `create_signup_user`'s model unchanged: the session opens, and
+    /// what they can do with it is nothing until they buy an organisation
+    /// or are invited to one. `Gate`'s no-organisation door is where they
+    /// land.
+    #[tokio::test]
+    async fn an_address_nobody_knows_gets_an_account_and_a_code() {
+        let (f, sink) = signing_in_with_a_code().await;
+        // Selling organisations, which is what makes this door a signup —
+        // see `who_to_send_to`.
+        let f = Fixture {
+            state: AppState {
+                billing: crate::billing::Billing::at("https://cloud.test/buy"),
+                ..f.state.clone()
+            },
+            ..f
+        };
+
+        assert!(
+            f.state
+                .accounts
+                .account_at("stranger@acme.test")
+                .await
+                .expect("reading")
+                .is_none(),
+            "the premise: nobody is at this address yet"
+        );
+
+        ask_for_a_code(&f, "stranger@acme.test")
+            .await
+            .expect("asking is never refused");
+
+        let code = first_code_in(&sink.only_settled().await);
+        let signed_in = answer_a_code(&f, "stranger@acme.test", &code)
+            .await
+            .expect("the code that was emailed");
+
+        // **An identity and nothing else.** No membership, so every request
+        // this session makes resolves to no organisation and
+        // `api::access::acting_in` refuses it. That is the state the account
+        // is in until somebody gives them one, and widening it is not this
+        // ticket.
+        let home = f
+            .state
+            .accounts
+            .home_org(&signed_in.user.id)
+            .await
+            .expect("reading");
+        assert!(
+            home.is_none(),
+            "a brand-new account was given an organisation, which is a far \
+             wider door than the one that was asked for"
+        );
+    }
+
+    /// **A deployment that sells nothing makes no accounts**, which is the
+    /// narrowing worth checking rather than taking.
+    ///
+    /// A self-hoster who deliberately permits `code` gets passwordless
+    /// sign-in for the accounts they already have. They do not get a public
+    /// account factory, and `billing.is_on()` — `signup_is_offered`'s own
+    /// condition — is the one line that decides it.
+    #[tokio::test]
+    async fn a_deployment_that_sells_nothing_makes_no_account_for_a_stranger() {
+        let (f, sink) = signing_in_with_a_code().await;
+        assert!(!f.state.billing.is_on(), "the premise");
+
+        ask_for_a_code(&f, "stranger@acme.test")
+            .await
+            .expect("the answer is the same answer");
+
+        assert!(
+            f.state
+                .accounts
+                .account_at("stranger@acme.test")
+                .await
+                .expect("reading")
+                .is_none(),
+            "an installation that sells nothing minted an account from an \
+             unauthenticated request"
+        );
+        assert!(
+            sink.delivered().is_empty(),
+            "and sent mail to an address it has no account for"
+        );
+
+        // **The control.** An address it *does* know is answered the same
+        // way and does get a code, so the assertion above is about creating
+        // accounts rather than about the door being shut.
+        ask_for_a_code(&f, "ana@westlabs.com").await.expect("asked");
+        assert_eq!(
+            sink.only_settled().await.rcpt_to,
+            vec!["ana@westlabs.com".to_string()]
+        );
+    }
+
+    /// **The same answer for an address it knows, one it does not, and one
+    /// whose account is switched off.**
+    ///
+    /// `auth/copy.rs` argues this at length and the server already holds
+    /// the line on two neighbouring doors. This one has a third thing to
+    /// hide — on a deployment that signs people up it *creates* an account
+    /// for an address it has never seen — so a body or a status that varied
+    /// would say which addresses were already here.
+    #[tokio::test]
+    async fn asking_for_a_code_answers_the_same_way_whatever_it_finds() {
+        let (f, _sink) = signing_in_with_a_code().await;
+
+        // The member rather than the administrator: `set_disabled` refuses
+        // to switch off the only administrator, which is a different guard
+        // and is not the one being tested here.
+        let ana = f.member.user.clone().expect("the member");
+        f.state
+            .accounts
+            .set_disabled(&f.org, &ana.id, true)
+            .await
+            .expect("an account somebody switched off");
+
+        let known = ask_for_a_code(&f, "dan@westlabs.com").await.expect("known");
+        let unknown = ask_for_a_code(&f, "nobody@acme.test").await.expect("unknown");
+        let shut = ask_for_a_code(&f, "ana@westlabs.com").await.expect("shut");
+
+        assert_eq!(known.expires_in_seconds, unknown.expires_in_seconds);
+        assert_eq!(known.expires_in_seconds, shut.expires_in_seconds);
+        assert_eq!(
+            known.expires_in_seconds,
+            challenge::good_for().as_secs(),
+            "the figure is `challenge.rs`'s rather than one this path chose, \
+             so it cannot vary with what was found"
+        );
+
+        // And answering is refused identically for all three, which is the
+        // half a body comparison does not reach.
+        for address in ["nobody@acme.test", "ana@westlabs.com"] {
+            let refused = answer_a_code(&f, address, "12345678")
+                .await
+                .expect_err("nothing to answer");
+            assert_eq!(refused.message, copy::NOT_THE_CODE, "{address}");
+        }
+    }
+
+    /// **A self-hosted installation sees nothing of this**, which is the
+    /// hardest standing constraint on the release.
+    ///
+    /// The `policy` module holds that `code` does not *stand* where nobody
+    /// asked for it. This holds the consequence at the door: the two
+    /// endpoints refuse, `/bootstrap` does not name the way, and what it
+    /// does name is exactly what it named before.
+    ///
+    /// **Both halves are needed.** A policy that never stands the way and a
+    /// handler that serves it anyway is an unadvertised public endpoint; a
+    /// handler that refuses and a policy that stands the way is a page
+    /// nobody can finish.
+    #[tokio::test]
+    async fn a_self_hosted_installation_cannot_reach_the_code_door() {
+        // An ordinary installation with a working relay, which is the one
+        // that has the most of this release available to it.
+        let sink = Sink::open().await;
+        let f = fixture().await;
+        f.sends_through(&sink).await;
+
+        assert_eq!(
+            f.bootstrap_modes().await,
+            vec!["password".to_string(), "code+password".to_string()],
+            "what a self-hoster is offered has changed"
+        );
+        assert!(
+            !f.modes().await.contains(&"code"),
+            "a bare code is standing on an installation nobody configured \
+             for one"
+        );
+        assert!(!f.modes().await.contains(&"google"));
+
+        // The door itself, which is the half `policy` cannot assert.
+        for address in ["ana@westlabs.com", "stranger@acme.test"] {
+            let refused = ask_for_a_code(&f, address)
+                .await
+                .expect_err("this deployment does not sign in with a code");
+            assert_eq!(refused.message, copy::NO_CODE_SIGNIN_HERE, "{address}");
+
+            let refused = answer_a_code(&f, address, "12345678")
+                .await
+                .expect_err("nor answer one");
+            assert_eq!(refused.message, copy::NO_CODE_SIGNIN_HERE, "{address}");
+        }
+
+        // **Nothing was created and nothing was sent**, which is the
+        // consequence that matters rather than the status code.
+        assert!(f
+            .state
+            .accounts
+            .account_at("stranger@acme.test")
+            .await
+            .expect("reading")
+            .is_none());
+        assert!(sink.delivered().is_empty());
+
+        // Google is refused too, and for the other reason: no client.
+        let refused = start_google(State(f.state.clone()), Json(StartGoogle::default()))
+            .await
+            .expect_err("no application is registered here");
+        assert_eq!(refused.message, copy::NO_GOOGLE_HERE);
+
+        // **The control, and the whole test is decoration without it.**
+        // Every assertion above passes against a build where `Way::Code`
+        // was never written. The same fixture, with an administrator who
+        // asked for it, has to reach the door.
+        let (asked, _) = signing_in_with_a_code().await;
+        assert!(asked.modes().await.contains(&"code"));
+        ask_for_a_code(&asked, "ana@westlabs.com")
+            .await
+            .expect("an installation that asked for it can walk it");
+    }
+
+    /// **The password way is untouched by any of it**, on the deployment
+    /// that has both standing.
+    ///
+    /// The worry this is written for is not hypothetical: `Way::Code` is a
+    /// session from a mailbox, and the shortest way to implement it badly
+    /// is a shared helper on the way to `open_session` that starts
+    /// deciding things for `password` too.
+    #[tokio::test]
+    async fn permitting_a_code_changes_nothing_about_the_password() {
+        let (f, _sink) = signing_in_with_a_code().await;
+
+        f.sign_in("ana", &f.member_password)
+            .await
+            .expect("a password still signs somebody in");
+        f.sign_in("ana", "not-the-password")
+            .await
+            .expect_err("and a wrong one still does not");
+
+        assert!(
+            f.modes().await.contains(&"password"),
+            "permitting one way forbade another"
+        );
     }
 }
