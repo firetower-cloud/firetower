@@ -1515,7 +1515,10 @@ mod tests {
         // of them they have asked for.
         assert_eq!(Way::parse("code"), Some(Way::Code));
         assert_eq!(Way::Code.steps(), &[Step::Code]);
-        assert_eq!(Way::CodeThenPassword.steps(), &[Step::Code, Step::SetPassword]);
+        assert_eq!(
+            Way::CodeThenPassword.steps(),
+            &[Step::Code, Step::SetPassword]
+        );
         assert_ne!(Way::Code, Way::CodeThenPassword);
         assert_ne!(Way::Code, Way::PasswordCode);
     }
@@ -1771,8 +1774,14 @@ mod tests {
 
         // And the two are told apart by their last step rather than by
         // their first, which is what this is really asserting.
-        assert_eq!(Way::Code.steps().first(), Way::CodeThenPassword.steps().first());
-        assert_ne!(Way::Code.steps().last(), Way::CodeThenPassword.steps().last());
+        assert_eq!(
+            Way::Code.steps().first(),
+            Way::CodeThenPassword.steps().first()
+        );
+        assert_ne!(
+            Way::Code.steps().last(),
+            Way::CodeThenPassword.steps().last()
+        );
     }
 
     /// Nothing stands in front of an open deployment, and the fallback does
@@ -1879,11 +1888,19 @@ mod tests {
         // The control, and without it every assertion above would pass
         // against a function that returned `false`.
         assert!(completable_when(true, &[Step::Google], &everything));
-        assert!(completable_when(true, &[Step::Password], &Reachable::default()));
+        assert!(completable_when(
+            true,
+            &[Step::Password],
+            &Reachable::default()
+        ));
 
         // And the other half still bites: implemented is a ceiling, not a
         // replacement.
-        assert!(!completable_when(true, &[Step::Google], &Reachable::with_mail()));
+        assert!(!completable_when(
+            true,
+            &[Step::Google],
+            &Reachable::with_mail()
+        ));
     }
 
     /// What this build can finish, and what the answer is a ceiling on.
@@ -2123,8 +2140,8 @@ mod tests {
             .expect("named");
         assert_eq!(&*both, &[Way::Password, Way::Code]);
 
-        let misspelt = allowed_from_env(Some("password,password-code".into()))
-            .expect_err("not a way in");
+        let misspelt =
+            allowed_from_env(Some("password,password-code".into())).expect_err("not a way in");
         let said = format!("{misspelt:#}");
         assert!(
             said.contains("password+code") && said.contains("rather than two"),

@@ -2238,7 +2238,9 @@ pub(super) async fn code_signin(
     if state.billing.is_on() {
         crate::auth::first_signins::take(caller.0).map_err(
             |crate::auth::first_signins::TooMany| {
-                tracing::info!("a network address asked for more sign-in codes than one window allows");
+                tracing::info!(
+                    "a network address asked for more sign-in codes than one window allows"
+                );
                 ApiError::new(
                     ErrorCode::TooManyFirstCodes,
                     copy::too_many_first_codes(crate::auth::first_signins::WINDOW),
@@ -2296,10 +2298,7 @@ pub(super) async fn code_signin(
 /// **Every failure is `None`, which is answered exactly as *nothing to send
 /// to* is.** There is nothing the person could do about any of them and the
 /// operator's copy is the log line.
-async fn who_to_send_to(
-    state: &AppState,
-    email: &str,
-) -> Option<(ft_core::UserId, String)> {
+async fn who_to_send_to(state: &AppState, email: &str) -> Option<(ft_core::UserId, String)> {
     match state.accounts.account_a_code_may_sign_in(email).await {
         Ok(Some(found)) => return Some(found),
         Ok(None) => {}
@@ -2320,7 +2319,9 @@ async fn who_to_send_to(
 
     match state.accounts.create_signup_user(email).await {
         Ok(crate::accounts::SignedUp::Created(_)) => {
-            tracing::info!("an account was made at a sign-in code's address and has no organisation yet");
+            tracing::info!(
+                "an account was made at a sign-in code's address and has no organisation yet"
+            );
         }
         // **Raced, and the answer is to read again rather than to refuse.**
         // Between the read above and this write, something else created the
@@ -2566,8 +2567,7 @@ pub(super) async fn google_callback(
     axum::extract::Query(back): axum::extract::Query<GoogleReturned>,
 ) -> axum::response::Response {
     let landing = |back_to: &str, said: (&str, &str)| -> axum::response::Response {
-        axum::response::Redirect::to(&landing_at(&state.public_url, back_to, said))
-            .into_response()
+        axum::response::Redirect::to(&landing_at(&state.public_url, back_to, said)).into_response()
     };
 
     let there = Reachable::of(&state).await;
@@ -2588,7 +2588,10 @@ pub(super) async fn google_callback(
         );
         return landing("/", (PROBLEM, "refused"));
     }
-    let (code, handle) = (back.code.unwrap_or_default(), back.state.unwrap_or_default());
+    let (code, handle) = (
+        back.code.unwrap_or_default(),
+        back.state.unwrap_or_default(),
+    );
 
     let who = match crate::oauth::google::finish(&client, &state.api_url, &handle, &code).await {
         Ok(who) => who,
@@ -2808,7 +2811,11 @@ fn safe_back_to(asked: Option<&str>) -> String {
         && !asked.starts_with("//")
         && !asked.starts_with("/\\")
         && !asked.contains(['\\', '\n', '\r']);
-    if safe { asked.to_string() } else { "/".to_string() }
+    if safe {
+        asked.to_string()
+    } else {
+        "/".to_string()
+    }
 }
 
 /// The query parameter a finished Google sign-in lands with.
@@ -2838,7 +2845,11 @@ pub const PROBLEM: &str = "ftGoogleProblem";
 /// round trip, on the value the caller supplied.
 fn landing_at(public_url: &str, back_to: &str, (key, value): (&str, &str)) -> String {
     let base = public_url.trim_end_matches('/');
-    let path = if back_to.starts_with('/') { back_to } else { "/" };
+    let path = if back_to.starts_with('/') {
+        back_to
+    } else {
+        "/"
+    };
     let mut url = match reqwest::Url::parse(&format!("{base}{path}")) {
         Ok(url) => url,
         // `public_url` is the operator's own and is checked at start-up, so
@@ -3148,7 +3159,10 @@ mod tests {
     fn a_domain_is_matched_whole_and_not_by_its_ending() {
         let list = vec!["acme.test".to_string()];
         assert!(allowed_domain(&list, "ana@acme.test"));
-        assert!(allowed_domain(&list, "ana@ACME.TEST"), "case is not a domain");
+        assert!(
+            allowed_domain(&list, "ana@ACME.TEST"),
+            "case is not a domain"
+        );
 
         for refused in [
             "ana@evil.acme.test.co",
@@ -7107,7 +7121,9 @@ mod tests {
             .expect("an account somebody switched off");
 
         let known = ask_for_a_code(&f, "dan@westlabs.com").await.expect("known");
-        let unknown = ask_for_a_code(&f, "nobody@acme.test").await.expect("unknown");
+        let unknown = ask_for_a_code(&f, "nobody@acme.test")
+            .await
+            .expect("unknown");
         let shut = ask_for_a_code(&f, "ana@westlabs.com").await.expect("shut");
 
         assert_eq!(known.expires_in_seconds, unknown.expires_in_seconds);

@@ -235,7 +235,10 @@ impl std::fmt::Debug for Client {
 /// question: this is an endpoint on the API, and in development the two
 /// differ.
 pub fn redirect_uri(api_url: &str) -> String {
-    format!("{}/api/v1/auth/google/callback", api_url.trim_end_matches('/'))
+    format!(
+        "{}/api/v1/auth/google/callback",
+        api_url.trim_end_matches('/')
+    )
 }
 
 /// A sign-in that has been started and not finished.
@@ -646,12 +649,9 @@ mod tests {
             for (k, v) in change.as_object().expect("an object") {
                 claims[k] = v.clone();
             }
-            let refused = Identity::read(&token(claims), "our-client-id", "the-nonce")
-                .expect_err(what);
-            assert!(
-                format!("{refused:#}").contains(says),
-                "{what}: {refused:#}"
-            );
+            let refused =
+                Identity::read(&token(claims), "our-client-id", "the-nonce").expect_err(what);
+            assert!(format!("{refused:#}").contains(says), "{what}: {refused:#}");
         }
 
         // **The control.** Every case above mutates one field of `good()`,
@@ -737,7 +737,9 @@ mod tests {
     #[test]
     fn a_deployment_with_no_google_variables_is_an_ordinary_one() {
         assert!(
-            Client::of(None, None).expect("unset is not an error").is_none(),
+            Client::of(None, None)
+                .expect("unset is not an error")
+                .is_none(),
             "a self-hosted installation has neither of these and must boot"
         );
         // Empty and whitespace reach `of` as `None` — `from_env` filters
@@ -763,16 +765,15 @@ mod tests {
     /// client the way is not advertised, so there is no button to press.
     #[test]
     fn half_a_google_is_warned_about_rather_than_fatal() {
-        let no_secret = Client::of(Some("cid".into()), None)
-            .expect_err("half a configuration is worth saying");
+        let no_secret =
+            Client::of(Some("cid".into()), None).expect_err("half a configuration is worth saying");
         assert!(no_secret.contains(CLIENT_SECRET_ENV), "{no_secret}");
         assert!(
             no_secret.contains("is not offered"),
             "the warning has to say what actually happens, which is nothing: {no_secret}"
         );
 
-        let no_id =
-            Client::of(None, Some("sec".into())).expect_err("no application to sign in to");
+        let no_id = Client::of(None, Some("sec".into())).expect_err("no application to sign in to");
         assert!(no_id.contains(CLIENT_ID_ENV), "{no_id}");
         assert!(no_id.contains("is not offered"), "{no_id}");
 
@@ -845,8 +846,8 @@ mod tests {
         // **Not asked for, and the absence is the assertion.** These two are
         // `connectors::authorize_url`'s, and they ask a person to approve
         // offline access in order to sign in.
-        assert!(q.get("access_type").is_none());
-        assert!(q.get("prompt").is_none());
+        assert!(!q.contains_key("access_type"));
+        assert!(!q.contains_key("prompt"));
     }
 
     /// Two sign-ins started at once do not share a handle, and neither can
@@ -874,8 +875,14 @@ mod tests {
             held.get(&state(&two)).map(|s| s.nonce.clone()),
             "two sign-ins sharing a nonce is two tokens either of them accepts"
         );
-        assert_eq!(held.get(&state(&one)).map(|s| s.back_to.as_str()), Some("/a"));
-        assert_eq!(held.get(&state(&two)).map(|s| s.back_to.as_str()), Some("/b"));
+        assert_eq!(
+            held.get(&state(&one)).map(|s| s.back_to.as_str()),
+            Some("/a")
+        );
+        assert_eq!(
+            held.get(&state(&two)).map(|s| s.back_to.as_str()),
+            Some("/b")
+        );
     }
 
     /// **A callback nobody started is refused, and a replayed one finds
