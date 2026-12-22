@@ -2333,50 +2333,65 @@ pub(super) async fn code_signin(
 /// to* is.** There is nothing the person could do about any of them and the
 /// operator's copy is the log line.
 async fn who_to_send_to(state: &AppState, email: &str) -> Option<(ft_core::UserId, String)> {
-    match state.accounts.account_a_code_may_sign_in(email).await {
-        Ok(Some(found)) => return Some(found),
-        Ok(None) => {}
-        Err(e) => {
-            // The address is not in this line, for `signup`'s reason.
-            tracing::error!("looking for an account to send a sign-in code to failed: {e:#}");
-            return None;
+    // **The write is attempted before the read, and the order is the whole
+    // of why this is not an oracle.**
+    //
+    // Written the obvious way round — read, and insert only on a miss — an
+    // address that already has an account costs one indexed `SELECT`, and
+    // an address that does not costs that `SELECT`, a transaction with two
+    // inserts, and a second `SELECT`. [`SAME_ANSWER_FOR`] is a floor rather
+    // than a fixed delay, so it hides that difference only while the
+    // difference stays under it. A caller with a stopwatch gets back
+    // exactly the question this endpoint exists not to answer: **which
+    // addresses are already here.**
+    //
+    // Attempting the insert first makes both answers the same work.
+    // `create_signup_user` collides on `users_by_email` and rolls back, so
+    // an address that is somebody's costs a transaction that writes nothing
+    // and an address that is nobody's costs one that commits. That is the
+    // bargain [`signup`] already makes and is why that endpoint is uniform;
+    // this is the same one.
+    //
+    // **It removes a race rather than handling one.** The read-first shape
+    // has a window between the miss and the insert, and what stood here was
+    // a comment about what to do in it. There is no window now: the insert
+    // is the first thing that happens and the database decides.
+    //
+    // **Only where this deployment signs people up**, which is
+    // `billing.is_on()` — `signup_is_offered`'s own condition. A
+    // self-hosted installation does none of it and answers out of one read
+    // whatever it finds, which is uniform by being the same statement.
+    if state.billing.is_on() {
+        match state.accounts.create_signup_user(email).await {
+            Ok(crate::accounts::SignedUp::Created(_)) => {
+                tracing::info!(
+                    "an account was made at a sign-in code's address and has no organisation yet"
+                );
+            }
+            Ok(crate::accounts::SignedUp::AlreadyAnAccount) => {
+                tracing::info!("a sign-in code's address already had an account");
+            }
+            // **Not a refusal, and the read below still runs.** A failure
+            // to *create* says nothing about whether there is already an
+            // account to send to, and a refusal only some addresses could
+            // provoke is the oracle again. `signup` swallows this class the
+            // same way.
+            Err(e) => {
+                tracing::error!("making an account for a sign-in code failed: {e:#}");
+            }
         }
     }
 
-    // **No account, and whether to make one is a fact about the
-    // deployment.** `billing.is_on()` is `signup_is_offered`'s own
-    // condition; a self-hosted installation stops here and sends nothing,
-    // which is the same answer it gives today at `POST /auth/signup`.
-    if !state.billing.is_on() {
-        return None;
-    }
-
-    match state.accounts.create_signup_user(email).await {
-        Ok(crate::accounts::SignedUp::Created(_)) => {
-            tracing::info!(
-                "an account was made at a sign-in code's address and has no organisation yet"
-            );
-        }
-        // **Raced, and the answer is to read again rather than to refuse.**
-        // Between the read above and this write, something else created the
-        // account — or it was there all along and switched off, in which
-        // case the read below finds nothing and the caller is answered
-        // exactly as an unknown address is.
-        Ok(crate::accounts::SignedUp::AlreadyAnAccount) => {
-            tracing::info!("a sign-in code's address already had an account");
-        }
-        Err(e) => {
-            tracing::error!("making an account for a sign-in code failed: {e:#}");
-            return None;
-        }
-    }
-
+    // **One read, and it is the same statement on every path. No `?`**, for
+    // `first_signin`'s reason: a read that did not answer is not a fact
+    // about this address, so it is answered exactly as *no account here* is.
     state
         .accounts
         .account_a_code_may_sign_in(email)
         .await
         .unwrap_or_else(|e| {
-            tracing::error!("reading back the account a sign-in code was for failed: {e:#}");
+            // The address is not in this line, for `signup`'s reason.
+            tracing::error!("looking for an account to send a sign-in code to failed: {e:#}");
             None
         })
 }
@@ -7216,11 +7231,36 @@ mod tests {
             .await
             .expect("an account somebody switched off");
 
-        let known = ask_for_a_code(&f, "dan@westlabs.com").await.expect("known");
-        let unknown = ask_for_a_code(&f, "nobody@acme.test")
-            .await
-            .expect("unknown");
-        let shut = ask_for_a_code(&f, "ana@westlabs.com").await.expect("shut");
+        // **Timed, on `signup_answers_the_same_way_whatever_it_finds`'s
+        // model.** An identical body is half the claim. The other half is
+        // that a caller with a stopwatch cannot tell the three apart, and
+        // it is the half that was nearly lost: `who_to_send_to` attempts
+        // the insert **before** the read for exactly this reason, because
+        // read-then-insert-on-a-miss costs one `SELECT` for an address
+        // that is somebody's and a `SELECT` plus a transaction plus a
+        // second `SELECT` for one that is not.
+        //
+        // Asserted as *the floor was applied* rather than as *these three
+        // durations are equal*, which is the only form of it that is not
+        // flaky on a shared runner.
+        let mut answers = Vec::new();
+        for (address, what) in [
+            ("dan@westlabs.com", "an address with an account"),
+            ("nobody@acme.test", "an address with none"),
+            ("ana@westlabs.com", "an account switched off"),
+        ] {
+            let began = std::time::Instant::now();
+            let answer = ask_for_a_code(&f, address).await.expect("never refused");
+            let took = began.elapsed();
+            assert!(
+                took >= SAME_ANSWER_FOR,
+                "{what} was answered in {took:?}, inside the envelope of \
+                 {SAME_ANSWER_FOR:?} — a caller with a stopwatch can tell \
+                 it from the others"
+            );
+            answers.push(answer);
+        }
+        let (known, unknown, shut) = (&answers[0], &answers[1], &answers[2]);
 
         assert_eq!(known.expires_in_seconds, unknown.expires_in_seconds);
         assert_eq!(known.expires_in_seconds, shut.expires_in_seconds);
@@ -7239,6 +7279,81 @@ mod tests {
                 .expect_err("nothing to answer");
             assert_eq!(refused.message, copy::NOT_THE_CODE, "{address}");
         }
+    }
+
+    /// **The insert is attempted before the read, which is what makes the
+    /// two answers the same work.**
+    ///
+    /// ## Why this is a source check and not a measurement
+    ///
+    /// `asking_for_a_code_answers_the_same_way_whatever_it_finds` times
+    /// the three cases, and what it holds is that **the envelope was
+    /// applied** — `took >= SAME_ANSWER_FOR` — which is true in the broken
+    /// shape too, because the floor is applied either way. It cannot see
+    /// the thing that was wrong.
+    ///
+    /// Measuring the difference directly is the obvious alternative and is
+    /// worse than nothing here: the gap between one `SELECT` and a
+    /// transaction is tens of microseconds on a local database, far under
+    /// the 250ms floor, so a test comparing two durations would pass on
+    /// this machine and on CI **and still be passing on the day a slow
+    /// database widened the gap past the floor in production.** A green
+    /// signal over a condition the test cannot reach is this repository's
+    /// defining defect, and a timing test on a fast machine is the purest
+    /// form of it.
+    ///
+    /// So the property is held where it is decided: the order of two
+    /// statements. `the_domain_list_gates_google_and_nothing_else` makes
+    /// the same call one function along, and for the same reason — some
+    /// claims are about the shape of the code and cannot be observed from
+    /// outside it.
+    ///
+    /// ## What the order buys
+    ///
+    /// Read-first costs one indexed `SELECT` for an address that already
+    /// has an account, and that `SELECT` plus a transaction plus a second
+    /// `SELECT` for one that does not. Insert-first costs a transaction
+    /// that rolls back plus a `SELECT`, or a transaction that commits plus
+    /// a `SELECT` — the same work, which is why `api::auth::signup` is
+    /// uniform and is the shape this follows.
+    #[test]
+    fn a_code_is_asked_for_in_an_order_that_tells_nobody_what_was_found() {
+        let source = include_str!("auth.rs");
+        let (shipped, _suite) = source
+            .split_once("\nmod tests {")
+            .expect("this file has a test module");
+        let body = shipped
+            .split_once("async fn who_to_send_to(")
+            .expect("the function is still here")
+            .1
+            .split_once("\n}\n")
+            .expect("and it ends")
+            .0;
+
+        let insert = body
+            .find("create_signup_user(")
+            .expect("the create is still here");
+        let read = body
+            .find("account_a_code_may_sign_in(")
+            .expect("the read is still here");
+
+        assert!(
+            insert < read,
+            "the read comes first, so an address that already has an \
+             account costs one SELECT and one that does not costs a SELECT, \
+             a transaction and a second SELECT — a difference a caller can \
+             measure once it exceeds the {SAME_ANSWER_FOR:?} floor, on the \
+             one endpoint whose design is to say nothing about what it \
+             found"
+        );
+
+        // **The control.** Both `find`s returning `Some` is what makes the
+        // comparison mean anything, and both are asserted above — but a
+        // body that had been reduced to one of them would still pass that,
+        // so the count is stated: one of each, and no second read tucked
+        // in front.
+        assert_eq!(body.matches("create_signup_user(").count(), 1);
+        assert_eq!(body.matches("account_a_code_may_sign_in(").count(), 1);
     }
 
     /// **A self-hosted installation sees nothing of this**, which is the
