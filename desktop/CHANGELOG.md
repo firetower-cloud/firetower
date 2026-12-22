@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.62.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.62.0...desktop-v0.62.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **auth:** inviting somebody on a deployment with no password door ([6c7e0b3](https://github.com/firetower-cloud/firetower/commit/6c7e0b3d9e60c202ab93b470cb13136e03bd43d1))
+* **desktop:** the People pane reads the door this deployment has ([972fba0](https://github.com/firetower-cloud/firetower/commit/972fba0b39053d3c0c272f28bfc252bf6c6ca3d6))
+
 ## [0.62.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.61.1...desktop-v0.62.0) (2026-12-22)
 
 
