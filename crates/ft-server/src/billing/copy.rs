@@ -41,13 +41,38 @@ pub fn not_an_address(given: &str) -> String {
 pub fn signup_has_no_door(allowed: &[Way]) -> String {
     format!(
         "{URL_ENV} is set, so this Firetower offers to sell organisations — and {METHODS_ENV} is \
-         `{}`, which does not include `{}`. Somebody signing up would get as far as choosing a \
-         password and then be refused, because that is the way in an account with no password \
-         walks. Add `{}` to {METHODS_ENV}, or unset {URL_ENV} to sell no organisations here.",
+         `{}`, which has no way in somebody with no account can walk. They would type their \
+         address and then be refused. Add `{}` to {METHODS_ENV}, or unset {URL_ENV} to sell no \
+         organisations here.",
         names(allowed),
-        Way::CodeThenPassword.name(),
-        Way::CodeThenPassword.name(),
+        any_of(&strangers_can_walk()),
     )
+}
+
+/// The ways this build can finish that somebody with no account can walk.
+///
+/// Derived rather than written down, which is `auth::copy`'s
+/// `walkable_with_a_password` one file along and is why this refusal did not
+/// have to be touched when `code` was added — only the list it is built
+/// from.
+fn strangers_can_walk() -> Vec<Way> {
+    Way::every_implemented()
+        .into_iter()
+        .filter(|w| w.a_stranger_can_walk())
+        .collect()
+}
+
+/// *a*, *a or b* — the choice form, which is `auth::copy::any_of`'s rule and
+/// is re-stated here rather than imported because that one is `pub` to its
+/// own module's audience and this is a different refusal to a different
+/// reader.
+fn any_of(ways: &[Way]) -> String {
+    let said: Vec<&str> = ways.iter().map(|w| w.name()).collect();
+    match said.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    }
 }
 
 /// A deployment that offers to sell organisations with nowhere to sell them.
