@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.92.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.91.1...firetower-v0.92.0) (2026-12-22)
+
+
+### Features
+
+* **auth:** a way in that is an emailed code and nothing else ([934f03d](https://github.com/firetower-cloud/firetower/commit/934f03d3a3ebaf5bda7e0cc5dfcc950cdb4a7108))
+* **auth:** cloud sign-in is one page — Google or an emailed code ([b5a711c](https://github.com/firetower-cloud/firetower/commit/b5a711c338373e2f88e3b0ceed150895b65e8bd8))
+* **auth:** POST /auth/code and /auth/code/answer ([3f6974e](https://github.com/firetower-cloud/firetower/commit/3f6974ec72a0a7bb50bf2043e261a0ec41832ff8))
+* **auth:** sign in with Google, as a one-shot identity proof ([ff07c65](https://github.com/firetower-cloud/firetower/commit/ff07c65b73e2f695dde2e308c4866bdc29ce3fac))
+
+
+### Bug Fixes
+
+* **auth:** asking for a code costs the same whatever it finds ([ceabdaa](https://github.com/firetower-cloud/firetower/commit/ceabdaa21aaf959ca6845bdc71ddc0b463ec690b))
+* **auth:** the email a sign-in code arrives in says what it is worth ([ec698c1](https://github.com/firetower-cloud/firetower/commit/ec698c1e6efbd8a5cb2fcef8ad9db4afb6f389fa))
+
 ## [0.91.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.91.0...firetower-v0.91.1) (2026-12-22)
 
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.42.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.41.1...mobile-v0.42.0) (2026-12-22)
+
+
+### Features
+
+* **auth:** cloud sign-in is one page — Google or an emailed code ([b5a711c](https://github.com/firetower-cloud/firetower/commit/b5a711c338373e2f88e3b0ceed150895b65e8bd8))
+* **desktop:** one page — Google, or an address and a code ([cab2746](https://github.com/firetower-cloud/firetower/commit/cab2746dc30695a7cd2619c6a16978befd37938b))
+
 ## [0.41.1](https://github.com/firetower-cloud/firetower/compare/mobile-v0.41.0...mobile-v0.41.1) (2026-12-21)
 
 

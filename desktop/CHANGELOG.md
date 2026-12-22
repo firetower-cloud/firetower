@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.62.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.61.1...desktop-v0.62.0) (2026-12-22)
+
+
+### Features
+
+* **auth:** cloud sign-in is one page — Google or an emailed code ([b5a711c](https://github.com/firetower-cloud/firetower/commit/b5a711c338373e2f88e3b0ceed150895b65e8bd8))
+* **desktop:** one page — Google, or an address and a code ([cab2746](https://github.com/firetower-cloud/firetower/commit/cab2746dc30695a7cd2619c6a16978befd37938b))
+
+
+### Bug Fixes
+
+* **desktop:** one name per run, and the right one straight away ([42c44e0](https://github.com/firetower-cloud/firetower/commit/42c44e0e96604b6b887d4319c81a91317f6ba8f7))
+* **desktop:** one name per run, and the right one straight away ([43ce946](https://github.com/firetower-cloud/firetower/commit/43ce9464e0ed125fb0c3592033639962cd12e4a1))
+* **desktop:** the resend control says what the prototype says ([ced7b49](https://github.com/firetower-cloud/firetower/commit/ced7b49d692e71525ef058fb3c86727d2f53e4f7))
+
 ## [0.61.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.61.0...desktop-v0.61.1) (2026-12-22)
 
 
