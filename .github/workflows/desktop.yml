@@ -53,6 +53,14 @@ on:
       # `ErrorCode` — so the sheet places them by their words. A reword there
       # is a silent placement bug here, and this is what makes it a red suite.
       - "crates/ft-server/src/invitations/copy.rs"
+      # And the ways a door can offer, because `invite-door-port.test.ts`
+      # derives from `Way::steps` which of them prove an address and holds
+      # `canProveAnAddress` to the answer. That predicate is a transcription
+      # of `SignIn::can_prove_an_address`, and the transcription going stale
+      # is what drew *Add a person* — a username and a handed-over password —
+      # on the one deployment that has no password door at all. A way added
+      # here has to be a decision there, and this is what makes it one.
+      - "crates/ft-server/src/auth/policy.rs"
 
 permissions:
   contents: read
