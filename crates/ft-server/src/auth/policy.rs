@@ -1161,6 +1161,31 @@ impl SignIn {
             .any(|w| w.only_without_a_password() && w.completable(there))
     }
 
+    /// Whether this deployment offers **this** way, as `/bootstrap` reports
+    /// it.
+    ///
+    /// **Not `ways().contains(w) && w.completable(there)`**, which is what
+    /// the two handlers that need this were written as first and is subtly
+    /// the wrong question. [`SignIn::ways_offered`] has a last-resort
+    /// branch: when nothing the administrator left standing can be
+    /// completed, it offers what the **operator** permits and can be
+    /// finished, loudly, rather than an empty list that makes a client
+    /// guess. A door asked the narrower question refuses in exactly that
+    /// state — so `/bootstrap` would name a way, the client would draw it,
+    /// and the handler behind it would answer *this Firetower doesn't sign
+    /// in with a code*.
+    ///
+    /// That is the defect this codebase already shipped once, with
+    /// `password+code`, and it is the reason `Way::implemented` exists. One
+    /// source of truth for *what is offered*, and this is it.
+    ///
+    /// `can_prove_an_address` and `can_walk_a_first_signin` are the same
+    /// question asked of a class of ways rather than of one; this is the
+    /// one-way form, for the two doors that are each about a single way.
+    pub async fn offers(&self, way: Way, there: &Reachable) -> bool {
+        self.offered_ways(there).await.contains(&way) && way.completable(there)
+    }
+
     /// [`SignIn::ways_offered`] as `Way`s rather than as names.
     ///
     /// The two questions above both want to ask something of a way, and

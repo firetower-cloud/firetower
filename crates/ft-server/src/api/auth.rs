@@ -2443,8 +2443,7 @@ pub(super) async fn answer_code_signin(
 /// It discloses what `/bootstrap` already answers, on purpose, so there is
 /// nothing here for the uniform answers above to protect.
 async fn code_signin_is_offered(state: &AppState, there: &Reachable) -> Result<(), ApiError> {
-    let ways = state.sign_in.ways().await;
-    if ways.contains(&Way::Code) && Way::Code.completable(there) {
+    if state.sign_in.offers(Way::Code, there).await {
         return Ok(());
     }
     Err(ApiError::new(
@@ -2715,8 +2714,7 @@ async fn google_is_offered(
     state: &AppState,
     there: &Reachable,
 ) -> Result<std::sync::Arc<crate::oauth::google::Client>, ApiError> {
-    let ways = state.sign_in.ways().await;
-    let offered = ways.contains(&Way::Google) && Way::Google.completable(there);
+    let offered = state.sign_in.offers(Way::Google, there).await;
     match (offered, state.google.clone()) {
         // `Reachable::google` *is* `state.google.is_some()`, so the second
         // arm is unreachable — and it is written rather than unwrapped
@@ -7216,6 +7214,81 @@ mod tests {
         ask_for_a_code(&asked, "ana@westlabs.com")
             .await
             .expect("an installation that asked for it can walk it");
+    }
+
+    /// **What `/bootstrap` advertises and what the door accepts are one
+    /// list**, driven through the fallback state where they are most
+    /// likely to come apart.
+    ///
+    /// ## What this does not claim, because a mutation run said so
+    ///
+    /// The two gates were first written as `ways().contains(w) &&
+    /// w.completable(there)` and changed to [`SignIn::offers`] on the
+    /// argument that the first is a different question from the one
+    /// `/bootstrap` answers. **Reverting that change leaves this test
+    /// green**, and the honest reading of that is that the argument was
+    /// wrong rather than that the test is weak: the two agree in every
+    /// state reachable today, because `effective` has a fallback to the
+    /// ceiling of its own and `ways_offered` is `effective` filtered.
+    ///
+    /// So the change is a refactor — **one source of truth for *what is
+    /// offered*** — and not a bug fix, and it is written down that way
+    /// rather than left reading as one. What the test holds is the
+    /// property itself, which is worth holding whichever expression is
+    /// behind it: a way `/bootstrap` names is a way the door accepts. The
+    /// day those two expressions diverge, this is what notices.
+    ///
+    /// The state is the one `ways_offered`'s fallback exists for — nothing
+    /// standing, the ceiling advertised instead — and it is reached the
+    /// only way it can be, which is the next comment down.
+    #[tokio::test]
+    async fn the_door_accepts_exactly_what_bootstrap_advertises() {
+        let sink = Sink::open().await;
+        let f = with_policy(crate::auth::Policy::permitting(&[Way::Code])).await;
+        f.sends_through(&sink).await;
+
+        // **Written through `SignIn::apply` rather than through the
+        // handler, and that is the point rather than a shortcut.** The
+        // write path validates against `policy::standing`, which has no
+        // last-resort fallback precisely so that an administrator cannot
+        // *create* a door onto nothing — `change_sign_in_policy` refuses
+        // this with `NO_WAY_IN`. The state is still reachable: an operator
+        // narrowing `FIRETOWER_AUTH_METHODS` under a running process gets
+        // there with no handler involved, which is the case
+        // `ways_offered`'s fallback exists for and is what this is
+        // reproducing.
+        f.state
+            .sign_in
+            .apply(
+                &Change {
+                    forbid: vec![Way::Code],
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .expect("the state an operator can reach without a handler");
+
+        let advertised = f.bootstrap_modes().await;
+        assert!(
+            advertised.contains(&"code".to_string()),
+            "the premise: the fallback is advertising a way nothing stands. \
+             Got {advertised:?}"
+        );
+
+        // **And the door behind it opens.** Written as the narrower check,
+        // this is the line that fails.
+        ask_for_a_code(&f, "ana@westlabs.com")
+            .await
+            .expect("a way /bootstrap names has to be one the door accepts");
+
+        // The control: on a deployment that advertises no code, it refuses.
+        let plain = fixture().await;
+        plain.sends_through(&Sink::open().await).await;
+        assert!(!plain.bootstrap_modes().await.contains(&"code".to_string()));
+        ask_for_a_code(&plain, "ana@westlabs.com")
+            .await
+            .expect_err("and a way it does not name is not accepted");
     }
 
     /// **The password way is untouched by any of it**, on the deployment
