@@ -22,7 +22,7 @@
  * asserted on the phone, against the real function, and not inferred from the
  * desk's rendering of it.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   again,
@@ -751,5 +751,48 @@ describe("the cloud door", () => {
     // And the screen it reaches is the one that was already there.
     expect(source).toContain("function Where({");
     expect(source).toContain('placeholder="ft-e1.tail9c2b.ts.net"');
+  });
+});
+
+/**
+ * Every flow that types an address reaches the field through the link.
+ *
+ * **Written because this was missed.** `connect.yaml` and `launch.yaml` were
+ * updated when the app moved to opening on the cloud; `cursor-agent.yaml`
+ * and `team.yaml` were not, and both start with their own `launchApp` and
+ * their own `assertVisible: "Connect to a Firetower"` rather than leaning on
+ * `connect.yaml`. Only `launch.yaml` runs in CI, so the two broken flows
+ * would have stayed broken until somebody ran one by hand and read a
+ * timeout.
+ *
+ * So it is a rule rather than three edits: a flow that reaches
+ * `id: "address"` has to press `id: "self-hosted"` first, whichever flow it
+ * is and whenever it is added. That is the thing that is actually true —
+ * the address screen is one press in — and it is checked where it acts.
+ *
+ * Read as text, like everything else about the screen in this file. These
+ * are YAML run by Maestro on a device; there is nothing here to import.
+ */
+describe("the end-to-end flows", () => {
+  const E2E = new URL("../../e2e/", import.meta.url);
+  const flows = readdirSync(E2E).filter((f) => f.endsWith(".yaml"));
+
+  /* The control on everything below: a directory that stopped being read, or
+     a rename, would make every case below vacuous. */
+  it("reads them", () => {
+    expect(flows).toContain("connect.yaml");
+    expect(flows.length).toBeGreaterThan(5);
+  });
+
+  it.each(flows)("%s takes the link before it types an address", (flow) => {
+    const source = readFileSync(new URL(flow, E2E), "utf8").replace(/\r\n/g, "\n");
+    const address = source.indexOf('id: "address"');
+    if (address === -1) return;
+
+    const link = source.indexOf('id: "self-hosted"');
+    expect(link, `${flow} types an address without reaching the screen it is on`).toBeGreaterThan(
+      -1,
+    );
+    expect(link, `${flow} presses the link after typing the address`).toBeLessThan(address);
   });
 });
