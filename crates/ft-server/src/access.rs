@@ -1224,6 +1224,26 @@ impl Access {
         let slug = ft_core::slug(&name);
         let id = DirectoryId::new();
 
+        // **Whoever made it, as a principal of *this* organisation.**
+        // `directories.created_by` and both columns on the grant below
+        // reference `principals`, and all three took the raw account id —
+        // which names the maker's anchor, and an anchor lives wherever the
+        // account was minted. For everybody who signed up, that is the
+        // installation's organisation, so the directory was born naming a row
+        // this organisation cannot read: its own administrator rendered as
+        // `(gone)` in the grant list, and `directory_access` — which resolves
+        // a person grant through `principals` — gave the maker no level on
+        // the directory they had just made.
+        //
+        // **This one refuses when it cannot resolve**, unlike `granted_by`
+        // beside it: `grants.subject_id` is `not null` and is what decides
+        // access, so a directory whose administrator cannot be named is a
+        // locked room with the work inside. Every caller is somebody acting
+        // in this organisation, who therefore has a principal in it.
+        let mine = Self::named_here(tx.tx(), org.as_str(), SubjectKind::Person, by.as_str())
+            .await
+            .context("a directory needs somebody here to administer it")?;
+
         let done = sqlx::query(
             "INSERT INTO directories (id, org_id, name, slug, created_by)
              VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
@@ -1232,7 +1252,7 @@ impl Access {
         .bind(org.as_str())
         .bind(&name)
         .bind(&slug)
-        .bind(by.as_str())
+        .bind(&mine)
         .execute(&mut *tx)
         .await
         .context("creating a directory")?;
@@ -1263,7 +1283,7 @@ impl Access {
              VALUES ($1, 'person', $2, 'admin', $2)",
         )
         .bind(id.as_str())
-        .bind(by.as_str())
+        .bind(&mine)
         .execute(&mut *tx)
         .await
         .context("granting a directory to whoever made it")?;
@@ -1273,10 +1293,21 @@ impl Access {
         // administrator survives, and neither can be in question for a directory
         // that is being created with its author as admin two statements up.
         for g in with {
-            if g.subject_id == by.as_str() {
+            // **Resolved first, and the skip compares resolved ids.**
+            // Whoever is making the directory has two spellings now — the
+            // account id the people picker holds and the principal id
+            // `grants_on` answers with — and both arrive here through the
+            // same field. Comparing the unresolved one skips only the first,
+            // so the maker sent under the second fell through to the insert
+            // below and `ON CONFLICT … DO UPDATE SET level` **demoted the
+            // admin grant two statements up** to whatever the list said.
+            // `a_directory_made_with_people_in_it_keeps_its_administrator`
+            // sends that spelling.
+            let whom =
+                Self::named_here(tx.tx(), org.as_str(), g.subject_kind, &g.subject_id).await?;
+            if whom == mine {
                 continue;
             }
-            Self::exists(tx.tx(), g.subject_kind, &g.subject_id).await?;
             sqlx::query(
                 "INSERT INTO grants (directory_id, subject_kind, subject_id, level, granted_by)
                  VALUES ($1, $2, $3, $4, $5)
@@ -1284,9 +1315,9 @@ impl Access {
             )
             .bind(id.as_str())
             .bind(g.subject_kind.as_str())
-            .bind(&g.subject_id)
+            .bind(&whom)
             .bind(g.level.as_str())
-            .bind(by.as_str())
+            .bind(&mine)
             .execute(&mut *tx)
             .await
             .context("putting somebody in a new directory")?;
@@ -2544,18 +2575,26 @@ impl Access {
     ///
     /// `u/<slug>` and `t/<slug>` — the same spelling a path uses, because they
     /// name the same things. Built here and nowhere else.
+    ///
+    /// **Resolved through [`principal_in`], which is what makes sharing work
+    /// for an account that signed up.** This read `WHERE id = $1` and nothing
+    /// else, on a guarded handle — so the row it was looking for had to be a
+    /// principal *in the acting organisation*, and the id the dialog sends is
+    /// a `users.id`. Those are the same value only for somebody whose account
+    /// was minted inside the organisation they are being shared with.
+    /// `create_signup_user` files an account's anchor in the **installation's**
+    /// organisation and `adopt_organization` mints a second principal for the
+    /// one they go on to run, so on Firetower Cloud they never are.
+    /// `docs/a-principal-per-membership.md` and [`Whose::PersonAlsoIn`].
     async fn exception_key(&self, principal: &str) -> Result<String> {
-        let found: Option<(String, String)> = sqlx::query_as(
-            "SELECT kind, slug FROM principals WHERE id = $1 AND retired_at IS NULL",
-        )
-        .bind(principal)
-        .fetch_optional(&self.pool)
-        .await
-        .context("looking up who an exception is for")?;
-        let (kind, slug) = found.context("there is nobody here to let in")?;
-        Ok(match kind.as_str() {
-            "team" => format!("t/{slug}"),
-            _ => format!("u/{slug}"),
+        let scoped = self.scoped().await?;
+        let found = principal_in(scoped.pool(), scoped.org_id(), principal)
+            .await
+            .context("looking up who an exception is for")?;
+        let found = found.context(copy::NOT_IN_THIS_ORGANISATION)?;
+        Ok(match found.kind.as_str() {
+            "team" => format!("t/{slug}", slug = found.slug),
+            _ => format!("u/{slug}", slug = found.slug),
         })
     }
 
@@ -2796,20 +2835,44 @@ impl Access {
         level: Level,
         by: &UserId,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
 
         // Locked for the length of the check, so two people demoting the last
         // two administrators at once cannot both find somebody else still there.
-        sqlx::query("SELECT 1 FROM directories WHERE id = $1 FOR UPDATE")
-            .bind(directory)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("no directory here"))?;
+        //
+        // **And it answers which organisation this grant is in.** `grants`
+        // carries no `org_id` — `docs/grants-and-team-members-have-no-
+        // organisation.md` — so the organisation of a grant *is* the
+        // organisation of its directory, and reading it off the row that was
+        // just locked is the only spelling that cannot disagree with it.
+        // Taking it from the handle instead would make the answer depend on
+        // whoever keyed the handle, which is the class of defect this whole
+        // change is about: `isolation::surfaces` reaches this method on an
+        // installation-keyed handle, and so does any future caller that
+        // forgets `acting_in`.
+        //
+        // The handle still has to be able to *see* the directory — the
+        // `org_isolation` policy on `directories` is what that `SELECT`
+        // passes through — so this reads an organisation the caller has
+        // already been admitted to rather than one it named.
+        let here: String =
+            sqlx::query_scalar("SELECT org_id FROM directories WHERE id = $1 FOR UPDATE")
+                .bind(directory)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("no directory here"))?;
 
-        Self::exists(tx.tx(), kind, subject).await?;
+        // **Resolved before anything is written, and every statement below
+        // uses the resolved id.** `keep_an_administrator` counts grants by
+        // `subject_id`, so an unresolved id there would ask whether somebody
+        // who holds no grant is the last administrator and answer "no, go
+        // ahead" to every demotion.
+        let subject = Self::named_here(tx.tx(), &here, kind, subject).await?;
+        let by = Self::granted_by_here(tx.tx(), &here, by).await?;
 
         if level < Level::Admin {
-            Self::keep_an_administrator(tx.tx(), directory, kind, subject).await?;
+            Self::keep_an_administrator(tx.tx(), directory, kind, &subject).await?;
         }
 
         sqlx::query(
@@ -2820,9 +2883,9 @@ impl Access {
         )
         .bind(directory)
         .bind(kind.as_str())
-        .bind(subject)
+        .bind(&subject)
         .bind(level.as_str())
-        .bind(by.as_str())
+        .bind(&by)
         .execute(&mut *tx)
         .await
         .context("writing a grant")?;
@@ -2832,22 +2895,30 @@ impl Access {
     }
 
     pub async fn revoke(&self, directory: &str, kind: SubjectKind, subject: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
 
-        sqlx::query("SELECT 1 FROM directories WHERE id = $1 FOR UPDATE")
-            .bind(directory)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("no directory here"))?;
+        // The organisation off the row, for [`Self::set_grant`]'s reason.
+        let here: String =
+            sqlx::query_scalar("SELECT org_id FROM directories WHERE id = $1 FOR UPDATE")
+                .bind(directory)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("no directory here"))?;
 
-        Self::keep_an_administrator(tx.tx(), directory, kind, subject).await?;
+        // The same resolution the write does, so that taking a grant back
+        // reaches the row that giving it wrote. Both ends of the pair take
+        // either id.
+        let subject = Self::named_here(tx.tx(), &here, kind, subject).await?;
+
+        Self::keep_an_administrator(tx.tx(), directory, kind, &subject).await?;
 
         sqlx::query(
             "DELETE FROM grants WHERE directory_id = $1 AND subject_kind = $2 AND subject_id = $3",
         )
         .bind(directory)
         .bind(kind.as_str())
-        .bind(subject)
+        .bind(&subject)
         .execute(&mut *tx)
         .await
         .context("revoking a grant")?;
@@ -2856,37 +2927,66 @@ impl Access {
         Ok(())
     }
 
-    /// Whether the thing a grant is about to name is really there, and still is.
+    /// The principal id a grant must name for this subject, here.
     ///
-    /// `grants.subject_id` now carries a foreign key to `principals`, so the
-    /// database catches an id that was never anybody. What it cannot catch is an
-    /// id that *was* somebody — a principal is never deleted — so this is the
-    /// check that they have not left.
-    async fn exists(
+    /// **Was `exists`, and the rename is the change.** The old one asked
+    /// whether an id was a live principal of the right kind and let the
+    /// caller write the id it had been given — which is correct only while
+    /// `principals.id` and `users.id` are the same value. It is
+    /// [`principal_in`] now: the same liveness guarantee, plus the
+    /// organisation, plus the id that actually belongs in the column.
+    ///
+    /// `grants.subject_id` carries a foreign key to `principals`, so the
+    /// database catches an id that was never anybody. What it cannot catch is
+    /// an id that *was* somebody — a principal outlives the account it
+    /// belonged to, on purpose, so that a slug is never reissued — nor one
+    /// that is somebody **next door**. Both are this.
+    async fn named_here(
         tx: &mut Transaction<'_, Postgres>,
+        org_id: &str,
         kind: SubjectKind,
         subject: &str,
-    ) -> Result<()> {
-        let live: Option<i32> = sqlx::query_scalar(
-            "SELECT 1 FROM principals WHERE id = $1 AND kind = $2 AND retired_at IS NULL",
-        )
-        .bind(subject)
-        .bind(match kind {
+    ) -> Result<String> {
+        let wanted = match kind {
             SubjectKind::Person => "user",
             SubjectKind::Team => "team",
-        })
-        .fetch_optional(&mut **tx)
-        .await?;
-        if live.is_none() {
-            bail!(
-                "there is no {} here to grant anything to",
-                match kind {
-                    SubjectKind::Person => "person",
-                    SubjectKind::Team => "team",
-                }
-            );
+        };
+        match principal_in(&mut **tx, org_id, subject).await? {
+            // The kind is checked rather than taken from the row: a caller
+            // that says `team` and sends a person's id is asking for a grant
+            // whose `subject_kind` and subject disagree, and
+            // `directory_access` resolves the two arms by that column.
+            Some(found) if found.kind == wanted => Ok(found.id),
+            _ => bail!("{}", copy::NOT_IN_THIS_ORGANISATION),
         }
-        Ok(())
+    }
+
+    /// The principal id to record as whoever wrote a grant, if there is one.
+    ///
+    /// `granted_by` references `principals` too, and took the same
+    /// unqualified `users.id`. It is provenance rather than access, so
+    /// getting it wrong does not let anybody in — what it does is make the
+    /// record of who handed out access point at a row the organisation
+    /// cannot read, which is the half of this defect that reads as `(gone)`.
+    ///
+    /// **It answers `None` rather than refusing, and that is the whole
+    /// difference from [`Self::named_here`].** `granted_by` is nullable and
+    /// `on delete set null`, so the column already has a spelling for *we do
+    /// not know who*. Turning a missing one into an error would convert a
+    /// blank name into a failed grant — a worse outcome than the defect
+    /// being fixed, and reachable from any caller acting for somebody who is
+    /// not a member here. The first version of this change refused, and
+    /// `invitations::tests::an_organisation_you_can_use` and
+    /// `isolation::surfaces::somebody_in_two_organisations_reaches_each_
+    /// through_its_own_names` are what said so.
+    async fn granted_by_here(
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: &str,
+        by: &UserId,
+    ) -> Result<Option<String>> {
+        Ok(principal_in(&mut **tx, org_id, by.as_str())
+            .await?
+            .map(|found| found.id))
     }
 
     /// Refuse if taking *this* grant down would leave nobody administering.
@@ -3002,6 +3102,104 @@ fn directory_from_row(r: sqlx::postgres::PgRow) -> Result<Directory> {
         projects: r.get("projects"),
         environments: r.get("environments"),
     })
+}
+
+/// What a refusal from this module says to whoever read it.
+///
+/// One module rather than a literal per call site, so the sentences can be
+/// reviewed and replaced as a set. There is one of them and that is
+/// deliberate — see [`NOT_IN_THIS_ORGANISATION`].
+pub mod copy {
+    /// Picked somebody, pressed the control, and the subject is not a live
+    /// principal in the organisation the request is acting in.
+    ///
+    /// **It replaces "there is nobody here to let in"**, which was written for
+    /// a principal that does not exist and was being shown to somebody whose
+    /// colleague plainly does. It said the list was empty; the list was full.
+    ///
+    /// **One sentence for every reason the lookup found nothing**, and that
+    /// is the security property rather than brevity. The grant and exception
+    /// paths take an id from the request body, so a caller may send any
+    /// string they like. This answers identically whether that id names
+    /// somebody in another organisation, somebody retired, or nobody at all —
+    /// so the dialog cannot be used to ask whether an account exists on the
+    /// installation. The read behind it cannot see another organisation's
+    /// rows either; this is the half that stops the *answer* carrying what
+    /// the read already could not.
+    pub const NOT_IN_THIS_ORGANISATION: &str = "That person or team is not in this organisation.";
+}
+
+/// A live principal in one organisation: the row a grant or an exception may
+/// name.
+pub(crate) struct Here {
+    /// `principals.id`, which is what `grants.subject_id` references.
+    pub id: String,
+    /// `user` or `team`.
+    pub kind: String,
+    /// What `u/<slug>` and `t/<slug>` are built from.
+    pub slug: String,
+}
+
+/// Whoever this subject is **in this organisation**, by either of the two ids
+/// a caller can hold.
+///
+/// ## The assumption this undoes
+///
+/// Every write in this module that names a person has taken a `users.id` and
+/// put it in a `principals.id` column: `grants.subject_id`, `grants.granted_by`,
+/// `directories.created_by`, and the `WHERE id = $1` behind an exception key.
+/// That was not a mistake when it was written — a person had exactly one
+/// principal and the backfill in
+/// `20261215120000_a_principal_is_a_membership.sql` set `user_id = id`, so the
+/// two ids were the same value and either name found the row.
+///
+/// `Whose::PersonAlsoIn` ends that. A principal minted for a *further*
+/// organisation has an id of its own, and the equality now means only *the
+/// organisation this account was created in*. On Firetower Cloud that is the
+/// installation's organisation for everybody — `create_signup_user` files the
+/// anchor there and `adopt_organization` mints the second principal — so the
+/// account id a sharing dialog sends names a row in an organisation the
+/// request cannot see, and the lookup answers nothing.
+///
+/// ## Both ids, because both are already in flight
+///
+/// `Access::exceptions_on` and `Access::grants_on` answer with
+/// `principals.id`; `/api/v1/colleagues` answers with `users.id`; and the
+/// client puts both into the same `subjectId` field. Accepting either is what
+/// makes those two reads and that one write agree, and it is why no endpoint,
+/// request body or generated client moves.
+///
+/// `ORDER BY (id = $2) DESC` settles which wins if both could match, so the
+/// answer does not depend on a scan order: an exact principal id is taken as
+/// one, and an account id resolves to that account's principal here.
+///
+/// ## What it cannot do, which is the point
+///
+/// **`org_id = $1`, bound from the resolved organisation and run on a guarded
+/// handle.** The filter and the row-level-security policy say the same thing,
+/// so a subject in another organisation is absent rather than hidden, and
+/// this is not a lookup that can be turned into a question about the
+/// installation. No `unguarded()`: `isolation::rls`'s count does not move.
+///
+/// **`retired_at IS NULL`** keeps `Access::exists`'s guarantee — a principal
+/// outlives the account it belonged to, so a grant must not land on somebody
+/// who has gone.
+pub(crate) async fn principal_in<'e, E>(x: E, org_id: &str, subject: &str) -> Result<Option<Here>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let found: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT id, kind, slug FROM principals \
+          WHERE org_id = $1 AND retired_at IS NULL AND (id = $2 OR user_id = $2) \
+          ORDER BY (id = $2) DESC \
+          LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(subject)
+    .fetch_optional(x)
+    .await
+    .context("looking up who somebody is here")?;
+    Ok(found.map(|(id, kind, slug)| Here { id, kind, slug }))
 }
 
 /// Who a thing filed here is sealed against — the person whose root it is, or
@@ -5119,7 +5317,16 @@ mod tests {
             )
             .await
             .expect_err("there is no such person");
-        assert!(refused.to_string().contains("no person"), "{refused}");
+        // **The sentence stopped naming the kind**, and that is the point of
+        // it rather than a rewording: `set_exception` has no kind in its
+        // request to name, and a refusal that varies with what was found is
+        // a refusal that answers questions about rows the caller cannot
+        // read. One sentence for every reason the lookup found nothing —
+        // `copy::NOT_IN_THIS_ORGANISATION` has the argument.
+        assert!(
+            refused.to_string().contains(copy::NOT_IN_THIS_ORGANISATION),
+            "{refused}"
+        );
 
         assert!(
             access
@@ -5306,5 +5513,848 @@ mod tests {
                 "{nowhere}: {refused}"
             );
         }
+    }
+    // ── a principal per membership, from the outside ───────────────────
+    //
+    // **Everything below is about one assumption**: that the id a dialog
+    // holds for a person — `users.id`, which is what `/api/v1/colleagues`
+    // answers with — is also the id of their `principals` row. It was true
+    // while somebody had exactly one principal, and
+    // `20261215120000_a_principal_is_a_membership.sql` ended it. What makes
+    // it *reachable* is Firetower Cloud's signup, where the anchor is filed
+    // in the installation's organisation and the one that carries everything
+    // a person can do is minted for the organisation they go on to run.
+    //
+    // Every one of these builds the two organisations through the product's
+    // own calls rather than by planting rows, because the thing under test is
+    // exactly where those calls put a principal.
+
+    /// Firetower Cloud's shape: an account minted outside the organisation it
+    /// administers.
+    ///
+    /// `create_signup_user` files the identity in the **installation's**
+    /// organisation — `users.id references principals(id)` and
+    /// `principals.org_id` is `not null`, so an account with no membership
+    /// has to have one somewhere — and `adopt_organization` then mints a
+    /// second through [`Whose::PersonAlsoIn`]. Returns the account id a
+    /// client holds and the organisation they administer, which are the two
+    /// values every call below has to reconcile.
+    async fn signed_up_then_adopted(
+        accounts: &Accounts,
+        name: &str,
+        email: &str,
+    ) -> (UserId, crate::org::Org) {
+        let made = accounts
+            .create_signup_user(email)
+            .await
+            .unwrap_or_else(|e| panic!("signing {email} up: {e:#}"));
+        let crate::accounts::SignedUp::Created(account) = made else {
+            panic!("{email} already had an account");
+        };
+        let theirs = accounts
+            .adopt_organization(name, email)
+            .await
+            .unwrap_or_else(|e| panic!("an organisation for {email}: {e:#}"));
+        (
+            UserId::from_stored(account.id),
+            crate::org::Org::resolved(theirs.organization.id.as_str().to_string()),
+        )
+    }
+
+    /// Which organisation a principal is filed in, read outside everything
+    /// under test.
+    async fn org_of(db: &Db, principal: &str) -> Option<String> {
+        sqlx::query_scalar("SELECT org_id FROM principals WHERE id = $1")
+            .bind(principal)
+            .fetch_optional(&db.pool().unguarded())
+            .await
+            .expect("reading where an identity is filed")
+    }
+
+    /// Somebody already signed up, invited into an organisation that is not
+    /// the one their account was minted in — the colleague in the report.
+    ///
+    /// The invitation completes at once because the address is already
+    /// proven, which is `api::invitations::invite`'s `Joined` arm and what
+    /// the production log recorded.
+    async fn invited_into(
+        db: &Db,
+        accounts: &Accounts,
+        org: &crate::org::Org,
+        by: &UserId,
+        email: &str,
+    ) -> UserId {
+        let made = accounts
+            .create_signup_user(email)
+            .await
+            .unwrap_or_else(|e| panic!("signing {email} up: {e:#}"));
+        let crate::accounts::SignedUp::Created(account) = made else {
+            panic!("{email} already had an account");
+        };
+        // Proven, so the offer is a membership rather than a wait. Stamped
+        // directly because what this fixture needs is the *state* a code at
+        // that address leaves, and `prove_email` is a sign-in path with a
+        // challenge in front of it.
+        sqlx::query("UPDATE users SET email_proven_at = now() WHERE id = $1")
+            .bind(&account.id)
+            .execute(&db.pool().unguarded())
+            .await
+            .expect("stamping an address as proven");
+        let account = accounts
+            .account_at(email)
+            .await
+            .expect("reading the account back")
+            .expect("it was just made");
+        crate::invitations::Invitations::new(db.pool().clone())
+            .invite(
+                org,
+                email,
+                "member",
+                crate::invitations::Inviter {
+                    id: by,
+                    username: "whoever",
+                },
+                &account,
+                crate::billing::seats::Allowance::Unlimited,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("inviting {email}: {e:#}"));
+        UserId::from_stored(account.id)
+    }
+
+    /// **The report: sharing one workspace with a colleague who is plainly
+    /// here was refused as "there is nobody here to let in".**
+    ///
+    /// Ana runs an organisation she signed up for. Bo signed up too and she
+    /// invited him into it, so he has a membership, a principal and a
+    /// personal root in her organisation and appears in her People pane. The
+    /// id that pane hands the sharing dialog is his `users.id`, which names
+    /// his **anchor** — a principal in the installation's organisation, which
+    /// a request acting in Ana's cannot see.
+    ///
+    /// **The fixture asserts that before it asserts anything else**, because
+    /// without it the test would pass on a build where everybody's anchor
+    /// happened to be local and the share worked for a reason this is not
+    /// about.
+    ///
+    /// Measured against the code this fixes: `set_exception` answered
+    /// `there is nobody here to let in`.
+    #[tokio::test]
+    async fn one_thing_is_shared_with_a_colleague_whose_anchor_is_next_door() {
+        let (db, _access, accounts, installation, _admin) = set_up().await;
+        let (ana, hers) = signed_up_then_adopted(&accounts, "Ana Ltd", "ana@example.test").await;
+        let bo = invited_into(&db, &accounts, &hers, &ana, "bo@westlabs.test").await;
+
+        // The premise, measured rather than assumed.
+        assert_eq!(
+            org_of(&db, bo.as_str()).await.as_deref(),
+            Some(installation.as_str()),
+            "Bo's anchor is not in the installation's organisation, so this \
+             test is not set up for the thing it is about"
+        );
+        assert_ne!(
+            installation.as_str(),
+            hers.as_str(),
+            "Ana's organisation is the installation's, so there is no second \
+             organisation in this fixture"
+        );
+
+        let access = Access::new(db.pool().clone()).as_org(&hers);
+        let host = db
+            .as_org(hers.clone())
+            .ensure_test_host("fire-01", ana.as_str())
+            .await
+            .expect("a machine of Ana's");
+        let db_hers = db.as_org(hers.clone());
+        assert!(
+            db_hers
+                .hosts_for(bo.as_str(), Level::Viewer)
+                .await
+                .unwrap()
+                .is_empty(),
+            "it is hers"
+        );
+
+        access
+            .set_exception(
+                FiledKind::Machine,
+                host.id.as_str(),
+                bo.as_str(),
+                Level::Writer,
+            )
+            .await
+            .expect("Ana lets a colleague of hers into one machine");
+
+        // **Not only that the write was accepted.** An `extra_perms` key
+        // built from the wrong slug would be written without complaint and
+        // reach nobody, which is this defect one table along.
+        assert_eq!(
+            db_hers
+                .hosts_for(bo.as_str(), Level::Writer)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "the entry was written and Bo still cannot reach the machine"
+        );
+
+        // And it names him, by the principal Ana's organisation knows him
+        // by rather than by the account id the dialog sent.
+        let named = access
+            .exceptions_on(FiledKind::Machine, host.id.as_str())
+            .await
+            .unwrap();
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(named[0].level, Level::Writer);
+        assert_eq!(
+            org_of(&db, &named[0].subject_id).await.as_deref(),
+            Some(hers.as_str()),
+            "the entry resolves to a principal outside the organisation it \
+             was written in"
+        );
+
+        // Taking it back reaches the same entry, through the same resolution
+        // and from the id the client still holds.
+        access
+            .remove_exception(FiledKind::Machine, host.id.as_str(), bo.as_str())
+            .await
+            .expect("Ana takes it back");
+        assert!(
+            db_hers
+                .hosts_for(bo.as_str(), Level::Viewer)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the entry was removed and Bo can still reach the machine"
+        );
+    }
+
+    /// **The second report: a directory lists its own administrator as
+    /// `(gone)`, and its maker does not administer it.**
+    ///
+    /// `grants_on` renders `COALESCE(p.name, '(gone)')` and `directory_access`
+    /// resolves a person grant through `principals`. Both are held to the
+    /// acting organisation, so a grant naming the maker's anchor renders as
+    /// nobody and reaches nobody — in a directory created one statement
+    /// earlier, by the person being refused.
+    ///
+    /// Measured against the code this fixes: the grant read back as `(gone)`
+    /// and `directories_for` gave Ana no level at all.
+    #[tokio::test]
+    async fn a_new_directory_names_its_maker_and_hands_them_the_administration() {
+        let (db, _access, accounts, installation, _admin) = set_up().await;
+        let (ana, hers) = signed_up_then_adopted(&accounts, "Ana Ltd", "ana@example.test").await;
+        assert_eq!(
+            org_of(&db, ana.as_str()).await.as_deref(),
+            Some(installation.as_str()),
+            "Ana's anchor is not next door, so this test is not set up for \
+             the thing it is about"
+        );
+
+        let access = Access::new(db.pool().clone()).as_org(&hers);
+        let made = access
+            .create_directory(&hers, "Westlabs", &ana, &[])
+            .await
+            .expect("anybody may make a directory");
+
+        let grants = access.grants_on(made.id.as_str()).await.unwrap();
+        assert_eq!(grants.len(), 1, "{grants:?}");
+        assert_ne!(
+            grants[0].subject_name, "(gone)",
+            "a directory created a statement ago lists its administrator as \
+             somebody who has left"
+        );
+        assert_eq!(grants[0].level, Level::Admin);
+        assert_eq!(
+            org_of(&db, &grants[0].subject_id).await.as_deref(),
+            Some(hers.as_str()),
+            "the admin grant names a principal outside the organisation the \
+             directory is in"
+        );
+
+        // The half a name does not cover: `directory_access` is what decides
+        // whether she may change who else gets in, and it resolves the grant
+        // through `principals` on its own.
+        let mine = access.directories_for(ana.as_str()).await.unwrap();
+        assert_eq!(
+            mine.iter().find(|d| d.id == made.id).and_then(|d| d.level),
+            Some(Level::Admin),
+            "whoever makes a directory administers it, and she does not: \
+             {mine:?}"
+        );
+
+        // `created_by` is the third column on this row that references
+        // `principals`, and it carried the same id.
+        let created_by: Option<String> =
+            sqlx::query_scalar("SELECT created_by FROM directories WHERE id = $1")
+                .bind(made.id.as_str())
+                .fetch_one(&db.pool().unguarded())
+                .await
+                .expect("reading who made it");
+        assert_eq!(
+            org_of(&db, &created_by.expect("somebody made it")).await,
+            Some(hers.as_str().to_string()),
+            "`created_by` names a principal the organisation cannot read"
+        );
+    }
+
+    /// **A directory made with people already in it, which is the other door
+    /// onto the same statement.**
+    ///
+    /// `create_directory` takes a list, skips whoever is making it, and
+    /// `ON CONFLICT … DO UPDATE SET level` otherwise. With the maker spelled
+    /// one way in the admin grant and another in the list, the skip missed
+    /// and the second write **demoted the administrator it had just
+    /// created** — a directory nobody administers, made by somebody who
+    /// asked to administer it.
+    #[tokio::test]
+    async fn a_directory_made_with_people_in_it_keeps_its_administrator() {
+        let (db, _access, accounts, _installation, _admin) = set_up().await;
+        let (ana, hers) = signed_up_then_adopted(&accounts, "Ana Ltd", "ana@example.test").await;
+        let bo = invited_into(&db, &accounts, &hers, &ana, "bo@westlabs.test").await;
+        let access = Access::new(db.pool().clone()).as_org(&hers);
+
+        // **Her own principal id, which is the spelling `grants_on` hands
+        // back and therefore the one a list built from an existing
+        // directory carries.** The account id is covered by every other
+        // test here; this is the spelling the skip has to resolve to see.
+        let hers_here: String =
+            sqlx::query_scalar("SELECT id FROM principals WHERE user_id = $1 AND org_id = $2")
+                .bind(ana.as_str())
+                .bind(hers.as_str())
+                .fetch_one(&db.pool().unguarded())
+                .await
+                .expect("Ana's identity in her own organisation");
+        assert_ne!(
+            hers_here,
+            ana.as_str(),
+            "the two spellings of Ana are the same string, so this test is \
+             not set up for the thing it is about"
+        );
+
+        let made = access
+            .create_directory(
+                &hers,
+                "Westlabs",
+                &ana,
+                &[
+                    // Herself, at a level below the one she is about to be
+                    // given, and named the way a list read off a directory
+                    // names her.
+                    NewGrant {
+                        subject_kind: SubjectKind::Person,
+                        subject_id: hers_here.clone(),
+                        level: Level::Viewer,
+                    },
+                    NewGrant {
+                        subject_kind: SubjectKind::Person,
+                        subject_id: bo.as_str().to_string(),
+                        level: Level::Writer,
+                    },
+                ],
+            )
+            .await
+            .expect("a directory with somebody in it");
+
+        let grants = access.grants_on(made.id.as_str()).await.unwrap();
+        assert_eq!(grants.len(), 2, "{grants:?}");
+        assert_eq!(
+            access
+                .directories_for(ana.as_str())
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|d| d.id == made.id)
+                .and_then(|d| d.level),
+            Some(Level::Admin),
+            "the list demoted the maker it was told to skip"
+        );
+        assert_eq!(
+            access
+                .directories_for(bo.as_str())
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|d| d.id == made.id)
+                .and_then(|d| d.level),
+            Some(Level::Writer),
+            "Bo was put in the directory and cannot reach it"
+        );
+    }
+
+    /// **Handing a grant out, and taking it back, from the id a client
+    /// holds.**
+    ///
+    /// `PUT /api/v1/directories/{id}/grants` takes `subjectId` straight from
+    /// the picker, and the picker's ids are `users.id`. `DELETE` takes it
+    /// from `grants_on`, whose ids are `principals.id`. The two have been the
+    /// same value for every installation that has existed; they are not on
+    /// Firetower Cloud, and both have to reach the same row.
+    #[tokio::test]
+    async fn a_grant_is_given_and_taken_back_by_either_id_the_client_holds() {
+        let (db, _access, accounts, _installation, _admin) = set_up().await;
+        let (ana, hers) = signed_up_then_adopted(&accounts, "Ana Ltd", "ana@example.test").await;
+        let bo = invited_into(&db, &accounts, &hers, &ana, "bo@westlabs.test").await;
+        let access = Access::new(db.pool().clone()).as_org(&hers);
+
+        let made = access
+            .create_directory(&hers, "Westlabs", &ana, &[])
+            .await
+            .expect("a directory");
+
+        // Given by account id, which is what the picker sends.
+        access
+            .set_grant(
+                made.id.as_str(),
+                SubjectKind::Person,
+                bo.as_str(),
+                Level::Writer,
+                &ana,
+            )
+            .await
+            .expect("Ana puts a colleague in her directory");
+        let grants = access.grants_on(made.id.as_str()).await.unwrap();
+        assert_eq!(grants.len(), 2, "{grants:?}");
+        assert!(
+            grants.iter().all(|g| g.subject_name != "(gone)"),
+            "a grant written a statement ago names nobody: {grants:?}"
+        );
+
+        // Taken back by the principal id, which is what the list sends.
+        let his = grants
+            .iter()
+            .find(|g| g.level == Level::Writer)
+            .expect("the grant just written")
+            .subject_id
+            .clone();
+        assert_ne!(
+            his,
+            bo.as_str(),
+            "the two spellings of Bo are the same string, so neither half of \
+             this test is about resolution"
+        );
+        access
+            .revoke(made.id.as_str(), SubjectKind::Person, &his)
+            .await
+            .expect("Ana takes it back");
+        assert_eq!(
+            access.grants_on(made.id.as_str()).await.unwrap().len(),
+            1,
+            "the grant the list named was not the grant that was written"
+        );
+
+        // **And the other direction, which is the one `revoke` had to be
+        // changed for.** A client that gave by the id the picker holds has
+        // to be able to take it back by the same one — otherwise the pair
+        // of endpoints agrees only when the dialog happens to have reloaded
+        // the list in between. `rows_affected` is not checked by `revoke`,
+        // so an unresolved delete matches nothing, reports success, and
+        // leaves the access in place.
+        access
+            .set_grant(
+                made.id.as_str(),
+                SubjectKind::Person,
+                bo.as_str(),
+                Level::Writer,
+                &ana,
+            )
+            .await
+            .expect("Ana puts him back");
+        access
+            .revoke(made.id.as_str(), SubjectKind::Person, bo.as_str())
+            .await
+            .expect("Ana takes it back by the id she gave it with");
+        assert_eq!(
+            access.grants_on(made.id.as_str()).await.unwrap().len(),
+            1,
+            "taking a grant back by the id it was given with removed nothing \
+             and said it had"
+        );
+        assert_eq!(
+            access
+                .directories_for(bo.as_str())
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|d| d.id == made.id)
+                .and_then(|d| d.level),
+            None,
+            "the grant was reported revoked and he can still reach the \
+             directory"
+        );
+    }
+
+    /// **Somebody next door cannot be let in, and the refusal says nothing
+    /// about them.**
+    ///
+    /// The enumeration half of this change, and the reason it is not an
+    /// `unguarded()` read. `subjectId` is a string in a request body, so a
+    /// caller may send any id they like — including one they found in a log,
+    /// a support ticket or another organisation they are also in. The
+    /// resolution is held to the acting organisation by its own `WHERE` and
+    /// by the policy on `principals`, so a stranger is **absent** rather than
+    /// hidden, and the sentence that comes back is the same one an id that
+    /// was never anybody gets.
+    #[tokio::test]
+    async fn somebody_in_another_organisation_cannot_be_let_in_and_the_refusal_says_so_the_same_way(
+    ) {
+        let (db, _access, accounts, _installation, _admin) = set_up().await;
+        let (ana, hers) = signed_up_then_adopted(&accounts, "Ana Ltd", "ana@example.test").await;
+        let (cal, theirs) =
+            signed_up_then_adopted(&accounts, "Next Door", "cal@next-door.test").await;
+        assert_ne!(hers.as_str(), theirs.as_str());
+
+        let access = Access::new(db.pool().clone()).as_org(&hers);
+        let host = db
+            .as_org(hers.clone())
+            .ensure_test_host("fire-01", ana.as_str())
+            .await
+            .expect("a machine of Ana's");
+
+        // Cal's principal in his own organisation — a real id, and one Ana
+        // has no business resolving.
+        let his: String =
+            sqlx::query_scalar("SELECT id FROM principals WHERE user_id = $1 AND org_id = $2")
+                .bind(cal.as_str())
+                .bind(theirs.as_str())
+                .fetch_one(&db.pool().unguarded())
+                .await
+                .expect("Cal's identity next door");
+
+        let about_a_stranger = access
+            .set_exception(FiledKind::Machine, host.id.as_str(), &his, Level::Writer)
+            .await
+            .expect_err("Ana let somebody from another organisation in");
+        let about_nobody = access
+            .set_exception(
+                FiledKind::Machine,
+                host.id.as_str(),
+                "u_01thisisnotanybodysid",
+                Level::Writer,
+            )
+            .await
+            .expect_err("Ana let an id that is nobody in");
+        assert_eq!(
+            format!("{about_a_stranger:#}"),
+            format!("{about_nobody:#}"),
+            "the refusal for somebody who exists next door reads differently \
+             from the refusal for nobody at all, which makes this dialog a \
+             way to ask whether an account is on the installation"
+        );
+        assert!(
+            format!("{about_a_stranger:#}").contains(copy::NOT_IN_THIS_ORGANISATION),
+            "{about_a_stranger:#}"
+        );
+
+        // And nothing was written for either.
+        assert!(access
+            .exceptions_on(FiledKind::Machine, host.id.as_str())
+            .await
+            .unwrap()
+            .is_empty());
+
+        // The same for a grant, which is the other door onto the same
+        // resolution and takes the kind from the request as well as the id.
+        let made = access
+            .create_directory(&hers, "Westlabs", &ana, &[])
+            .await
+            .expect("a directory");
+        let refused = access
+            .set_grant(
+                made.id.as_str(),
+                SubjectKind::Person,
+                &his,
+                Level::Writer,
+                &ana,
+            )
+            .await
+            .expect_err("Ana granted somebody from another organisation");
+        assert!(
+            format!("{refused:#}").contains(copy::NOT_IN_THIS_ORGANISATION),
+            "{refused:#}"
+        );
+    }
+
+    /// **An outstanding invitation says who sent it.**
+    ///
+    /// The fourth column this change resolves, and the one that was already
+    /// written down as a prediction: `Invitations::outstanding` resolves
+    /// `invited_by` through `principals` and its comment says what happens
+    /// when the id is an anchor — *"the join yields null and the list shows
+    /// an outstanding invitation from nobody"*. It is here rather than in
+    /// `invitations/tests.rs` because the fixture above is what makes an
+    /// inviter whose anchor is somewhere else, which is the whole premise.
+    ///
+    /// The address invited is unproven, so the offer stays outstanding and
+    /// there is a row to read. That is the other arm of the same handler —
+    /// `invited_into` above takes the `Joined` one.
+    #[tokio::test]
+    async fn an_outstanding_invitation_says_who_sent_it() {
+        let (db, _access, accounts, _installation, _admin) = set_up().await;
+        let (ana, hers) = signed_up_then_adopted(&accounts, "Ana Ltd", "ana@example.test").await;
+
+        let invitations = crate::invitations::Invitations::new(db.pool().clone()).as_org(&hers);
+        let account = accounts
+            .as_org(&hers)
+            .create_invited_user(&hers, "dee@westlabs.test", "member")
+            .await
+            .expect("an account for the address");
+        invitations
+            .invite(
+                &hers,
+                "dee@westlabs.test",
+                "member",
+                crate::invitations::Inviter {
+                    id: &ana,
+                    username: "ana",
+                },
+                &account,
+                crate::billing::seats::Allowance::Unlimited,
+            )
+            .await
+            .expect("Ana invites somebody into her organisation");
+
+        // Read rather than written down: `outstanding` answers with
+        // `users.username`, through `principals.user_id`, and what a signup
+        // derives that from is `usernames_for`'s business rather than this
+        // test's.
+        let hers_own: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+            .bind(ana.as_str())
+            .fetch_one(&db.pool().unguarded())
+            .await
+            .expect("Ana's username");
+
+        let waiting = invitations
+            .outstanding(&hers)
+            .await
+            .expect("reading who has been invited");
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!(
+            waiting[0].invited_by.as_deref(),
+            Some(hers_own.as_str()),
+            "an invitation sent a statement ago is from nobody"
+        );
+    }
+
+    /// **One organisation on an installation, which is every self-hoster.**
+    ///
+    /// The control for all of the above. Where an account is minted inside
+    /// the organisation it belongs to, `principals.id` and `users.id` hold
+    /// the same value — the equality
+    /// `20261215120000_a_principal_is_a_membership.sql` leaves standing — and
+    /// nothing in this change may make that case behave differently. The
+    /// resolution has to be an identity there, and the grant has to name the
+    /// id it always named.
+    ///
+    /// Without this, "resolve a person to their principal here" could have
+    /// shipped as something that answered correctly only in the two-
+    /// organisation case and quietly moved every self-hosted grant.
+    #[tokio::test]
+    async fn an_installation_with_one_organisation_is_unchanged() {
+        let (db, access, accounts, org, admin) = set_up().await;
+        let ana = person(&accounts, &org, "ana").await;
+
+        // The premise: on this installation the two ids are the same value.
+        assert_eq!(
+            org_of(&db, ana.as_str()).await.as_deref(),
+            Some(org.as_str()),
+            "an account made by an administrator is not filed in its own \
+             organisation"
+        );
+
+        // **A team as well as a person**, because the resolution has to be
+        // an identity for both: a team's principal has no `user_id` at all,
+        // so a resolver written only around people would refuse every team
+        // grant on every installation.
+        let team = access
+            .create_team(&org, "Engineering")
+            .await
+            .expect("a team");
+
+        let made = access
+            .create_directory(
+                &org,
+                "Backend",
+                &admin,
+                &[
+                    NewGrant {
+                        subject_kind: SubjectKind::Person,
+                        subject_id: ana.as_str().to_string(),
+                        level: Level::Writer,
+                    },
+                    NewGrant {
+                        subject_kind: SubjectKind::Team,
+                        subject_id: team.id.as_str().to_string(),
+                        level: Level::Viewer,
+                    },
+                ],
+            )
+            .await
+            .expect("a directory with somebody in it");
+
+        let grants = access.grants_on(made.id.as_str()).await.unwrap();
+        let mut named: Vec<(&str, Level)> = grants
+            .iter()
+            .map(|g| (g.subject_id.as_str(), g.level))
+            .collect();
+        named.sort_unstable();
+        let mut want = vec![
+            (admin.as_str(), Level::Admin),
+            (ana.as_str(), Level::Writer),
+            (team.id.as_str(), Level::Viewer),
+        ];
+        want.sort_unstable();
+        assert_eq!(
+            named, want,
+            "a grant on a one-organisation installation stopped naming the \
+             account id it has always named"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT created_by FROM directories WHERE id = $1"
+            )
+            .bind(made.id.as_str())
+            .fetch_one(&db.pool().unguarded())
+            .await
+            .expect("reading who made it"),
+            Some(admin.as_str().to_string()),
+            "`created_by` stopped naming the account id it has always named"
+        );
+
+        // And the exception path, whose key is a slug rather than an id.
+        let host = db
+            .ensure_test_host("fire-01", admin.as_str())
+            .await
+            .expect("a machine");
+        access
+            .set_exception(
+                FiledKind::Machine,
+                host.id.as_str(),
+                ana.as_str(),
+                Level::Writer,
+            )
+            .await
+            .expect("an exception on a one-organisation installation");
+        assert_eq!(
+            db.hosts_for(ana.as_str(), Level::Writer)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    /// **Nothing anywhere may leave a grant naming a principal outside the
+    /// organisation of the directory it is on.**
+    ///
+    /// The whole-class guard rather than one more case. Four writers reach
+    /// `grants` — `create_directory` twice, `set_grant`, and the first boot's
+    /// shared directory — and this walks every one of them in a world with
+    /// two organisations in it and then asks the database a single question
+    /// that no call site can answer for itself.
+    ///
+    /// It is the invariant the defect broke, stated where a fifth writer will
+    /// trip over it. `delete_organization` already relies on it in as many
+    /// words — *"a grant on another organisation's directory naming a
+    /// principal here would be a cross-organisation access rule, nothing in
+    /// this product creates one"* — and that sentence was not true when it
+    /// was written.
+    ///
+    /// **Read unguarded, because the question is about rows no organisation
+    /// can see.** A guarded read would be held to one of the two and could
+    /// not find a grant pointing out of it, which is a check that cannot
+    /// fail. `World::audit`'s reason, and the same one `api/selling/tests.rs`
+    /// is on the fixture list for.
+    #[tokio::test]
+    async fn no_grant_names_a_principal_outside_its_directorys_organisation() {
+        let (db, _access, accounts, _installation, _admin) = set_up().await;
+        let (ana, hers) = signed_up_then_adopted(&accounts, "Ana Ltd", "ana@example.test").await;
+        let bo = invited_into(&db, &accounts, &hers, &ana, "bo@westlabs.test").await;
+        let access = Access::new(db.pool().clone()).as_org(&hers);
+
+        let made = access
+            .create_directory(
+                &hers,
+                "Westlabs",
+                &ana,
+                &[NewGrant {
+                    subject_kind: SubjectKind::Person,
+                    subject_id: bo.as_str().to_string(),
+                    level: Level::Viewer,
+                }],
+            )
+            .await
+            .expect("a directory with somebody in it");
+        access
+            .set_grant(
+                made.id.as_str(),
+                SubjectKind::Person,
+                bo.as_str(),
+                Level::Writer,
+                &ana,
+            )
+            .await
+            .expect("a grant changed");
+        let team = access
+            .create_team(&hers, "Engineering")
+            .await
+            .expect("a team");
+        access
+            .set_grant(
+                made.id.as_str(),
+                SubjectKind::Team,
+                team.id.as_str(),
+                Level::Viewer,
+                &ana,
+            )
+            .await
+            .expect("a grant to a team");
+
+        let strays: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT g.directory_id, g.subject_id, d.org_id \
+               FROM grants g \
+               JOIN directories d ON d.id = g.directory_id \
+               JOIN principals p ON p.id = g.subject_id \
+              WHERE p.org_id <> d.org_id",
+        )
+        .fetch_all(&db.pool().unguarded())
+        .await
+        .expect("asking every grant where its subject lives");
+        assert!(
+            strays.is_empty(),
+            "grants name principals in another organisation than their \
+             directory, so they resolve to nobody and render as `(gone)`: \
+             {strays:?}"
+        );
+
+        // The control: the question can fail. Without it an empty `grants`
+        // table, or a join that matched nothing, would pass this silently.
+        let counted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM grants g JOIN directories d ON d.id = g.directory_id \
+              JOIN principals p ON p.id = g.subject_id",
+        )
+        .fetch_one(&db.pool().unguarded())
+        .await
+        .expect("counting the grants this asked about");
+        assert!(
+            counted >= 3,
+            "{counted} grant(s) were examined, so the assertion above is \
+             about almost nothing"
+        );
+
+        // And the same question of `granted_by`, which references
+        // `principals` too and is what the record of who handed access out
+        // is read through.
+        let by_strays: Vec<(String, String)> = sqlx::query_as(
+            "SELECT g.directory_id, g.granted_by \
+               FROM grants g \
+               JOIN directories d ON d.id = g.directory_id \
+               JOIN principals p ON p.id = g.granted_by \
+              WHERE p.org_id <> d.org_id",
+        )
+        .fetch_all(&db.pool().unguarded())
+        .await
+        .expect("asking every grant who wrote it");
+        assert!(by_strays.is_empty(), "{by_strays:?}");
     }
 }

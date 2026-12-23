@@ -73,7 +73,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 49] = [
+const THE_PROGRAMME: [i64; 50] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -876,7 +876,360 @@ const THE_PROGRAMME: [i64; 49] = [
     // **May it share a transaction?** With itself, and it is four statements
     // against one new table. Nothing else is in the file.
     20261220130000, // who_did_this  who approved what, for shared sessions
+    // **Can it refuse?** The `grants` update could, on the primary key
+    // `(directory_id, subject_kind, subject_id)`: repointing a stale row onto
+    // a subject that already holds a grant on the same directory would
+    // duplicate it. The `DELETE` in front of it removes exactly those
+    // duplicates first, keeping the row the organisation can already see, so
+    // there is nothing left for the update to collide with. Nothing else here
+    // has a uniqueness constraint to violate, no column is being made `not
+    // null`, and no constraint is validated against existing rows.
+    //
+    // **What does it lock?** `ROW EXCLUSIVE` on `grants`, `directories` and
+    // `invitations`, taken only for the rows matched — which on a
+    // single-organisation installation is **none**, because no principal is
+    // ever outside the organisation of the thing naming it. `ACCESS SHARE` on
+    // `principals` for the joins. There is no backfill, no scan of a large
+    // table and nothing to batch: the affected set is the grants a hosted
+    // organisation has written since signup shipped.
+    //
+    // **May it share a transaction?** With itself, and it must: the `DELETE`
+    // exists to clear the way for the `UPDATE` two statements down, and a
+    // crash between them would leave a directory whose stale grant had been
+    // removed and whose live one had not been written.
+    20261223120000, // a_grant_names_a_principal_here  the rows already written
 ];
+
+// ── the grants that named a principal next door ────────────────────────
+
+/// The version of the repair in this release.
+///
+/// Read by [`before_the_repair`] to stop the migration set one file short, so
+/// that the rows it mends can be planted. Asserted to match a real file there
+/// — renaming it without changing this leaves a test that seeds nothing.
+const THE_REPAIR: i64 = 20261223120000;
+
+/// Every migration *before* the repair, in a schema of its own.
+async fn before_the_repair() -> sqlx::PgPool {
+    let schema = format!("test_{}", ulid::Ulid::new().to_string().to_lowercase());
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .after_connect(move |conn, _| {
+            let schema = schema.clone();
+            Box::pin(async move {
+                conn.execute(format!("CREATE SCHEMA IF NOT EXISTS {schema}").as_str())
+                    .await?;
+                conn.execute(format!("SET search_path TO {schema}, public").as_str())
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&crate::db::pool::test_url())
+        .await
+        .expect("these tests need Postgres. Start it with `just db`, or set DATABASE_URL");
+
+    let up_to_here = some_of_the_set(|v| v < THE_REPAIR);
+    assert!(
+        up_to_here.iter().any(|m| m.version == THE_REPAIR - 1)
+            || up_to_here.iter().next().is_some(),
+        "nothing is older than {THE_REPAIR}"
+    );
+    assert!(
+        sqlx::migrate!("../../migrations/server")
+            .iter()
+            .any(|m| m.version == THE_REPAIR),
+        "there is no migration {THE_REPAIR} — it was renamed and this test was \
+         not, so the schema below is already repaired and nothing here is \
+         about anything"
+    );
+    up_to_here
+        .run(&pool)
+        .await
+        .expect("the installation as it was before the repair");
+    pool
+}
+
+/// **The rows Firetower Cloud already holds are mended, and nothing else is
+/// touched.**
+///
+/// The code half of this defect stops new rows being written wrong; it cannot
+/// reach the ones already written. The owner's directory was created before
+/// the fix and would keep listing its own administrator as `(gone)` on a
+/// deployment that had taken the fix — which is a release that does not fix
+/// what was reported.
+///
+/// **Three cases in one fixture, because the interesting part is which rows
+/// move.** A repair that repointed everything would pass a test that only
+/// checked the broken row:
+///
+/// 1. **the defect** — a grant, a `created_by` and an `invited_by` naming the
+///    maker's anchor, which is in another organisation. These move.
+/// 2. **a grant that was already right** — the ordinary self-hosted shape,
+///    where the subject's principal is in the directory's own organisation.
+///    This must not move, and it is what would catch a repair whose join was
+///    the wrong way round.
+/// 3. **a subject with no principal in the destination** — somebody named on
+///    a directory who is not in that organisation at all. There is nothing to
+///    repoint it to, and deleting an access rule to tidy a backfill is a
+///    worse answer than leaving one that reaches nobody. This must survive
+///    unchanged.
+///
+/// Read straight at the pool, which is what `upgrade` is for: the subject is
+/// a database part-way through an upgrade, there is no request and no
+/// organisation to be held to, and an assertion about what a migration wrote
+/// that was itself filtered by one organisation would be marking its own
+/// homework.
+#[tokio::test]
+async fn the_grants_that_named_a_principal_next_door_are_mended() {
+    let pool = before_the_repair().await;
+
+    // Two organisations, and a person whose anchor is in the first while
+    // they work in the second — `create_signup_user` then
+    // `adopt_organization`, written out because the product is on the other
+    // side of the migration.
+    // **One transaction for the lot.** `principals_person_is_a_user` is
+    // `DEFERRABLE INITIALLY DEFERRED` and the cycle with `users_are_principals`
+    // is settled at commit, so a principal and the `users` row it names cannot
+    // be written as two statements each in their own.
+    let mut planting = pool
+        .begin()
+        .await
+        .expect("a transaction to plant the installation in");
+    for sql in [
+        "INSERT INTO organizations (id, name) VALUES ('o_home', 'The installation')",
+        "INSERT INTO organizations (id, name) VALUES ('o_theirs', 'Ana Ltd')",
+        // Her anchor, next door to the organisation she runs.
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id) \
+         VALUES ('p_anchor', 'o_home', 'user', 'ana', 'ana', 'p_anchor')",
+        "INSERT INTO users (id, username, email) VALUES ('p_anchor', 'ana', 'ana@example.test')",
+        // And the identity that carries everything she can do.
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id) \
+         VALUES ('p_here', 'o_theirs', 'user', 'ana', 'ana', 'p_anchor')",
+        "INSERT INTO memberships (user_id, org_id, role) VALUES ('p_anchor', 'o_theirs', 'admin')",
+        // Somebody who belongs only to the first organisation, for case 3.
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id) \
+         VALUES ('p_stranger', 'o_home', 'user', 'cal', 'cal', 'p_stranger')",
+        "INSERT INTO users (id, username, email) VALUES ('p_stranger', 'cal', 'cal@example.test')",
+        // A colleague of hers, filed correctly, for case 2.
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id) \
+         VALUES ('p_bo', 'o_theirs', 'user', 'bo', 'bo', 'p_bo')",
+        "INSERT INTO users (id, username, email) VALUES ('p_bo', 'bo', 'bo@example.test')",
+        "INSERT INTO memberships (user_id, org_id, role) VALUES ('p_bo', 'o_theirs', 'member')",
+        // The directory she made, naming her anchor three times over.
+        "INSERT INTO directories (id, org_id, name, slug, created_by) \
+         VALUES ('d_westlabs', 'o_theirs', 'Westlabs', 'westlabs', 'p_anchor')",
+        "INSERT INTO grants (directory_id, subject_kind, subject_id, level, granted_by) \
+         VALUES ('d_westlabs', 'person', 'p_anchor', 'admin', 'p_anchor')",
+        // Case 2: already right, and granted by the anchor so that the
+        // subject and the granter are mended independently.
+        "INSERT INTO grants (directory_id, subject_kind, subject_id, level, granted_by) \
+         VALUES ('d_westlabs', 'person', 'p_bo', 'writer', 'p_anchor')",
+        // Case 3: nothing to repoint it to.
+        "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+         VALUES ('d_westlabs', 'person', 'p_stranger', 'viewer')",
+        "INSERT INTO invitations (id, org_id, email, role, invited_by, expires_at) \
+         VALUES ('i_dee', 'o_theirs', 'dee@westlabs.test', 'member', 'p_anchor', \
+                 now() + interval '7 days')",
+    ] {
+        sqlx::query(sql)
+            .execute(&mut *planting)
+            .await
+            .unwrap_or_else(|e| panic!("planting the installation: {sql}: {e}"));
+    }
+    planting
+        .commit()
+        .await
+        .expect("committing the installation this test plants");
+
+    // **The control for the premise.** The three columns really do name the
+    // anchor at the moment the repair runs — without this the assertions
+    // below would pass against a schema where the rows had never been wrong,
+    // or against a fixture a later migration had already mended.
+    //
+    // **Asked of the rows and not of `directory_access`.** What makes the
+    // anchor unreachable is the `org_isolation` policy on `principals`, and
+    // this connection is the table owner, which policies do not apply to —
+    // `20261206120000_row_level_security.sql` deliberately does not set
+    // `force row level security`. So the view answers `admin` here either
+    // way, and a control built on it would be measuring the absence of a
+    // guard rather than the presence of the defect. The consequence through
+    // the guarded path is
+    // `access::tests::a_new_directory_names_its_maker_and_hands_them_the_administration`;
+    // what this file can see, and what the migration changes, is which id
+    // is in the column.
+    assert_eq!(
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT subject_id, granted_by FROM grants \
+              WHERE directory_id = 'd_westlabs' AND level = 'admin'"
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("the admin grant before the repair"),
+        ("p_anchor".to_string(), Some("p_anchor".to_string())),
+        "the admin grant does not name the anchor before the repair runs, so \
+         this test is not about the defect"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    // 1. The defect, in all three columns.
+    let after: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT subject_kind, subject_id, granted_by FROM grants \
+          WHERE directory_id = 'd_westlabs' AND level = 'admin'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("reading the admin grant back");
+    assert_eq!(
+        after,
+        vec![(
+            "person".to_string(),
+            "p_here".to_string(),
+            Some("p_here".to_string())
+        )],
+        "the admin grant still names the anchor"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT created_by FROM directories WHERE id = 'd_westlabs'"
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reading who made it"),
+        Some("p_here".to_string()),
+        "`created_by` still names the anchor"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT invited_by FROM invitations WHERE id = 'i_dee'"
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reading who invited"),
+        Some("p_here".to_string()),
+        "`invited_by` still names the anchor"
+    );
+
+    // And every repointed id is in the organisation of the thing that names
+    // it, which is the invariant
+    // `access::tests::no_grant_names_a_principal_outside_its_directorys_organisation`
+    // holds of the writers. Here it is asked of the repair.
+    let strays: Vec<(String, String)> = sqlx::query_as(
+        "SELECT g.directory_id, g.subject_id \
+           FROM grants g \
+           JOIN directories d ON d.id = g.directory_id \
+           JOIN principals p ON p.id = g.subject_id \
+          WHERE p.org_id <> d.org_id AND p.user_id IS NOT NULL \
+            AND EXISTS (SELECT 1 FROM principals here \
+                         WHERE here.user_id = p.user_id AND here.org_id = d.org_id)",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("asking every grant where its subject lives");
+    assert!(
+        strays.is_empty(),
+        "grants still name a principal next door where one is available \
+         here: {strays:?}"
+    );
+
+    // 2. The grant that was already right, untouched — subject and level
+    //    both, so a repair that rewrote every row would fail here. Its
+    //    `granted_by` did move, because that half was wrong.
+    assert_eq!(
+        sqlx::query_as::<_, (String, String, Option<String>)>(
+            "SELECT subject_id, level, granted_by FROM grants \
+              WHERE directory_id = 'd_westlabs' AND subject_id = 'p_bo'"
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("the grant that was already right"),
+        (
+            "p_bo".to_string(),
+            "writer".to_string(),
+            Some("p_here".to_string())
+        ),
+        "a grant that was already correct was moved"
+    );
+
+    // 3. Nowhere to repoint it to, so it stays exactly as it was.
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT level FROM grants \
+              WHERE directory_id = 'd_westlabs' AND subject_id = 'p_stranger'"
+        )
+        .fetch_optional(&pool)
+        .await
+        .expect("the grant with nothing to resolve to"),
+        Some("viewer".to_string()),
+        "a grant whose subject is in no other organisation was removed. It \
+         reached nobody before and reaches nobody now; deleting somebody's \
+         access rule to tidy a backfill is not this migration's decision"
+    );
+}
+
+/// **The duplicate a repoint would otherwise collide with is removed, and
+/// the surviving grant is the one that works.**
+///
+/// `grants` is keyed by `(directory_id, subject_kind, subject_id)`. A
+/// directory holding both spellings of the same person — one written before
+/// the fix and one after — cannot have the stale row repointed onto the live
+/// one. Without the `DELETE` in front, the migration raises a unique
+/// violation and **the whole upgrade stops**, which on an unattended upgrade
+/// is a control plane that does not come back.
+#[tokio::test]
+async fn a_directory_holding_both_spellings_of_one_person_upgrades() {
+    let pool = before_the_repair().await;
+
+    // **One transaction for the lot.** `principals_person_is_a_user` is
+    // `DEFERRABLE INITIALLY DEFERRED` and the cycle with `users_are_principals`
+    // is settled at commit, so a principal and the `users` row it names cannot
+    // be written as two statements each in their own.
+    let mut planting = pool
+        .begin()
+        .await
+        .expect("a transaction to plant the installation in");
+    for sql in [
+        "INSERT INTO organizations (id, name) VALUES ('o_home', 'The installation')",
+        "INSERT INTO organizations (id, name) VALUES ('o_theirs', 'Ana Ltd')",
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id) \
+         VALUES ('p_anchor', 'o_home', 'user', 'ana', 'ana', 'p_anchor')",
+        "INSERT INTO users (id, username, email) VALUES ('p_anchor', 'ana', 'ana@example.test')",
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id) \
+         VALUES ('p_here', 'o_theirs', 'user', 'ana', 'ana', 'p_anchor')",
+        "INSERT INTO memberships (user_id, org_id, role) VALUES ('p_anchor', 'o_theirs', 'admin')",
+        "INSERT INTO directories (id, org_id, name, slug, created_by) \
+         VALUES ('d_westlabs', 'o_theirs', 'Westlabs', 'westlabs', 'p_here')",
+        // Both spellings, on the same directory, at different levels.
+        "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+         VALUES ('d_westlabs', 'person', 'p_anchor', 'viewer')",
+        "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+         VALUES ('d_westlabs', 'person', 'p_here', 'admin')",
+    ] {
+        sqlx::query(sql)
+            .execute(&mut *planting)
+            .await
+            .unwrap_or_else(|e| panic!("planting the installation: {sql}: {e}"));
+    }
+    planting
+        .commit()
+        .await
+        .expect("committing the installation this test plants");
+
+    // The upgrade has to apply unattended, which is the first assertion.
+    and_then_the_upgrade(&pool).await;
+
+    assert_eq!(
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT subject_id, level FROM grants WHERE directory_id = 'd_westlabs'"
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("reading the grants back"),
+        vec![("p_here".to_string(), "admin".to_string())],
+        "the surviving grant is not the one the organisation could already \
+         see, so the repair chose the row that reaches nobody"
+    );
+}
 
 /// A migrator holding some of the set, run exactly the way the control plane
 /// runs the whole of it.
@@ -2737,11 +3090,11 @@ fn a_published_migration_is_never_edited() {
     // the tag that ships it — by whoever merges that release, which is the
     // arrangement the note above argues for.
     const UNPUBLISHED: &[(i64, &str)] = &[
-        // Empty, and that is the ordinary state between releases rather than
-        // a list someone forgot to fill. A migration is added here the day it
-        // merges, with the `version.txt` it was written against, and moves to
-        // `PUBLISHED` with its checksum and its tag by whoever merges the
-        // release that carries it.
+        // The repair for grants, directories and invitations naming a
+        // principal next door. Written against 0.92.1 and not yet carried by
+        // a release; it moves to `PUBLISHED` with its checksum and the tag
+        // that ships it, by whoever merges that release.
+        (20261223120000, "0.92.1"),
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
