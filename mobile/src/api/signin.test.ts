@@ -28,10 +28,12 @@ import {
   again,
   answer,
   AT_THE_PASSWORD,
+  atTheDoor,
   DIGITS,
   digits,
   knock,
   onward,
+  signsInWithACode,
   type CodeDoor,
   type Door,
 } from "./signin";
@@ -297,7 +299,7 @@ describe("the connect screen", () => {
    */
   it("hands the first sign-in the door too", () => {
     expect(source).toContain("function FirstStep({");
-    expect(source).toContain("{settingUp(door) ? (\n        <FirstStep\n          door={door}");
+    expect(source).toContain(") : settingUp(door) ? (\n        <FirstStep\n          door={door}");
     // The first two open a branch; the last is what is left, so it is
     // spelt as the guard that gets there — the same shape `SecondStep` uses
     // for `code`. Asked of both forms so that a state removed from the
@@ -359,20 +361,43 @@ describe("the connect screen", () => {
     expect(field).toContain("Array.from({ length: DIGITS }");
   });
 
-  it("moves the door in one place, and without asking in two others", () => {
+  it("moves the door in one place, and without asking in four others", () => {
     expect(source).toContain("const apply = (next: Door) => {");
-    // go, send, resend, anyway, and the first sign-in's three.
-    expect([...source.matchAll(/\n    apply\(next\);/g)]).toHaveLength(7);
-    // `apply`, and the two moves that answer nothing: into the first
-    // sign-in, and back out of it. Both named, so a count that still says
-    // three cannot be three of something else.
-    expect([...source.matchAll(/setDoor\(/g)]).toHaveLength(3);
+    /* go, send, resend, anyway, the first sign-in's three, and the cloud
+       door's three — a code asked for, a code answered, and a Google round
+       trip claimed. `goToGoogle`'s two early exits are `return apply(…)` on
+       a door the sequencer built, which this deliberately does not count:
+       what it counts is the sites that act on a fresh answer. */
+    expect([...source.matchAll(/\n    apply\(next\);/g)]).toHaveLength(10);
+    /* `apply`, and the moves that answer nothing: into the first sign-in,
+       back out of it, back to the cloud door from its code form, and the
+       one a Google round trip makes with what it came back holding. Each
+       named below, so a count that still says five cannot be five of
+       something else. */
+    expect([...source.matchAll(/setDoor\(/g)]).toHaveLength(5);
     expect(source).toContain("setDoor(AT_THE_PASSWORD);");
     expect(source).toContain("setDoor(AT_THE_ADDRESS);");
+    expect(source).toContain("setDoor(AT_THE_DOOR);");
   });
 
-  it("opens at the password, on every deployment", () => {
-    expect(source).toContain("useState<Door>(AT_THE_PASSWORD)");
+  /**
+   * Where the door opens is the deployment's, and this is the line the
+   * whole ticket turns on.
+   *
+   * It was `useState<Door>(AT_THE_PASSWORD)`, flat, which is why
+   * `FIRETOWER_AUTH_METHODS=code,google` left the phone drawing a username
+   * field over a server that holds no passwords. *opens at the password, on
+   * every deployment* is what this test used to be called, and the name was
+   * the defect written down.
+   *
+   * The behaviour of `atTheDoor` over real `authModes` is held in *the door
+   * a deployment opens at* below; this is the narrower claim that the
+   * screen asks it at all.
+   */
+  it("opens where the deployment says, not where the screen assumes", () => {
+    expect(source).toContain(
+      "useState<Door>(atTheDoor(boot) ? AT_THE_DOOR : AT_THE_PASSWORD)",
+    );
     expect(AT_THE_PASSWORD).toEqual({ at: "password" });
     // And the code field is drawn by `SecondStep` and by nothing else, so it
     // cannot be on screen before a code has been sent. The field itself is
@@ -385,7 +410,7 @@ describe("the connect screen", () => {
       source.indexOf("function FirstStep({"),
       source.indexOf("function SecondStep({"),
     );
-    expect([...source.matchAll(/<CodeBoxes\n/g)]).toHaveLength(2);
+    expect([...source.matchAll(/<CodeBoxes\n/g)]).toHaveLength(3);
     expect(source.slice(steps)).toContain("<CodeBoxes\n");
     expect(source.slice(0, steps)).not.toContain("<CodeBoxes");
     expect([...source.matchAll(/function CodeBoxes\(/g)]).toHaveLength(1);
@@ -420,9 +445,18 @@ describe("the same assertions on a Windows checkout", () => {
     expect(crlf).not.toContain("      ) : past ? (\n        <SecondStep\n          door={door}");
   });
 
+  it("still finds the branch that draws the cloud door", () => {
+    expect(asRead).toContain(
+      'door.at === "door" || door.at === "sent" ? (\n        <CloudDoor\n          door={door}',
+    );
+    expect(crlf).not.toContain(
+      'door.at === "door" || door.at === "sent" ? (\n        <CloudDoor\n          door={door}',
+    );
+  });
+
   it("counts the same handlers and the same door writes", () => {
-    expect([...asRead.matchAll(/\n    apply\(next\);/g)]).toHaveLength(7);
-    expect([...asRead.matchAll(/setDoor\(/g)]).toHaveLength(3);
+    expect([...asRead.matchAll(/\n    apply\(next\);/g)]).toHaveLength(10);
+    expect([...asRead.matchAll(/setDoor\(/g)]).toHaveLength(5);
   });
 });
 
@@ -533,5 +567,189 @@ describe("the digits in a paste", () => {
   it("takes the digits and not the first eight characters", () => {
     expect(digits("code: 12345678")).toBe("12345678");
     expect(digits("12345678").length).toBe(DIGITS);
+  });
+});
+
+/**
+ * **Which door a deployment opens at, over the real `authModes`.**
+ *
+ * The hardest standing constraint on this release is *no regression for
+ * self-hosters*, and this is where it is held. Everything else in this file
+ * reads `app/connect.tsx` as text; this calls the function that screen asks
+ * and drives it with the `authModes` `/bootstrap` actually answers.
+ *
+ * **It is asked for one good thing and not for the absence of bad ones.**
+ * `AGENTS.md` has the rule and the scar it came from: *none of the bad ways
+ * are standing* becomes true the moment somebody adds a seventh way. So
+ * every case below names the door it expects, and the two groups are
+ * exhaustive over the ways the server declares — `PROVES_AN_ADDRESS` in the
+ * sequencer and `policy.rs` are the list.
+ *
+ * The lockout this release fixes is the second group's first row: on
+ * `code,google` the phone opened at the password, drew a username field over
+ * a Firetower that issues no passwords, and had no way past it.
+ */
+describe("the door a deployment opens at", () => {
+  const boot = (...authModes: string[]): Bootstrap => ({ ...WITH_CODE, authModes });
+
+  /**
+   * Every way a self-hosted Firetower is configured today, and all of them
+   * still open on the password form.
+   *
+   * `password` is the default and `password+code` is the one with a second
+   * step; `code+password` is an *invitation* way rather than a door, so a
+   * deployment standing it still asks everybody else for a password — which
+   * is the row most likely to be got wrong, because the token contains the
+   * word `code`.
+   */
+  it.each([
+    ["the default, and most installations", ["password"]],
+    ["a password and then a code", ["password+code"]],
+    ["with invitations by email beside it", ["password", "code+password"]],
+    ["the pair a self-hoster with mail stands", ["password+code", "code+password"]],
+    ["behind an auth proxy", ["password", "proxy"]],
+    ["nothing configured at all", []],
+  ])("is the password form: %s", (_what, modes) => {
+    expect(atTheDoor(boot(...modes))).toBe(false);
+  });
+
+  /**
+   * And the two that hold no password, which is the hosted product and the
+   * self-hoster who has chosen the same.
+   *
+   * **`||` and not `&&`.** A deployment standing `google` alone has no email
+   * door and still must not draw a password form; one standing `code` alone
+   * has no Google button and the same is true.
+   */
+  it.each([
+    ["the hosted product, which is the lockout", ["code", "google"]],
+    ["a code and nothing else", ["code"]],
+    ["Google and nothing else", ["google"]],
+    ["a code, with invitations beside it", ["code", "code+password"]],
+  ])("is the one page: %s", (_what, modes) => {
+    expect(atTheDoor(boot(...modes))).toBe(true);
+  });
+
+  /**
+   * **`code` is not `code+password`, matched whole.**
+   *
+   * The bait for a client that read `includes("code")` as *this deployment
+   * sends codes*: it would answer true here and draw a passwordless door on
+   * every self-hosted installation that has a mail relay — which is the
+   * regression this whole release is shaped around avoiding, arriving by
+   * one substring.
+   */
+  it("does not read code+password as a passwordless door", () => {
+    expect(atTheDoor(boot("password", "code+password"))).toBe(false);
+    expect(signsInWithACode(boot("password", "code+password"))).toBe(false);
+    // The control: the same function does say yes to the whole token.
+    expect(signsInWithACode(boot("code"))).toBe(true);
+  });
+
+  /**
+   * And the password door still works, end to end, on a deployment that has
+   * one.
+   *
+   * The cheapest thing to break with a change that adds a branch in front
+   * of it, and the one nobody would notice until a self-hoster did. Driven
+   * through the real `knock` against a scripted server, like every other
+   * sequencer case in this file.
+   */
+  it("still signs a self-hoster in with a username and a password", async () => {
+    script = [{ status: 200, body: { token: "tok", user: { username: "dana" } } }];
+    const door = await knock(URL_, PASSWORD_ONLY, "dana", "hunter2");
+    expect(door).toEqual({ at: "in", token: "tok", user: "dana", mustChangePassword: false });
+    // One request, to the endpoint that has always been enough.
+    expect(asked.map((a) => a.path)).toEqual(["/api/v1/auth/login"]);
+  });
+});
+
+/**
+ * The cloud door's own wiring, asked the way the rest of this screen is.
+ *
+ * Two states and no third: the address and the code. `code+password`'s
+ * *Choose your password* is the whole of what this way does not have.
+ */
+describe("the cloud door", () => {
+  const source = readFileSync(new URL("../../app/connect.tsx", import.meta.url), "utf8").replace(
+    /\r\n/g,
+    "\n",
+  );
+
+  it("draws both of its states and no others", () => {
+    expect(source).toContain("function CloudDoor({");
+    expect(source).toContain('if (door.at === "sent") {');
+    // The second state is what is left, so it is spelt as the branch that
+    // reaches it — the same shape `FirstStep` uses for `first-password`.
+    expect(source).toContain('door.at === "door" || door.at === "sent" ? (');
+    // And it is `CloudDoor` that branch opens, not something else `past`
+    // or `settingUp` would also have matched.
+    expect(source).toContain(
+      'door.at === "door" || door.at === "sent" ? (\n        <CloudDoor\n          door={door}',
+    );
+  });
+
+  it("reaches every endpoint through the sequencer and none by hand", () => {
+    expect(source).toContain("await askForACode(url, email)");
+    expect(source).toContain("await anotherCode(url, door)");
+    expect(source).toContain("await answerACode(url, door, typed)");
+    expect(source).toContain("await startGoogle(url, APP_LANDING)");
+    expect(source).toContain("await claimGoogle(url, landed.handle)");
+    expect(source).not.toContain("/api/v1/auth/");
+  });
+
+  /**
+   * The code it answers with is the one the field handed over.
+   *
+   * `SecondStep`'s rule, and it has to hold here separately: the eighth
+   * digit sends the request itself and `code` is still the seven that were
+   * there at the moment it does. A door that read the state would answer
+   * seven digits every time and look exactly like a wrong code.
+   */
+  it("answers with the code the field handed it, not the one in state", () => {
+    expect(source).toContain("const answerTheCode = async (typed: string = code) => {");
+    expect(source).not.toContain("await answerACode(url, door, code)");
+  });
+
+  /**
+   * **Google is drawn where the server offers it and this build can finish
+   * it**, which is two conditions and only one of them is the server's.
+   *
+   * The second is about the shell: the native app registers `firetower://`
+   * and receives the redirect; the same bundle under `expo start --web`
+   * does not, and a button that opens a browser nothing comes back from is
+   * worse than no button.
+   */
+  it("draws Google on both the server's answer and this build's", () => {
+    expect(source).toContain(
+      'const withGoogle = signsInWithGoogle(boot) && Platform.OS !== "web";',
+    );
+    expect(source).toContain("withGoogle={withGoogle}");
+    // And the address field on the server's answer alone, because every
+    // build can show a text field.
+    expect(source).toContain("withACode={signsInWithACode(boot)}");
+  });
+
+  /**
+   * The way to the address screen is on every cloud screen.
+   *
+   * **The self-hoster's floor.** Four places can be the first thing this
+   * app draws — the cloud being asked, the cloud not answering, the door
+   * and its code form — and none of them may be a dead end for somebody
+   * whose Firetower is on a mesh with no route to the internet. Counted
+   * rather than spot-checked, because a screen added later with no way out
+   * is exactly how this regresses.
+   */
+  it("is never more than one press from the address field", () => {
+    expect(source).toContain("function SelfHosted({");
+    /* Three: the cloud being asked, the cloud refusing, and `Who` — which
+       is both the door and its code form, since the link is drawn under
+       whichever of the two `CloudDoor` has returned. */
+    expect([...source.matchAll(/<SelfHosted\n?\s+onPress=/g)]).toHaveLength(3);
+    expect(source).toContain("{onSelfHosted ? <SelfHosted onPress={onSelfHosted} /> : null}");
+    expect(source).toContain('onSelfHosted={stage.cloud ? () => setStage({ at: "where" }) : undefined}');
+    // And the screen it reaches is the one that was already there.
+    expect(source).toContain("function Where({");
+    expect(source).toContain('placeholder="ft-e1.tail9c2b.ts.net"');
   });
 });

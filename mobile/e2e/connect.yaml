@@ -5,6 +5,14 @@
 # would have to pretend about. Everything else in `pnpm test` is a pure
 # function over the contract precisely so that this can stay small.
 #
+# **It starts one screen earlier than it used to.** The app opens on
+# Firetower Cloud now, so the first thing this flow does is take the way out
+# that a self-hoster takes — and that is the point of it being here rather
+# than a note in a pull request. Everything after the tap is unchanged, line
+# for line, which is what makes this a regression test for the constraint
+# the whole release is shaped around: *no regression for self-hosters.* If
+# the address path has moved at all, it moved here.
+#
 #   maestro test e2e/connect.yaml -e ADDRESS=192.168.50.254:4400 -e USER=admin -e PASS=...
 appId: com.usefiretower.app
 ---
@@ -17,11 +25,25 @@ appId: com.usefiretower.app
 # Waited for rather than asserted: a debug build fetches and parses its
 # JavaScript from Metro on every launch, which is seconds on a laptop and
 # measured past Maestro's default patience on a CI emulator — a black screen
-# that is only an app still starting. It returns as soon as the text is there,
-# so a healthy run pays nothing for the headroom.
+# that is only an app still starting. It returns as soon as the screen is
+# there, so a healthy run pays nothing for the headroom.
+#
+# The cloud door, or the spinner in front of it — the way to the address
+# field is drawn on both, so this does not wait for the network. An id
+# rather than a caption, for the reason `username` is one below: copy cannot
+# move it.
 - extendedWaitUntil:
-    visible: "Connect to a Firetower"
+    visible:
+      id: "self-hosted"
     timeout: 180000
+- tapOn:
+    id: "self-hosted"
+
+# And here is the screen this flow has always been about, reached by one
+# press. Nothing below this line changed.
+- assertVisible:
+    text: "Connect to a Firetower"
+    label: "The self-hosted path is one press away, and unchanged"
 - tapOn:
     id: "address"
 - inputText: "${ADDRESS}"

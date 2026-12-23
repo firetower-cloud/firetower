@@ -92,6 +92,23 @@ export type Reached =
  */
 export const MIN_SERVER = "0.34.1";
 
+/**
+ * Firetower Cloud, which is where the phone looks first.
+ *
+ * **The one address this app knows without being told.** Every other
+ * Firetower is somebody's own and has to be typed, which is the whole
+ * argument at the top of `app/connect.tsx` — a code carries no address and
+ * there is nowhere to look one up that would not be a hosted service holding
+ * every install's whereabouts. The cloud is the exception for the plain
+ * reason that it *is* that hosted service, so its address is not a lookup.
+ *
+ * It is reached through [`reach`] like any other, so nothing about it is
+ * assumed: what it offers at the door is whatever its own `/bootstrap`
+ * answers, and a phone that cannot get to it says so and offers the address
+ * field instead.
+ */
+export const CLOUD = "https://cloud.usefiretower.com";
+
 /** `a` is at least `b`, reading the first three dotted numbers of each. */
 export function atLeast(a: string, b: string): boolean {
   const num = (v: string) =>
