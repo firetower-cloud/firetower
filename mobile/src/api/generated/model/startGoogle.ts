@@ -11,12 +11,19 @@
  */
 export interface StartGoogle {
   /**
-     * A path on this installation's own interface, such as `/`.
+     * A path on this installation's own interface, such as `/`, or
+     * [`APP_LANDING`].
      *
-     * **A path and never a URL**, checked by [`safe_back_to`]. A caller who
-     * could put an absolute address here would have an open redirector on
-     * an unauthenticated endpoint, which is how a phishing page comes to be
-     * reached through a link that genuinely starts at this Firetower.
+     * **A path and never a URL of the caller's choosing**, checked by
+     * [`safe_back_to`]. A caller who could put an absolute address here
+     * would have an open redirector on an unauthenticated endpoint, which
+     * is how a phishing page comes to be reached through a link that
+     * genuinely starts at this Firetower.
+     *
+     * [`APP_LANDING`] is the one exception and it is not an exception to
+     * that rule: it is a constant this server holds, matched whole, so a
+     * caller naming it chooses nothing about where the browser goes. See
+     * its own note.
      * @nullable
      */
   backTo?: string | null;
