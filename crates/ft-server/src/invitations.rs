@@ -375,6 +375,23 @@ impl Invitations {
         // there is no serialisation point on a deployment that sells nothing.
         crate::billing::seats::take(&mut tx, org, email, allowance).await?;
 
+        // **Whoever is inviting, as a principal of this organisation.**
+        // `invitations.invited_by` references `principals(id)` and this bound
+        // `users.id`, which names the inviter's *anchor* — the principal in
+        // whichever organisation their account was minted in. [`outstanding`]
+        // already anticipated the read side of this in as many words: *"the
+        // moment an administrator of a second organisation can invite
+        // somebody, their principal id is no `users` row: the join yields
+        // null and the list shows an outstanding invitation from nobody"*.
+        // That moment arrived with Firetower Cloud's signup, where every
+        // administrator's anchor is the installation's. This is the write
+        // side of the same sentence, through the one resolver
+        // `crate::access::principal_in`.
+        let by_id = crate::access::principal_in(&mut *tx, org.as_str(), by.id.as_str())
+            .await?
+            .map(|found| found.id)
+            .context("you are not in this organisation")?;
+
         // `ON CONFLICT` names the index's own predicate, which is what
         // PostgreSQL needs to infer a *partial* unique index. Without the
         // `WHERE` it raises "there is no unique or exclusion constraint
@@ -396,7 +413,7 @@ impl Invitations {
         .bind(org.as_str())
         .bind(email)
         .bind(role)
-        .bind(by.id.as_str())
+        .bind(&by_id)
         .bind(Utc::now() + chrono::Duration::days(GOOD_FOR_DAYS))
         .fetch_one(&mut *tx)
         .await
