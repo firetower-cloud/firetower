@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.62.2](https://github.com/firetower-cloud/firetower/compare/desktop-v0.62.1...desktop-v0.62.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **desktop:** the gate asks the server whether a request has an organisation ([36b208b](https://github.com/firetower-cloud/firetower/commit/36b208be82c88cf2b8fd6994768bb29c4acd28f7))
+* **desktop:** the gate asks the server whether a request has an organisation ([85a27b1](https://github.com/firetower-cloud/firetower/commit/85a27b17c7f10a509465ddab2c05adc493a3c84a))
+
 ## [0.62.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.62.0...desktop-v0.62.1) (2026-12-22)
 
 
