@@ -5740,9 +5740,7 @@ mod tests {
         // through `principals` on its own.
         let mine = access.directories_for(ana.as_str()).await.unwrap();
         assert_eq!(
-            mine.iter()
-                .find(|d| d.id == made.id)
-                .and_then(|d| d.level),
+            mine.iter().find(|d| d.id == made.id).and_then(|d| d.level),
             Some(Level::Admin),
             "whoever makes a directory administers it, and she does not: \
              {mine:?}"
