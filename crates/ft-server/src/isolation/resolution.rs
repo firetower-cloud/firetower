@@ -1675,3 +1675,234 @@ fn installation_keyed() -> std::collections::BTreeMap<String, usize> {
     }
     found
 }
+
+// ── a principal id is not an account id ────────────────────────────────
+
+/// Every column that references `principals(id)`, and what writes it.
+///
+/// **The ratchet for the assumption this directory keeps finding.** Four
+/// defects in two days shared one root — a call site written when a person
+/// belonged to exactly one organisation — and the fifth was this: a `users.id`
+/// bound into a column that references `principals(id)`. That was correct
+/// while the backfill in `20261215120000_a_principal_is_a_membership.sql` left
+/// `user_id = id` for everybody, and `Whose::PersonAlsoIn` ended it. On
+/// Firetower Cloud an account's **anchor** is in the installation's
+/// organisation, so an account id names a principal a tenant's request cannot
+/// see: the write lands, the read resolves to nobody, and nothing raises.
+///
+/// So the set of columns is pinned, each with prose saying which it takes and
+/// why that is right. The three states an entry can be in:
+///
+/// * **resolved** — the writer goes through [`crate::access::principal_in`],
+///   so the column holds the principal that subject has *in the organisation
+///   the row belongs to*. Every column that decides or renders access is this.
+/// * **the account's own** — the column is `users.id` by construction, so
+///   there is nothing to resolve.
+/// * **still an account id** — provenance that renders nowhere today. Named
+///   rather than fixed, because each one needs its own read checked and this
+///   list is what makes that a ticket instead of a rediscovery.
+///
+/// A new column referencing `principals(id)` is a failing test, and its
+/// author has to say in the pull request which of the three it is.
+const NAMES_A_PRINCIPAL: &[(&str, &str, &str)] = &[
+    (
+        "agent_teams",
+        "created_by",
+        "still an account id. `AgentTeams::create` binds the person off the \
+         request. Provenance: nothing reads it back as a name today, so the \
+         cost is a column that will not resolve on the day something does",
+    ),
+    (
+        "artifacts",
+        "created_by",
+        "still an account id, written by `Db::create_artifact` from the \
+         session's owner. Provenance",
+    ),
+    (
+        "auth_policy",
+        "updated_by",
+        "still an account id — the administrator who last saved the sign-in \
+         policy. `auth_policy` is a singleton with no `org_id` at all, so \
+         this is the one entry on the list where there is no organisation to \
+         resolve *into*: the anchor is as good an answer as any and a \
+         per-organisation principal would be the wrong shape. It is read by \
+         nothing",
+    ),
+    (
+        "connector_pending",
+        "owner",
+        "a principal id by construction and not a person's: it is the skill \
+         the authorization is for, whose `owner` half of a vault key is \
+         resolved from a path through `access::holder_at` — by slug, within \
+         the organisation",
+    ),
+    (
+        "consumption_events",
+        "ran_as",
+        "still an account id — whose subscription a run spent. Read back as \
+         an id rather than joined for a name",
+    ),
+    (
+        "directories",
+        "created_by",
+        "**resolved** through `access::principal_in`. It is one of the three \
+         columns the December 23 defect was reported through: a directory \
+         created by a signed-up account named its maker's anchor, which its \
+         own organisation cannot read",
+    ),
+    (
+        "environments",
+        "created_by",
+        "still an account id, bound off the request by `Environments::create`. \
+         Provenance",
+    ),
+    (
+        "grants",
+        "granted_by",
+        "**resolved** through `access::principal_in`, in `set_grant` and both \
+         of `create_directory`'s inserts. The record of who handed access \
+         out, and the half of the defect that rendered",
+    ),
+    (
+        "grants",
+        "subject_id",
+        "**resolved** through `access::principal_in`, and it is the one that \
+         decides access rather than describing it: `directory_access` \
+         resolves a person grant through `principals`, so a grant naming an \
+         anchor reaches nobody. `access::tests::no_grant_names_a_principal_\
+         outside_its_directorys_organisation` is the invariant",
+    ),
+    (
+        "hosts",
+        "created_by",
+        "still an account id. Rendered — `Access::filed_under` joins \
+         `principals` on it for `owner_name`, which an offboarding \
+         confirmation draws, so on Firetower Cloud that name is blank. The \
+         row is still listed and still offered, so this is a name missing \
+         rather than access misjudged",
+    ),
+    (
+        "invitations",
+        "invited_by",
+        "**resolved** through `access::principal_in`. `Invitations::\
+         outstanding` already predicted this in its own comment — *\"the \
+         moment an administrator of a second organisation can invite \
+         somebody, their principal id is no `users` row: the join yields null \
+         and the list shows an outstanding invitation from nobody\"* — and \
+         Firetower Cloud's signup is that moment",
+    ),
+    (
+        "projects",
+        "created_by",
+        "still an account id, bound off the request by `Projects::create`. \
+         Provenance",
+    ),
+    ("roles", "created_by", "still an account id. Provenance"),
+    (
+        "secrets",
+        "created_by",
+        "still an account id, and rendered by `Access::filed_under` for \
+         `hosts`'s reason. **Not** `secrets.owner`, which is the vault key's \
+         other half and is resolved by slug within the organisation",
+    ),
+    (
+        "skill_pins",
+        "added_by",
+        "still an account id — who attached a skill to a conversation. \
+         Provenance",
+    ),
+    (
+        "skill_versions",
+        "created_by",
+        "still an account id — who wrote a version of a skill. Provenance",
+    ),
+    (
+        "skills",
+        "created_by",
+        "still an account id, and rendered by `Access::filed_under` for \
+         `hosts`'s reason",
+    ),
+    (
+        "teams",
+        "created_by",
+        "never written. `Access::create_team` names id, org and name and \
+         nothing else, so the column is null on every row this product has \
+         made",
+    ),
+    (
+        "teams",
+        "id",
+        "a team's own principal, minted with the team by \
+         `provision_principal` under `Whose::Team`. There is no account \
+         behind it — `user_id` is null, which is what makes `kind = 'user' \
+         AND user_id IS NULL` mean *a person who has left*",
+    ),
+    (
+        "users",
+        "id",
+        "the account's own anchor, and the reason this whole list exists. \
+         `users_are_principals` is what makes an account with no membership \
+         have to hold a principal *somewhere*, and `create_signup_user` puts \
+         it in the installation's organisation because that is the only one \
+         there is at the time. Nothing may resolve this column: it is the \
+         definition of the equality everything else stopped being able to \
+         assume",
+    ),
+    (
+        "workspaces",
+        "created_by",
+        "still an account id, and rendered by `Access::filed_under` for \
+         `hosts`'s reason",
+    ),
+];
+
+/// **The set of columns that name a principal has not grown unexamined.**
+#[tokio::test]
+async fn every_column_that_names_a_principal_says_which_id_it_takes() {
+    let db = Db::open_for_test().await.expect("a test database");
+    let found: Vec<(String, String)> = sqlx::query_as(
+        "SELECT r.relname::text, a.attname::text
+           FROM pg_constraint con
+           JOIN pg_class r ON r.oid = con.conrelid
+           JOIN pg_class f ON f.oid = con.confrelid
+           JOIN pg_namespace n ON n.oid = r.relnamespace
+           JOIN unnest(con.conkey) k(att) ON TRUE
+           JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.att
+          WHERE con.contype = 'f' AND array_length(con.conkey, 1) = 1
+            AND f.relname = 'principals' AND n.nspname = current_schema()
+          ORDER BY 1, 2",
+    )
+    .fetch_all(&db.pool().unguarded())
+    .await
+    .expect("asking the catalogue which columns reference `principals`");
+
+    // **The catalogue has to have answered**, for `isolation::joins`'s
+    // reason: an empty read makes every assertion below vacuous and the
+    // check silently clean.
+    assert!(
+        found.len() >= 10,
+        "{} column(s) reference `principals`, which is not this schema. The \
+         list below would then be checking nothing: {found:?}",
+        found.len()
+    );
+
+    let mut declared: Vec<(String, String)> = NAMES_A_PRINCIPAL
+        .iter()
+        .map(|(t, c, _)| ((*t).to_string(), (*c).to_string()))
+        .collect();
+    declared.sort();
+    let mut got = found.clone();
+    got.sort();
+    assert_eq!(
+        got, declared,
+        "\nthe columns referencing `principals(id)` are not the ones this \
+         test holds.\n\nIn the schema: {got:?}\nDeclared here: {declared:?}\n\n\
+         A column that references `principals` takes a **principal** id, and \
+         the id a client holds for a person is their `users.id`. Those were \
+         the same value until `20261215120000_a_principal_is_a_membership.sql`\
+         , and on any deployment where somebody belongs to more than one \
+         organisation they are not. Say which this one takes: resolved \
+         through `access::principal_in`, the account's own by construction, \
+         or an account id that still needs a ticket."
+    );
+}
