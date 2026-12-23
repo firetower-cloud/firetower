@@ -34,3 +34,18 @@ export const useSafeAreaInsets = () => ({ top: 0, bottom: 0, left: 0, right: 0 }
 /** Haptics, for a machine with nothing to knock. */
 export const impactAsync = async () => {};
 export const ImpactFeedbackStyle = { Light: "light", Medium: "medium", Heavy: "heavy" } as const;
+
+/**
+ * The system browser, which no node runner has.
+ *
+ * `api/google.ts` is split so that the only thing needing this is the one
+ * function a test cannot drive anyway — see that file and
+ * `api/google.test.ts`. The stub exists so the *module* resolves: importing
+ * the real one pulls in `expo-modules-core`, which reads `__DEV__` at load
+ * and throws before a single pure function is reachable.
+ *
+ * It answers `dismiss`, which is the honest answer for a machine with no
+ * browser: nobody finished the round trip. A test that depended on this
+ * returning a URL would be testing the stub.
+ */
+export const openAuthSessionAsync = async () => ({ type: "dismiss" as const });

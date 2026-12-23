@@ -41,9 +41,16 @@ appId: com.usefiretower.app
 # seconds; on a CI emulator it measured past Maestro's default patience, and
 # the flow failed on a black screen that was only an app still starting.
 # A long wait costs nothing when the app is healthy: it returns the moment the
-# text appears.
+# screen appears.
+#
+# **The cloud door's way out, not the address screen's heading.** The app
+# opens on Firetower Cloud, and what it draws first depends on whether that
+# answered — a spinner, the door, or the screen saying it could not be
+# reached. The self-hosted link is on all three, so it is the one landmark
+# that does not make this step a network test.
 - extendedWaitUntil:
-    visible: "Connect to a Firetower"
+    visible:
+      id: "self-hosted"
     timeout: 180000
     label: "The app drew its first screen"
 

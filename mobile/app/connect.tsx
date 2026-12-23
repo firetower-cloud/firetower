@@ -1,16 +1,41 @@
 /**
  * Connecting this phone to a Firetower.
  *
- * Two questions, asked in order and never at the same time: **where** it is,
- * and **who you are there**. They are separate because only the first has an
- * answer that is the same for everybody at a company, and because knowing the
- * answer to the first is what lets the client tell you *whose* Firetower you
- * are about to hand a password to.
+ * ## It opens on the cloud, and the address is one press away
+ *
+ * The owner's words: *by default assume we connect to Firetower Cloud, and
+ * have a button "Using self hosted Firetower?" which lands to the old one.*
+ * So there are two ways in and the common one is first — [`CloudDoor`] is
+ * what this draws, and [`SelfHosted`] is the one press to [`Where`].
+ *
+ * **The old one is the old one.** Everything from [`Where`] onwards is
+ * untouched: the same field, the same placeholder, the same probe, the same
+ * password form on the other side. `e2e/connect.yaml` drives the whole of
+ * it against a real server and differs from the flow that shipped by one
+ * tap, which is the shape of the claim *no regression for self-hosters*
+ * and the reason it is a flow rather than a sentence.
+ *
+ * This replaced a screen that could not be got past at all. The hosted
+ * product stands `FIRETOWER_AUTH_METHODS=code,google` and holds no
+ * passwords; the phone opened every door at the password form, so it drew a
+ * username field over a server that issues no usernames. The line that did
+ * it is named where it was fixed, in [`Who`].
+ *
+ * ## Two questions, where the address is the first of them
+ *
+ * **Where** it is, and **who you are there** — asked in order and never at
+ * the same time, because only the first has an answer that is the same for
+ * everybody at a company, and because knowing the answer to the first is
+ * what lets the client tell you *whose* Firetower you are about to hand a
+ * password to.
  *
  * One field takes the address. Not a code: a code carries no address, and a
  * fleet of self-hosted servers has nowhere to look one up that would not be a
  * hosted service holding every install's whereabouts — which is the thing this
- * architecture exists to avoid.
+ * architecture exists to avoid. **The cloud is not an exception to that**,
+ * which is worth being exact about: it is the one address this app knows
+ * because it *is* the hosted service, and it is reached through the same
+ * `reach` as any other. See `api/probe.ts`'s `CLOUD`.
  *
  * ## What a phone adds
  *
@@ -23,30 +48,42 @@
  * **The keyboard is part of the layout.** The field, the button and the notice
  * ride above it rather than being covered by it.
  */
-import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { LEDE_GUTTER, useEdges } from "~/ui/edges";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { router } from "expo-router";
 import * as Linking from "expo-linking";
 import { ArrowRight, CircleSlash2, Lock, MailCheck, ShieldOff } from "lucide-react-native";
-import { cleartext, firetowerId, reach, type Bootstrap } from "~/api/probe";
+import Svg, { Path } from "react-native-svg";
+import { CLOUD, cleartext, firetowerId, reach, type Bootstrap } from "~/api/probe";
+import { APP_LANDING, throughTheBrowser } from "~/api/google";
 import {
   again,
   answer,
+  answerACode,
   answerFirstCode,
+  anotherCode,
+  askForACode,
   askForAFirstCode,
   AT_THE_ADDRESS,
+  AT_THE_DOOR,
   AT_THE_PASSWORD,
+  atTheDoor,
   canSetUpAnAccount,
   chooseFirstPassword,
+  claimGoogle,
   DIGITS,
   digits,
   knock,
+  landedFromGoogle,
   minutes,
   onward,
   pastThePassword,
   settingUp,
+  signsInWithACode,
+  signsInWithGoogle,
+  startGoogle,
   type Door,
 } from "~/api/signin";
 import {
@@ -55,24 +92,39 @@ import {
   AT_LEAST,
   BACK_TO_PASSWORD,
   BACK_TO_SIGN_IN,
+  BY_CONTINUING,
   CHECK_YOUR_EMAIL,
   CHOOSE_THIS_PASSWORD,
   CHOOSE_YOUR_PASSWORD,
   CODE_FIELD,
+  CODE_SENT,
   codeMaybeSent,
   CONFIRM_THIS_ADDRESS,
+  CONNECT_TO_IT,
+  CONTINUE_WITH_GOOGLE,
   EMAIL_FIELD,
+  EMAIL_PLACEHOLDER,
   FIRST_TIME_HERE,
   NO_ADDRESS_HERE,
+  NO_CLOUD,
   NOTHING_SENT,
+  OR,
   PASSWORD_AGAIN,
   PASSWORD_FIELD,
+  PRIVACY_POLICY,
+  RUN_ANY_CODING_AGENT,
   SEND_A_CODE,
   SENDING,
   SET_UP_YOUR_ACCOUNT,
   sentTo,
+  SIGN_IN,
+  SIGN_IN_TO_FIRETOWER,
+  TERMS,
   THE_SAME_AGAIN,
   triesLeft,
+  USE_A_DIFFERENT_ADDRESS,
+  USING_SELF_HOSTED,
+  weSentACodeTo,
 } from "~/ui/signin-copy";
 import { remember, servers } from "~/native/servers";
 import { Mark } from "~/ui/Mark";
@@ -84,12 +136,21 @@ import { useTheme } from "~/design/theme";
 /** Where somebody with no Firetower yet goes to get one. */
 const DOCS = "https://usefiretower.com/docs";
 
+/* What *By continuing* is about. The desk's two anchors, as addresses: the
+   same pages, opened in the phone's browser rather than navigated to. */
+const TERMS_URL = "https://usefiretower.com/terms";
+const PRIVACY_URL = "https://usefiretower.com/privacy";
+
 type Stage =
+  /** Asking Firetower Cloud what it offers, which is where this opens. */
+  | { at: "finding-cloud" }
+  /** It did not answer. The address field is still right there. */
+  | { at: "no-cloud"; detail: string }
   | { at: "where" }
   | { at: "reaching" }
   | { at: "unreachable"; typed: string; detail: string }
   | { at: "wrong"; typed: string; detail: string }
-  | { at: "who"; url: string; boot: Bootstrap }
+  | { at: "who"; url: string; boot: Bootstrap; cloud?: boolean }
   // The password was right and is temporary. A third question, after where and
   // who: nothing is stored, because a server this phone cannot yet use is not
   // a server this phone has been connected to.
@@ -99,7 +160,16 @@ export default function Connect() {
   const { color } = useTheme();
   const edges = useEdges({ gutter: LEDE_GUTTER, top: 24, bottom: 24 });
   const [typed, setTyped] = useState("");
-  const [stage, setStage] = useState<Stage>({ at: "where" });
+  /**
+   * **Firetower Cloud, not the address field.**
+   *
+   * The owner's words: *by default assume we connect to Firetower Cloud*. An
+   * address is the right first question for somebody who runs their own
+   * server and the wrong one for everybody else, and the balance of who is
+   * holding a phone has moved. [`Where`] is one press away and is unchanged
+   * — see the note on the link that reaches it.
+   */
+  const [stage, setStage] = useState<Stage>({ at: "finding-cloud" });
 
   const find = async (address: string) => {
     setStage({ at: "reaching" });
@@ -114,6 +184,27 @@ export default function Connect() {
     }
     setStage({ at: "who", url: found.url, boot: found.at });
   };
+
+  /**
+   * Ask the cloud what it offers, the same way any other Firetower is asked.
+   *
+   * **Nothing about the door is assumed here**, which is what keeps this one
+   * screen rather than two implementations. `/bootstrap` answers `authModes`
+   * and `atTheDoor` reads them, so the day the hosted product offers
+   * something else the phone draws it without being changed — and the
+   * lockout this fixes was exactly a client that had decided in advance what
+   * the far side would ask for.
+   */
+  const findCloud = useCallback(async () => {
+    setStage({ at: "finding-cloud" });
+    const found = await reach(CLOUD);
+    if (!found.ok) return setStage({ at: "no-cloud", detail: found.detail });
+    setStage({ at: "who", url: found.url, boot: found.at, cloud: true });
+  }, []);
+
+  useEffect(() => {
+    void findCloud();
+  }, [findCloud]);
 
   return (
     <KeyboardAwareScrollView
@@ -135,7 +226,29 @@ export default function Connect() {
       }}
       keyboardShouldPersistTaps="handled"
     >
-      {stage.at === "where" ? (
+      {stage.at === "finding-cloud" ? (
+        <View className="items-center">
+          <ActivityIndicator color={color.mute} />
+          {/* **The self-hosted way out is drawn here too**, because this is
+              the screen somebody on a mesh VPN with no internet is looking
+              at while a request they do not care about times out. A six
+              second wait with nothing to press is a dead end for exactly
+              the person this release must not regress. */}
+          <SelfHosted onPress={() => setStage({ at: "where" })} />
+        </View>
+      ) : stage.at === "no-cloud" ? (
+        <View>
+          <View className="items-center">
+            <CircleSlash2 color={color.mute} size={26} />
+            <Text className="mt-4 text-center font-medium text-title text-bone">{NO_CLOUD}</Text>
+            <Text className="mt-3 text-center font-mono text-micro text-mute">
+              {stage.detail}
+            </Text>
+          </View>
+          <Primary label="Try again" onPress={() => void findCloud()} />
+          <SelfHosted onPress={() => setStage({ at: "where" })} />
+        </View>
+      ) : stage.at === "where" ? (
         <Where typed={typed} onTyped={setTyped} onGo={() => find(typed)} />
       ) : stage.at === "reaching" ? (
         <View className="items-center">
@@ -170,7 +283,14 @@ export default function Connect() {
         <Who
           url={stage.url}
           boot={stage.boot}
-          onBack={() => setStage({ at: "where" })}
+          cloud={!!stage.cloud}
+          /* **Two ways out of one screen, and never both.** From the cloud
+             the alternative is the server you run yourself; from an address
+             you typed it is a different address. `Not this server` on the
+             cloud would be a control that goes back to the screen it came
+             from, which is this one. */
+          onBack={stage.cloud ? undefined : () => setStage({ at: "where" })}
+          onSelfHosted={stage.cloud ? () => setStage({ at: "where" }) : undefined}
           onLocked={(user) => setStage({ at: "locked", url: stage.url, boot: stage.boot, user })}
           onIn={(token, user) => {
             /* **Which Firetower this is, and it is no longer an organisation
@@ -256,6 +376,70 @@ function Primary({
         </>
       )}
     </Pressable>
+  );
+}
+
+/**
+ * The way to the address screen, from anywhere the cloud is the question.
+ *
+ * **The mirror of *You don't have a Firetower yet? Self host one***, which
+ * is still under the address field this leads to. The two are one control
+ * pointing opposite ways, so everything about them is the same: a muted
+ * question, the action in `--color-slate` with a rule under it, and the
+ * whole line as the target rather than the two words — `STYLE.md` puts the
+ * floor for anything tappable at 44pt and there is nothing else on the line
+ * to hit by accident.
+ *
+ * **It is drawn on all four cloud screens**, which is deliberate rather than
+ * thorough: the self-hoster must never be more than one press from the
+ * address field, including while the cloud is being asked and including
+ * when it did not answer. A phone on a mesh VPN with no route to the
+ * internet is a supported way to run this.
+ */
+function SelfHosted({ onPress }: { onPress: () => void }) {
+  return (
+    <Pressable
+      testID="self-hosted"
+      onPress={onPress}
+      className="mt-4 min-h-[44px] items-center justify-center"
+    >
+      <Text className="text-center font-sans text-meta text-mute">
+        {USING_SELF_HOSTED}{" "}
+        <Text className="font-medium text-slate underline">{CONNECT_TO_IT}</Text>
+      </Text>
+    </Pressable>
+  );
+}
+
+/**
+ * Google's mark, as their brand guidelines require it: the four-colour G,
+ * unmodified, beside the words *Continue with Google*.
+ *
+ * Drawn rather than taken from `lucide-react-native`, which has no brand
+ * marks and should not — a lucide glyph recoloured to look like this would
+ * be a trademark we drew ourselves. The same four paths as the desk's
+ * `ui/CloudSignIn.tsx`, through `react-native-svg` instead of the DOM.
+ */
+function GoogleMark() {
+  return (
+    <Svg width={16} height={16} viewBox="0 0 48 48">
+      <Path
+        fill="#4285F4"
+        d="M45.1 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h11.8c-.5 2.7-2 5-4.4 6.6v5.5h7.1c4.1-3.8 6.6-9.4 6.6-16.1z"
+      />
+      <Path
+        fill="#34A853"
+        d="M24 46c6 0 11-2 14.6-5.4l-7.1-5.5c-2 1.3-4.5 2.1-7.5 2.1-5.8 0-10.6-3.9-12.4-9.1H4.3v5.7C7.9 41 15.4 46 24 46z"
+      />
+      <Path
+        fill="#FBBC05"
+        d="M11.6 28.1c-.4-1.3-.7-2.7-.7-4.1s.3-2.8.7-4.1v-5.7H4.3C2.8 17.1 2 20.4 2 24s.8 6.9 2.3 9.8l7.3-5.7z"
+      />
+      <Path
+        fill="#EA4335"
+        d="M24 10.8c3.3 0 6.2 1.1 8.5 3.3l6.3-6.3C35 4.3 30 2 24 2 15.4 2 7.9 7 4.3 14.2l7.3 5.7c1.8-5.2 6.6-9.1 12.4-9.1z"
+      />
+    </Svg>
   );
 }
 
@@ -462,16 +646,31 @@ function NotOne({ typed, detail, onBack }: { typed: string; detail: string; onBa
 function Who({
   url,
   boot,
+  cloud,
   onIn,
   onLocked,
   onBack,
+  onSelfHosted,
 }: {
   url: string;
   boot: Bootstrap;
+  /**
+   * Whether this is the cloud the app went to on its own.
+   *
+   * **About the address, not about the door.** What the door asks for is
+   * `authModes` and nothing else — a self-hosted Firetower standing `code`
+   * draws the same one page this does. What this decides is only what sits
+   * *above* it: an address somebody typed has to be named back to them, and
+   * one the app chose has already been named by the heading.
+   */
+  cloud: boolean;
   onIn: (token: string, user: string) => void;
   /** The password was correct and has to be replaced before anything else. */
   onLocked: (user: string) => void;
-  onBack: () => void;
+  /** A different address. Absent on the cloud, where there is not one. */
+  onBack?: () => void;
+  /** The server you run yourself. Only on the cloud, for the same reason. */
+  onSelfHosted?: () => void;
 }) {
   const { color } = useTheme();
   const [username, setUsername] = useState("");
@@ -479,7 +678,20 @@ function Who({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
-  const [door, setDoor] = useState<Door>(AT_THE_PASSWORD);
+  /**
+   * Where the door opens, which is the deployment's and not this screen's.
+   *
+   * **The one line that was the lockout.** This was `AT_THE_PASSWORD`, flat,
+   * so a deployment holding no password at all got a username field and a
+   * dead end. `atTheDoor` is the desk's own question, asked the same way:
+   * a Firetower offering `code` or `google` draws the one page, and every
+   * other Firetower — which is every self-hosted one standing `password` or
+   * `password+code` — gets exactly what it got before.
+   */
+  const [door, setDoor] = useState<Door>(atTheDoor(boot) ? AT_THE_DOOR : AT_THE_PASSWORD);
+  /* Whether another code has just been asked for, so the resend control can
+     say so. Not on the `Door`: nothing about it survives a request. */
+  const [sentAgain, setSentAgain] = useState(false);
   /* The first sign-in's own three fields, kept apart from the two above for
      the desk's reason: it is a different form, and an address left in the
      username box after going back is a confusing start. */
@@ -606,54 +818,181 @@ function Who({
     apply(next);
   };
 
+  /* ── The one page: Google, or an address and a code ───────────────── */
+
+  /**
+   * Ask for a code, and ask again.
+   *
+   * One handler for both controls, because they are one request —
+   * `sendAFirstCode`'s shape one door along, and `sending` rather than
+   * `busy` once there is a code form, so asking again does not grey out the
+   * field somebody is typing in.
+   */
+  const sendACode = async () => {
+    const asking = door.at === "sent";
+    if (asking) setSending(true);
+    else setBusy(true);
+    const next = asking && door.at === "sent" ? await anotherCode(url, door) : await askForACode(url, email);
+    setSending(false);
+    setBusy(false);
+    if (next.at === "sent") {
+      setCode("");
+      setSentAgain(asking);
+    }
+    apply(next);
+  };
+
+  /** The code, answered. The parameter defaults to the field, as `send`. */
+  const answerTheCode = async (typed: string = code) => {
+    if (door.at !== "sent") return;
+    setBusy(true);
+    const next = await answerACode(url, door, typed);
+    setBusy(false);
+    if (next.at === "sent") setCode("");
+    apply(next);
+  };
+
+  /** Back to the address, from the code. */
+  const toTheDoor = () => {
+    setCode("");
+    setSentAgain(false);
+    setDoor(AT_THE_DOOR);
+  };
+
+  /**
+   * Google: out to the system browser, and back with a handle.
+   *
+   * **Four steps and only one of them is this file's**, which is the split
+   * the desk's `Connect.tsx` makes and the reason every other line here is
+   * a call into something testable. `startGoogle` decides where to go or
+   * why not; `throughTheBrowser` is the one act a test cannot perform;
+   * `landedFromGoogle` reads what came back; `claimGoogle` spends it. The
+   * doors are all built in the sequencer.
+   *
+   * **The desk strips the handle out of the address bar before spending
+   * it, and there is nothing to strip here.** It arrives as the return
+   * value of a browser session that has already closed, so it is in no
+   * history and no referrer — the hazard that rule exists for does not
+   * exist on this surface. It is still spent on first use, so pressing the
+   * button again is a fresh round trip rather than a replay.
+   */
+  const goToGoogle = async () => {
+    setBusy(true);
+    const leaving = await startGoogle(url, APP_LANDING);
+    if (!leaving.go) {
+      setBusy(false);
+      return apply(leaving.door);
+    }
+
+    const came = await throughTheBrowser(leaving.to);
+    // Cancelled or dismissed. Somebody has just decided not to, and a
+    // refusal drawn under the door would be the app arguing with them.
+    if (!came.back) return setBusy(false);
+
+    const landed = landedFromGoogle(came.search);
+    if (landed.what !== "claim") {
+      setBusy(false);
+      // `cameBackWith` guarantees one of the two parameters, so `nothing`
+      // is unreachable — and it is handled rather than asserted, because
+      // the alternative is a button that silently stops working.
+      return setDoor(landed.what === "problem" ? landed.door : AT_THE_DOOR);
+    }
+
+    const next = await claimGoogle(url, landed.handle);
+    setBusy(false);
+    apply(next);
+  };
+
+  /**
+   * Whether to draw the Google button.
+   *
+   * **Two conditions, and only the first is the server's.** `/bootstrap`
+   * says whether the deployment offers Google; whether *this* build can
+   * receive the redirect that ends it is a fact about the shell. The native
+   * app registers `firetower://` and can; this bundle also runs under
+   * `expo start --web`, where that scheme means nothing and the button
+   * would be a dead end.
+   */
+  const withGoogle = signsInWithGoogle(boot) && Platform.OS !== "web";
+
   const ready = username.trim().length > 0 && password.length > 0;
 
   return (
     <View>
-      <Steps on={1} />
-      <View className="mb-7 items-center">
-        {/* The step, as a mark: a lock while the question is the password,
-            a sent message once it is a code. */}
-        <View className="h-12 w-12 items-center justify-center rounded-2xl border border-sage-deep bg-sage-tint">
-          {past ? (
-            <MailCheck color={color.sage} size={21} />
-          ) : (
-            <Lock color={color.sage} size={21} />
-          )}
-        </View>
-        {/* The organisation, named before anybody types a password. This is the
-            whole reason `/bootstrap` is asked first. */}
-        <Text className="mt-5 font-semibold text-display text-bone">
-          {boot.organization ?? "A Firetower"}
-        </Text>
-        <View className="mt-1.5 flex-row items-center gap-2">
-          <Text className="font-mono text-meta text-mute">
-            {url.replace(/^https?:\/\//, "")}
-          </Text>
-          <Text className="font-sans text-meta text-mute">·</Text>
-          <Text className="font-sans text-meta text-mute">Firetower {boot.version}</Text>
-        </View>
-        {cleartext(url) ? (
-          <View className="mt-3 flex-row items-center gap-1.5">
-            <ShieldOff color={color.mute} size={12} />
-            <Text className="font-sans text-meta text-mute">Not encrypted</Text>
+      {/* **Neither of these belongs to the cloud door.** `Steps` counts two
+          questions and the cloud was never asked the first of them; the
+          block under it names a server back to somebody who typed its
+          address, and nobody typed this one. `CloudDoor` carries its own
+          heading, which is the approved design's. */}
+      {cloud ? null : (
+        <>
+          <Steps on={1} />
+          <View className="mb-7 items-center">
+            {/* The step, as a mark: a lock while the question is the password,
+                a sent message once it is a code. */}
+            <View className="h-12 w-12 items-center justify-center rounded-2xl border border-sage-deep bg-sage-tint">
+              {past ? (
+                <MailCheck color={color.sage} size={21} />
+              ) : (
+                <Lock color={color.sage} size={21} />
+              )}
+            </View>
+            {/* The organisation, named before anybody types a password. This is the
+                whole reason `/bootstrap` is asked first. */}
+            <Text className="mt-5 font-semibold text-display text-bone">
+              {boot.organization ?? "A Firetower"}
+            </Text>
+            <View className="mt-1.5 flex-row items-center gap-2">
+              <Text className="font-mono text-meta text-mute">
+                {url.replace(/^https?:\/\//, "")}
+              </Text>
+              <Text className="font-sans text-meta text-mute">·</Text>
+              <Text className="font-sans text-meta text-mute">Firetower {boot.version}</Text>
+            </View>
+            {cleartext(url) ? (
+              <View className="mt-3 flex-row items-center gap-1.5">
+                <ShieldOff color={color.mute} size={12} />
+                <Text className="font-sans text-meta text-mute">Not encrypted</Text>
+              </View>
+            ) : null}
+
+            {/* **v54's copy.** The one thing people get wrong here is thinking
+                this is an account with us. It is not: a Firetower is somebody
+                else's server and the credential is theirs to issue and reset.
+                Only while the password is the question: past it, the account has
+                been identified and this is answering a question nobody has.
+
+                **And not where the door is the passwordless one**, where it
+                is false twice over: there is no password to be told whose it
+                is, and on the hosted product it *is* an account with us. */}
+            {past || atTheDoor(boot) ? null : (
+              <Text className="mt-3 text-center font-sans text-read text-dim">
+                An account on this Firetower. It exists on this server only — it is not an
+                account with us.
+              </Text>
+            )}
           </View>
-        ) : null}
+        </>
+      )}
 
-        {/* **v54's copy.** The one thing people get wrong here is thinking
-            this is an account with us. It is not: a Firetower is somebody
-            else's server and the credential is theirs to issue and reset.
-            Only while the password is the question: past it, the account has
-            been identified and this is answering a question nobody has. */}
-        {past ? null : (
-          <Text className="mt-3 text-center font-sans text-read text-dim">
-            An account on this Firetower. It exists on this server only — it is not an account
-            with us.
-          </Text>
-        )}
-      </View>
-
-      {settingUp(door) ? (
+      {door.at === "door" || door.at === "sent" ? (
+        <CloudDoor
+          door={door}
+          email={email}
+          onEmail={setEmail}
+          code={code}
+          onCode={setCode}
+          withGoogle={withGoogle}
+          withACode={signsInWithACode(boot)}
+          onGoogle={goToGoogle}
+          onSend={sendACode}
+          onAnswer={answerTheCode}
+          onBack={toTheDoor}
+          busy={busy}
+          sending={sending}
+          sent={sentAgain}
+        />
+      ) : settingUp(door) ? (
         <FirstStep
           door={door}
           email={email}
@@ -757,9 +1096,15 @@ function Who({
         </>
       )}
 
-      <Pressable onPress={onBack} className="mt-6 items-center py-2">
-        <Text className="font-sans text-meta text-mute">Not this server</Text>
-      </Pressable>
+      {/* **One way out, and which one is the address's.** From a typed
+          address it is a different address; from the cloud it is the server
+          you run yourself. Neither is drawn where the other is. */}
+      {onBack ? (
+        <Pressable onPress={onBack} className="mt-6 items-center py-2">
+          <Text className="font-sans text-meta text-mute">Not this server</Text>
+        </Pressable>
+      ) : null}
+      {onSelfHosted ? <SelfHosted onPress={onSelfHosted} /> : null}
     </View>
   );
 }
@@ -1090,6 +1435,229 @@ function FirstStep({
         disabled={!ready}
         busy={busy}
       />
+    </View>
+  );
+}
+
+/**
+ * The one page: Google, or an address and a code.
+ *
+ * A port of the desk's `ui/CloudSignIn.tsx`, drawn by [`Who`] in place of
+ * the password fields on a deployment whose `/bootstrap` offers `code` or
+ * `google`. A function of the [`Door`] and nothing else — no state, no
+ * requests — which is the arrangement every screen in this file keeps.
+ *
+ * ## Two screens and one card, which is the approved design
+ *
+ * The prototype is two states of one page: the address and the code. There
+ * is no third. `code+password`'s *Choose your password* is the whole of
+ * what this way does not have, and [`FirstStep`] above is still where it
+ * lives for the deployments that do. **Nothing routes to it from here**,
+ * and it is not deleted: it is the invitation screen a self-hosted
+ * installation draws for `code+password`, and taking it away would end the
+ * only way an invited colleague completes an account on every installation
+ * that is not the cloud.
+ *
+ * ## What is the phone's and not the desk's
+ *
+ * [`CodeBoxes`] below, for the reason written there: the desk moves focus
+ * between eight real inputs and a phone cannot usefully do that. It is the
+ * same field `SecondStep` and `FirstStep` draw — decided once, reused as it
+ * is.
+ *
+ * And the terms line is two lines of text rather than a sentence with links
+ * in it. The desk's `<p>` flows around two anchors; here they are presses,
+ * and a 44pt target inside a wrapped paragraph is not a thing a phone can
+ * draw honestly.
+ *
+ * ## The words are the prototype's
+ *
+ * Every string is a constant in `ui/signin-copy.ts` and every one of them
+ * was settled before this was built, on the desk, where they already ship.
+ */
+function CloudDoor({
+  door,
+  email,
+  onEmail,
+  code,
+  onCode,
+  withGoogle,
+  withACode,
+  onGoogle,
+  onSend,
+  onAnswer,
+  onBack,
+  busy,
+  sending,
+  sent,
+}: {
+  door: Door;
+  email: string;
+  onEmail: (v: string) => void;
+  code: string;
+  onCode: (v: string) => void;
+  /** Whether to draw the Google button. Two conditions; see [`Who`]. */
+  withGoogle: boolean;
+  /** Whether to draw the address field at all. */
+  withACode: boolean;
+  onGoogle: () => void;
+  onSend: () => void;
+  /** Answer the code. Takes it as a parameter, for [`SecondStep`]'s reason. */
+  onAnswer: (code?: string) => void;
+  /** Back to the address. Clears the code with it. */
+  onBack: () => void;
+  busy: boolean;
+  sending: boolean;
+  /** Whether another code has just been asked for, for the resend control. */
+  sent: boolean;
+}) {
+  if (door.at === "sent") {
+    return (
+      <View>
+        <Text className="text-center font-medium text-title text-bone">{CHECK_YOUR_EMAIL}</Text>
+        <Text className="mb-5 mt-2 text-center font-sans text-read text-dim">
+          {weSentACodeTo(door.email, minutes(door.expiresInSeconds))}
+        </Text>
+
+        {/* Remounted when the attempt moves on, which is what empties the
+            field and puts the keyboard back. The key is the address and
+            whatever was last said, because those are the two things that
+            change when the field is emptied — the desk keys on exactly the
+            same pair. */}
+        <CodeBoxes
+          key={`${door.email}:${door.said ?? ""}`}
+          code={code}
+          onCode={onCode}
+          onFull={onAnswer}
+          busy={busy}
+        />
+
+        {door.said ? (
+          <Text testID="code-said" className="mt-3 text-center font-sans text-meta text-brick">
+            {door.said}
+          </Text>
+        ) : null}
+
+        {/* Still here with the code sending itself, for `SecondStep`'s
+            reason: a form with no visible way to submit it is a screen you
+            have to have been told about. */}
+        <Primary
+          label={SIGN_IN}
+          onPress={() => onAnswer()}
+          disabled={digits(code).length !== DIGITS}
+          busy={busy}
+        />
+
+        <Pressable
+          testID="another-code"
+          onPress={onSend}
+          disabled={sending || busy}
+          className="mt-4 min-h-[44px] items-center justify-center"
+        >
+          <Text className="font-sans text-meta text-slate underline">
+            {sending ? SENDING : sent ? CODE_SENT : ANOTHER_CODE}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          testID="different-address"
+          onPress={onBack}
+          className="min-h-[44px] items-center justify-center"
+        >
+          <Text className="font-sans text-meta text-mute">{USE_A_DIFFERENT_ADDRESS}</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  return (
+    <View>
+      <View className="mb-7 items-center">
+        <View className="h-14 w-14 items-center justify-center rounded-plate border border-line bg-raise">
+          <Mark size={30} />
+        </View>
+        <Text className="mt-5 text-center font-semibold text-display text-bone">
+          {SIGN_IN_TO_FIRETOWER}
+        </Text>
+        <Text className="mt-1.5 text-center font-sans text-meta text-dim">
+          {RUN_ANY_CODING_AGENT}
+        </Text>
+      </View>
+
+      {withGoogle ? (
+        <Pressable
+          testID="continue-with-google"
+          onPress={onGoogle}
+          disabled={busy}
+          style={{ height: 52 }}
+          className="flex-row items-center justify-center gap-2 rounded-action border border-line bg-raise"
+        >
+          <GoogleMark />
+          <Text className="font-medium text-title text-text">{CONTINUE_WITH_GOOGLE}</Text>
+        </Pressable>
+      ) : null}
+
+      {/* **Only between two things.** A deployment standing one of the two
+          ways draws one control, and a rule saying OR over nothing is the
+          screen describing a choice it is not offering. */}
+      {withGoogle && withACode ? (
+        <View className="my-4 flex-row items-center gap-3">
+          <View className="h-px flex-1 bg-line" />
+          <Text className="font-sans text-meta text-mute">{OR}</Text>
+          <View className="h-px flex-1 bg-line" />
+        </View>
+      ) : null}
+
+      {withACode ? (
+        <>
+          {/* **No `autoFocus`, which is where this parts from the desk and
+              agrees with the prototype.** A keyboard costs a Mac nothing and
+              costs a phone half the screen: raised on arrival it covers the
+              terms, the way to the address field, and — on a short phone —
+              *Continue with Google*, which is the control above this one and
+              the one most people want. The desk autofocuses because its card
+              does not move. This field is one tap away. */}
+          <Field
+            testID="email"
+            value={email}
+            onChangeText={onEmail}
+            onSubmitEditing={() => email.trim() && onSend()}
+            returnKeyType="go"
+            keyboardType="email-address"
+            placeholder={EMAIL_PLACEHOLDER}
+            accessibilityLabel={EMAIL_FIELD}
+            textContentType="emailAddress"
+          />
+          <Primary
+            label={SEND_A_CODE}
+            onPress={onSend}
+            disabled={email.trim().length === 0}
+            busy={busy || sending}
+          />
+        </>
+      ) : null}
+
+      {/* Everything the server said about the address, including a refusal
+          carried back from a Google round trip that did not finish. */}
+      {door.at === "door" && door.said ? (
+        <Text testID="door-said" className="mt-3 text-center font-sans text-meta text-brick">
+          {door.said}
+        </Text>
+      ) : null}
+
+      {/* **Under the controls, not the code field**, because *continuing* is
+          pressing one of the two above it and a notice on the second screen
+          is after the fact. */}
+      <View testID="terms" className="mt-4 flex-row flex-wrap items-center justify-center gap-1">
+        <Text className="font-sans text-micro text-mute">{BY_CONTINUING}</Text>
+        <Pressable onPress={() => void Linking.openURL(TERMS_URL).catch(() => {})}>
+          <Text className="font-sans text-micro text-dim underline">{TERMS}</Text>
+        </Pressable>
+        <Text className="font-sans text-micro text-mute">and</Text>
+        <Pressable onPress={() => void Linking.openURL(PRIVACY_URL).catch(() => {})}>
+          <Text className="font-sans text-micro text-dim underline">{PRIVACY_POLICY}.</Text>
+        </Pressable>
+      </View>
     </View>
   );
 }

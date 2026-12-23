@@ -47,6 +47,14 @@ on:
       # it is checking is not a check.
       - "crates/ft-server/src/auth/copy.rs"
       - "crates/ft-server/src/auth/challenge.rs"
+      # And the Google round trip's two ends, because
+      # `signin-copy-port.test.ts` holds the phone's `APP_LANDING` to
+      # `api::auth::APP_LANDING` and asserts that what Google is told to
+      # redirect to is still the web callback. Those are one round trip
+      # across two languages, and a drift in either is a sign-in that
+      # silently never comes back rather than one that fails loudly.
+      - "crates/ft-server/src/api/auth.rs"
+      - "crates/ft-server/src/oauth/google.rs"
 
 permissions:
   contents: read

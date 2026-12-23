@@ -119,6 +119,12 @@ const config: ExpoConfig = {
     /* SDK 58 moved the status bar to a config plugin; `expo install --fix`
        asks for it by name and cannot write a dynamic config itself. */
     "expo-status-bar",
+    /* The system browser Google is signed in through — `ASWebAuthenticationSession`
+       on iOS, a Custom Tab on Android. The plugin is what declares the Android
+       `<queries>` entry the Custom Tab needs to resolve a browser at all; without
+       it `openAuthSessionAsync` finds nothing to open on API 30 and up. The
+       redirect comes back on `scheme` above, which is already declared. */
+    "expo-web-browser",
     /* The image is not optional: without one the plugin still writes a
        `@drawable/splashscreen_logo` reference into values.xml and the Android
        resource link fails on a symbol nothing generated. */

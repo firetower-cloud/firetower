@@ -21,6 +21,16 @@ appId: com.usefiretower.app
     clearState: true
     permissions: { all: allow }
 
+# The app opens on Firetower Cloud, so the address screen is one press in.
+# `connect.yaml` is where that step is explained; it is repeated here because
+# this flow does not lean on it.
+- extendedWaitUntil:
+    visible:
+      id: "self-hosted"
+    timeout: 180000
+- tapOn:
+    id: "self-hosted"
+
 - assertVisible: "Connect to a Firetower"
 - tapOn:
     id: "address"

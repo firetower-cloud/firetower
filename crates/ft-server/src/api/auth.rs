@@ -2535,12 +2535,19 @@ async fn code_signin_is_offered(state: &AppState, there: &Reachable) -> Result<(
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StartGoogle {
-    /// A path on this installation's own interface, such as `/`.
+    /// A path on this installation's own interface, such as `/`, or
+    /// [`APP_LANDING`].
     ///
-    /// **A path and never a URL**, checked by [`safe_back_to`]. A caller who
-    /// could put an absolute address here would have an open redirector on
-    /// an unauthenticated endpoint, which is how a phishing page comes to be
-    /// reached through a link that genuinely starts at this Firetower.
+    /// **A path and never a URL of the caller's choosing**, checked by
+    /// [`safe_back_to`]. A caller who could put an absolute address here
+    /// would have an open redirector on an unauthenticated endpoint, which
+    /// is how a phishing page comes to be reached through a link that
+    /// genuinely starts at this Firetower.
+    ///
+    /// [`APP_LANDING`] is the one exception and it is not an exception to
+    /// that rule: it is a constant this server holds, matched whole, so a
+    /// caller naming it chooses nothing about where the browser goes. See
+    /// its own note.
     #[serde(default)]
     pub back_to: Option<String>,
 }
@@ -2841,19 +2848,60 @@ async fn google_account(state: &AppState, email: &str) -> Option<(ft_core::UserI
         })
 }
 
+/// Where an installed Firetower app receives the end of a Google sign-in.
+///
+/// **The phone has no address bar for Google to come back to**, which is
+/// the fact the whole of this constant is about. Every other client of this
+/// flow is a page: it starts the round trip, Google returns to
+/// `/auth/google/callback`, and that handler redirects to a path on this
+/// installation's own interface, where the script reads the handle out of
+/// the query string. An app has no such page. What it has is a registered
+/// URL scheme — `scheme: "firetower"` in `mobile/app.config.ts` — and a
+/// system browser that hands the session back the moment a navigation
+/// matches it.
+///
+/// So this is the one destination off this origin that the callback will
+/// redirect to, and **naming it is the whole of what a caller may do**. It
+/// is matched as a literal in [`safe_back_to`] and emitted as a literal in
+/// [`landing_at`], so a caller cannot vary the scheme, the host or the path
+/// — which is why admitting it is not [`safe_back_to`]'s rule being
+/// relaxed. The set of places this endpoint will send a browser is still
+/// *paths on this interface*, now with exactly one constant beside it.
+///
+/// **Google never sees this.** `oauth::google::redirect_uri` is what is
+/// registered in the Cloud Console and it is built from `api_url`
+/// regardless of who started the sign-in, so the app needs no OAuth client
+/// of its own and no second URI registered. The handle travels Google →
+/// this server → the app, and only the last leg is this.
+///
+/// It carries no deployment's address because it does not need one: the app
+/// already knows which Firetower it asked, and the handle is only worth
+/// anything to the server that minted it.
+pub const APP_LANDING: &str = "firetower://auth/google/callback";
+
 /// A `back_to` that cannot leave this installation.
 ///
-/// **One rule: it is a path on this interface or it is `/`.** An
-/// unauthenticated endpoint that will redirect a browser wherever a caller
-/// asks is an open redirector, and the link it produces genuinely starts at
-/// this Firetower — which is what makes one worth building a phishing page
-/// around.
+/// **One rule: it is a path on this interface, or it is [`APP_LANDING`], or
+/// it is `/`.** An unauthenticated endpoint that will redirect a browser
+/// wherever a caller asks is an open redirector, and the link it produces
+/// genuinely starts at this Firetower — which is what makes one worth
+/// building a phishing page around.
 ///
 /// `//evil.test` is the case a `starts_with('/')` check alone admits: a
 /// browser reads a protocol-relative URL as another origin. A backslash is
 /// the same trick in the browsers that normalise it.
 fn safe_back_to(asked: Option<&str>) -> String {
     let asked = asked.unwrap_or("/").trim();
+    // **Whole, and before the path rule rather than inside it.** The app's
+    // landing is a constant this server holds: a caller either names it
+    // exactly or names something else, and there is no part of it they can
+    // vary. Admitting a *scheme* here instead — anything starting
+    // `firetower://` — would hand back the open redirector, because the
+    // host and path after it would be theirs to choose and any app that
+    // claims the scheme would receive it.
+    if asked == APP_LANDING {
+        return APP_LANDING.to_string();
+    }
     let safe = asked.starts_with('/')
         && !asked.starts_with("//")
         && !asked.starts_with("/\\")
@@ -2891,6 +2939,17 @@ pub const PROBLEM: &str = "ftGoogleProblem";
 /// [`safe_back_to`] is the other half and runs at the other end of the
 /// round trip, on the value the caller supplied.
 fn landing_at(public_url: &str, back_to: &str, (key, value): (&str, &str)) -> String {
+    // **The app's landing is whole already.** It carries its own scheme, so
+    // there is no interface to hang it off and `public_url` is not part of
+    // the answer. Written from the constant rather than from `back_to`, so
+    // that what goes in the `Location` header is this file's string even if
+    // the value that arrived here somehow were not.
+    if back_to == APP_LANDING {
+        let mut url = reqwest::Url::parse(APP_LANDING).expect("a constant that parses");
+        url.query_pairs_mut().append_pair(key, value);
+        return url.to_string();
+    }
+
     let base = public_url.trim_end_matches('/');
     let path = if back_to.starts_with('/') {
         back_to
@@ -3933,6 +3992,153 @@ mod tests {
             .await
             .expect("tidied and de-duplicated");
         assert_eq!(after.google_domains, vec!["acme.test".to_string()]);
+    }
+
+    /* ── Where a finished Google sign-in is allowed to land ─────────── */
+
+    /// The app's landing is admitted, and **only as the whole constant**.
+    ///
+    /// The phone has no address bar, so the one thing that ends its round
+    /// trip is a navigation to its own scheme. Admitting that is what makes
+    /// mobile Google sign-in possible at all, and the cost is that this
+    /// endpoint now has a destination off its own origin — so the shape of
+    /// what is admitted is the thing worth holding.
+    ///
+    /// **The bait is the near miss, not the far one.** `https://evil.test`
+    /// is refused by a rule that was already here and proves nothing about
+    /// the one just added. What the cases below plant is the value a
+    /// `starts_with("firetower://")` check would admit: a scheme the app
+    /// claims, pointed at a host and path of the caller's choosing. Writing
+    /// the rule that way is the mistake this is written for, and it is the
+    /// natural one — it reads as *let the app through*.
+    #[test]
+    fn the_app_landing_is_admitted_whole_and_nothing_near_it() {
+        assert_eq!(safe_back_to(Some(APP_LANDING)), APP_LANDING);
+        // Surrounding whitespace is trimmed before the comparison, as it is
+        // for a path.
+        assert_eq!(
+            safe_back_to(Some("  firetower://auth/google/callback ")),
+            APP_LANDING
+        );
+
+        // Every one of these starts `firetower://`, and not one of them is
+        // the constant. A scheme check admits all five.
+        for near in [
+            "firetower://evil.test/auth/google/callback",
+            "firetower://auth/google/callback/../../evil",
+            "firetower://auth/google/callback?next=https://evil.test",
+            "firetower://auth/google/callbackx",
+            "firetower:/auth/google/callback",
+        ] {
+            assert_eq!(
+                safe_back_to(Some(near)),
+                "/",
+                "{near} is not the app's landing and was admitted anyway"
+            );
+        }
+    }
+
+    /// The standing rule is untouched, which is the half a new branch is
+    /// most likely to cost.
+    ///
+    /// Every one of these was refused before [`APP_LANDING`] existed and has
+    /// to go on being refused. `//evil.test` is the one the whole guard was
+    /// written for: a browser reads a protocol-relative URL as another
+    /// origin, and `starts_with('/')` alone admits it.
+    #[test]
+    fn nothing_else_may_leave_this_installation() {
+        for asked in [
+            "//evil.test",
+            "/\\evil.test",
+            "https://evil.test",
+            "http://evil.test/",
+            "evil.test",
+            "/ok\\../evil",
+            "/ok\nLocation: https://evil.test",
+            "",
+        ] {
+            assert_eq!(safe_back_to(Some(asked)), "/", "{asked} was admitted");
+        }
+        assert_eq!(safe_back_to(None), "/");
+
+        // The control. A `safe_back_to` that answered `/` to everything
+        // would satisfy all of the above and strand every deep link.
+        assert_eq!(safe_back_to(Some("/workspace/7")), "/workspace/7");
+    }
+
+    /// The app's landing is redirected to as itself, carrying the handle.
+    ///
+    /// **`public_url` is not part of the answer**, which is the assertion
+    /// that would catch the obvious half-fix: a `safe_back_to` that admits
+    /// the constant while `landing_at` goes on joining it onto the
+    /// interface produces
+    /// `https://cloud.usefiretower.com/?ftGoogle=…` — a URL the phone's
+    /// browser never matches, so the session is never handed back and the
+    /// sign-in hangs on Google's page with nothing said.
+    #[test]
+    fn the_app_lands_on_its_own_scheme_with_the_handle() {
+        let landed = landing_at(
+            "https://cloud.usefiretower.com",
+            APP_LANDING,
+            (HANDLE, "a1b2c3"),
+        );
+        assert_eq!(landed, "firetower://auth/google/callback?ftGoogle=a1b2c3");
+        assert!(
+            !landed.contains("cloud.usefiretower.com"),
+            "the app's landing was hung off the interface: {landed}"
+        );
+
+        // And a refusal comes back the same way, so the app is told rather
+        // than left on a page it cannot read.
+        assert_eq!(
+            landing_at(
+                "https://cloud.usefiretower.com",
+                APP_LANDING,
+                (PROBLEM, "domain")
+            ),
+            "firetower://auth/google/callback?ftGoogleProblem=domain"
+        );
+    }
+
+    /// And a page still lands on the interface, exactly as it did.
+    ///
+    /// The control on the case above: both of these were the only behaviour
+    /// before this branch existed, and a `landing_at` that answered the app's
+    /// URL to everything would take the web sign-in out entirely.
+    #[test]
+    fn a_page_still_lands_on_this_installations_interface() {
+        assert_eq!(
+            landing_at("https://cloud.usefiretower.com/", "/", (HANDLE, "a1b2c3")),
+            "https://cloud.usefiretower.com/?ftGoogle=a1b2c3"
+        );
+        assert_eq!(
+            landing_at("https://ft.acme.test", "/workspace/7", (PROBLEM, "refused")),
+            "https://ft.acme.test/workspace/7?ftGoogleProblem=refused"
+        );
+    }
+
+    /// What the phone is told to send, and what Google is told, are two
+    /// different values — and only the second is registered anywhere.
+    ///
+    /// **This is the question the owner has to act on**, so it is a test
+    /// rather than a sentence in a pull request: if the app's landing ever
+    /// became the `redirect_uri`, somebody would have to register a second
+    /// client in the Cloud Console and a mobile sign-in would fail with
+    /// `redirect_uri_mismatch` until they did. It does not, and that is
+    /// what makes the console task nothing.
+    #[test]
+    fn google_is_never_told_about_the_app() {
+        let registered = crate::oauth::google::redirect_uri("https://cloud.usefiretower.com");
+        assert_eq!(
+            registered,
+            "https://cloud.usefiretower.com/api/v1/auth/google/callback"
+        );
+        assert!(
+            !registered.contains("firetower://"),
+            "the app's scheme reached the URI Google compares byte for byte"
+        );
+        // The two are genuinely different strings, which is the whole claim.
+        assert_ne!(registered, APP_LANDING);
     }
 
     /* ── Requiring a proven address ─────────────────────────────────── */

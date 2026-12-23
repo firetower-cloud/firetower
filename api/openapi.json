@@ -24537,7 +24537,7 @@
               "string",
               "null"
             ],
-            "description": "A path on this installation's own interface, such as `/`.\n\n**A path and never a URL**, checked by [`safe_back_to`]. A caller who\ncould put an absolute address here would have an open redirector on\nan unauthenticated endpoint, which is how a phishing page comes to be\nreached through a link that genuinely starts at this Firetower."
+            "description": "A path on this installation's own interface, such as `/`, or\n[`APP_LANDING`].\n\n**A path and never a URL of the caller's choosing**, checked by\n[`safe_back_to`]. A caller who could put an absolute address here\nwould have an open redirector on an unauthenticated endpoint, which\nis how a phishing page comes to be reached through a link that\ngenuinely starts at this Firetower.\n\n[`APP_LANDING`] is the one exception and it is not an exception to\nthat rule: it is a constant this server holds, matched whole, so a\ncaller naming it chooses nothing about where the browser goes. See\nits own note."
           }
         }
       },

@@ -87,6 +87,10 @@ const PHONE_DOOR = new URL("../../../mobile/app/connect.tsx", import.meta.url);
 const DESK_STYLES = new URL("../../../desktop/src/styles.css", import.meta.url);
 const SERVER_COPY = new URL("../../../crates/ft-server/src/auth/copy.rs", import.meta.url);
 const SERVER_CHALLENGE = new URL("../../../crates/ft-server/src/auth/challenge.rs", import.meta.url);
+const SERVER_AUTH = new URL("../../../crates/ft-server/src/api/auth.rs", import.meta.url);
+const SERVER_GOOGLE = new URL("../../../crates/ft-server/src/oauth/google.rs", import.meta.url);
+const PHONE_GOOGLE = new URL("../../../mobile/src/api/google.ts", import.meta.url);
+const PHONE_CONFIG = new URL("../../../mobile/app.config.ts", import.meta.url);
 
 /**
  * The constants a client quotes rather than writes.
@@ -463,5 +467,75 @@ describe("the copy the door is left with", () => {
   it("read the modules", () => {
     expect(desk.get("SET_UP_YOUR_ACCOUNT")).toBe("Set up your account");
     expect(phone.get("SEND_A_CODE")).toBe("Send a code");
+  });
+});
+
+/**
+ * Where a finished Google sign-in lands on the phone.
+ *
+ * **Two constants and one round trip.** `api::auth::APP_LANDING` is what
+ * the server matches whole before it will redirect anywhere off its own
+ * interface, and `mobile/src/api/google.ts`'s is what the app asks for and
+ * what the system browser watches for. A drift in either is not a visible
+ * failure: the browser sits on a page it does not recognise, the app waits
+ * for a navigation that never matches, and the sign-in hangs with nothing
+ * said. So it is held here, where the Rust is already being read.
+ *
+ * **The parameter names are held by the same reasoning one line up**, and
+ * for a surface the desk already has — `GOOGLE_HANDLE` and `GOOGLE_PROBLEM`
+ * are declared in the sequencer both clients share, so those are checked
+ * for both and this one only for the phone.
+ *
+ * Nothing on the desk has an app landing. It is a page: the redirect comes
+ * back to a path on the interface it was served from, which is what
+ * `safe_back_to` admits without any of this.
+ */
+describe("the app's landing is the server's", () => {
+  const rust = read(SERVER_AUTH);
+
+  /** `pub const NAME: &str = "…";`, for the three constants read here. */
+  const constant = (name: string): string | undefined =>
+    rust.match(new RegExp(`pub const ${name}: &str = "([^"]*)";`))?.[1];
+
+  it("read the Rust", () => {
+    expect(constant("HANDLE"), "HANDLE is not a const in api/auth.rs any more").toBe("ftGoogle");
+    expect(constant("PROBLEM")).toBe("ftGoogleProblem");
+  });
+
+  it("is the same URL on the phone and on the control plane", () => {
+    const server = constant("APP_LANDING");
+    expect(server, "APP_LANDING is not a const in api/auth.rs any more").toBeTruthy();
+    const phone = read(PHONE_GOOGLE).match(/export const APP_LANDING = "([^"]*)";/);
+    expect(phone, "APP_LANDING is not a const in api/google.ts any more").toBeTruthy();
+    expect(phone?.[1]).toBe(server);
+  });
+
+  /**
+   * And it is the scheme this app actually registers.
+   *
+   * The third place the same fact lives, and the one nobody would think to
+   * check: `app.config.ts` declares the scheme to the two platforms, and a
+   * landing on a scheme the app has not claimed is a redirect the system
+   * hands to nothing. Read off the config rather than assumed.
+   */
+  it("is on the scheme the app registers", () => {
+    const scheme = read(PHONE_CONFIG).match(/^  scheme: "([^"]*)",$/m);
+    expect(scheme, "scheme is not declared in app.config.ts any more").toBeTruthy();
+    expect(constant("APP_LANDING")).toMatch(new RegExp(`^${scheme?.[1]}://`));
+  });
+
+  /**
+   * **Google is told the web callback and never this.** The owner's console
+   * task turns on it: a mobile sign-in needs no second OAuth client and no
+   * second redirect URI, because the app's scheme never reaches Google.
+   * `oauth::google::redirect_uri` is built from `api_url` whoever started
+   * the round trip, and `api::auth::tests::google_is_never_told_about_the_app`
+   * holds the same claim on the Rust side.
+   */
+  it("is not what Google is told to redirect to", () => {
+    const redirect = read(SERVER_GOOGLE).match(/format!\(\s*"(\{\}[^"]*)",/);
+    expect(redirect, "redirect_uri no longer builds its URI with format!").toBeTruthy();
+    expect(redirect?.[1]).toBe("{}/api/v1/auth/google/callback");
+    expect(redirect?.[1]).not.toContain("firetower://");
   });
 });

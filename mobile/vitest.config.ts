@@ -23,6 +23,10 @@ export default defineConfig({
       "react-native-mmkv": path.resolve(__dirname, "src/test/native.stub.ts"),
       "expo-haptics": path.resolve(__dirname, "src/test/native.stub.ts"),
       "expo-secure-store": path.resolve(__dirname, "src/test/native.stub.ts"),
+      // The system browser. `api/google.ts` keeps every decision out of the
+      // one function that touches it; this is what lets that file be
+      // imported at all. See the stub.
+      "expo-web-browser": path.resolve(__dirname, "src/test/native.stub.ts"),
       "react-native-safe-area-context": path.resolve(__dirname, "src/test/native.stub.ts"),
     },
   },

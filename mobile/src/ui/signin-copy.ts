@@ -505,3 +505,51 @@ export const GOOGLE_SIGNIN_OVER = "This sign-in has expired. Start again.";
 /** A Google account on a domain this installation does not accept. */
 export const GOOGLE_DOMAIN_NOT_ACCEPTED =
   "That Google account isn't on a domain this Firetower accepts. Ask an administrator.";
+
+/* ── The phone's, declared here and drawn only there ─────────────────── */
+
+/**
+ * The three the phone needs and the desk does not draw.
+ *
+ * **Declared on both clients, like `codeSentTo` in the other direction.**
+ * The two copy modules are one set and `signin-copy-port.test.ts` compares
+ * their names, so a sentence on one is a name on the other. Nothing checks
+ * which client draws what; this paragraph is the whole of the enforcement.
+ *
+ * The desk has no use for any of them, and the reason is the same for all
+ * three: **it is served by the deployment it signs you in to.** A page on
+ * `cloud.usefiretower.com` is already at the cloud and cannot fail to reach
+ * it, and a page served by a self-hosted Firetower is already at that one
+ * and has no address to go and type. The phone is the only client that
+ * holds both and has to ask which.
+ */
+
+/**
+ * The way to the address screen, under the cloud door.
+ *
+ * **The inverse of *You don't have a Firetower yet? Self host one***, which
+ * is the line this mirrors and which still sits under the address field it
+ * sends you to. The two are the same control pointing opposite ways, so
+ * they are the same shape: a muted question, then the action.
+ *
+ * The owner's words were *Using self hosted Firetower?*, kept bar the
+ * article — it is the one string in the product that would otherwise be
+ * ungrammatical.
+ */
+export const USING_SELF_HOSTED = "Using a self-hosted Firetower?";
+
+/** And what pressing it does. `Self host one`'s counterpart. */
+export const CONNECT_TO_IT = "Connect to it";
+
+/**
+ * The cloud did not answer.
+ *
+ * **Not `NoRoute`'s heading**, which names the address somebody typed and
+ * then asks after Tailscale and the mesh — all of it right for a Firetower
+ * on a private network and none of it right for this one. What is wrong
+ * here is the internet or the cloud itself, and the phone cannot tell which,
+ * so it says neither and offers the two things that are worth doing: try
+ * again, and the server you run yourself, which may well be reachable when
+ * this is not.
+ */
+export const NO_CLOUD = "Can’t reach Firetower Cloud";
