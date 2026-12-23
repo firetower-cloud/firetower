@@ -433,7 +433,7 @@ export function useGate(): {
 } {
   const me = useMe({ query: { staleTime: 60_000 } });
   /**
-   * **Signed in, and in no organisation at all — read off `orgChrome`'s
+   * **Signed in, and a member of nothing anywhere — read off `orgChrome`'s
    * states rather than counted again here.**
    *
    * That function is where every organisation-shaped state is told apart,
@@ -445,21 +445,26 @@ export function useGate(): {
    * **Two of those states are zero memberships, and this is the question
    * both answer yes to.** `unplaced` is never having been anywhere;
    * `gone` with nothing in `others` is the last membership ending under
-   * this page — which is what deleting your own organisation leaves. They
+   * this page — which is what deleting your only organisation leaves. They
    * stay different states, because `gone` can name what went and the rail,
-   * the switcher and `OrgRevoked` all read that name. What they are not
-   * different about is the one thing this gate decides: whether `Setup` is
-   * a screen this person can do anything with. It is not, either way —
-   * `complete_setup` refuses without an organisation and `Setup.tsx` does
-   * not render the refusal.
+   * the switcher and `OrgRevoked` all read that name.
    *
-   * Deleting an organisation is what found this. `/auth/me` came back with
-   * no memberships, but the page had *seen* one, so `orgChrome` answered
-   * `gone` rather than `unplaced`, this read false, and `Gate` fell through
-   * to the wizard — *"This Firetower is set up"* over a button that could
-   * only refuse, on a control plane, for the person who had just typed
-   * DELETE. `OrgGate` would have drawn `OrgRevoked` instead, but it is
-   * mounted two layers *inside* `Gate`, so it never got the chance.
+   * ## What it stopped answering, which is the fix the third time round
+   *
+   * This used to decide **two** things: which screen somebody with no
+   * organisation is owed, and whether `Setup` may be drawn at all. It is
+   * only named for the first, and the second is not a question about
+   * memberships — it is whether *this request* is acting in an
+   * organisation, which comes apart from membership the moment somebody
+   * belongs to two and is acting in neither.
+   *
+   * It was widened twice for that second job and would have had to be
+   * widened a third time. The third widening is the one that could not be
+   * made: it would have had to answer true for `gone` with organisations
+   * still in `others` — and `Gate` draws *"Set up an organisation"* from
+   * this, at somebody who has one. A boolean that has to be wrong to be
+   * right is the wrong boolean. See [`useGate`]'s `setup` below for where
+   * the question went.
    *
    * `useOrgs` answers `nothing` outside a provider, so this is false
    * wherever there is no organisation context — which is every screen drawn
@@ -510,8 +515,44 @@ export function useGate(): {
   const setup = useSetupState({
     query: { staleTime: 60_000, enabled: !memberless && !unpaid },
   });
+  /**
+   * **Whether this request is acting in an organisation, answered by the
+   * server** — which is the only thing that can answer it.
+   *
+   * `setup_state` resolves `organization` from `principal.org`:
+   * `user_sessions.current_org_id`, checked against `memberships` on every
+   * request. It is `null` when there is none, and it is `null` for no other
+   * reason — `create_first_admin` writes the organisation and the membership
+   * together, so a first boot has one, and `auth::admit` resolves the
+   * installation's for a caller a trusted proxy named or for
+   * `FIRETOWER_AUTH=none`. So this is false in exactly the states where
+   * `complete_setup` and `name_organization` would refuse, and true in every
+   * state where the wizard has something to finish.
+   *
+   * **This is where the question moved to, and the move is the ticket.**
+   * `Setup` was gated on a client-side count of memberships, twice widened
+   * and still short: *acting in an organisation* and *a member of one* are
+   * the same answer until somebody belongs to two and is acting in neither,
+   * which is what deleting one of two leaves behind. `orgChrome` cannot tell
+   * that apart from a trusted proxy's caller — both are `current: null` with
+   * memberships, and one of them is a working session on a self-hosted box
+   * that still needs its wizard. The server has never had to guess.
+   *
+   * It subsumes the two states the earlier fixes enumerated: `unplaced` and
+   * `gone` with nothing left both act in no organisation, so the wizard is
+   * now unreachable for them by value rather than only by the order of
+   * `Gate`'s branches. That order stays — the door is still the screen they
+   * are owed — it is simply no longer the only thing holding.
+   *
+   * **It is a routing signal, not a permission.** The server refuses
+   * `POST /api/v1/setup/complete` without an organisation whatever this
+   * says; `api::setup::complete_setup` is what actually holds the line, and
+   * `Setup.tsx` does not render its refusal, which is how a button that
+   * could only ever fail came to be the whole screen.
+   */
+  const actingInAnOrganisation = !!setup.data?.organization;
   return {
-    setup: !!setup.data && !setup.data.completed,
+    setup: !!setup.data && !setup.data.completed && actingInAnOrganisation,
     locked: !!me.data?.user?.mustChangePassword,
     memberless,
     unpaid,

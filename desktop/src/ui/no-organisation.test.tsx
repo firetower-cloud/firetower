@@ -63,8 +63,21 @@ function stubWindow(hash = "#/") {
   });
 }
 
-/** `/auth/me`, with however many memberships. */
-const me = (orgs: typeof ACME[]) => ({
+/**
+ * `/auth/me`, with however many memberships and whichever one is being
+ * looked at.
+ *
+ * **`looking` is a parameter rather than `orgs[0]`, because the two come
+ * apart** and the gap between them is where this file's last section lives.
+ * `current` is the session's `user_sessions.current_org_id`, checked against
+ * `memberships` on every request; `organizations` is every membership.
+ * Deleting the organisation a session was in sets that column null and leaves
+ * the memberships alone — `accounts::delete_organization` says so in as many
+ * words — so *memberships with nothing current* is a real answer this
+ * endpoint gives, and it is also what a trusted proxy's caller gets, who has
+ * no session row to hold one at all.
+ */
+const me = (orgs: typeof ACME[], looking: typeof ACME | null = orgs[0] ?? null) => ({
   user: {
     id: "u_ana",
     username: "ana@acme.com",
@@ -75,7 +88,7 @@ const me = (orgs: typeof ACME[]) => ({
   /** The **installation's**, which is not this person's and never moves. */
   organization: { id: "o_west", name: WESTLABS },
   organizations: orgs,
-  current: orgs[0] ? { id: orgs[0].id, name: orgs[0].name } : null,
+  current: looking ? { id: looking.id, name: looking.name } : null,
 });
 
 /**
@@ -94,10 +107,30 @@ const me = (orgs: typeof ACME[]) => ({
  */
 type Bootstrap = "answered" | "asking" | "failed";
 
+/**
+ * What `GET /api/v1/setup` answers, as far as a case wants to vary it.
+ *
+ * **It is a fact about the request, not about the installation**, which is
+ * the whole of what section 6 turns on. `organization` is the organisation
+ * *this request is acting in* — `principal.org`, resolved from the session
+ * and checked against `memberships` on every request — and `setup_state`
+ * answers `null` when there is none. The server pins that in
+ * `api::setup::tests::a_memberless_account_is_told_no_organisation_name`,
+ * with the installation deliberately named so it has something to leak. It
+ * is the only thing between somebody acting in no organisation and the
+ * wizard now, so it is named here rather than left to be rediscovered.
+ */
+type SetupAnswer = {
+  needsOrganization?: boolean;
+  completed?: boolean;
+  organization?: { id: string; name: string } | null;
+};
+
 async function cache(
   orgs: typeof ACME[],
   billingUrl: string | null,
   bootstrap: Bootstrap = "answered",
+  { looking = orgs[0] ?? null, setup = {} as SetupAnswer }: { looking?: typeof ACME | null; setup?: SetupAnswer } = {},
 ) {
   /* `retryOnMount: false` is what makes the failed case reach the component
      at all, and it is worth knowing why rather than copying. While
@@ -109,14 +142,21 @@ async function cache(
   const c = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false, retryOnMount: false } },
   });
-  c.setQueryData(getMeQueryKey(), me(orgs));
+  c.setQueryData(getMeQueryKey(), me(orgs, looking));
   c.setQueryData(getSetupStateQueryKey(), {
     needsPassword: false,
     needsOrganization: false,
     needsGithub: false,
     publicUrl: "https://ft.westlabs.test",
     completed: false,
+    /* **The default is the bait and it stays the bait.** Every case in
+       sections 1 to 5 is about a screen that must not print this name, and
+       the overriding of it is section 6's business: the server answers
+       `null` here to a request acting in no organisation, and *that* is what
+       keeps the wizard away from somebody who still has organisations to
+       go to. */
     organization: { id: "o_west", name: WESTLABS },
+    ...setup,
   });
   /* Deliberately left unseeded for one case: in a browser this read starts
      on every page load, and nothing in the app seeds it. */
@@ -147,26 +187,55 @@ async function cache(
   return c;
 }
 
+/**
+ * **What `Gate` is wrapped around, which is `OrgGate` and not the work.**
+ *
+ * `App.tsx` mounts them that way — `Gate > Rail > Boundary > OrgGate >
+ * Routes` — and the nesting is the defect in section 6: a `Gate` that
+ * short-circuits never renders its children, so the surface that explains a
+ * membership ending is two layers inside the thing standing in front of it.
+ * A helper that put `<main>` directly under `Gate` could only ever assert
+ * *the wizard is gone*, never *the right screen arrived*.
+ *
+ * So `the-work` now means **both** gates handed over, which is strictly more
+ * than it meant before and is what every `not.toContain` about it in this
+ * file was already asking for.
+ */
+function body(): React.ReactNode {
+  return <main data-testid="the-work">the work</main>;
+}
+
 /** The gate, inside the providers the window draws it in. */
 async function gate(
   orgs: typeof ACME[],
   {
     billingUrl = BILLING as string | null,
     bootstrap = "answered" as Bootstrap,
-  }: { billingUrl?: string | null; bootstrap?: Bootstrap } = {},
+    looking = undefined as typeof ACME | null | undefined,
+    setup = {} as SetupAnswer,
+  }: {
+    billingUrl?: string | null;
+    bootstrap?: Bootstrap;
+    looking?: typeof ACME | null;
+    setup?: SetupAnswer;
+  } = {},
 ): Promise<{ html: string; client: QueryClient }> {
   vi.resetModules();
   stubWindow();
-  const [{ Gate }, { OrgProvider }] = await Promise.all([
+  const [{ Gate }, { OrgProvider }, { OrgGate }] = await Promise.all([
     import("~/ui/Gate"),
     import("~/ui/orgs"),
+    import("~/ui/OrgGate"),
   ]);
-  const client = await cache(orgs, billingUrl, bootstrap);
+  const client = await cache(orgs, billingUrl, bootstrap, {
+    ...(looking === undefined ? {} : { looking }),
+    setup,
+  });
   const html = renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <OrgProvider backendId={BACKEND.id} reach="live">
         <Gate backend={BACKEND} onForgot={() => {}}>
-          <main data-testid="the-work">the work</main>
+          <OrgGate onSignOut={() => {}}>{body()}</OrgGate>
         </Gate>
       </OrgProvider>
     </QueryClientProvider>,
@@ -191,17 +260,25 @@ async function gate(
  */
 async function gateGiven(
   chrome: OrgChrome,
-  { hash = "#/", billingUrl = BILLING as string | null }: { hash?: string; billingUrl?: string | null } = {},
+  {
+    hash = "#/",
+    billingUrl = BILLING as string | null,
+    setup = {} as SetupAnswer,
+  }: { hash?: string; billingUrl?: string | null; setup?: SetupAnswer } = {},
 ): Promise<{ html: string; client: QueryClient }> {
   vi.resetModules();
   stubWindow(hash);
-  const [{ Gate }, { OrgsGiven }] = await Promise.all([import("~/ui/Gate"), import("~/ui/orgs")]);
-  const client = await cache([], billingUrl);
+  const [{ Gate }, { OrgsGiven }, { OrgGate }] = await Promise.all([
+    import("~/ui/Gate"),
+    import("~/ui/orgs"),
+    import("~/ui/OrgGate"),
+  ]);
+  const client = await cache([], billingUrl, "answered", { setup });
   const html = renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <OrgsGiven value={{ chrome, pending: null, trouble: null, stale: false, switchTo: () => {} }}>
         <Gate backend={BACKEND} onForgot={() => {}}>
-          <main data-testid="the-work">the work</main>
+          <OrgGate onSignOut={() => {}}>{body()}</OrgGate>
         </Gate>
       </OrgsGiven>
     </QueryClientProvider>,
@@ -621,15 +698,9 @@ describe("a session whose last organisation has just been deleted", () => {
    * simply started answering true to `gone` outright — which would put the
    * buy-or-wait door in front of somebody who has somewhere to go.
    *
-   * **Only the door is asserted on, deliberately.** What this state draws
-   * *today* is the setup wizard, not `OrgRevoked`: `current` is null, so
-   * `/setup` answers `completed: false` for the same reason it does to a
-   * memberless request, and `Gate` reaches `Setup` before `OrgGate` is
-   * mounted. That is the same family of defect as the one this section
-   * fixes, reached from a third direction, and it is **not** this ticket —
-   * it is reported on the pull request. Asserting the wizard here would pin
-   * a bug in place; asserting `OrgRevoked` would be red for a reason this
-   * change is not responsible for.
+   * **Only the door is asserted on here.** What that person actually reaches
+   * is section 6's subject, and it is asserted there against the screen they
+   * are owed rather than against the absence of the wrong one.
    */
   it("is not the door for somebody who still has another organisation", async () => {
     const stillSomewhere = orgChrome({
@@ -642,5 +713,335 @@ describe("a session whose last organisation has just been deleted", () => {
     const { html } = await gateGiven(stillSomewhere);
     expect(html).not.toContain('data-testid="org-unplaced"');
     expect(html).not.toContain("Set up an organisation");
+  });
+});
+
+/* ── 6 · Deleting one organisation when you are in another ───────────────
+
+   The owner was in two: the owner of one, a member of the other. He deleted
+   the one he owned and got the screen section 5 exists to make unreachable —
+   *"This Firetower is set up"* over an **Open Firetower** button that does
+   nothing. He then deleted the second, from its own account, and was
+   immediately unstuck: with zero memberships the section-5 fix took over and
+   drew the door. **One remaining membership was stuck and zero was correct**,
+   which is backwards, and it is the whole clue.
+
+   ## Two routes to it, and the second is why a refresh did not help
+
+   `orgChrome` answers `gone` only for a transition this page *watched* — it
+   has to have seen an organisation in `current` before watching it leave,
+   because that is the only way it can name what went. So:
+
+   | | `/auth/me` | `orgChrome` |
+   |---|---|---|
+   | the tab the delete was pressed in | `current: null`, `organizations: [Northwind]`, seen Acme | `gone`, `others: [Northwind]` |
+   | **the same tab after a reload** | the same answer, nothing seen | **`nothing`** |
+
+   A reload drops `lastSeen`, so the state is not `gone` at all. Both land on
+   the wizard, by different routes, which is why hard-refreshing — the first
+   thing anybody tries — changed nothing.
+
+   ## One cause, and it is not the boolean
+
+   Both routes are `Gate` deciding whether to draw `Setup` from a client-side
+   reading of **memberships**, when the question `Setup` is asking is whether
+   this **request** is acting in an organisation. Those come apart the moment
+   somebody is a member of two and acting in neither, and only the server can
+   answer the second: `principal.org` is `user_sessions.current_org_id`
+   checked against `memberships` on every request, and `GET /api/v1/setup`
+   already reports it as `organization`.
+
+   So `useGate` reads that, rather than widening `memberless` a third time.
+   Widening it would have sent somebody who still has an organisation to
+   *"Set up an organisation"* — a different wrong answer rather than fewer
+   wrong answers.
+
+   **What the server-answered predicate subsumes.** `Setup` is now
+   unreachable for every state that produces `principal.org == None`:
+   `unplaced`, `gone` with nothing left, `gone` with others, and `nothing`
+   with memberships and no current. The first two were already covered, by
+   the *order* of the branches in `Gate` rather than by the predicate — the
+   door is in front of the wizard. The order stays, because the door is still
+   the right screen for them; it is simply no longer the only thing standing
+   between a memberless session and the wizard. The last two had nothing in
+   front of them at all, which is this ticket. */
+
+describe("deleting one organisation when you belong to another", () => {
+  const NORTHWIND = { id: "o_north", name: "Northwind", role: "member" };
+
+  /**
+   * **What the server answers a request acting in no organisation**, which
+   * is the fixture every case below the first two is built on.
+   *
+   * Not a guess: `setup_state` resolves `organization` from `principal.org`
+   * and answers `None` when there is none, and
+   * `api::setup::tests::a_memberless_account_is_told_no_organisation_name`
+   * is where that is pinned with the installation deliberately named so it
+   * has something to leak. `completed` is false for the same reason — there
+   * is no organisation to have onboarded.
+   */
+  const ACTING_IN_NONE: SetupAnswer = { completed: false, organization: null };
+
+  /** The state the tab the delete was pressed in is left in. */
+  const inTheTabHeDeletedFrom = () =>
+    orgChrome({
+      me: { organizations: [NORTHWIND], current: null },
+      answered: true,
+      lastSeen: ACME,
+      reach: "live",
+    });
+
+  /* ── 6.1 · The tab the delete was pressed in ─────────────────────────── */
+
+  /**
+   * **The fixture is the real `orgChrome`'s output**, as section 5's is, so
+   * it cannot quietly stop being what this situation produces. Asserted
+   * first: everything below is worth nothing if this is some other state.
+   */
+  it("is `gone` with the other organisation still in it", () => {
+    expect(inTheTabHeDeletedFrom()).toEqual({ at: "gone", lost: ACME, others: [NORTHWIND] });
+  });
+
+  /**
+   * **The acceptance criterion, and it asserts the screen rather than the
+   * absence of the wrong one.**
+   *
+   * `OrgRevoked` is what this state is owed and what `OrgGate` has drawn for
+   * it all along — the organisation that went, named, over the ones still
+   * reachable, pressable. It could never draw, because `OrgGate` is mounted
+   * two layers *inside* `Gate` and `Gate` short-circuited to the wizard
+   * before its children ever rendered.
+   *
+   * **Chosen over switching the person into `others[0]`**, which was the
+   * other candidate and is a different product. Two populations reach this
+   * state and the client cannot tell them apart: somebody who deleted the
+   * organisation themselves and knows, and somebody an administrator removed
+   * while they were looking at it and does not. A silent landing in another
+   * organisation is right for the first and is, for the second, precisely
+   * the defect `orgs.tsx` is written to prevent — `movedUnderneath` exists
+   * because a workspace changing under somebody with no sentence saying why
+   * is worse than no control at all. `OrgRevoked` is never wrong for either.
+   */
+  it("is told what went, with the organisation it still has reachable", async () => {
+    const { html } = await gateGiven(inTheTabHeDeletedFrom(), { setup: ACTING_IN_NONE });
+
+    expect(html).toContain('data-testid="org-revoked"');
+    expect(html).toContain(copy.noLongerAMember(ACME.name));
+    expect(html).toContain(copy.YOUR_OTHER_ORGANISATIONS);
+    expect(html).toContain('data-testid="org-revoked-others"');
+    expect(html).toContain("Northwind");
+
+    /* The wizard, which is what he actually got. Both headings, because
+       which one it draws depends on `needsOrganization` and this must not
+       be either. */
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain("Name this Firetower");
+    /* And not the door either: he has an organisation, so *Set up an
+       organisation* would be the opposite lie to the one he was told. */
+    expect(html).not.toContain('data-testid="org-unplaced"');
+    expect(html).not.toContain("Set up an organisation");
+  });
+
+  /**
+   * **From the pane the delete was pressed on.** `#/configuration/server`
+   * belongs to the organisation that has just ceased to exist, and the
+   * screen is owed from any address — section 5 makes the same point about
+   * the door and for the same reason.
+   */
+  it("reaches it from the configuration pane it was pressed on", async () => {
+    const { html } = await gateGiven(inTheTabHeDeletedFrom(), {
+      hash: "#/configuration/server",
+      setup: ACTING_IN_NONE,
+    });
+    expect(html).toContain('data-testid="org-revoked"');
+    expect(html).not.toContain("is set up");
+  });
+
+  /* ── 6.2 · The same tab after a reload ───────────────────────────────── */
+
+  /**
+   * **The second route, and it is `nothing` rather than `gone`.**
+   *
+   * Asserted on its own, first, because the whole reason this route was
+   * missed is that it does not look like the one that was diagnosed. A
+   * reload loses the `current` this page had seen, so nothing can be named,
+   * so `orgChrome` falls past `gone` to the catch-all — with a membership
+   * still in the list.
+   *
+   * `org-switcher.test.tsx` already pins this answer under *claims nothing
+   * when this page never saw an organisation*. What was not noticed is that
+   * the gate above then draws the setup wizard for it.
+   */
+  it("is `nothing` after a reload, because there is no longer anything to name", () => {
+    expect(
+      orgChrome({
+        me: { organizations: [NORTHWIND], current: null },
+        answered: true,
+        lastSeen: null,
+        reach: "live",
+      }),
+    ).toEqual({ at: "nothing" });
+  });
+
+  /**
+   * **Driven through the real `OrgProvider`**, not handed a chrome, because
+   * this route is reachable that way: it needs no watched transition, only
+   * the `/auth/me` a reload gets. So this case is the one that exercises
+   * `orgChrome`, `useGate` and `Gate` together from a seeded cache.
+   *
+   * **What it must not be is the wizard**, which is what the refresh he was
+   * told to try actually produced.
+   *
+   * **What it is instead is the work surface, with every read behind it
+   * refused** — and that is asserted rather than hidden. It is better than
+   * a wizard whose only button refuses for ever, and it is not good: the
+   * honest screen is the one 6.1 gets, and it cannot be drawn here because
+   * there is no name to put in the heading. `orgs.tsx`'s header says where
+   * that is fixed — *an organisation-gone refusal needs a code of its own,
+   * which is a separate ticket* — and until it is, this is the state. The
+   * assertion is here so that a later fix changes a test rather than
+   * slipping past one.
+   */
+  it("is not the setup wizard after a reload", async () => {
+    const { html } = await gate([NORTHWIND], { looking: null, setup: ACTING_IN_NONE });
+
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain("Name this Firetower");
+    /* Nor the door: a membership is a membership whether or not this page
+       watched anything. */
+    expect(html).not.toContain('data-testid="org-unplaced"');
+    expect(html).not.toContain("Set up an organisation");
+
+    expect(html).toContain('data-testid="the-work"');
+  });
+
+  /* ── 6.3 · The self-hoster, which is the standing constraint ─────────── */
+
+  /**
+   * **A first boot, where `/setup` legitimately answers `completed: false`.**
+   *
+   * This is the case the client-side reading existed to serve and the one
+   * most likely to break by moving the question to the server, so it is a
+   * test rather than a claim. `create_first_admin` writes the organisation
+   * and the membership together, so the first administrator *is* acting in
+   * one — `organization` is answered, `needsOrganization` is true because
+   * `installation.named_at` is still empty, and the wizard's first step asks
+   * for a name exactly as it always has.
+   */
+  it("still asks a first administrator to name the Firetower", async () => {
+    const { html } = await gate([ACME], {
+      setup: {
+        needsOrganization: true,
+        completed: false,
+        organization: { id: "o_ft", name: "Firetower" },
+      },
+    });
+    expect(html).toContain("Name this Firetower");
+    expect(html).not.toContain('data-testid="the-work"');
+    expect(html).not.toContain('data-testid="org-unplaced"');
+  });
+
+  /**
+   * **And the step after it**, which is the same `completed: false` with the
+   * installation now named. *"{name} is set up"* over **Open Firetower** is
+   * the right screen here and the wrong one three cases up; what tells them
+   * apart is the one field this change started reading.
+   */
+  it("still finishes setting up an installation that is named but not onboarded", async () => {
+    const { html } = await gate([ACME], {
+      setup: {
+        needsOrganization: false,
+        completed: false,
+        organization: { id: "o_ft", name: "Firetower" },
+      },
+    });
+    expect(html).toContain("Firetower is set up");
+    expect(html).toContain("Open Firetower");
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
+  /**
+   * **The case that decides where the question belongs**, and the self-hoster
+   * regression a client-side fix would have shipped.
+   *
+   * `/auth/me` answers `current: null` to a caller a **trusted proxy**
+   * identified — they hold no `user_sessions` row for a current organisation
+   * to live in — while `organizations` lists every membership they have.
+   * That is the *same* `orgChrome` state as 6.2, character for character:
+   * `at: "nothing"`, one membership, nothing current.
+   *
+   * And they are perfectly fine. `auth::admit` resolves their organisation
+   * from the installation, so `principal.org` is set, every request works,
+   * and on a fresh install they are the person the wizard is for. A fix that
+   * had read *memberships with nothing current* off `orgChrome` and stopped
+   * drawing `Setup` would have left a self-hosted deployment behind a proxy
+   * with no way to finish setting up at all.
+   *
+   * The server already tells them apart, because the server is the only
+   * thing that can. This is that difference, as one assertion.
+   */
+  it("still draws the wizard for a trusted proxy's caller, who looks identical", async () => {
+    const { html } = await gate([ACME], {
+      looking: null,
+      setup: {
+        needsOrganization: true,
+        completed: false,
+        organization: { id: "o_ft", name: "Firetower" },
+      },
+    });
+    expect(html).toContain("Name this Firetower");
+    expect(html).not.toContain('data-testid="org-unplaced"');
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
+  /* ── 6.4 · The predicate itself ──────────────────────────────────────── */
+
+  /**
+   * **The whole change, as one pair of assertions on `useGate` directly.**
+   *
+   * Everything above is about a screen, and a screen can be kept away by the
+   * *order* of `Gate`'s branches as easily as by the value — that is how the
+   * two states before this one were covered, and it is why the third was
+   * not. This asks the hook what it answers, with the two `/setup` bodies
+   * differing in one field and nothing else.
+   *
+   * The second half is the control, and without it the first holds for a
+   * `useGate` that had simply stopped answering `setup` to anybody.
+   */
+  it("answers `setup` from whether the request is acting in an organisation", async () => {
+    vi.resetModules();
+    stubWindow();
+    const { useGate } = await import("~/data");
+    const { OrgsGiven } = await import("~/ui/orgs");
+
+    const asked = async (setup: SetupAnswer) => {
+      const client = await cache([ACME], BILLING, "answered", { setup });
+      let seen: boolean | null = null;
+      function Probe() {
+        seen = useGate().setup;
+        return null;
+      }
+      renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <OrgsGiven
+            value={{
+              chrome: { at: "only", here: ACME },
+              pending: null,
+              trouble: null,
+              stale: false,
+              switchTo: () => {},
+            }}
+          >
+            <Probe />
+          </OrgsGiven>
+        </QueryClientProvider>,
+      );
+      return seen;
+    };
+
+    expect(await asked({ completed: false, organization: null })).toBe(false);
+    expect(
+      await asked({ completed: false, organization: { id: "o_ft", name: "Firetower" } }),
+    ).toBe(true);
   });
 });

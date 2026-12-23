@@ -44,6 +44,36 @@
  * `OrgRevoked` is what would otherwise have drawn here, and it could not —
  * `OrgGate` is mounted two layers inside this component.
  *
+ * ## A third time, and the third time the question moved
+ *
+ * The same screen again, for the owner of **two** organisations who deleted
+ * one of them. Zero memberships was fixed above; one remaining membership
+ * was not, and it is the same wizard over the same dead button. A hard
+ * refresh did not clear it, for a reason worth keeping: a reload drops the
+ * `current` this page had *seen*, so `orgChrome` cannot name what went and
+ * answers `nothing` rather than `gone` — a second route to the same screen,
+ * reached by the first thing anybody tries.
+ *
+ * Both routes are one mistake. The guard above decides whether `Setup` may
+ * be drawn from a client-side reading of **memberships**, and the question
+ * `Setup` asks is whether this **request** is acting in an organisation.
+ * Those are the same answer right up until somebody belongs to two and is
+ * acting in neither.
+ *
+ * **So the third fix is not a third widening.** `useGate` reads the
+ * server's answer — `GET /api/v1/setup` reports `principal.org` as
+ * `organization`, and answers null when there is none — and `setup` is
+ * false whenever it is. Widening `memberless` again would have drawn *"Set
+ * up an organisation"* at somebody who has one, which is a different wrong
+ * answer rather than fewer wrong answers. It would also have been
+ * unimplementable without a self-hoster regression: a trusted proxy's
+ * caller is `current: null` with memberships too, which is indistinguishable
+ * here and is a working session that still needs its wizard on a fresh
+ * install.
+ *
+ * What `gone`-with-others reaches instead is `OrgRevoked`, two layers in,
+ * which has been the right screen for it all along and never got to draw.
+ *
  * ## And it is here rather than beside `OrgGate`
  *
  * `OrgGate` keeps the rail, because the destinations are where the
@@ -213,6 +243,13 @@ export function Gate({
      just `unplaced`. Reading only `unplaced` is what sent somebody who had
      deleted their own organisation to the wizard.
 
+     **The order is no longer the only thing holding**, and that is worth
+     saying rather than discovering: `setup` is now false for any request
+     acting in no organisation, which both of these states are, so the
+     wizard is unreachable for them by value as well. The order stays
+     because the door is still the screen they are owed — this is about
+     which of two right screens wins, not about keeping a wrong one away.
+
      `/account` stays reachable, as it does for the two doors either side:
      signing out and forgetting the server live there, and both are
      legitimate answers to being stuck here. */
@@ -249,6 +286,12 @@ export function Gate({
     );
   }
 
+  /* **And `setup` is the server's answer about this request**, not a count
+     of memberships made here. It is false for a request acting in no
+     organisation however that came about — never placed, the last
+     membership gone, one of two deleted, or a reload that can no longer
+     name what went — because `complete_setup` refuses in all four and this
+     screen does not render the refusal. `useGate` has the argument. */
   if (ready && setup && !path.startsWith("/account")) return <Setup onDone={() => navigate("/")} />;
   return <>{children}</>;
 }
