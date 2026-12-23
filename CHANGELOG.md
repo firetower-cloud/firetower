@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.93.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.92.1...firetower-v0.93.0) (2026-12-23)
+
+
+### Features
+
+* **auth:** a Google sign-in can come back to an installed app ([b052d49](https://github.com/firetower-cloud/firetower/commit/b052d49e8d7467e604eb39f64d1d12da9674a021))
+* **mobile:** sign in to Firetower Cloud, with Google or an emailed code ([b20df9a](https://github.com/firetower-cloud/firetower/commit/b20df9a3a91c9f9bc6554e93b489546827f2dbae))
+
+
+### Bug Fixes
+
+* **access:** a grant is resolved in its directory's organisation, and provenance never refuses ([aaacce8](https://github.com/firetower-cloud/firetower/commit/aaacce8586a07c89bbb9d4884b06f269fce54b96))
+* **access:** a grant or an exception names the principal of this organisation ([8bfd5fc](https://github.com/firetower-cloud/firetower/commit/8bfd5fc3640768db2c82fb268695ec8d8ced1da2))
+* **server:** mend the rows that already name a principal next door ([17bf679](https://github.com/firetower-cloud/firetower/commit/17bf679d0da2061a99faf0b63310a59b6fc708df))
+
 ## [0.92.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.92.0...firetower-v0.92.1) (2026-12-22)
 
 

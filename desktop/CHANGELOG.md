@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.63.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.62.2...desktop-v0.63.0) (2026-12-23)
+
+
+### Features
+
+* **auth:** a Google sign-in can come back to an installed app ([b052d49](https://github.com/firetower-cloud/firetower/commit/b052d49e8d7467e604eb39f64d1d12da9674a021))
+* **mobile:** sign in to Firetower Cloud, with Google or an emailed code ([b20df9a](https://github.com/firetower-cloud/firetower/commit/b20df9a3a91c9f9bc6554e93b489546827f2dbae))
+* **mobile:** sign in to Firetower Cloud, with Google or an emailed code ([e3510a5](https://github.com/firetower-cloud/firetower/commit/e3510a520199d3c81ba0b555e14f546ae2ad5ed6))
+
 ## [0.62.2](https://github.com/firetower-cloud/firetower/compare/desktop-v0.62.1...desktop-v0.62.2) (2026-12-23)
 
 
