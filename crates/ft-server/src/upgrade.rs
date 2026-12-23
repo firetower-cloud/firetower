@@ -3026,6 +3026,17 @@ fn a_published_migration_is_never_edited() {
             "77e79bdbbdd339be9a70189716a2d44e0034513cf4a2b9ac239c52032ee48b3b\
              c24d7a0829d5abc8525575e77b673225",
         ),
+        // **0.93.0, the release that made a grant name a principal here.**
+        // It repoints `grants.subject_id`, `granted_by`, `directories.created_by`
+        // and `invitations.invited_by` from a `users.id` to the `principals.id`
+        // in the organisation the row belongs to — the rows written before
+        // `access::principal_in` existed. Frozen the moment that tag went out.
+        (
+            20261223120000,
+            "firetower-v0.93.0",
+            "7d1361dbc41b57e85f8e284dcd764ee48cbd91e0841ccc145a0ae1af970f2ab2\
+             70ee956a19020e3f65a30b3ec64913f9",
+        ),
         // **0.90.0, which carries `who_did_this`.** Renumbered from
         // 20261220120000 on its merge, because `environments` took that
         // version while the branch was open. Absent from firetower-v0.89.0
@@ -3094,7 +3105,6 @@ fn a_published_migration_is_never_edited() {
         // principal next door. Written against 0.92.1 and not yet carried by
         // a release; it moves to `PUBLISHED` with its checksum and the tag
         // that ships it, by whoever merges that release.
-        (20261223120000, "0.92.1"),
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
