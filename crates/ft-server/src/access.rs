@@ -1234,7 +1234,15 @@ impl Access {
         // `(gone)` in the grant list, and `directory_access` — which resolves
         // a person grant through `principals` — gave the maker no level on
         // the directory they had just made.
-        let mine = Self::granter_here(tx.tx(), org.as_str(), by).await?;
+        //
+        // **This one refuses when it cannot resolve**, unlike `granted_by`
+        // beside it: `grants.subject_id` is `not null` and is what decides
+        // access, so a directory whose administrator cannot be named is a
+        // locked room with the work inside. Every caller is somebody acting
+        // in this organisation, who therefore has a principal in it.
+        let mine = Self::named_here(tx.tx(), org.as_str(), SubjectKind::Person, by.as_str())
+            .await
+            .context("a directory needs somebody here to administer it")?;
 
         let done = sqlx::query(
             "INSERT INTO directories (id, org_id, name, slug, created_by)
@@ -2832,19 +2840,36 @@ impl Access {
 
         // Locked for the length of the check, so two people demoting the last
         // two administrators at once cannot both find somebody else still there.
-        sqlx::query("SELECT 1 FROM directories WHERE id = $1 FOR UPDATE")
-            .bind(directory)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("no directory here"))?;
+        //
+        // **And it answers which organisation this grant is in.** `grants`
+        // carries no `org_id` — `docs/grants-and-team-members-have-no-
+        // organisation.md` — so the organisation of a grant *is* the
+        // organisation of its directory, and reading it off the row that was
+        // just locked is the only spelling that cannot disagree with it.
+        // Taking it from the handle instead would make the answer depend on
+        // whoever keyed the handle, which is the class of defect this whole
+        // change is about: `isolation::surfaces` reaches this method on an
+        // installation-keyed handle, and so does any future caller that
+        // forgets `acting_in`.
+        //
+        // The handle still has to be able to *see* the directory — the
+        // `org_isolation` policy on `directories` is what that `SELECT`
+        // passes through — so this reads an organisation the caller has
+        // already been admitted to rather than one it named.
+        let here: String =
+            sqlx::query_scalar("SELECT org_id FROM directories WHERE id = $1 FOR UPDATE")
+                .bind(directory)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("no directory here"))?;
 
         // **Resolved before anything is written, and every statement below
         // uses the resolved id.** `keep_an_administrator` counts grants by
         // `subject_id`, so an unresolved id there would ask whether somebody
         // who holds no grant is the last administrator and answer "no, go
         // ahead" to every demotion.
-        let subject = Self::named_here(tx.tx(), scoped.org_id(), kind, subject).await?;
-        let by = Self::granter_here(tx.tx(), scoped.org_id(), by).await?;
+        let subject = Self::named_here(tx.tx(), &here, kind, subject).await?;
+        let by = Self::granted_by_here(tx.tx(), &here, by).await?;
 
         if level < Level::Admin {
             Self::keep_an_administrator(tx.tx(), directory, kind, &subject).await?;
@@ -2873,16 +2898,18 @@ impl Access {
         let scoped = self.scoped().await?;
         let mut tx = scoped.pool().begin().await?;
 
-        sqlx::query("SELECT 1 FROM directories WHERE id = $1 FOR UPDATE")
-            .bind(directory)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("no directory here"))?;
+        // The organisation off the row, for [`Self::set_grant`]'s reason.
+        let here: String =
+            sqlx::query_scalar("SELECT org_id FROM directories WHERE id = $1 FOR UPDATE")
+                .bind(directory)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("no directory here"))?;
 
         // The same resolution the write does, so that taking a grant back
         // reaches the row that giving it wrote. Both ends of the pair take
         // either id.
-        let subject = Self::named_here(tx.tx(), scoped.org_id(), kind, subject).await?;
+        let subject = Self::named_here(tx.tx(), &here, kind, subject).await?;
 
         Self::keep_an_administrator(tx.tx(), directory, kind, &subject).await?;
 
@@ -2934,22 +2961,32 @@ impl Access {
         }
     }
 
-    /// The principal id to record as whoever wrote a grant.
+    /// The principal id to record as whoever wrote a grant, if there is one.
     ///
     /// `granted_by` references `principals` too, and took the same
     /// unqualified `users.id`. It is provenance rather than access, so
     /// getting it wrong does not let anybody in — what it does is make the
     /// record of who handed out access point at a row the organisation
     /// cannot read, which is the half of this defect that reads as `(gone)`.
-    async fn granter_here(
+    ///
+    /// **It answers `None` rather than refusing, and that is the whole
+    /// difference from [`Self::named_here`].** `granted_by` is nullable and
+    /// `on delete set null`, so the column already has a spelling for *we do
+    /// not know who*. Turning a missing one into an error would convert a
+    /// blank name into a failed grant — a worse outcome than the defect
+    /// being fixed, and reachable from any caller acting for somebody who is
+    /// not a member here. The first version of this change refused, and
+    /// `invitations::tests::an_organisation_you_can_use` and
+    /// `isolation::surfaces::somebody_in_two_organisations_reaches_each_
+    /// through_its_own_names` are what said so.
+    async fn granted_by_here(
         tx: &mut Transaction<'_, Postgres>,
         org_id: &str,
         by: &UserId,
-    ) -> Result<String> {
-        principal_in(&mut **tx, org_id, by.as_str())
+    ) -> Result<Option<String>> {
+        Ok(principal_in(&mut **tx, org_id, by.as_str())
             .await?
-            .map(|found| found.id)
-            .context("you are not in this organisation")
+            .map(|found| found.id))
     }
 
     /// Refuse if taking *this* grant down would leave nobody administering.

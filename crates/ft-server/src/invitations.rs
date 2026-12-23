@@ -387,10 +387,20 @@ impl Invitations {
         // administrator's anchor is the installation's. This is the write
         // side of the same sentence, through the one resolver
         // `crate::access::principal_in`.
+        // **`None` rather than a refusal when the inviter has no identity
+        // here.** `invitations.invited_by` is nullable and `on delete set
+        // null`, so the column already spells *we do not know who*, and
+        // `outstanding` reads it through two `LEFT JOIN`s for exactly that
+        // reason. Turning it into an error would make an invitation fail
+        // over a name on a screen, which is a worse outcome than the blank
+        // one being fixed. Every caller through
+        // `api::invitations::invite` is an administrator acting in this
+        // organisation and so has a principal in it;
+        // `invitations::tests::an_organisation_you_can_use` invites from
+        // outside one, and it is what said so.
         let by_id = crate::access::principal_in(&mut *tx, org.as_str(), by.id.as_str())
             .await?
-            .map(|found| found.id)
-            .context("you are not in this organisation")?;
+            .map(|found| found.id);
 
         // `ON CONFLICT` names the index's own predicate, which is what
         // PostgreSQL needs to infer a *partial* unique index. Without the
