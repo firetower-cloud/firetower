@@ -114,9 +114,11 @@ type Bootstrap = "answered" | "asking" | "failed";
  * the whole of what section 6 turns on. `organization` is the organisation
  * *this request is acting in* — `principal.org`, resolved from the session
  * and checked against `memberships` on every request — and `setup_state`
- * answers `null` when there is none. `api::setup::tests::a_memberless_account_is_told_no_organisation_name` is where the server pins
- * that, and it is the only thing between somebody acting in no organisation
- * and the wizard now, so it is named here rather than left to be rediscovered.
+ * answers `null` when there is none. The server pins that in
+ * `api::setup::tests::a_memberless_account_is_told_no_organisation_name`,
+ * with the installation deliberately named so it has something to leak. It
+ * is the only thing between somebody acting in no organisation and the
+ * wizard now, so it is named here rather than left to be rediscovered.
  */
 type SetupAnswer = {
   needsOrganization?: boolean;
