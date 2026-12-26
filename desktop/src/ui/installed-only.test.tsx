@@ -540,7 +540,12 @@ describe("switching between Firetowers", () => {
     expect(offered.app).toContain("c:connect");
     expect(offered.tab).not.toContain("c:connect");
     for (const list of [offered.app, offered.tab]) {
-      for (const id of ["c:home", "c:tasks", "c:organisation", "c:new", "c:account", "c:updates"]) {
+      /* **`c:organisation` was in this list and is `c:settings` now.** The
+         Organisation destination folded into the Settings page, which the
+         palette offers as one row rather than four. Named rather than
+         dropped: what this half asserts is that nothing but Connect is
+         withheld from a browser, so the list has to be a real one. */
+      for (const id of ["c:home", "c:tasks", "c:settings", "c:new", "c:account", "c:updates"]) {
         expect(list).toContain(id);
       }
     }
@@ -987,7 +992,9 @@ describe("the shortcuts, where they are listened for", () => {
    * It meant Settings, and Settings' last pane was the Vault — so the key
    * opened one pane under a name for a category, which is the profile-menu
    * row this change removed, one keystroke along. The Vault is the
-   * Organisation destination's now and ⌘8 reaches it.
+   * Organisation destination's now and ⌘8 reaches it. Both of those have
+   * since gone too: the Vault is a row in the Settings menu, and no key
+   * opens it.
    *
    * Asserted rather than deleted: a key the rail answers `null` for is a key
    * the handler does not `preventDefault`, so ⌘, reaches the page and the

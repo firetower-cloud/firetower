@@ -9,6 +9,7 @@
  * Repositories — and the rows a person could actually press were written by
  * hand, per destination, in `RailPanel.tsx`. Two tables, one of which was
  * prose, and the index and the menu could disagree without anything failing.
+ * Those four hand-written lists have gone; `~/ui/SettingsRail` draws this one.
  *
  * That distinction cost one bug and is worth keeping the paragraph for. The
  * Vault sat in here under *Credentials*, looking indexed, while the only way
@@ -17,11 +18,12 @@
  * index at all. **A pane was reachable when a panel drew a row for it**, not
  * when it appeared here.
  *
- * The navigation redesign closes that gap by deleting the second table: the
- * Settings menu is the *rendering* of this array, group headings included, so
- * a pane listed here has a row by construction and the two cannot drift. The
- * `group` field below is therefore load-bearing rather than documentation —
- * it is the heading somebody reads.
+ * That gap is closed by deleting the second table: the Settings menu is the
+ * *rendering* of this array, group headings included, so a pane listed here
+ * has a row by construction and the two cannot drift. The `group` field below
+ * is therefore load-bearing rather than documentation — it is the heading
+ * somebody reads, and `config/organisation.ts`'s `settingsFor` is the only
+ * thing between this array and the screen.
  *
  * `configuration-panes.test.ts` checks this list against `Configuration`'s
  * switch, so a pane listed here with nothing to draw fails rather than
@@ -201,14 +203,14 @@ export function paneAt(path: string): string {
 }
 
 /**
- * The heading a pane sits under, or `null` for a name no group claims.
+ * **There is no `groupOf` any more, and the absence is the point.**
  *
- * **The grouping is this file's property and is read, never restated.** It
- * existed as a `group` field here *and* as four hand-written `<Label>`s
- * placed by position in `RailPanel`'s Organisation list, which is two sources
- * for one fact: reordering `PANES` moved the rows and left the headings
- * behind them. Anything drawing a heading over a pane asks here.
+ * It answered *which heading does this pane sit under* for a panel that drew
+ * rows one at a time and had to ask. The Settings menu renders this array
+ * whole — group, heading and rows together — so the question cannot come up:
+ * a row is drawn under its heading because it is drawn *inside* it.
+ *
+ * It replaced four hand-written `<Label>`s placed by pane name, which was two
+ * sources for one fact. One source is better than two, and none is better
+ * still.
  */
-export function groupOf(at: string): string | null {
-  return PANES.find((g) => g.items.some((i) => i.at === at))?.group ?? null;
-}

@@ -423,7 +423,7 @@ export function Profile({
           opens one screen about secrets is a mislabelled door, and it cost
           somebody looking for a moved control the trip to find that out. The
           Vault is a pane of the Organisation destination now, listed by
-          `config/organisation.ts`'s `panesFor` and reached at ⌘8 like the
+          `config/organisation.ts`'s `settingsFor` and reached from the Settings menu like the
           four that went before it. */}
       {/* The row says which version; the mark on the avatar only says there is
           one. Neither is enough alone — a number nobody can see until they

@@ -26,8 +26,8 @@
  * and gets the full row, a member reads the colleague list and gets the row
  * that already ships. Building the pane on the administrators-only list and
  * hiding the write controls for everybody else is the defect this exists to
- * avoid — it turns ⌘8 into a 403 for most of the organisation, and the
- * specification is explicit that an empty or forbidden destination *"is a
+ * avoid — it turns Settings into a 403 for most of the organisation, and the
+ * specification is explicit that an empty or forbidden surface *"is a
  * defect, not an access rule"*.
  *
  * Two alternatives were considered and declined. **Relaxing the server** to
@@ -49,6 +49,8 @@
  */
 
 /** Just enough of the signed-in person. `undefined` while `me` is in flight. */
+import { PANES } from "~/ui/config/panes";
+
 export type Signed = { id: string; role: string } | null | undefined;
 
 /**
@@ -451,8 +453,9 @@ export function howMany(n: number): string {
  * **A role that could not be read is the case this exists for.** Both reads are
  * off until `me` resolves, so a failed `me` leaves no feed at all — and the
  * pane read its error off that absent feed and found none, so it settled
- * forever: a spinner behind ⌘8 that could not resolve and offered no way out,
- * on the destination the whole surface exists to make reachable. `me`'s own
+ * forever: a spinner behind the People pane that could not resolve and
+ * offered no way out, on the surface this whole module exists to make
+ * reachable. `me`'s own
  * error is the one to show, because `me` is the request that failed.
  *
  * **`me`'s error matters only while there is no feed, and the first fix for
@@ -478,7 +481,7 @@ export function howMany(n: number): string {
  * `readsFor` then enables neither read, so there is no feed; `me.error` is
  * null, because nothing failed; and the old expression had `(!feed &&
  * !me.error)` holding `settling` true with nothing left that could ever
- * change it. ⌘8 drew the unresolvable spinner again.
+ * change it. The People pane drew the unresolvable spinner again.
  *
  * So this is written as the states it has rather than as a list of the ways it
  * can go wrong: there is a feed, or there is one of `roleRead`'s three
@@ -692,75 +695,11 @@ export function deploymentMode(): DeploymentMode {
   return "self-hosted";
 }
 
-/** One pane of the Organisation destination, as its panel lists it. */
+/** One pane, as the Settings menu lists it. */
 export type OrganisationPane = { at: string; label: string };
 
-/**
- * The five panes that are everybody's, in the order the panel draws them.
- *
- * People first because it is where the destination opens and the only one of
- * the three about *who* somebody has a daily reason to be on; Directories last
- * of those three because it is set up once.
- *
- * **Usage is here rather than behind a role, and that is the server's
- * answer rather than a generosity.** `/consumption` has no role check at all:
- * it narrows every read by `filed_within`, the same predicate as workspaces
- * and secrets, with no administrator bypass — so a member opening it sees
- * their own work and an administrator sees whatever they were granted, from
- * one pane with one shape. Adding a gate the handler does not have would be a
- * defect rather than caution, and it would make the surface a member lands on
- * smaller for no reason anybody could point at.
- *
- * ## The Vault is here because the profile menu stopped being anywhere
- *
- * It was Settings' last pane, and Settings was a row in the profile menu that
- * said *Settings* and landed on one screen about secrets. That row has gone,
- * and with it `⌘,` and the palette's command — so this list is the Vault's
- * only index. **A pane in `PANES` is not a pane anybody can reach**: nothing
- * renders `PANES`, which only tells `paneAt` that the address resolves, and
- * each destination's panel names its own rows. The Vault was in that gap, and
- * taking the menu row out without putting it here is how a secret store
- * becomes an address you have to already know.
- *
- * **Ungated, for the same reason Usage is.** `filed_within` is the secrets
- * handler's predicate too — the sentence above names it — so the Vault is a
- * member's own held secrets and an administrator's are whatever they were
- * granted. It must be listed on every deployment for every role: almost every
- * installation is self-hosted, the vault is where its credentials are, and a
- * row that appears only where organisations are sold would take the Vault
- * away from nearly everybody running this.
- */
-const EVERYBODYS: OrganisationPane[] = [
-  { at: "people", label: "People" },
-  { at: "teams", label: "Teams" },
-  { at: "directories", label: "Directories" },
-  { at: "usage", label: "Usage" },
-  /* Between Usage and the deployment pane, which is where `PANES` has had it
-     all along — Access, then what it cost, then Credentials, then the server.
-     The order was already decided in `config/panes.ts`; this is the first
-     panel that draws it. */
-  { at: "vault", label: "Vault" },
-];
-
-/** The deployment pane, which only an operator of the deployment is shown. */
-const DEPLOYMENT: OrganisationPane = { at: "server", label: "This Firetower" };
-
-/**
- * The Billing pane, which only an administrator of a deployment that sells
- * organisations is shown.
- *
- * **Absent rather than greyed**, which is this module's own rule one
- * function down: *a disabled pane invites a support question; an absent one
- * does not*. On a self-hosted Firetower `AppState::selling` is `None`, there
- * is no subscription to draw, and there is no feature here to be told you do
- * not have.
- *
- * **Not shown to a member either**, and that is not a courtesy withheld:
- * Usage and the Vault are ungated because the server narrows them per
- * person, and a subscription has no per-person narrowing — so there is no
- * reduced version of this to show.
- */
-const BILLING: OrganisationPane = { at: "billing", label: "Billing" };
+/** One heading and the panes under it. */
+export type PaneGroup = { group: string; items: OrganisationPane[] };
 
 /**
  * Whether the deployment pane is this person's, on this deployment.
@@ -796,58 +735,65 @@ export function mayManageBilling(me: { canManageBilling?: boolean } | null | und
 }
 
 /**
- * Which panes this destination lists, for this person, on this deployment.
+ * The Settings menu, for this person, on this deployment.
+ *
+ * **It is `PANES` with two rows taken out, and nothing else.** It used to be
+ * a second list — five panes written out here in their own order, with
+ * Billing spliced in by index and the deployment pane appended — which was a
+ * copy of `config/panes.ts`'s order and labels maintained by hand. Two tables
+ * for one fact is the drift `panes.ts` records as having already cost a bug:
+ * reordering the index moved the rows and left this behind. The menu is the
+ * *rendering* of `PANES` now, so a pane listed there has a row by
+ * construction and the index and the menu cannot disagree.
  *
  * **Absent, never disabled and never greyed.** A disabled pane invites a
  * support question; an absent one does not, and the specification records this
  * as the first point where the hosted and self-hosted products present visibly
  * different interfaces rather than the same interface configured differently.
+ * A group left with no rows is not drawn either, for the same reason: a
+ * heading over nothing is the greyed row one level up.
  *
- * **It is never empty**, in any of the four combinations, and that is the
- * property worth protecting rather than the contents: the five panes above
- * are everybody's, and hiding a sixth must not make the destination itself
- * conditional. A member pressing ⌘8 lands on a populated read-only surface,
- * which is ticket 02's rule and the regression this function exists to not
- * cause.
+ * **Two rows are conditional and they are mirror images.** `billing` is a
+ * cloud administrator's and `server` is a self-hosted administrator's, so **no
+ * single person ever sees all sixteen** — which is why the orphan criterion is
+ * *sixteen rows reach sixteen panes across the deployments and roles that
+ * exist* rather than *any one person sees sixteen*. Counting sixteen on one
+ * screen would pass only by forcing one of the two gates open.
  *
- * **And the Vault is in the ungated half on purpose.** It is the only pane
- * here with no other way in — People, Teams, Directories and Usage would
- * still be reachable from ⌘8 if this list forgot them, because the
- * destination opens on People and the rail lights for all of them. Putting
- * the Vault behind `mayOperateDeployment` would make it unreachable for a
- * member rather than merely unlisted, which is the distinction the comment
- * above `deploymentMode` draws.
+ * **Everything else is everybody's, on every deployment.** Usage because
+ * `/consumption` has no role check at all — it narrows by `filed_within` with
+ * no administrator bypass — and the Vault because `filed_within` is the
+ * secrets handler's predicate too. Almost every installation is self-hosted
+ * and the vault is where its credentials are; a row that appeared only where
+ * organisations are sold would take the Vault away from nearly everybody
+ * running this.
  */
-export function panesFor(
+export function settingsFor(
   mode: DeploymentMode,
   me: Signed,
   /**
    * `/auth/me`, for the one pane whose condition is not a role.
    *
-   * Optional, and absent reads as *no billing* — which draws the list that
-   * ships today. Every caller that has `me` passes it; the ones that do not
-   * are tests about the other five.
+   * Optional, and absent reads as *no billing* — which draws the list a
+   * self-hosted deployment ships. Every caller that has `me` passes it; the
+   * ones that do not are tests about the other fifteen.
    */
   billing?: { canManageBilling?: boolean } | null,
-): OrganisationPane[] {
-  /* Between Access and Usage, which is where `config/panes.ts` puts it and
-     the order this panel follows. Spliced in rather than appended, because
-     the group label is written over the row by position. */
-  const panes = mayManageBilling(billing)
-    ? [...EVERYBODYS.slice(0, 3), BILLING, ...EVERYBODYS.slice(3)]
-    : [...EVERYBODYS];
-  return mayOperateDeployment(mode, me) ? [...panes, DEPLOYMENT] : panes;
+): PaneGroup[] {
+  const refused = new Set<string>();
+  if (!mayManageBilling(billing)) refused.add("billing");
+  if (!mayOperateDeployment(mode, me)) refused.add("server");
+  return PANES.map((g) => ({ group: g.group, items: g.items.filter((i) => !refused.has(i.at)) })).filter(
+    (g) => g.items.length > 0,
+  );
 }
 
-/**
- * The pane the destination opens on — **the same one for everybody, always**.
- *
- * Deliberately not "the first pane you may see", which would be the same
- * answer today and would quietly become a different one the first time the
- * list was reordered. `⌘8`, the rail icon and the palette all navigate to a
- * fixed address in `destinations.ts`; this is that address's pane name, in the
- * rule, so a test can assert the two agree and that it is listed for everybody.
- */
-export function opensOn(): string {
-  return "people";
+/** Every pane this person is offered, flat, in the menu's order. */
+export function panesFor(
+  mode: DeploymentMode,
+  me: Signed,
+  billing?: { canManageBilling?: boolean } | null,
+): OrganisationPane[] {
+  return settingsFor(mode, me, billing).flatMap((g) => g.items);
 }
+

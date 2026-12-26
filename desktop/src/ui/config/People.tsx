@@ -17,10 +17,10 @@
  * reasoning and the two rejected alternatives written out — read it before
  * changing anything here.
  *
- * What it means on this screen: **a member pressing ⌘8 finds a populated,
+ * What it means on this screen: **a member opening People finds a populated,
  * useful, read-only surface**, because they are reading the list they are
  * allowed to read. Building this pane on the administrators-only list and
- * hiding the buttons for everybody else would turn ⌘8 into a 403 for most of
+ * hiding the buttons for everybody else would turn the pane into a 403 for most of
  * the organisation — an empty or forbidden destination is a defect, not an
  * access rule.
  *
@@ -145,7 +145,7 @@ export function People() {
      403. */
   const outstanding = useListInvitations({ query: { enabled: reads.users } });
   const mail = useMailSettings({ query: { enabled: reads.users } });
-  /* Already in cache by the time anybody reaches ⌘8: `/bootstrap` is the
+  /* Already in cache by the time anybody reaches this pane: `/bootstrap` is the
      first request this client makes and everything else is behind it. */
   const boot = useBootstrap({ query: { staleTime: 60_000 } });
 
@@ -200,7 +200,7 @@ export function People() {
   /* **A role that could not be read is the one way both reads stay off with
      nothing in flight**, and it used to settle forever: `feed` is null, so
      `!feed` held `settling` true while `error` read off a feed that was never
-     created and stayed null. ⌘8 drew a spinner that could not resolve and
+     created and stayed null. The pane drew a spinner that could not resolve and
      offered no way out — on the destination this whole surface exists to make
      reachable.
 

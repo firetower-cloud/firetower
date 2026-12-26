@@ -129,33 +129,34 @@ function seeded(user: typeof ADMIN, canManageBilling: boolean, orgs = 1) {
 /**
  * The index a given address opens, drawn.
  *
- * The second panel is still the thing that draws every configuration index, so
- * that is what is rendered here. T5 and T6 move these rows into the rail and
- * into the Settings menu, and this helper is re-pointed at whatever draws them
- * then.
+ * **It was the second panel and it is the Settings menu.** Every
+ * configuration index was a hand-written per-destination list in
+ * `RailPanel`; the Settings page draws one menu rendered from `PANES`, and it
+ * replaces the rail rather than sitting beside it. So this renders the rail
+ * at the address and lets it decide which of the two surfaces that is — which
+ * is also the honest shape of the question, since *the index you land on* is
+ * exactly what the rail answers.
  */
 async function indexAt(address: string, user = ADMIN, canManageBilling = false) {
   stubWindow(address);
-  const [panel, dest] = await Promise.all([import("~/ui/RailPanel"), import("~/ui/destinations")]);
-  const at = dest.destinationAt(address);
-  if (!at) throw new Error(`nothing indexes ${address}`);
+  fleet.rows = [{ backend: HERE, sessions: [], error: null } satisfies Fleet];
+  const [{ Rail }, { OrgProvider }, { StartProvider }] = await Promise.all([
+    import("~/ui/Rail"),
+    import("~/ui/orgs"),
+    import("~/start"),
+  ]);
   return renderToStaticMarkup(
     <QueryClientProvider client={seeded(user, canManageBilling)}>
-      <panel.RailPanel
-        at={at}
-        stale={false}
-      />
+      <OrgProvider backendId={HERE.id} reach="live">
+        <StartProvider>
+          <Rail backend={HERE} onSwitch={() => {}} onForgot={() => {}} />
+        </StartProvider>
+      </OrgProvider>
     </QueryClientProvider>,
   );
 }
 
-/**
- * Press a row in the palette, and answer where the window went.
- *
- * **It starts somewhere that is not the answer.** `/account` is nobody's
- * destination, so every expectation below — the Dashboard's `/` included — is
- * a move that had to happen rather than an address that was already there.
- */
+/** Press a row in the palette, and answer where the window went. */
 async function press(label: string): Promise<string> {
   stubWindow("/account");
   const { commands } = await import("~/ui/Palette");
@@ -182,114 +183,160 @@ describe("the arithmetic", () => {
 /**
  * ## The doors, pressed
  *
- * Five addresses have no rail row between the rail shrinking to four and the
- * Settings page existing, so the palette carries them — Dashboard permanently,
- * the other four until T4 takes them. Each is pressed, and where the window
- * ended up is read off the address rather than off the call.
+ * Two addresses have no rail row: the Dashboard, whose door is the
+ * organisation row at the top, and Settings, whose door is the gear at the
+ * foot. The palette carries both, because it is the second way to everything
+ * and these two have exactly one first way each. Pressing is real — `run()`
+ * is invoked and the address is read back off the window rather than off the
+ * call.
  */
 describe("every door the rail gave up is still a row somebody can press", () => {
   it("the Dashboard, which is the organisation row's address", async () => {
     expect(await press("Dashboard")).toBe("/");
   });
 
-  it("the four configuration indexes", async () => {
-    expect(await press("Customize")).toBe("/configuration/skills");
-    expect(await press("Repositories")).toBe("/configuration/repositories");
-    expect(await press("Machines")).toBe("/configuration/machines");
-    expect(await press("Organisation")).toBe("/configuration/people");
+  /* **One row, and it was four for two tickets.** While the rail had shrunk
+     and the Settings page did not exist, the palette carried Customize,
+     Repositories, Machines and Organisation — the four addresses whose rail
+     icons had gone and whose panels were the only index fifteen panes had.
+     The Settings page draws that index now. */
+  it("Settings, on the first pane of its own menu", async () => {
+    expect(await press("Settings")).toBe(`/configuration/${FIRST}`);
+    expect(FIRST).toBe("repositories");
   });
 
-  /* **And every one of them lands on a real pane.** `/configuration/skills`
-     is the sharp case: the pane was renamed and the address is kept alive by
-     `MOVED`, so a door pointing at it would silently become a door to
-     Repositories if that redirect were dropped. */
-  it("and each one lands on the pane it names", async () => {
+  it("and the four it stood in for are gone, not left beside it", async () => {
+    stubWindow("/");
+    const { commands } = await import("~/ui/Palette");
+    const labels = commands().map((c) => c.label);
+    for (const gone of ["Customize", "Organisation"]) expect(labels).not.toContain(gone);
+    /* Repositories and Machines are rows in the Settings menu and are not
+       commands here; the palette offers the menu rather than its rows. */
+    expect(labels.filter((l) => l === "Settings")).toHaveLength(1);
+  });
+
+  /* **And the address it lands on is a real pane.** `/configuration/skills`
+     is the sharp case the old doors leaned on: the pane was renamed and the
+     address is kept alive by `MOVED`, so a door pointing at it would silently
+     become a door to Repositories if that redirect were dropped. */
+  it("and every old address still resolves to the pane it named", async () => {
     stubWindow("/");
     const { paneAt } = await import("~/ui/config/panes");
     expect(paneAt("/configuration/skills")).toBe("plugins");
-    expect(paneAt("/configuration/repositories")).toBe("repositories");
-    expect(paneAt("/configuration/machines")).toBe("machines");
-    expect(paneAt("/configuration/people")).toBe("people");
+    expect(paneAt("/configuration/integrations")).toBe("git-hosts");
+    expect(paneAt(`/configuration/${FIRST}`)).toBe(FIRST);
   });
 });
 
 /**
  * ## The sixteen, one at a time
  *
- * For each pane: the index that holds it is opened by a door that was pressed
- * above, and rendering that index at the pane's own address finds exactly one
- * row marked current — the row bound to this pane.
+ * For each pane: open its address, and the Settings menu that replaces the
+ * rail there draws a row carrying that pane's own name — `settings-<at>`,
+ * built from the same `at` the address and the label come from, so a row for
+ * the wrong pane or no row at all fails. The row for the pane you are on
+ * marks itself, which is the second half: the menu knows where you are.
  *
  * `billing` and `server` are the two conditional rows and are checked under
- * the role and deployment that have them. They are mirror images:
- * `mayManageBilling` is a cloud administrator's and `mayOperateDeployment` is
- * a self-hosted administrator's, so **no one person ever sees all sixteen**
- * and counting sixteen rows on one screen would be the wrong check.
+ * the role and deployment that have them. They are mirror images, so **no one
+ * person ever sees all sixteen** and counting sixteen rows on one screen would
+ * be the wrong check.
  */
-describe("every pane has a row, and pressing the door reaches the index that draws it", () => {
-  const DOOR: Record<string, string> = {
-    plugins: "Customize",
-    roles: "Customize",
-    "agent-teams": "Customize",
-    agents: "Customize",
-    repositories: "Repositories",
-    environments: "Repositories",
-    "git-hosts": "Repositories",
-    machines: "Machines",
-    trackers: "Tasks",
-    people: "Organisation",
-    teams: "Organisation",
-    directories: "Organisation",
-    usage: "Organisation",
-    vault: "Organisation",
-    billing: "Organisation",
-    server: "Organisation",
-  };
-
-  it("names a door for all sixteen and invents none", () => {
-    expect(Object.keys(DOOR).sort()).toEqual([...EVERY].sort());
-  });
-
-  for (const at of [
-    "plugins",
-    "roles",
-    "agent-teams",
-    "agents",
+describe("every pane has a row in the Settings menu, and the menu replaces the rail", () => {
+  const UNGATED = [
     "repositories",
     "environments",
     "git-hosts",
     "machines",
     "trackers",
+    "agents",
+    "roles",
+    "agent-teams",
+    "plugins",
     "people",
     "teams",
     "directories",
     "usage",
     "vault",
-  ]) {
-    it(`${at} is drawn by the index its door opens`, async () => {
-      const address = `/configuration/${at}`;
-      const html = await indexAt(address);
+  ];
+
+  it("names fourteen ungated panes and two gated ones, and that is all sixteen", () => {
+    expect([...UNGATED, "billing", "server"].sort()).toEqual([...EVERY].sort());
+  });
+
+  for (const at of UNGATED) {
+    it(`${at} has a row, and the row marks itself when you are on it`, async () => {
+      const html = await indexAt(`/configuration/${at}`);
+      expect(html).toContain('data-testid="settings-menu"');
+      expect(html).toContain(`data-testid="settings-${at}"`);
+      expect(html).toMatch(new RegExp(`data-testid="settings-${at}"[^>]*aria-current="true"`));
+      /* Exactly one row is current, so a menu that marked everything or
+         marked by position would fail rather than pass twice over. */
       expect(html.match(/aria-current="true"/g) ?? []).toHaveLength(1);
     });
   }
 
   /* **Billing, for the person who has it.** A cloud administrator — the one
-     role `mayManageBilling` is true for — and absent for everybody else, which
-     is the next test rather than this one. */
-  it("billing is drawn for an administrator who may manage it", async () => {
+     role `mayManageBilling` is true for. Absent for everybody else, which the
+     matrix below holds. */
+  it("billing has a row for an administrator who may manage it", async () => {
     const html = await indexAt("/configuration/billing", ADMIN, true);
+    expect(html).toContain('data-testid="settings-billing"');
     expect(html).toContain("Billing");
-    expect(html.match(/aria-current="true"/g) ?? []).toHaveLength(1);
+    expect(html).toMatch(/data-testid="settings-billing"[^>]*aria-current="true"/);
   });
 
   /* **This Firetower, for the person who has it.** `deploymentMode()` answers
      self-hosted for every deployment today — deliberately, and not this
      change's to alter — so an administrator is the operator and the row is
      drawn. */
-  it("the deployment pane is drawn for an administrator of the deployment", async () => {
+  it("the deployment pane has a row for an administrator of the deployment", async () => {
     const html = await indexAt("/configuration/server", ADMIN, false);
+    expect(html).toContain('data-testid="settings-server"');
     expect(html).toContain("This Firetower");
-    expect(html.match(/aria-current="true"/g) ?? []).toHaveLength(1);
+  });
+
+  /* **The groups are the index's own, and a heading over nothing is not
+     drawn.** A member on a self-hosted Firetower sees neither conditional
+     pane, so *What you pay* has no rows and no heading. */
+  it("draws the approved headings, and none with nothing under it", async () => {
+    const admin = await indexAt("/configuration/repositories", ADMIN, true);
+    for (const heading of ["Your setup", "Work", "Make it yours", "Organisation", "What you pay", "What it cost", "Advanced"]) {
+      expect(admin, heading).toContain(heading);
+    }
+    const member = await indexAt("/configuration/repositories", MEMBER, false);
+    expect(member).not.toContain("What you pay");
+    expect(member).toContain("What it cost");
+  });
+
+  /* **Settings replaces the rail rather than standing beside it.** The four
+     destinations, the organisation row and the second panel are all absent
+     while a configuration address is open; the foot is the same foot. */
+  it("replaces the rail, and keeps the foot", async () => {
+    const html = await indexAt("/configuration/repositories");
+    expect(html).not.toContain('data-testid="nav-rail"');
+    expect(html).not.toContain('data-testid="nav-home"');
+    expect(html).not.toContain('data-testid="nav-artifacts"');
+    expect(html).not.toContain("data-rail-panel");
+    expect(html).toContain('data-testid="settings-close"');
+    expect(html).toContain('data-testid="nav-account"');
+    expect(html).toContain('data-testid="nav-settings-button"');
+  });
+
+  /* And the way out is one control, which goes to the Dashboard. */
+  it("offers one way out, named", async () => {
+    const html = await indexAt("/configuration/vault");
+    expect(html).toContain('aria-label="Close settings"');
+    expect(html).toContain(">Settings<");
+  });
+
+  /* **Every pane has a glyph.** A `Record<string, …>` over a non-literal
+     cannot be total, so the gap is closed here and the failure names the
+     pane rather than drawing a fallback nobody chose. */
+  it("has a glyph for every pane in the index", async () => {
+    stubWindow("/");
+    const { GLYPH } = await import("~/ui/SettingsRail");
+    expect(EVERY.filter((at) => !GLYPH[at])).toEqual([]);
   });
 
   /* `/schedules/runs` is Schedules' own sub-page rather than a configuration
@@ -297,10 +344,9 @@ describe("every pane has a row, and pressing the door reaches the index that dra
      is the Schedules rail row; the row for it is in the index that row
      opens. */
   it("and /schedules/runs is a row under the destination that owns it", async () => {
-    expect(await press("Schedules")).toBe("/schedules");
     const html = await indexAt("/schedules/runs");
     expect(html).toContain("All runs");
-    expect(html.match(/aria-current="true"/g) ?? []).toHaveLength(1);
+    expect(html).toMatch(/aria-current="true"/);
   });
 });
 

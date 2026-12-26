@@ -17,6 +17,7 @@ import { group, shortRepo } from "~/api/workspaces";
 import { navigate } from "~/shims/next-navigation";
 import { advertisedKey, installedApp } from "~/installed-app";
 import { DESTINATIONS } from "~/ui/destinations";
+import { FIRST } from "~/ui/config/panes";
 import { orgCommands } from "~/ui/OrgSwitcher";
 import { useOrgs } from "~/ui/orgs";
 
@@ -47,21 +48,24 @@ type Item = {
  * icon to be the one row. It has one now, so the palette says what the rail
  * says and carries the key that opens it.
  *
- * ## The five doors below are written out, and four of them are temporary
+ * ## The three doors below are written out, and all three are permanent
  *
  * **Settings and Updates set the precedent**: they were in the mapped list
  * while they were doors in the rail, and taking them out of the rail would
  * have quietly taken them out of here too — which is the one place that would
  * hurt, because the palette is the second way to everything.
  *
- * Dashboard, Customize, Repositories, Machines and Organisation are in exactly
- * that position now. The rail has four rows and none of them is these.
- * **Dashboard is permanent here**: the organisation row at the top of the rail
- * is its door, and a palette that could not reach `/` would be the one address
- * you can only get to by pointing at a logo. The other four are **scaffolding
- * with a removal date**: they are the only remaining index for fifteen
- * configuration panes until the Settings page draws its own menu, and they go
- * when it does, replaced by one row that says Settings.
+ * Dashboard is in exactly that position: the organisation row at the top of
+ * the rail is its only other door, and a palette that could not reach `/`
+ * would be the one address you can only get to by pointing at a logo.
+ *
+ * **Settings is one row again, and it was four for two tickets.** While the
+ * rail had shrunk and the Settings page did not exist, this list carried
+ * Customize, Repositories, Machines and Organisation — the four addresses
+ * whose rail icons had gone and whose panels were the only index fifteen
+ * configuration panes had. The Settings page draws that index now, so the
+ * four fold back into the row they were standing in for, which opens on the
+ * first pane of that menu.
  *
  * **Exported because the list is longer than the palette draws at rest.** Nine
  * rows are shown until somebody types, so the entries at the bottom are the
@@ -81,17 +85,9 @@ export function commands(): Item[] {
       run: () => navigate(d.href),
     })),
     { id: "c:home", label: "Dashboard", kind: "command", run: () => navigate("/") },
-    /* ── Until the Settings menu exists ─────────────────────────────────
-       The four addresses the rail used to carry as icons. Every
-       configuration pane is indexed by the panel one of these opens, so
-       removing them before there is a Settings page to replace them would
-       leave fifteen panes reachable only by typing an address — which is
-       precisely the Vault's bug, at ten times the size. Labels are the ones
-       these rows have always had. */
-    { id: "c:customize", label: "Customize", kind: "command", run: () => navigate("/configuration/skills") },
-    { id: "c:repos", label: "Repositories", kind: "command", run: () => navigate("/configuration/repositories") },
-    { id: "c:machines", label: "Machines", kind: "command", run: () => navigate("/configuration/machines") },
-    { id: "c:organisation", label: "Organisation", kind: "command", run: () => navigate("/configuration/people") },
+    /* `FIRST` rather than the address written out, so this row and the
+       Settings menu cannot disagree about which pane Settings opens on. */
+    { id: "c:settings", label: "Settings", kind: "command", run: () => navigate(`/configuration/${FIRST}`) },
     { id: "c:updates", label: "Updates", kind: "command", run: () => navigate("/updates") },
     { id: "c:account", label: "Account", kind: "command", run: () => navigate("/account") },
     /* **The one command that needs more than one Firetower to mean

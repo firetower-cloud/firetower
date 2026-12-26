@@ -78,6 +78,7 @@ import { OrgRow } from "~/ui/OrgSwitcher";
 import { useOrgs } from "~/ui/orgs";
 import { Palette } from "~/ui/Palette";
 import { RailFoot } from "~/ui/ProfileMenu";
+import { SettingsHead, SettingsPanes } from "~/ui/SettingsRail";
 import { RailPanel } from "~/ui/RailPanel";
 
 /**
@@ -211,6 +212,15 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
      fix's clothes. */
   const revoked = org.chrome.at === "gone";
 
+  /* **Settings replaces the rail with its own menu.** The owner asked for one
+     menu rather than two, so while a configuration address is open the four
+     destinations and the workspace tree are not drawn and the second panel is
+     not either — the Settings menu *is* the index those surfaces were
+     offering. What does not change is the foot: who you are and the gear, in
+     the same place, so the two surfaces differ in their middle and nowhere
+     else. `~/ui/SettingsRail`. */
+  const settings = path.startsWith("/configuration");
+
   return (
     <>
       <nav
@@ -218,32 +228,40 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
            places: the organisation above them, the workspaces below, and two
            menus at the foot. Naming it for one of its parts is what an
            icon-only column could get away with. */
-        aria-label="Firetower"
-        data-testid="nav-rail"
+        aria-label={settings ? "Settings" : "Firetower"}
+        data-testid={settings ? "settings-menu" : "nav-rail"}
         className="rail relative z-5 flex w-(--rail) shrink-0 flex-col px-2 pt-0.5 pb-3.5"
       >
-        {/* **The organisation, and the Dashboard behind it.** The rail is the
-            one piece of chrome both renderings of this bundle draw, which is
-            what decides that the organisation lives here rather than on the
-            title bar. It is the only door to `/`: the Dashboard has no row of
-            its own, because a second row underneath saying *Dashboard* would
-            be the same door drawn twice. See `~/ui/OrgSwitcher`. */}
-        <OrgRow />
+        {settings ? (
+          <SettingsHead />
+        ) : (
+          /* **The organisation, and the Dashboard behind it.** The rail is the
+             one piece of chrome both renderings of this bundle draw, which is
+             what decides that the organisation lives here rather than on the
+             title bar. It is the only door to `/`: the Dashboard has no row of
+             its own, because a second row underneath saying *Dashboard* would
+             be the same door drawn twice. See `~/ui/OrgSwitcher`. */
+          <OrgRow />
+        )}
 
-        <div className="flex flex-col gap-px pt-2">
-          {DESTINATIONS.map((d) => (
-            <RailRow
-              key={d.id}
-              id={d.id}
-              icon={d.icon}
-              label={d.label}
-              on={d.id === here}
-              onPick={() => go(d.href)}
-            />
-          ))}
+        <div className="scroll-slim min-h-0 flex-1 overflow-y-auto pt-2">
+          {settings ? (
+            <SettingsPanes path={path} />
+          ) : (
+            <div className="flex flex-col gap-px">
+              {DESTINATIONS.map((d) => (
+                <RailRow
+                  key={d.id}
+                  id={d.id}
+                  icon={d.icon}
+                  label={d.label}
+                  on={d.id === here}
+                  onPick={() => go(d.href)}
+                />
+              ))}
+            </div>
+          )}
         </div>
-
-        <span className="flex-1" />
 
         {/* Who you are, and the overflow beside you. `~/ui/ProfileMenu` holds
             what is in each of the two menus and why the division falls where
@@ -260,7 +278,7 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
           organisation has gone — its reads are refused too, and a list of the
           organisation you were removed from, beside the surface saying so, is
           the defect wearing the fix's clothes. */}
-      {!path.startsWith("/sessions") && !revoked && (
+      {!settings && !path.startsWith("/sessions") && !revoked && (
         <RailPanel at={showing} stale={backend.reach === "unreachable"} />
       )}
     </>

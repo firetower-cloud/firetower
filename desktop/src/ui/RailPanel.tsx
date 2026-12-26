@@ -19,34 +19,20 @@
  */
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUpRight,
-  Blocks,
-  ChartNoAxesColumn,
-  CreditCard,
   ChevronDown,
   ChevronRight,
   CircleSlash2,
   Clock,
   FileClock,
   FolderGit2,
-  FolderOpen,
   Layers,
   Plus,
-  GitBranch,
   Inbox,
-  KeyRound,
-  Monitor,
-  Network,
   Pencil,
-  Puzzle,
-  Server,
   Search,
-  Settings2,
   Shapes,
   Ticket,
-  CircleAlert,
   UserRound,
-  UsersRound,
   type LucideIcon,
 } from "lucide-react";
 import { Icon } from "~/components/ui";
@@ -62,11 +48,9 @@ import { useListArtifacts } from "~/api/generated/artifacts/artifacts";
 import { useAllRuns, useListSchedules } from "~/api/generated/schedules/schedules";
 import type { Schedule } from "~/api/generated/model";
 import { useMe } from "~/api/generated/auth/auth";
-import { deploymentMode, panesFor } from "~/ui/config/organisation";
-import { groupOf } from "~/ui/config/panes";
 import { elapsed, minutesSince, needsYou } from "~/api/view";
 import { childrenElsewhere, doing, flat, group, isChild, placeBeat, rowLabel, type Repositories, type Workspace } from "~/api/workspaces";
-import { useDirectories, useHosts, useRepos, useSessions, useSkills } from "~/data";
+import { useDirectories, useSessions } from "~/data";
 import { isPersonal, rootOf } from "~/filing";
 import { advertisedKey } from "~/installed-app";
 import { navigate, usePathname } from "~/shims/next-navigation";
@@ -107,12 +91,11 @@ export function RailPanel({ at, stale }: {
 /**
  * What the head of each panel is called.
  *
- * **Written here rather than read off `DESTINATIONS`, because four of these
- * stopped being destinations.** Customize, Repositories, Machines and
- * Organisation are Settings panes now and the rail points at none of them; the
- * panel still draws their indexes until the Settings menu takes them, so it has
- * to be able to name them. The four labels are the ones they have always had,
- * copied once, and they go with this file.
+ * **It held four more.** Customize, Repositories, Machines and Organisation
+ * were destinations with indexes in this panel, and the Settings page's own
+ * sixteen-row menu has taken all four — so what is left here is the
+ * destinations that are still in the rail, plus the Dashboard. This file goes
+ * with them.
  */
 const PANEL_NAME: Record<Surface, string> = {
   home: "Workspaces",
@@ -120,10 +103,6 @@ const PANEL_NAME: Record<Surface, string> = {
   tasks: "Tasks",
   artifacts: "Artifacts",
   schedules: "Schedules",
-  customize: "Customize",
-  repos: "Repositories",
-  machines: "Machines",
-  organisation: "Organisation",
 };
 
 function Contents({ at, stale }: { at: Surface; stale: boolean }) {
@@ -150,26 +129,17 @@ function Contents({ at, stale }: { at: Surface; stale: boolean }) {
         )}
         {at === "artifacts" && <Artifacts />}
         {at === "schedules" && <Schedules path={path} />}
-        {at === "customize" && <Customize />}
-        {at === "repos" && <Repositories />}
-        {at === "machines" && <Machines />}
-        {at === "organisation" && <Organisation path={path} />}
-        {/* **Settings' panes and Updates' two rows used to be here.** They
-            were the panels of the two doors below the rail's rule, and both
-            doors have gone. Settings' index went into the page it indexed for
-            a while and then stopped existing with it: its panes left one at a
-            time, and the last of them — the Vault — is `Organisation`'s above,
-            which is the only panel that lists it. Updates' two rows were a
-            *What is running* that was always current and a *Past runs* that
-            went to the same address, so there was never an index there to
-            relocate, and it is a row in the profile menu now. */}
+        {/* **Four indexes used to be here and are the Settings page's now.**
+            Customize's four panes, Repositories' three, Machines' one and
+            Organisation's seven were hand-written lists, per destination, in
+            this file — the second table `config/panes.ts` names as the reason
+            the index and the menu could disagree without anything failing.
+            The Settings menu is the rendering of `PANES`, so there is one
+            table and a pane listed in it has a row by construction. */}
       </Scroll>
     </>
   );
 }
-
-/** Which configuration pane a path is on, for the rows that mark themselves. */
-const pane = (path: string) => path.split("/").filter(Boolean)[1] ?? "";
 
 /* ── The Dashboard's panel: what is running ──────────────────────────────── */
 
@@ -928,173 +898,6 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
 }
 
 /* ── The other destinations ──────────────────────────────────────────────── */
-
-function Customize() {
-  const path = usePathname();
-  const skills = useSkills();
-  /* The quick list under Skills is skills. A plugin lands under Plugins, and
-     a name appearing in both columns is the thing that makes somebody think
-     there are two of it. */
-  const lone = skills.data.filter((s) => s.kind !== "plugin");
-  return (
-    <>
-      {/* **One entry, both words.** Somebody scanning for "Skills" and
-          somebody scanning for "MCP" are looking for the same page, and two
-          rows into one list meant a highlight that was wrong as soon as you
-          changed the filter. The skill editor still answers at
-          the library; there is no second pane and no editor to reach. */}
-      <Row
-        label="Skills & MCP"
-        icon={Puzzle}
-        on={pane(path) === "plugins"}
-        to="/configuration/plugins"
-      />
-      <Row label="Agent profiles" icon={UsersRound} on={pane(path) === "roles"} to="/configuration/roles" />
-      {/* Directly after Agent profiles: a profile is what an agent is, and a
-          team is where it sits and who is under it. */}
-      <Row label="Agent teams" icon={Network} on={pane(path) === "agent-teams"} to="/configuration/agent-teams" />
-      <Row label="Agents" icon={Blocks} on={pane(path) === "agents"} to="/configuration/agents" />
-      {/* **No shortcut list here any more.** It navigated to
-          `/configuration/skills/<id>`, a pane that no longer exists, and it
-          listed only lone skills — half the library, chosen by a storage
-          detail nobody outside this file knows about. The library itself is
-          one press away and lists everything. */}
-    </>
-  );
-}
-
-/**
- * Organisation's panes.
- *
- * **An index and nothing under it**, which is the one place this panel differs
- * from Customize's: there is no *your people* run of rows beneath, because the
- * list of people is the pane and repeating its first eight here would be the
- * same list twice on one screen.
- *
- * **And no counts, which the drawing had.** The sketch puts `14`, `5` and `6`
- * beside the three rows, and the number beside People cannot be got without
- * the administrators-only user list — so drawing it would make a member's rail
- * panel fire the one request a member is forbidden, on every destination hover,
- * to render a number. That is the ⌘8 trap in miniature, and it is the reason
- * the counts are not here. `Configuration.tsx` already refuses counts in an
- * index for the cheaper version of the same reason: a number beside every row
- * fetches every list to render it.
- *
- * **The last row is listed by a rule, not by a condition written here.**
- * `panesFor` answers which panes this person has on this deployment, and the
- * property that matters is the one it protects rather than the row it adds:
- * the list is never empty, for any role on any deployment, so hiding the
- * deployment pane never makes the destination itself conditional. A member
- * hovering ⌘8 sees the same panes they have always had.
- *
- * **And the Vault is among the ungated ones, which is new.** It was Settings'
- * last pane, reached from a profile-menu row that said *Settings* and opened
- * one screen about secrets; the row has gone and this panel is the Vault's
- * only index, so it is listed here for every role on every deployment.
- * Gating it the way the deployment pane is gated would not make it unlisted,
- * it would make it unreachable.
- */
-function Organisation({ path }: { path: string }) {
-  /* Already answered for every screen in this window — the gate reads it — so
-     asking here costs nothing, and asking it here rather than threading a role
-     down from `Rail` keeps the rule next to the rows it decides. */
-  const me = useMe({ query: { staleTime: 60_000 } });
-  const glyph: Record<string, LucideIcon> = {
-    people: UserRound,
-    teams: UsersRound,
-    directories: FolderOpen,
-    usage: ChartNoAxesColumn,
-    /* A card, which is what the pane is about and what `Change card` already
-       draws beside a declined payment. */
-    billing: CreditCard,
-    /* The same key the Vault draws on every row of its own page, so the way
-       in and the thing it opens are marked alike. */
-    vault: KeyRound,
-    server: Settings2,
-  };
-  const panes = panesFor(deploymentMode(), me.data?.user, me.data);
-
-  /* **The headings come from `PANES` and are not written here.** There were
-     four of them hand-placed by pane name — *What you pay* over billing,
-     *Credentials* over the vault — which made the grouping two facts in two
-     files: reordering the index moved the rows and left the headings behind
-     them. `groupOf` is the one answer, and a heading is drawn where the
-     group turns rather than where a name was anticipated. */
-  let last: string | null = null;
-
-  return (
-    <>
-      {panes.map((p) => {
-        const group = groupOf(p.at);
-        const turn = group !== last;
-        last = group;
-        return (
-          <Fragment key={p.at}>
-            {turn && group && <Label>{group}</Label>}
-            <Row
-              label={p.label}
-              icon={glyph[p.at] ?? UserRound}
-              on={pane(path) === p.at}
-              to={`/configuration/${p.at}`}
-            />
-          </Fragment>
-        );
-      })}
-    </>
-  );
-}
-
-function Repositories() {
-  const path = usePathname();
-  const repos = useRepos();
-  return (
-    <>
-      <Row label="All repositories" icon={FolderGit2} on={pane(path) === "repositories"} to="/configuration/repositories" />
-      {/* **A pane is reachable when a panel draws a row for it**, not when it
-          appears in `PANES` — see `config/panes.ts`. This is that row. */}
-      <Row label="Environments" icon={Layers} on={pane(path) === "environments"} to="/configuration/environments" />
-      <Row label="Git hosts" icon={GitBranch} on={pane(path) === "git-hosts"} to="/configuration/git-hosts" />
-      {repos.data.length > 0 && (
-        <>
-          <Label>Checked out</Label>
-          {repos.data.slice(0, 10).map((r) => (
-            <button key={r.id} onClick={() => navigate(`/configuration/repositories/${r.id}`)} className="prow">
-              <span className="min-w-0 flex-1 truncate">{r.slug}</span>
-            </button>
-          ))}
-        </>
-      )}
-    </>
-  );
-}
-
-function Machines() {
-  const path = usePathname();
-  const hosts = useHosts();
-  return (
-    <>
-      <Row label="All machines" icon={Server} on={pane(path) === "machines"} to="/configuration/machines" />
-      {hosts.data.length > 0 && (
-        <>
-          <Label>Yours</Label>
-          {hosts.data.map((h) => (
-            <button key={h.id} onClick={() => navigate(`/configuration/machines/${h.id}`)} className="prow">
-              <span className="grid w-[17px] shrink-0 place-items-center text-mute">
-                <Icon of={h.machine === "local" ? Monitor : Server} size={14} />
-              </span>
-              <span className="min-w-0 flex-1 truncate">{h.name}</span>
-              {!h.workerVersion && (
-                <span className="shrink-0 text-mute" title="Needs setup">
-                  <Icon of={CircleAlert} size={12} />
-                </span>
-              )}
-            </button>
-          ))}
-        </>
-      )}
-    </>
-  );
-}
 
 /**
  * Recent artifacts, by name.

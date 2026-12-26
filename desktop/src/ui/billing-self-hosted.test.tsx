@@ -38,6 +38,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getMeQueryKey } from "~/api/generated/auth/auth";
 import type { Host, Me, Shape, User } from "~/api/generated/model";
 import { mayManageBilling, panesFor } from "~/ui/config/organisation";
+import { FIRST, PANES } from "~/ui/config/panes";
 import { paneAt } from "~/ui/config/panes";
 /* **Imported at the top rather than awaited inside the test**, which is
    `configuration-route.test.tsx`'s arrangement: the navigation shim takes
@@ -89,14 +90,13 @@ const listed = (user: User, canManageBilling: boolean) =>
 describe("the rail draws no Billing row where there is no billing", () => {
   it("leaves it out for a self-hoster", () => {
     expect(listed(ADMIN, false)).not.toContain("billing");
-    expect(listed(ADMIN, false), "the five that are everybody's are untouched").toEqual([
-      "people",
-      "teams",
-      "directories",
-      "usage",
-      "vault",
-      "server",
-    ]);
+    /* **And nothing else is taken with it.** The list was five panes written
+       out here; it is the sixteen-row index minus the one row, so what is
+       asserted is the subtraction rather than a second copy of the index —
+       which is the drift this change removed. */
+    expect(listed(ADMIN, false), "the rest of the index is untouched").toEqual(
+      PANES.flatMap((g) => g.items.map((i) => i.at)).filter((at) => at !== "billing"),
+    );
   });
 
   /** A capability nobody asked about is a capability that is false. */
@@ -144,7 +144,12 @@ describe("the address does not resolve to a pane a self-hoster cannot have", () 
    * gives for the deployment pane, which is what makes *no new route*
    * true of the address and not only of the rail.
    */
-  it("draws People at /configuration/billing for a self-hoster", () => {
+  /* **Re-pointed from People to Repositories.** `Configuration.tsx` read
+     `opensOn()` for the fallback, which answered *people* while `panes.ts`
+     said *repositories* — two functions for one question. Settings opens on
+     the first row of its own menu, so the refused address falls back there
+     too. */
+  it("draws Repositories at /configuration/billing for a self-hoster", () => {
     const cache = new QueryClient({
       defaultOptions: { queries: { retry: false, refetchOnMount: false } },
     });
@@ -156,10 +161,8 @@ describe("the address does not resolve to a pane a self-hoster cannot have", () 
     );
     expect(html).not.toContain('data-testid="billing-pane"');
     expect(html).not.toContain("Cards, invoices and cancelling are on Stripe.");
-    /* People draws no pane-level id of its own, so it is named by its
-       heading and by the one control only it has. */
-    expect(html, "it fell through to something other than People").toContain("<h1>People</h1>");
-    expect(html).toContain('data-testid="people-add"');
+    expect(html, "it fell through to something other than Repositories").toContain("<h1>Repositories</h1>");
+    expect(FIRST).toBe("repositories");
   });
 });
 

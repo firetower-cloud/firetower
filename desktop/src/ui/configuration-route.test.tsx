@@ -64,8 +64,16 @@ function draw(me?: { role: string } | { failed: true } | { noRole: true }): stri
   );
 }
 
-/** People is unmistakable: it is the only one of the four with this heading. */
-const isPeople = (html: string) => html.includes("<h1>People</h1>");
+/**
+ * Where a refused address falls back to.
+ *
+ * **It was People and it is Repositories.** `Configuration.tsx` read
+ * `opensOn()`, which answered *people* while `panes.ts`'s `FIRST` answered
+ * *repositories* — two functions for one question, both tested. Settings
+ * opens on the first row of its own menu, so the fallback goes there too and
+ * `opensOn` has gone. The heading is unmistakable either way.
+ */
+const isFallback = (html: string) => html.includes("<h1>Repositories</h1>");
 
 describe("opening the deployment pane's address", () => {
   /**
@@ -75,7 +83,7 @@ describe("opening the deployment pane's address", () => {
    */
   it("draws neither pane while the role is still being read", () => {
     const html = draw();
-    expect(isPeople(html)).toBe(false);
+    expect(isFallback(html)).toBe(false);
     expect(html).toContain("settling");
     expect(html).not.toContain("Telemetry");
     expect(html).not.toContain("That did not load");
@@ -88,7 +96,7 @@ describe("opening the deployment pane's address", () => {
    */
   it("says the role could not be read, and offers it again, when the read failed", () => {
     const html = draw({ failed: true });
-    expect(isPeople(html)).toBe(false);
+    expect(isFallback(html)).toBe(false);
     expect(html).toContain("That did not load");
     expect(html).toContain("Try again");
   });
@@ -96,24 +104,24 @@ describe("opening the deployment pane's address", () => {
   /** And the 200-with-no-role variant reaches the same screen. */
   it("says the same when the server answered with no role in it", () => {
     const html = draw({ noRole: true });
-    expect(isPeople(html)).toBe(false);
+    expect(isFallback(html)).toBe(false);
     expect(html).toContain("That did not load");
     expect(html).toContain("Try again");
   });
 
   /**
    * **Only a role that arrived and says no falls back.** A moved pane must
-   * not become a forbidden one, so a member gets the pane the destination
-   * opens on rather than *you cannot see this*.
+   * not become a forbidden one, so a member gets the pane Settings opens on
+   * rather than *you cannot see this*.
    */
-  it("falls back to People for a member, once that is what the role says", () => {
-    expect(isPeople(draw({ role: "member" }))).toBe(true);
+  it("falls back to Repositories for a member, once that is what the role says", () => {
+    expect(isFallback(draw({ role: "member" }))).toBe(true);
   });
 
   /** An administrator gets the pane they asked for. */
   it("draws the deployment pane for a self-hosted administrator", () => {
     const html = draw({ role: "admin" });
-    expect(isPeople(html)).toBe(false);
+    expect(isFallback(html)).toBe(false);
     expect(html).toContain("This Firetower");
   });
 });

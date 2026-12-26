@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { PANES } from "~/ui/config/panes";
+import { PANES, paneAt } from "~/ui/config/panes";
 import { DESTINATIONS, destinationAt } from "./destinations";
 
 describe("the rail's own shape", () => {
@@ -75,48 +75,50 @@ describe("the rail's own shape", () => {
  * **Every pane has an index, and that is the whole invariant.**
  *
  * **Being in `PANES` was never what made a pane reachable**, which is the
- * defect behind this change. `PANES` tells `paneAt` that an address resolves
- * and, since the prefactor, carries the grouping the Settings menu draws —
- * but while the second panel is still the thing doing the drawing, a pane is
- * reachable only if `PANE_HOME` names the panel that lists it. The Vault sat
- * in `PANES` looking indexed while its only way in was a menu row called
- * *Settings*, so removing that row without giving the pane an index would have
- * left the secret store reachable only by typing its address.
+ * defect behind this change. `PANES` told `paneAt` that an address resolves
+ * and nothing more; a pane was reachable when a panel drew a row for it, and
+ * the Vault sat in the gap — listed, looking indexed, and reachable only from
+ * a menu row called *Settings* that was later removed.
  *
- * **This describe is scaffolding with a removal date.** `PANE_HOME` exists to
- * keep the panel's indexes working mid-rewrite and is deleted with the panel;
- * `nav-reachability.test.tsx` is the check that outlives it, because it
- * presses the door rather than reading the table.
+ * **The gap is closed, and this describe is what is left of the table that
+ * stood in it.** `PANE_HOME` mapped each pane onto the rail icon that owned
+ * it, so that the panel beside the rail could draw that destination's index.
+ * The Settings menu is the index now and it is the *rendering* of `PANES`, so
+ * being listed and having a row are the same fact and there is no second
+ * table to check against.
+ *
+ * What is checked here is the arithmetic and the resolution. Which row is
+ * drawn, and whether pressing it lands on the pane it names, is
+ * `nav-reachability.test.tsx`'s — it presses the door rather than reading a
+ * table.
  */
-describe("every configuration pane is indexed", () => {
+describe("the index, and what resolves", () => {
   /** Every pane name that has an address, from the index itself. */
   const every = PANES.flatMap((g) => g.items.map((i) => i.at));
 
-  /* The whole point. A pane added to `PANES` with no entry in `PANE_HOME`
-     appears in no panel — indistinguishable from a pane nobody finished
-     building. */
-  test("every pane in the index is listed by a panel", () => {
-    expect(every.filter((at) => destinationAt(`/configuration/${at}`) === null)).toEqual([]);
-  });
-
-  /* **The paired assertion.** The filter above is also empty if `PANES` is
-     empty or its shape changed under this file, so the check would pass while
-     reading no panes at all — the same trap `configuration-panes.test.ts`
-     guards with its own. */
-  test("found the panes it is checking", () => {
+  test("is sixteen panes, each with a distinct name", () => {
     expect(every).toHaveLength(16);
+    expect(new Set(every).size).toBe(16);
     expect(every).toContain("vault");
   });
 
+  /* Every pane's own address resolves to that pane, rather than falling back
+     to the first. A pane in the index whose address does not resolve is a row
+     that opens somewhere else. */
+  test("every pane's address resolves to itself", () => {
+    expect(every.filter((at) => paneAt(`/configuration/${at}`) !== at)).toEqual([]);
+  });
+
   /**
-   * **The Vault, named, because it is the one that nearly fell out.**
+   * **No configuration address is a rail row's, and that is the change.**
    *
-   * It is the pane with the fewest doors and always has been, so it is the
-   * first thing a navigation change strands. `config/organisation.test.ts`
-   * holds the other half — that `panesFor` offers a row to get there.
+   * `PANE_HOME` answered one of four surfaces for each of these and the rail
+   * lit the icon that owned them. Settings replaces the rail while it is
+   * open, so nothing in the rail is current for a pane — and a row that lit
+   * for one would be a row claiming a page that is not on screen.
    */
-  test("the Vault is listed by the Organisation panel", () => {
-    expect(destinationAt("/configuration/vault")).toBe("organisation");
+  test("and none of them lights a row in the rail", () => {
+    expect(every.filter((at) => destinationAt(`/configuration/${at}`) !== null)).toEqual([]);
   });
 });
 
@@ -154,37 +156,29 @@ describe("which surface a path is in", () => {
     expect(DESTINATIONS.map((d) => d.id)).not.toContain(destinationAt("/"));
   });
 
-  /* ── The second panel's indexes, until it has none ──────────────────────
-     Four surfaces no rail row points at. They are what keeps fifteen panes
-     indexed between the rail shrinking and the Settings menu existing, and
-     they are deleted with `RailPanel`. */
-  test("the configuration panes are listed by the panel that holds them", () => {
-    expect(destinationAt("/configuration/plugins")).toBe("customize");
-    expect(destinationAt("/configuration/roles")).toBe("customize");
-    expect(destinationAt("/configuration/agents")).toBe("customize");
-    expect(destinationAt("/configuration/agent-teams")).toBe("customize");
-    expect(destinationAt("/configuration/repositories")).toBe("repos");
-    expect(destinationAt("/configuration/environments")).toBe("repos");
-    expect(destinationAt("/configuration/git-hosts")).toBe("repos");
-    expect(destinationAt("/configuration/machines")).toBe("machines");
-    expect(destinationAt("/configuration/trackers")).toBe("tasks");
-    expect(destinationAt("/configuration/people")).toBe("organisation");
-    expect(destinationAt("/configuration/teams")).toBe("organisation");
-    expect(destinationAt("/configuration/directories")).toBe("organisation");
-    expect(destinationAt("/configuration/billing")).toBe("organisation");
-    expect(destinationAt("/configuration/usage")).toBe("organisation");
-    expect(destinationAt("/configuration/server")).toBe("organisation");
-    expect(destinationAt("/configuration/vault")).toBe("organisation");
-  });
-
-  /* An address from an older build, or one somebody typed. It resolves the way
-     `Configuration.tsx` resolves it — through `paneAt`, which falls back to
-     Repositories rather than drawing an empty screen — so the index agrees
-     with the pane on screen. */
-  test("a pane nobody recognises lands wherever the pane it falls back to is", () => {
-    expect(destinationAt("/configuration/nonsense")).toBe("repos");
-    expect(destinationAt("/configuration")).toBe("repos");
-    expect(destinationAt("/configuration/integrations")).toBe("repos");
+  /**
+   * **A configuration address belongs to the Settings menu, not to the rail.**
+   *
+   * This asserted sixteen panes onto four panel surfaces — the table that
+   * told the rail which icon to light. Settings replaces the rail while it is
+   * open, so there is no row to light and `null` is the honest answer; which
+   * row of the Settings menu is current is `SettingsRail`'s, through
+   * `paneAt`.
+   *
+   * Asserted rather than deleted: a surface quietly coming back here would
+   * mean the rail drawing a mark for a page that has replaced it.
+   */
+  test("every configuration address is the Settings menu's, including the ones nobody recognises", () => {
+    for (const at of ["plugins", "repositories", "machines", "people", "vault", "server", "trackers"]) {
+      expect(destinationAt(`/configuration/${at}`)).toBeNull();
+    }
+    /* An address from an older build, or one somebody typed. `paneAt` still
+       falls back to a real pane — `Configuration.tsx` draws it and the menu
+       marks it — and the rail is still nobody's. */
+    expect(destinationAt("/configuration/nonsense")).toBeNull();
+    expect(destinationAt("/configuration")).toBeNull();
+    expect(paneAt("/configuration/nonsense")).toBe("repositories");
+    expect(paneAt("/configuration/integrations")).toBe("git-hosts");
   });
 
   /* The screens that are nobody's. Lighting a row for the account screen

@@ -67,23 +67,21 @@
  * nowhere else, which is cheaper than either side pretending.
  */
 import { type LucideIcon, Clock, ListTodo, Plus, Shapes } from "lucide-react";
-import { paneAt } from "~/ui/config/panes";
 
 /** The rail's four, by id. */
 export type DestinationId = "new" | "tasks" | "artifacts" | "schedules";
 
 /**
- * What surface a path is in — the four above, and the five the second panel
- * still draws.
+ * What surface a path is in — the four above, and the Dashboard.
  *
- * **The five are a bridge and nothing more.** `RailPanel` is a per-destination
- * surface keyed on these ids, and it is deleted with its indexes in T6; until
- * then a configuration address has to resolve to the panel that lists it or
- * fifteen panes lose the only index they have. The rail points at none of
- * them — no row carries these ids — so nothing lights for them, which is
- * already the shape the redesign ends in.
+ * **It held four more until the Settings page existed.** `RailPanel` is a
+ * per-destination surface and was the only index fifteen configuration panes
+ * had, so `customize`, `repos`, `machines` and `organisation` had to keep
+ * resolving while that was true. The Settings page draws its own
+ * sixteen-row menu now — `~/ui/SettingsRail`, rendered from `PANES` — so a
+ * `/configuration` address is that page's and no rail row is current for it.
  */
-export type Surface = DestinationId | "home" | "customize" | "repos" | "machines" | "organisation";
+export type Surface = DestinationId | "home";
 
 export type Destination = {
   id: DestinationId;
@@ -113,57 +111,23 @@ export const DESTINATIONS: Destination[] = [
 ];
 
 /**
- * Which configuration pane the second panel lists, while there is one.
- *
- * **This table has no future and says so.** Its job was to tell the rail which
- * of eight icons to light for a `/configuration/*` address, and to tell the
- * panel beside it which index to draw. The icons have gone; the panel has not
- * yet, and nothing else indexes these panes until the Settings menu does. So
- * what is left is the second half, kept verbatim so that no pane loses its door
- * mid-rewrite, and deleted whole with `RailPanel`.
- *
- * `config/panes.ts` records what this guards against by name: the Vault sat in
- * the index looking reachable while the only door to it was a menu row called
- * *Settings*, and when Settings emptied out the Vault had no index at all. **A
- * pane is reachable when something draws a row for it** — being listed is not
- * being reachable, and that is true of this table in both directions.
- */
-const PANE_HOME: Record<string, Surface> = {
-  skills: "customize",
-  plugins: "customize",
-  roles: "customize",
-  "agent-teams": "customize",
-  agents: "customize",
-  repositories: "repos",
-  environments: "repos",
-  "git-hosts": "repos",
-  machines: "machines",
-  trackers: "tasks",
-  people: "organisation",
-  teams: "organisation",
-  directories: "organisation",
-  billing: "organisation",
-  usage: "organisation",
-  server: "organisation",
-  vault: "organisation",
-};
-
-/**
  * Which surface a path is in.
  *
  * A workspace keeps the Dashboard's — you are still in Dashboard when you are
  * reading one — and so does `/`, which is the organisation row at the top of
  * the rail rather than a row among the four. `null` is for the screens that are
  * nobody's: the account, the style page, the connect and setup screens, and
- * Updates. Nothing as current is the honest answer there.
+ * Updates — and for every `/configuration` address, which the Settings menu
+ * indexes rather than the rail. Nothing as current is the honest answer in
+ * both cases.
  */
 export function destinationAt(path: string): Surface | null {
-  if (path.startsWith("/configuration")) {
-    /* Through `paneAt`, so this agrees with the pane the screen actually
-       draws. An address from an older build, or one somebody typed, falls back
-       to a real pane — and the index has to be the one that holds *that* one. */
-    return PANE_HOME[paneAt(path)] ?? null;
-  }
+  /* **A configuration address is the Settings page's, and no rail row is
+     it.** `PANE_HOME` used to map every pane onto the rail icon that owned
+     it; the Settings menu is the index now and it replaces the rail rather
+     than lighting a row in it, so there is nothing here to answer. Which row
+     of *that* menu is current is `SettingsRail`'s, through `paneAt`. */
+  if (path.startsWith("/configuration")) return null;
   const found = DESTINATIONS.find((d) => path.startsWith(d.href));
   if (found) return found.id;
   if (path === "/" || path.startsWith("/sessions")) return "home";
