@@ -24,17 +24,17 @@
  * genuinely *what a self-hoster saw before any of this existed* rather than
  * what the current build happens to produce.
  *
- * ## What is skipped at the bottom, and why it is here
+ * ## What is at the bottom, and why it is here
  *
- * T10 — the one branch in `Gate` that mounts the flow — is **not done**.
- * The last block is its acceptance criterion, written in advance and
- * skipped: the same states with `billingUrl` set must draw the onboarding
- * instead. Un-skipping it is how whoever finishes T10 knows they have.
+ * T10 — the one branch in `Gate` that mounts the flow — **has landed**, and
+ * the last block is its acceptance criterion: the same states with
+ * `billingUrl` set draw the onboarding instead. It was written in advance
+ * and skipped, and un-skipping it is how T10 knew it was done.
  *
- * It is written now rather than later because the goldens above are only
- * worth something with it: a `Gate` that had stopped branching entirely and
- * drew the self-hosted chain for everybody satisfies every assertion above.
- * The pair is the test.
+ * It is here rather than in a file of its own because the goldens above are
+ * only worth something with it: a `Gate` that had stopped branching
+ * entirely and drew the self-hosted chain for everybody satisfies every
+ * assertion above. The pair is the test.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -178,25 +178,43 @@ describe("a self-hosted Firetower, after this release", () => {
   });
 
   /**
-   * **What `Gate` does today while `/bootstrap` has not answered**, recorded
-   * because T10 changes it and the change should be deliberate.
+   * **What `Gate` does while `/bootstrap` has not answered — the one thing
+   * on this surface T10 moved, moved on purpose.**
    *
-   * Pending and failed are both `boot.data === undefined`. The
-   * no-organisation door already holds for both — `9caa6d4f` is that line,
-   * written for the pending half only and shipping the bug twice — and the
-   * wizard does not: it draws.
+   * The previous revision of this test recorded the old answer: the door
+   * held, the wizard drew. It was written down precisely so that changing
+   * it would be an edit somebody made rather than a diff nobody read. This
+   * is that edit.
    *
-   * **T10 extends the hold to the wizard**, because the alternative is a
-   * cloud customer getting the self-hoster's finishing screen for a frame
-   * and then the tower, which is the defect this work removes arriving as a
-   * flash instead of a screen. What it costs a self-hoster is a blink on a
-   * slow `/bootstrap`, which is unauthenticated, cheap, served by the same
-   * process and already retried four times with backoff.
+   * Pending and failed are both `boot.data === undefined`. The door already
+   * held for both — `9caa6d4f` is that line, written for the pending half
+   * only and shipping the bug twice — and the wizard did not. **T10 extends
+   * the hold to the wizard**, because the alternative is a cloud customer
+   * getting the self-hoster's finishing screen for a frame and then the
+   * tower: the defect this whole release removes, arriving as a flash
+   * instead of as a screen.
+   *
+   * **What it costs a self-hoster, stated rather than waved past.** A blink,
+   * on a read that is unauthenticated, cheap, served by the same process
+   * that just answered `/auth/me` and `/setup`, and already retried four
+   * times with backoff. A `/bootstrap` that stays refused while those two
+   * answer is a deployment half up; it is the one shape of outage this
+   * trades against, and it buys the guarantee that no cloud customer is
+   * ever shown a screen chosen by a read that had not come back.
+   *
+   * The four goldens above are unaffected and must stay so: they are taken
+   * from an **answered** self-hosted `/bootstrap`, which is every self-hosted
+   * page load that is working at all.
    */
-  it("holds at the door and draws the wizard, while the deployment has not answered", () => {
+  it("holds at the door and at the wizard, while the deployment has not answered", () => {
     expect(draw("memberless", undefined)).toBe("");
-    expect(draw("needsNaming", undefined)).toContain("Name this Firetower");
-    expect(draw("namedNotOnboarded", undefined)).toContain("is set up");
+    expect(draw("needsNaming", undefined)).toBe("");
+    expect(draw("namedNotOnboarded", undefined)).toBe("");
+    /* The control, and without it all three hold for a `Gate` that had
+       stopped drawing anything. The same three states on an answered
+       self-hosted read are the wizard and the door, byte for byte, above. */
+    expect(draw("needsNaming", SELF_HOSTED)).toContain("Name this Firetower");
+    expect(draw("namedNotOnboarded", SELF_HOSTED)).toContain("is set up");
   });
 });
 
@@ -229,7 +247,7 @@ describe("a self-hosted Firetower, after this release", () => {
  * self-hosted versions of those three states, and they are what that gate
  * row should have been.
  */
-describe.skip("the same three states on the cloud", () => {
+describe("the same three states on the cloud", () => {
   /**
    * **The control on every golden above.**
    *

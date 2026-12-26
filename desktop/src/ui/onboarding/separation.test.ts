@@ -136,6 +136,23 @@ describe("the onboarding is mounted in one place", () => {
    */
   const MOUNTS = ["App.tsx", "ui/Connect.tsx"];
   const READERS = ["ui/CloudSignIn.tsx", "ui/cloud-signin.test.tsx"];
+  /**
+   * **The flow's one mount in the product, which is T10 and is this
+   * list's whole reason for existing.**
+   *
+   * `Gate.tsx` imports `Flow` rather than `Onboarding`: the surface is
+   * drawn by the flow, and the flow is drawn by one condition in one file.
+   * It is kept apart from `MOUNTS` because the two lists answer different
+   * questions — *who draws the chrome* and *who decides a customer is in
+   * the onboarding at all* — and only the second one can put the tower on
+   * a self-hosted box.
+   *
+   * **A second name here is the review**, and a much harder one than a
+   * second `MOUNTS` entry: the deployment question is answered off
+   * `/bootstrap` in one place, and two places is two answers that are free
+   * to disagree.
+   */
+  const FLOW = ["ui/Gate.tsx"];
 
   /** Files importing anything under `ui/onboarding/`, by path. */
   const importers = everythingElse(SRC)
@@ -166,13 +183,49 @@ describe("the onboarding is mounted in one place", () => {
 
   /** And everything else that reaches into the directory is named too. */
   it("is read from the sites named here and nowhere else", () => {
-    expect(importers).toEqual([...MOUNTS, ...READERS].sort());
+    expect(importers).toEqual([...MOUNTS, ...READERS, ...FLOW].sort());
+  });
+
+  /**
+   * **The flow is mounted from one file, and that file is `Gate`.**
+   *
+   * Asserted separately from the list above because it is the rule the
+   * whole separation rests on. `OnboardingPreview` mounts `Flow` too and is
+   * inside the directory, behind `import.meta.env.DEV` at its one call
+   * site — so it is not in `everythingElse` and cannot widen this.
+   */
+  it("mounts the flow itself only from Gate", () => {
+    const mounting = everythingElse(SRC)
+      .filter(({ text }) => /(?:from|import\()\s*["'][^"']*ui\/onboarding\/Flow["']/.test(text))
+      .map((f) => f.path.split(sep).join("/"))
+      .sort();
+    expect(mounting).toEqual(FLOW);
+  });
+
+  /**
+   * **And the condition it is mounted behind**, read off the source,
+   * because the shape of that condition is the self-hosted guarantee.
+   *
+   * Two halves, both required and neither sufficient. `billingUrl` is the
+   * deployment's own answer about itself — never `deploymentMode()`, which
+   * is hardcoded `"self-hosted"` and would get every cloud customer
+   * backwards. And the hold: `boot.data` is undefined while the read is
+   * pending *and* while it has failed, and a guard that asked only about
+   * pending reads a failure as *this deployment sells nothing*, which is
+   * `9caa6d4f` shipped a third time.
+   */
+  it("mounts it behind the deployment's own answer, with the hold in front", () => {
+    const gate = readFileSync(join(SRC, "ui/Gate.tsx"), "utf8");
+    expect(gate).toContain("boot.data?.billingUrl");
+    expect(gate).toContain("boot.isPending || boot.isError");
+    expect(gate).not.toContain("deploymentMode");
+    expect(gate).not.toContain("config/organisation");
   });
 
   /* The control: a filter that matched nothing would make both lists empty
      and both assertions a comparison of two empty arrays. */
   it("found the importers it is asserting about", () => {
-    expect(importers.length).toBeGreaterThanOrEqual(4);
+    expect(importers.length).toBeGreaterThanOrEqual(5);
   });
 
   it("is not reachable from Routes.tsx", () => {

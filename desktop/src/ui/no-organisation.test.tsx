@@ -25,6 +25,23 @@
  *
  * `renderToStaticMarkup` with a seeded cache, as the rest of `ui/` does —
  * there is no DOM in this suite.
+ *
+ * ## Which deployment these are driven on, after T10
+ *
+ * The door, the wizard and `OrgRevoked` are **self-hosted screens** now.
+ * Where `/bootstrap` answers a `billingUrl`, `Gate` draws the onboarding in
+ * place of all three, so a case about one of them is a case about a
+ * deployment that sells nothing — and `gate()` defaults to that, where it
+ * used to default to a cloud bootstrap and nobody noticed. See its note:
+ * three of the cases below are the QA plan's named self-hosted
+ * no-regression gate, and until this release they were all cloud.
+ *
+ * Several cases below now come in pairs, one deployment each. That is on
+ * purpose and it is the only thing keeping either half honest: *the door,
+ * not the wizard* holds for a `Gate` that had stopped drawing the flow, and
+ * *the flow, not the wizard* holds for one that had stopped drawing the
+ * door. Neither holds for one that fell through to the wizard, which is the
+ * dead end all six sections of this file are about.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -205,11 +222,38 @@ function body(): React.ReactNode {
   return <main data-testid="the-work">the work</main>;
 }
 
-/** The gate, inside the providers the window draws it in. */
+/**
+ * The gate, inside the providers the window draws it in.
+ *
+ * **`billingUrl` defaults to null — a self-hosted deployment — and it did
+ * not use to.**
+ *
+ * It defaulted to `BILLING`, so every case in this file that did not say
+ * otherwise was driving a **cloud** bootstrap. That was invisible while
+ * `Gate` drew the same four screens either way. It stopped being invisible
+ * with T10, which mounts the onboarding for a cloud session that has not
+ * finished onboarding, and it turned out to matter most where it was least
+ * expected: the three cases the QA plan names as the **self-hosted**
+ * no-regression gate — *still asks a first administrator to name the
+ * Firetower*, *still finishes setting up an installation that is named but
+ * not onboarded*, *still draws the wizard for a trusted proxy's caller* —
+ * were all cloud, and so tested nothing about a self-hosted deployment at
+ * all.
+ *
+ * The door, the wizard and `OrgRevoked` are **self-hosted screens now**:
+ * where this deployment sells organisations, `Gate` draws the flow in place
+ * of all three. So the default is the deployment they are reached on, and a
+ * case that wants the other one says `BILLING` and says why.
+ *
+ * What the cloud half of each of those states draws instead is
+ * `onboarding/self-hosted-gate.test.tsx`'s last block, which is T10's
+ * acceptance criterion and is the control on four goldens taken from this
+ * same seeding.
+ */
 async function gate(
   orgs: typeof ACME[],
   {
-    billingUrl = BILLING as string | null,
+    billingUrl = null as string | null,
     bootstrap = "answered" as Bootstrap,
     looking = undefined as typeof ACME | null | undefined,
     setup = {} as SetupAnswer,
@@ -262,7 +306,8 @@ async function gateGiven(
   chrome: OrgChrome,
   {
     hash = "#/",
-    billingUrl = BILLING as string | null,
+    /** Self-hosted, for the reason [`gate`] gives above. */
+    billingUrl = null as string | null,
     setup = {} as SetupAnswer,
   }: { hash?: string; billingUrl?: string | null; setup?: SetupAnswer } = {},
 ): Promise<{ html: string; client: QueryClient }> {
@@ -392,40 +437,53 @@ describe("the door", () => {
     expect(html).toContain(`${WESTLABS} is set up`);
   });
 
-  /** Every string and every id the approved drawing names, verbatim. */
-  it("says what the drawing says, where organisations can be bought", async () => {
-    const { html } = await gate([]);
-    expect(html).toContain(">Set up an organisation<");
-    expect(html).toContain("Or wait for an invitation to ana@acme.com.");
-    expect(html).toContain(">Set one up<");
-    expect(html).toContain(">Sign out<");
+  /**
+   * **Where organisations can be bought there is no door at all now, and
+   * this is the case that used to pin its strings.**
+   *
+   * It asserted the approved drawing's buying half — *Set up an
+   * organisation* over *Set one up*, routing to `/organisation/pay` — and
+   * that half is unreachable after T10: `Gate` draws the onboarding for a
+   * memberless session wherever `billingUrl` is set, so `NoOrganisation`
+   * can only ever be rendered with it null. The four ids are named here
+   * anyway, as **absent**, because a reader of the approved artifact will
+   * come looking for them and is owed the answer in the file that had them.
+   *
+   * **What replaced the strings.** The flow's own copy module is where the
+   * first screen a cloud customer now sees is pinned —
+   * `onboarding/onboarding-copy.ts`, checked by
+   * `onboarding/surface.test.tsx` — and which screen it is at all is
+   * `onboarding/self-hosted-gate.test.tsx`'s criterion. Nothing is left
+   * unpinned by this; it is pinned a module along, where the screen went.
+   *
+   * The rail and the money line it also carried moved to the self-hosted
+   * half below, which is the half that still draws.
+   *
+   * `NoOrganisation.tsx` itself is deliberately **not** edited. Its
+   * `billingUrl` ternary is dead on one side now, and cutting it is a
+   * tidy-up with its own blast radius on a file three generations of this
+   * bug are documented in. Dead and named beats edited in a routing ticket.
+   */
+  it("is not the door at all where organisations can be bought", async () => {
+    const { html } = await gate([], { billingUrl: BILLING });
+    expect(html).toContain('data-testid="onboarding"');
+    /* Neither half of the door, and neither heading. */
+    expect(html).not.toContain("Set up an organisation");
+    expect(html).not.toContain("You are not in an organisation");
+    expect(html).not.toContain(">Set one up<");
     for (const id of [
       "org-unplaced",
       "org-unplaced-wait",
       "org-unplaced-create",
       "org-unplaced-signout",
     ]) {
-      expect(html, `${id} is missing`).toContain(`data-testid="${id}"`);
+      expect(html, `${id} is still drawn`).not.toContain(`data-testid="${id}"`);
     }
-    /* The rail is not drawn, which the drawing's state table says as
-       *absent* rather than as a styling note: with no organisation there is
-       no mark to put in it. */
-    /* **Re-pointed: `org-control` has not been rendered by anything since
-       the organisation became a row.** The testid is `nav-home` now, and the
-       old string never matched `org-control-name` either — the closing quote
-       stops it — so this assertion has been true of every render for the
-       wrong reason. The rail itself is named as well as the row, because
-       *the rail is not drawn* is the claim. */
-    expect(html).not.toContain('data-testid="nav-home"');
-    expect(html).not.toContain('data-testid="nav-rail"');
-
-    /* **And the line that said where the money goes is gone.**
-       `You pay for it on firetower.com.` stopped being true when the control
-       stopped opening a browser: nothing leaves for a billing site any more.
-       Asserted as absent rather than deleted quietly, because it is a string
-       a reader of the approved artifact will go looking for. */
-    expect(html).not.toContain('data-testid="org-unplaced-where"');
-    expect(html).not.toContain("You pay for it on");
+    /* And not the wizard either, which is what falling past the flow would
+       have found: this is a cloud `/setup` answering `completed: false`
+       with the installation named, which is the bait the header describes. */
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain('data-testid="the-work"');
   });
 
   /**
@@ -440,11 +498,36 @@ describe("the door", () => {
     const { html } = await gate([], { billingUrl: null });
     expect(html).toContain(">You are not in an organisation<");
     expect(html).toContain("Ask an administrator to invite ana@acme.com.");
+    expect(html).toContain('data-testid="org-unplaced"');
+    expect(html).toContain('data-testid="org-unplaced-wait"');
     expect(html).toContain('data-testid="org-unplaced-signout"');
+    expect(html).toContain(">Sign out<");
     expect(html).not.toContain('data-testid="org-unplaced-create"');
     expect(html).not.toContain('data-testid="org-unplaced-where"');
     expect(html).not.toContain("Set up an organisation");
     expect(html).not.toContain("You pay for it on");
+
+    /* **The rail is not drawn**, which the drawing's state table says as
+       *absent* rather than as a styling note: with no organisation there is
+       no mark to put in it. `org-control` has not been rendered by anything
+       since the organisation became a row — the testid is `nav-home` now —
+       so the rail itself is named as well as the row.
+
+       It was asserted on the buying half, which T10 made unreachable, so it
+       moved to the half that still draws. */
+    expect(html).not.toContain('data-testid="nav-home"');
+    expect(html).not.toContain('data-testid="nav-rail"');
+
+    /* **And the line that said where the money goes is gone.**
+       `You pay for it on firetower.com.` stopped being true when the
+       control stopped opening a browser. Asserted as absent rather than
+       deleted quietly, because it is a string a reader of the approved
+       artifact will go looking for. Moved here with the rail, for the same
+       reason.
+
+       And the tower is not on this box, whatever else is. */
+    expect(html).not.toContain('data-testid="onboarding"');
+    expect(html).not.toContain('class="sc"');
   });
 
   /**
@@ -497,19 +580,33 @@ describe("the door", () => {
   });
 
   /**
-   * **The control, and the case above is worth nothing without it.**
+   * **The control, and the two cases above are worth nothing without it.**
    *
-   * The deployment in that fixture genuinely is a cloud one — `billingUrl`
-   * is set — so what the failed read cost somebody was the half of the door
-   * that lets them buy. Without this, the assertion above would hold for a
-   * fixture that never had anything to sell, and for a `Gate` that had
-   * stopped drawing the door at all.
+   * They assert that an unanswered `/bootstrap` draws *nothing* — and
+   * nothing is also what a `Gate` that had stopped drawing anything at all
+   * produces. This is the same seeding with the read **answered**, so the
+   * hold above is a hold rather than a hole.
+   *
+   * **What it draws is the onboarding now, and that is the whole of what
+   * moved here.** The case used to assert the door's buying half, because
+   * that is what a cloud deployment answered with before T10. The claim is
+   * unchanged and is the one that matters: what a failed read cost somebody
+   * on a deployment that sells organisations was **the screen they were
+   * owed**, and a guard that read failure as *sells nothing* told a paying
+   * customer to go and ask an administrator for an invitation. The screen
+   * they are owed is now the flow.
+   *
+   * The self-hosted half of the same control is `leaves the self-hosted
+   * half exactly where it was`, below, which still draws the door.
    */
-  it("still draws the buying half once the same read answers", async () => {
-    const { html } = await gate([]);
-    expect(html).toContain(">Set up an organisation<");
-    expect(html).toContain('data-testid="org-unplaced-create"');
+  it("draws the screen a cloud customer is owed once the same read answers", async () => {
+    const { html } = await gate([], { billingUrl: BILLING });
+    expect(html).toContain('data-testid="onboarding"');
+    /* The sentence the failed read used to produce, which is the defect
+       `9caa6d4f`'s second half was about and must never be what a cloud
+       customer is shown. */
     expect(html).not.toContain("Ask an administrator to invite ana@acme.com.");
+    expect(html).not.toContain("You are not in an organisation");
   });
 
   /**
@@ -623,9 +720,34 @@ describe("a session whose last organisation has just been deleted", () => {
   it("reaches the door and not the setup wizard", async () => {
     const { html } = await gateGiven(afterTheDelete());
     expect(html).toContain('data-testid="org-unplaced"');
-    expect(html).toContain(">Set up an organisation<");
+    /* **The self-hosted heading, where it used to be the buying one.** The
+       case ran on a cloud bootstrap because that was `gateGiven`'s default
+       — see its note — and the heading it asserted was the half T10 made
+       unreachable. The claim it exists for is *the door, not the wizard*,
+       and that is what is asserted on each deployment. */
+    expect(html).toContain(">You are not in an organisation<");
     expect(html).not.toContain("is set up");
     expect(html).not.toContain("Name this Firetower");
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
+  /**
+   * **And the same delete on a deployment that sells organisations**, which
+   * is where the owner actually pressed the button this whole section is
+   * about.
+   *
+   * The pair is the test. The case above holds for a `Gate` that had
+   * stopped drawing the flow, and this one holds for a `Gate` that had
+   * stopped drawing the door; neither holds for one that fell through to
+   * the wizard, which is the dead end 0.82.0 shipped and the only thing
+   * both deployments must agree on.
+   */
+  it("reaches the onboarding, and still not the wizard, where they can be bought", async () => {
+    const { html } = await gateGiven(afterTheDelete(), { billingUrl: BILLING });
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain("Name this Firetower");
+    expect(html).not.toContain('data-testid="org-unplaced"');
     expect(html).not.toContain('data-testid="the-work"');
   });
 
@@ -678,19 +800,46 @@ describe("a session whose last organisation has just been deleted", () => {
   });
 
   /**
-   * **And the way out of the door still works from here**, which is the
-   * owner's realistic next act: delete one, make another.
+   * **The way out still works from here**, which is the owner's realistic
+   * next act: delete one, make another.
    *
-   * `NoOrganisation`'s *Set one up* navigates to `/organisation/pay`, and
-   * that screen is behind the **same** predicate this change widened. Pinned
-   * because the two are only connected by that one expression: narrow the
-   * buy branch back to `unplaced` and the door would still draw while its
-   * own button led nowhere, which is the dead end this ticket is about
-   * wearing a different screen.
+   * **What this used to pin, and why it could not stay.** The door's *Set
+   * one up* navigated to `/organisation/pay`, and `BuyOrganisation` was
+   * behind the **same** predicate the delete fix widened — so the two were
+   * connected by one expression and nothing else, and narrowing that
+   * expression would have left the door drawing while its own button led
+   * nowhere. The case asserted `org-step` at that address.
+   *
+   * **T10 removes the coupling rather than re-points it.** The onboarding
+   * is one surface reached from the **state**, at any address: there is no
+   * second screen behind a second address for the door to get out of step
+   * with, so the failure this was written to catch can no longer be built.
+   * What is asserted instead is the thing that is still worth holding — the
+   * same session reaches the flow at that address too, which is the state
+   * term rather than an address term doing the mounting.
+   *
+   * **And the self-hosted half is a real claim rather than a copy of it.**
+   * A self-hoster who has that address in their history gets the door that
+   * is true for them and never the purchase, which is `Gate`'s "hardest
+   * rule in the brief" asserted at the one address where breaking it would
+   * be invisible.
    */
-  it("can still reach the screen its own button leads to", async () => {
+  it("reaches the flow from the address the door's control used", async () => {
+    const { html } = await gateGiven(afterTheDelete(), {
+      hash: "#/organisation/pay",
+      billingUrl: BILLING,
+    });
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
+  it("gives a self-hoster at that address the door, and never a purchase", async () => {
     const { html } = await gateGiven(afterTheDelete(), { hash: "#/organisation/pay" });
-    expect(html).toContain('data-testid="org-step"');
+    expect(html).toContain('data-testid="org-unplaced"');
+    expect(html).toContain(">You are not in an organisation<");
+    expect(html).not.toContain('data-testid="org-step"');
+    expect(html).not.toContain('data-testid="onboarding"');
     expect(html).not.toContain("is set up");
     expect(html).not.toContain('data-testid="the-work"');
   });

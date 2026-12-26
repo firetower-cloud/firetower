@@ -97,6 +97,7 @@ import { usePathname } from "~/shims/next-navigation";
 import { NoOrganisation } from "~/ui/NoOrganisation";
 import { BuyOrganisation } from "~/ui/BuyOrganisation";
 import { Setup } from "~/ui/Setup";
+import { Flow } from "~/ui/onboarding/Flow";
 import { ReplacePassword } from "~/ui/ReplacePassword";
 import { navigate } from "~/shims/next-navigation";
 import type { Backend } from "~/fleet";
@@ -202,6 +203,71 @@ export function Gate({
    * win is the one that records the payment. `BuyOrganisation` resolves
    * that itself — a held return beats everything — and passing `unpaid`
    * alongside is harmless. */
+  /* **The one branch that mounts the new onboarding, and the hold in front
+   * of it.** T10.
+   *
+   * `beforeTheProduct` is every state that draws one of the four screens
+   * below rather than the work: in no organisation, in one nobody has paid
+   * for, in one that has not finished being set up, or back from the
+   * provider with a payment to record. It is the union of the conditions on
+   * the three branches underneath, written once so that what is held and
+   * what is replaced cannot come apart.
+   *
+   * **`memberless && buyingAnOrganisation` is not a term, and that is the
+   * one condition below that is not reproduced.** `/organisation/pay` was
+   * the door one step through, and the door and the step were two surfaces;
+   * the onboarding is one, reached from the state rather than from an
+   * address, and `memberless` already covers everybody who used to press
+   * that control. The address keeps working — it is `memberless` at a path
+   * nothing branches on — and `NoOrganisation` still routes to it for a
+   * self-hoster, for whom nothing about this changed.
+   *
+   * **`/organisation/paid` is a term**, for the reason the branch below
+   * gives in full: somebody coming back from the provider has paid and is
+   * not recorded yet, and the screen that records it has to be the one that
+   * wins. `Flow` resumes a held return itself — `heldReturn()`, then
+   * `recordAndRent` — so the rule survives whole rather than being
+   * re-derived.
+   *
+   * **And the hold is in front of all four screens now, not only the
+   * door.** `boot.data` is undefined while the read is pending *and* while
+   * it has failed, and neither is *this deployment sells nothing*; the door
+   * has held for both since `9caa6d4f`'s second half, and the wizard did
+   * not. Letting the wizard through on an unanswered read is a cloud
+   * customer getting the self-hoster's finishing screen for a frame and
+   * then the tower — this work's defect arriving as a flash instead of as a
+   * screen. What it costs a self-hoster is a blink on a `/bootstrap` that is
+   * unauthenticated, cheap, served by the same process and already retried
+   * four times with backoff. `onboarding/self-hosted-gate.test.tsx` records
+   * both halves of that trade.
+   *
+   * It is **behind** `locked`: a password the server will not accept any
+   * work under is replaced before anything else, on cloud as on a
+   * self-hosted box, and `ReplacePassword` is the same form either way. */
+  const beforeTheProduct =
+    payingForAnOrganisation ||
+    ((memberless || !!unpaid || setup) && !path.startsWith("/account"));
+
+  if (ready && beforeTheProduct) {
+    if (boot.isPending || boot.isError) return null;
+    if (boot.data?.billingUrl) {
+      return (
+        <Flow
+          email={email}
+          onSignOut={onForgot}
+          /* **A reload, as `onDone` below is and for its reason.** The
+             organisation, the subscription, the agent account and
+             `setup.completed` are all written by the time this runs, and
+             what is stale is this client's idea of every one of them.
+             Navigating would re-enter `Gate` against a `/setup` that still
+             says *not finished*, which is this branch again — the flow
+             drawn over a flow that is done. */
+          onLanded={() => window.location.assign("/")}
+        />
+      );
+    }
+  }
+
   if (
     ready &&
     boot.data?.billingUrl &&
