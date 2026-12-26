@@ -32,7 +32,7 @@ import {
   useInstallWorker,
   useProbeHost,
 } from "~/api/generated/hosts/hosts";
-import type { Compute, Diagnosis, ShapeCode } from "~/api/generated/model";
+import type { Compute, Diagnosis, ProviderStatus, ShapeCode } from "~/api/generated/model";
 import {
   useCreateMyOrganisation,
   useOpenPaymentPage,
@@ -54,6 +54,10 @@ import { Where } from "~/ui/onboarding/steps/Where";
 import { Computer } from "~/ui/onboarding/steps/Computer";
 import { Pay, type PayState } from "~/ui/onboarding/steps/Pay";
 import { Agent } from "~/ui/onboarding/steps/Agent";
+import { Code } from "~/ui/onboarding/steps/Code";
+import { useConnect } from "~/ui/config/connect";
+import { useListRepos } from "~/api/generated/repos/repos";
+import { useListProviders } from "~/api/generated/providers/providers";
 import { useHostReadiness, useListHosts } from "~/api/generated/hosts/hosts";
 import { useSignAgentIn } from "~/api/generated/agents/agents";
 import { useCreateAccount, useUpdateAccount } from "~/api/generated/accounts/accounts";
@@ -72,6 +76,22 @@ import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
  * condition inside a component.
  */
 const SHIPPED = new Set(["claude-code", "codex"]);
+
+/**
+ * A stand-in host, for the render before `/providers` has answered.
+ *
+ * `useConnect` is a hook and must be called on every render, so it needs a
+ * host before there is one. Nothing is ever started against this: the step
+ * only draws a host it actually found in the list.
+ */
+const FALLBACK_HOST = {
+  id: "",
+  kind: "github",
+  label: "GitHub",
+  connected: false,
+  auth: "device" as const,
+  authModes: [],
+} as unknown as ProviderStatus;
 
 export function Flow({
   start = "task",
@@ -357,6 +377,28 @@ export function Flow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chosenAgent?.kind, machineReady]);
 
+  /**
+   * **The git hosts, and the one hook that connects any of them.**
+   *
+   * `useConnect` returns a node rather than a component precisely so it can
+   * be dropped into a screen that draws its own rows, which is what `code`
+   * is. Both ways in come across unchanged: a device code takes over the
+   * screen and a pasted token stays inline.
+   *
+   * It wants a host, so the hook is called for whichever one is being
+   * connected — GitHub where nothing has been pressed yet, because that is
+   * the primary and the hook has to be called unconditionally.
+   */
+  const providers = useListProviders({ query: { enabled: step === "code" } });
+  const gitHosts = providers.data ?? [];
+  const [connectingKind, setConnectingKind] = useState("github");
+  const gitHost =
+    gitHosts.find((h) => h.kind === connectingKind) ?? gitHosts[0] ?? FALLBACK_HOST;
+  const connect = useConnect(gitHost);
+  const repos = useListRepos({
+    query: { enabled: step === "code" && gitHosts.some((h) => h.connected) },
+  });
+
   const connectTheirComputer = async () => {
     setTold(null);
     const typed = parseDestination(answers.address);
@@ -407,6 +449,28 @@ export function Flow({
       onBack={() => go(previous(step, own))}
       onSignOut={onSignOut}
     >
+      {step === "code" && (
+        <Code
+          hosts={gitHosts}
+          repos={repos.data ?? []}
+          chosen={answers.repo}
+          onConnect={(host) => {
+            setConnectingKind(host.kind);
+            /* The hook is bound to `theHost`, which this render has just
+               changed — so the start is deferred by one render rather than
+               firing against the host that was selected a moment ago. */
+            setTimeout(() => connect.start(), 0);
+          }}
+          onChoose={(slug) => answer({ repo: slug, noCode: false })}
+          onUse={() => go(next("code", own))}
+          onNoCode={() => {
+            answer({ repo: "", noCode: true });
+            go(next("code", own));
+          }}
+          connecting={connect.node}
+        />
+      )}
+
       {step === "agent" && (
         <Agent
           agents={agents}

@@ -4399,6 +4399,59 @@ html[data-shell="browser"] .sheet {
     color: var(--color-bone);
   }
 
+  /* ── The repository list, and the two quieter hosts ──────────────
+     `code`. GitLab and Gitea sit side by side under GitHub, which is the
+     primary: three equal buttons would be a question with three answers
+     when almost everybody wants the first. */
+  .ob-alt-host {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 50px;
+    padding: 0 15px;
+    border-radius: 25px;
+    background: var(--color-panel);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    font-size: 1rem;
+    color: var(--color-bone);
+  }
+  .ob-alt-host:hover {
+    background: var(--color-raise);
+  }
+  .ob-repos {
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+    border-radius: 18px;
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .ob-repos button {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
+    min-height: 48px;
+    padding: 0 10px;
+    border-radius: 9px;
+    text-align: left;
+    font-size: 0.96875rem;
+    color: var(--color-bone);
+  }
+  .ob-repos button:hover {
+    background: var(--color-raise);
+  }
+  .ob-repos button[data-on="true"] {
+    background: var(--color-raise);
+  }
+  /* A repository name is the one thing on this list and it can be long. */
+  .ob-repos button > span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   /* ── The scene column ────────────────────────────────────────────
      The sky is painted on this element rather than on the SVG, so the
      corners stay rounded while the picture bleeds to the edges under

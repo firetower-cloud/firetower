@@ -360,6 +360,19 @@ const AGENT = {
   ],
 };
 
+/**
+ * The `code` step's repository list.
+ *
+ * `.ob-repos button > span` is the one carrying the symptom: a repository
+ * slug is the only thing on each row and it can be long, so without the
+ * ellipsis it pushes the tick off the end of the row it belongs to.
+ */
+const CODE_STEP = {
+  file: "./onboarding/steps/Code.tsx",
+  token: 'className="ob-repos"',
+  rules: [".ob-alt-host", ".ob-repos", ".ob-repos button", ".ob-repos button > span"],
+};
+
 const SCREENS = [
   DISCOVER,
   TAKE,
@@ -371,6 +384,7 @@ const SCREENS = [
   COMPUTER,
   PAY,
   AGENT,
+  CODE_STEP,
 ];
 
 describe("the rules the plugin screens are drawn with", () => {
