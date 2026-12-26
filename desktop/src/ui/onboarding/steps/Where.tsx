@@ -15,20 +15,24 @@
  * goes through `api/money.ts`, where *the symbol is never ours* is written
  * down.
  *
- * ## When there are no prices to show yet
+ * ## When there are no prices to show
  *
- * `list_shapes` is behind `may_rent`, which wants an administrator of an
- * organisation, and this step comes **before** `pay` creates one. So on a
- * signup the catalogue answers 403 and there is nothing to price.
+ * `list_shapes` is readable here — it takes `State` rather than `Acting`
+ * and asks `may_read_the_catalogue`, which wants only that somebody is
+ * signed in, because a price list is not a purchase. That change was made
+ * for this step: it comes **before** `pay` creates an organisation, and
+ * under `may_rent` it had a catalogue it could not read.
  *
- * The option is still drawn — the deployment does rent, and only this
- * person's standing is missing — but without a figure and without the size
- * grid, because the alternative is inventing a price, and the one kind of
- * string that must never be invented is money. The size is then chosen at
- * `pay`, which is where the purchase flow already draws the catalogue and
- * where it is readable. `machine-catalogue.ts` is where *refused* is kept
- * apart from *absent*, and the hand-back flags this as the one place the
- * drawing and the server's permissions disagree.
+ * **The refusal path stays, because a refusal is still possible.** The
+ * supplier can be unreachable, a deployment can lose its configuration, and
+ * a self-hosted installation never mounts these routes at all. Where the
+ * catalogue cannot be read the option is still drawn — the deployment does
+ * rent, and what is missing is the answer rather than the capability — but
+ * without a figure and without the size grid, because the alternative is
+ * inventing a price and money is the one string that must never be
+ * invented. The size is then chosen at `pay`.
+ *
+ * `machine-catalogue.ts` is where *refused* is kept apart from *absent*.
  */
 import { Check } from "lucide-react";
 import type { Shape } from "~/api/generated/model";

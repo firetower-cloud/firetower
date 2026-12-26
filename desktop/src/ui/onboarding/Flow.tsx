@@ -107,6 +107,27 @@ export function Flow({
   const shapes = offeredShapes(catalogue.data ?? []);
 
   /**
+   * **The cheapest size is chosen for them, once there is a catalogue.**
+   *
+   * The prototype opens on *Small* — `size: 0` — so arriving at `where`
+   * shows a price rather than a question with no answer. The catalogue is a
+   * request, so there is a render before it answers; this fills the choice
+   * in on the render it arrives, and only if nothing has been chosen.
+   *
+   * It never overrides a choice and it never fires on the own-computer
+   * path, which are the two ways an auto-selection goes wrong: changing
+   * somebody's answer under them, and answering a question they have
+   * already answered differently.
+   */
+  const first = shapes[0];
+  useEffect(() => {
+    if (!first || answers.shape || answers.own) return;
+    setAnswers((a) =>
+      a.shape || a.own ? a : { ...a, shape: first.code, size: first.displayName },
+    );
+  }, [first, answers.shape, answers.own]);
+
+  /**
    * **Connecting a computer of their own, and handing off rather than
    * waiting.**
    *

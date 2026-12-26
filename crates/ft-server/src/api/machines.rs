@@ -46,7 +46,7 @@
 //! screen — they go to the log, trimmed, and this side says what happened
 //! in its own voice.
 
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use ft_core::lease::{Lease, LeaseRef, ReleaseOutcome, Shape, ShapeCode};
@@ -60,6 +60,54 @@ use crate::accounts::User;
 use crate::auth::Principal;
 use crate::machines::{copy, AcquireError, Denied, MachinePermission, MachineSupplier};
 use crate::AppState;
+
+/// Whoever is asking, if they may read the price list.
+///
+/// **Signed in, and nothing more.** It is deliberately not [`may_rent`],
+/// and the separation is the point: `may_rent` means *administrator of an
+/// organisation* and must go on meaning that for the three handlers that
+/// actually spend money. Reading what a machine costs is not renting one.
+///
+/// ## Why this is not a disclosure
+///
+/// `CloudSupplier::catalogue` sends exactly one query parameter,
+/// `tenantId`, sourced from `FIRETOWER_CLOUD_TENANT` — process-wide
+/// deployment configuration captured at start-up. **Nothing caller-derived
+/// reaches the upstream request**: no organisation, no user, no session, no
+/// header. Two callers of one installation produce a byte-identical
+/// upstream request, so whatever the backend varies by tenant cannot vary
+/// between them.
+///
+/// The response is not proxied either. It is parsed into
+/// `wire::MachineCatalogue` and only `catalogue.shapes` is returned, so any
+/// field the backend adds that [`Shape`] does not declare is dropped by
+/// serde and never reaches a client. `Shape` is a closed allowlist and it
+/// lives in this repository. The one quota on the wire,
+/// `entitlements.maxAttachedMachines`, is dropped before this handler sees
+/// it.
+///
+/// And the gate had no confidentiality value to give up: anybody may create
+/// their own free organisation in one call and administer it, which is what
+/// reading this list required.
+///
+/// ## What it is for
+///
+/// The onboarding asks *where should it run* **before** it asks anybody to
+/// pay, so at that point there is no organisation and no membership and
+/// therefore no `admin` role. Under `may_rent` the step had a price list it
+/// could not read, and the interface had to choose between showing no
+/// figure and inventing one.
+fn may_read_the_catalogue(principal: &Principal) -> ApiResult<&User> {
+    principal.user.as_ref().ok_or_else(|| {
+        ApiError::new(
+            // `Forbidden`, never `Unauthorized`, for `may_rent`'s reason:
+            // the interface reads a 401 as a session that has ended and
+            // signs somebody out of everything.
+            ErrorCode::Forbidden,
+            copy::NOBODY_IS_SIGNED_IN_TO_RENT,
+        )
+    })
+}
 
 /// Whoever is asking, if they may rent.
 ///
@@ -176,10 +224,17 @@ pub struct Released {
     ),
 )]
 pub(super) async fn list_shapes(
-    Acting(state): Acting<AppState>,
+    // **`State`, not `Acting`.** `Acting<AppState>` refuses a caller who is
+    // acting in no organisation before any handler runs, and the onboarding
+    // asks what a machine costs before it has made one. Nothing below
+    // touches an organisation-scoped component: `supplier` reads the
+    // installation's own, and the catalogue is the installation's price
+    // list. `isolation::resolution::WITHOUT_AN_ORGANISATION` is where this
+    // is written down and held.
+    State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Shape>>> {
-    may_rent(&principal)?;
+    may_read_the_catalogue(&principal)?;
     // **An empty catalogue is a 200, not a 404 and not a 502.** Firetower
     // Cloud may have no sizes published — which is its state for as long as
     // stock is being arranged — and "nothing to rent right now" is a list
@@ -688,6 +743,103 @@ mod tests {
                 &["standard-4x16".into(), "standard-4x16-2".into()]
             ),
             "standard-4x16-3"
+        );
+    }
+
+    /// **The three handlers that spend money still ask [`may_rent`], and
+    /// the one that does not spend money asks the other predicate.**
+    ///
+    /// This is a ratchet rather than a description, and it is written
+    /// because the gap it closes was real: **nothing in this suite asserted
+    /// any of these four lines**, so deleting `may_rent(&principal)?;` from
+    /// `rent_machine` left the build green. That predates the catalogue
+    /// change, and splitting one predicate into two is exactly the kind of
+    /// edit that widens it — the next person to reach for
+    /// `may_read_the_catalogue` is one line away from putting it on a
+    /// handler that acquires a machine.
+    ///
+    /// Textual, in the shape of
+    /// `isolation::resolution::the_handlers_that_take_no_organisation_are_named`:
+    /// the question is about the source, so the source is what is read. A
+    /// test that called the handlers would need a pool, a supplier and a
+    /// principal apiece to assert one line each.
+    #[test]
+    fn the_handlers_that_spend_money_still_ask_may_rent() {
+        let whole = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api/machines.rs"),
+        )
+        .expect("this module");
+        /* **The handlers only, not this module's tests.** The last handler
+           in the file would otherwise run to the end of it and swallow the
+           assertions below, which name both predicates and would satisfy
+           every check about themselves. That is how the first draft of this
+           passed over `release_machine`. */
+        let body = whole
+            .split_once("#[cfg(test)]")
+            .map(|(before, _)| before)
+            .expect("this module has tests");
+
+        /// The handler's body: from its `async fn` to the next one.
+        fn body_of<'a>(src: &'a str, name: &str) -> &'a str {
+            let at = src
+                .find(&format!("async fn {name}("))
+                .unwrap_or_else(|| panic!("{name} is no longer a handler in this module"));
+            let rest = &src[at..];
+            /* To the next item at column zero, which is the next handler,
+               the next `fn`, or whatever follows the last one. */
+            let end = rest[1..]
+                .match_indices("\n")
+                .find(|(i, _)| {
+                    let after = &rest[1 + i + 1..];
+                    after.starts_with("async fn ")
+                        || after.starts_with("pub(super) async fn ")
+                        || after.starts_with("fn ")
+                        || after.starts_with("/// ")
+                })
+                .map(|(i, _)| i + 1)
+                .unwrap_or(rest.len());
+            &rest[..end]
+        }
+
+        /* The control: without it, a `body_of` that returned an empty
+           string would satisfy every `!contains` below and three quarters
+           of this test. */
+        assert!(
+            body_of(body, "rent_machine").len() > 200,
+            "`body_of` is not finding handler bodies, so the assertions \
+             below are about empty strings"
+        );
+
+        for name in ["rent_machine", "resize_machine", "release_machine"] {
+            assert!(
+                body_of(body, name).contains("may_rent(&principal)"),
+                "{name} no longer asks `may_rent`. It acquires, resizes or \
+                 releases a machine, and `may_rent` is what makes that an \
+                 administrator's act. `may_read_the_catalogue` is for the \
+                 price list and asserts only that somebody is signed in — \
+                 it is not a substitute here."
+            );
+            assert!(
+                !body_of(body, name).contains("may_read_the_catalogue("),
+                "{name} asks `may_read_the_catalogue`, which only asserts \
+                 that somebody is signed in. On cloud that is anybody with \
+                 an email address, and this handler spends money."
+            );
+        }
+
+        /* The other half, so the pair cannot both be satisfied by a module
+           where every predicate was deleted. */
+        assert!(
+            body_of(body, "list_shapes").contains("may_read_the_catalogue(&principal)"),
+            "`list_shapes` no longer asks `may_read_the_catalogue`. It is \
+             the one handler here that may be read without an organisation, \
+             and it is still behind being signed in."
+        );
+        assert!(
+            !body_of(body, "list_shapes").contains("may_rent("),
+            "`list_shapes` asks `may_rent` again, which wants an \
+             administrator of an organisation — and the onboarding asks \
+             what a machine costs before it has made one."
         );
     }
 }

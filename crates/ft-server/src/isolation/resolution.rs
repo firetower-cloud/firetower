@@ -1205,6 +1205,25 @@ fn every_installation_keyed_component_is_moved_by_acting_in() {
 ///   and it is the one entry a reviewer should not skim.
 const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
     (
+        "api/machines.rs",
+        "list_shapes",
+        "**A price list, and the installation's own.** `supplier` reads \
+         `state.machines`, which is deployment configuration captured at \
+         start-up, and `CloudSupplier::catalogue` sends exactly one query \
+         parameter — `tenantId`, from `FIRETOWER_CLOUD_TENANT`. Nothing \
+         caller-derived reaches the upstream request, so two callers of one \
+         installation produce a byte-identical one; the response is \
+         re-serialised through `Shape`, a closed allowlist in this \
+         repository, so a field the backend adds never reaches a client. \
+         It is on this list because the onboarding asks *where should it \
+         run* **before** it asks anybody to pay, so there is no \
+         organisation and no membership to act in — and `Acting` refuses \
+         that caller before `may_read_the_catalogue` ever runs. The three \
+         handlers that spend money keep `Acting` and keep `may_rent`, and \
+         `the_handlers_that_spend_money_still_ask_may_rent` is what holds \
+         them there",
+    ),
+    (
         "api.rs",
         "bootstrap",
         "Outside the gate entirely — a client has to be able to tell one \
