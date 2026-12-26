@@ -25,17 +25,41 @@
  * position: `⌘K` opens the palette, `⌘N` starts a workspace, `⌘\` toggles the
  * panel for as long as there is one to toggle.
  *
- * ## Hover previews, and so does focus
+ * ## It is always open, and it is the panel's width
  *
- * With the panel collapsed, pointing at a destination floats its panel in
- * without navigating; with it open, pointing does nothing but highlight.
- * Pressing it commits. It is a convenience rather than a load-bearing thing —
- * the rail works without it — but **focus does exactly what hover does**, so
- * nothing in here is reachable by pointer only. 180ms in and 240ms out, with
- * the panel itself cancelling both, so a diagonal path from an icon to a row
- * does not flicker.
+ * There is no 50px icon-only state and no hover-to-reveal. The rail was a
+ * 50px column of icons that floated a second 252px panel in when you pointed
+ * at it, and the owner's complaint was the pair: two surfaces, one of which
+ * appeared under the pointer, where one straightforward menu would do.
+ *
+ * So the rail takes `--panel`'s width — `--rail` is that value now, from one
+ * declaration, so the two cannot drift apart while the panel is still being
+ * taken apart — and every row is an icon **and** a name. That is the whole of
+ * what the previous width bought: labels were withheld because 50px could not
+ * hold them, and the tooltip was the only place a destination said what it
+ * was.
+ *
+ * **At every width.** No breakpoint collapses it, hides it or turns it back
+ * into icons. A rail that is sometimes a different control is the thing being
+ * removed, not a smaller version of it.
+ *
+ * ## The second panel stopped being collapsible, and that is forced
+ *
+ * The panel had three ways to shut and **one way back for a pointer**:
+ * hovering a rail icon floated it in as a preview, and the glyph on that
+ * preview's head pinned it. Retiring hover retires that route — and the
+ * window's title bar, which held the other one, draws nothing at all in a
+ * browser. A control that shuts a surface with no way to reopen it is a
+ * one-way door, and the surface behind this one is the only index fifteen
+ * configuration panes have until the Settings page exists.
+ *
+ * So the panel is drawn whenever there is something to draw. The head's
+ * toggle, the title bar's toggle and `⌘\` go with the state they were three
+ * doors to. They were controls over scaffolding: the panel is deleted with
+ * its indexes, and `⌘\` inside a workspace is the workbench's and is
+ * untouched.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import { navigate, usePathname } from "~/shims/next-navigation";
 import { useFleet, waitingIn, type Backend } from "~/fleet";
@@ -43,7 +67,6 @@ import { installedApp } from "~/installed-app";
 import { isGlobalMod } from "~/platform";
 import { useStart } from "~/start";
 import { DESTINATIONS, destinationAt, type Surface } from "~/ui/destinations";
-import { usePanel } from "~/ui/panel";
 import { OrgControl } from "~/ui/OrgSwitcher";
 import { useOrgs } from "~/ui/orgs";
 import { Palette } from "~/ui/Palette";
@@ -81,11 +104,13 @@ import { RailPanel } from "~/ui/RailPanel";
  * this would otherwise claim — which is the order `Chat.tsx` and
  * `ArtifactTab.tsx` already read it in.
  */
-export type RailKey = { at: "palette" } | { at: "new" } | { at: "panel" } | null;
+export type RailKey = { at: "palette" } | { at: "new" } | null;
 
 export function railKey(
   e: { key: string; ctrlKey: boolean; altKey: boolean; metaKey: boolean },
-  where: { installed: boolean; inTerminal: () => boolean; path: string },
+  /** `path` is kept on the shape the handler passes; nothing left here reads
+   *  it, because the one key that was path-sensitive was `⌘\`. */
+  where: { installed: boolean; inTerminal: () => boolean; path?: string },
 ): RailKey {
   if (!where.installed) return null;
   /* The *global* modifier only. ⌃ is the inspector's inside a workspace, and
@@ -105,13 +130,14 @@ export function railKey(
   /* **Inside the terminal ⌘K clears the buffer**, which is shipped behaviour
      and stays — the guard above has already returned by then, and `Shell.tsx`
      stops the key reaching here at all. Everywhere else it opens the palette. */
+  /* **`⌘\` is not the rail's any more.** It toggled the second panel, and the
+     panel has no collapsed state to toggle into — see the note at the top of
+     this file. Inside a workspace the backslash was always the workbench's,
+     collapsing the inspector, and that is unchanged: `workbenchKey` claims it
+     there and this never did. */
   const k = e.key.toLowerCase();
   if (k === "k") return { at: "palette" };
   if (k === "n") return { at: "new" };
-  /* The workbench owns the backslash inside a workspace — there it is the
-     inspector rail that collapses, which is the one the width is being argued
-     over. */
-  if (e.key === "\\" && !where.path.startsWith("/sessions")) return { at: "panel" };
   return null;
 }
 
@@ -127,67 +153,16 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
      machine-wide count. */
   const elsewhere = fleet.some((f) => f.backend.id !== backend.id && f.backend.reach === "live" && waitingIn(f.sessions) > 0);
 
-  /* Which destination the panel is showing, when it is not the one you are
-     in. Null means "the one you are in". */
-  const [peek, setPeek] = useState<Surface | null>(null);
-  const [pinned, setPinned] = usePanel(path);
   /* ⌘K. It lived in `Palette.tsx` with nothing importing it, no key opening
      it and nothing rendering it — so the tooltip-shaped promise of a palette
      has been in the tree for some time without one existing. */
   const [palette, setPalette] = useState(false);
 
-  /* Hysteresis. One timer, because a pointer leaving an icon and arriving at
-     the panel fires both edges and whichever lands last has to win. */
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const hold = () => clearTimeout(timer.current);
-  /**
-   * Whether pointing at a destination should preview it.
-   *
-   * | panel | preview |
-   * |---|---|
-   * | open | **no**, for every destination — the panel is already on screen |
-   * | collapsed | **yes**, for every destination, the one you are on included |
-   *
-   * It used to preview any destination but the active one even with the
-   * panel open, so running the pointer down the rail on the way somewhere
-   * swapped a panel somebody had chosen to keep open out from under them.
-   * Before that it was "anything but the one you are on", which made the
-   * active destination the one place a collapsed panel could never be
-   * glimpsed — exactly the case somebody with the panel shut is in most of
-   * the time. Focus follows the same rule.
-   */
-  const previews = !pinned;
-
-  const startPeek = (to: Surface) => {
-    hold();
-    if (!previews) return;
-    timer.current = setTimeout(() => setPeek(to), 180);
-  };
-  const showPeek = (to: Surface) => {
-    hold();
-    setPeek(previews ? to : null);
-  };
-  const endPeek = () => {
-    hold();
-    timer.current = setTimeout(() => setPeek(null), 240);
-  };
-  useEffect(() => hold, []);
-
-  /* Leaving a destination is leaving its preview. Without this, pressing an
-     icon would navigate *and* keep showing the panel of wherever the pointer
-     drifted to on the way back. */
-  useEffect(() => setPeek(null), [path]);
-
-  /* **Pressing a destination navigates and nothing else.** The panel is
-     open or shut because somebody chose it, and that choice persists. What
-     a collapsed panel gives up is not the ability to see what is in a
-     destination — hovering previews it — only the ability to see it without
-     asking. The toggle and `⌘\` are the two things that change the choice. */
-  const go = (href: string) => {
-    hold();
-    setPeek(null);
-    navigate(href);
-  };
+  /* **Pressing a row navigates, and that is all pointing at one does now.**
+     The hysteresis timer, the peek state and the floating preview have gone
+     with the collapsed rail: there is nothing to reveal, so there is nothing
+     for a pointer to reveal it with. */
+  const go = (href: string) => navigate(href);
 
   /* The panel's find glyph opens the same palette the key does. An event
      rather than a prop: the panel is three components down and nothing else
@@ -201,7 +176,6 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setPeek(null);
         setPalette(false);
         return;
       }
@@ -217,30 +191,29 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
       if (!act) return;
       e.preventDefault();
       if (act.at === "palette") setPalette((o) => !o);
-      else if (act.at === "new") start();
-      else {
-        setPeek(null);
-        setPinned(!pinned);
-      }
+      else start();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const showing = peek ?? here ?? "home";
+  const showing = here ?? "home";
   /* **No panel once the membership behind this organisation has gone.** Its
      reads are refused too, and a list of the organisation you have been
      removed from, beside the surface saying so, is the defect wearing the
      fix's clothes. */
   const revoked = org.chrome.at === "gone";
-  const floating = !pinned && !!peek;
 
   return (
     <>
       <nav
-        aria-label="Destinations"
-        onMouseLeave={endPeek}
-        className="rail relative z-5 flex w-(--rail) shrink-0 flex-col items-center gap-1 pt-0.5 pb-3.5"
+        /* **Firetower, not *Destinations*.** The rail holds more than the four
+           places: the organisation above them, the workspaces below, and two
+           menus at the foot. Naming it for one of its parts is what an
+           icon-only column could get away with. */
+        aria-label="Firetower"
+        data-testid="nav-rail"
+        className="rail relative z-5 flex w-(--rail) shrink-0 flex-col px-2 pt-0.5 pb-3.5"
       >
         {/* **Above the destinations, and nothing at all with one
             organisation.** The rail is the one piece of chrome both
@@ -249,22 +222,19 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
             `~/ui/OrgSwitcher`. */}
         <OrgControl />
 
-        {DESTINATIONS.map((d) => (
-          <RailButton
-            key={d.id}
-            icon={d.icon}
-            label={d.label}
-            on={d.id === here}
-            peeked={peek === d.id && previews}
-            onPick={() => go(d.href)}
-            onPoint={() => startPeek(d.id)}
-            onFocus={() => showPeek(d.id)}
-          />
-        ))}
+        <div className="flex flex-col gap-px pt-2">
+          {DESTINATIONS.map((d) => (
+            <RailRow
+              key={d.id}
+              id={d.id}
+              icon={d.icon}
+              label={d.label}
+              on={d.id === here}
+              onPick={() => go(d.href)}
+            />
+          ))}
+        </div>
 
-        {/* Nothing sits at the foot of the rail but the avatar, so the spacer
-            is unconditional again. It was skipped while Organisation was a
-            destination drawn with `mt-auto`, which took the room first. */}
         <span className="flex-1" />
 
         <ProfileMenu backend={backend} waitingElsewhere={elsewhere} onSwitch={onSwitch} onForgot={onForgot} />
@@ -272,82 +242,59 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
 
       <Palette open={palette} onClose={() => setPalette(false)} />
 
-      {(pinned || floating) && !revoked && (
-        <RailPanel
-          at={showing}
-          floating={floating}
-          stale={backend.reach === "unreachable"}
-          /* **Both directions, because the panel's head draws both.** It used
-             to be given only the collapse — the way back was the title bar's
-             toggle, and a browser has no title bar. Pinning from a preview
-             clears the peek for the same reason collapsing does: a pinned
-             panel is the destination you are *in*, and leaving the peek set
-             would snap it over the moment the pointer left. */
-          pin={{
-            pinned,
-            set: (next) => {
-              setPeek(null);
-              setPinned(next);
-            },
-          }}
-          onEnter={hold}
-          onLeave={endPeek}
-        />
+      {/* **The second panel, while it still has indexes to carry.** Not in a
+          workspace: the sheet there is a conversation and the room belongs to
+          it, which is the one thing the panel's per-path answer was ever
+          really saying. And nothing once the membership behind this
+          organisation has gone — its reads are refused too, and a list of the
+          organisation you were removed from, beside the surface saying so, is
+          the defect wearing the fix's clothes. */}
+      {!path.startsWith("/sessions") && !revoked && (
+        <RailPanel at={showing} stale={backend.reach === "unreachable"} />
       )}
     </>
   );
 }
 
 /**
- * One destination.
+ * One destination: an icon and its name.
  *
- * The icon is drawn heavier than an icon inside a list — 1.8, and 2 when it is
- * the one you are on — because a rail icon is read before it is clicked and
- * there is no label under it to help. That is why these do not go through
- * `Icon`, which exists to stop exactly this kind of per-site weight: the rule
- * it enforces is right, and this is the one surface that argues with it.
+ * `.prow` — the row shape the panel, the menus and the Settings index all use,
+ * at 36px with a 9px gap. The rail used to draw `.rbtn`, a 34px square holding
+ * a 20px glyph at a heavier stroke, on the argument that a rail icon with no
+ * label under it is read before it is clicked and needs the help. There is a
+ * label now, so the icon sits at the weight every other icon in the product
+ * sits at and the row is the shape every other row is.
  *
- * **The title is the label and nothing else.** It used to append a keycap when
- * the window was listening for one; there are no number keys now, so the
- * tooltip has one thing to say. `STYLE.md`'s fifth rule is that the window says
- * what it can do, and a keycap for a key nothing binds is that rule inverted.
+ * `aria-label` as well as the visible name, because the two are the same
+ * string and nothing should have to infer that from the text node.
  */
-function RailButton({
+function RailRow({
+  id,
   icon: Glyph,
   label,
   on,
-  peeked,
   onPick,
-  onPoint,
-  onFocus,
 }: {
+  id: string;
   icon: LucideIcon;
   label: string;
   on: boolean;
-  peeked: boolean;
   onPick: () => void;
-  onPoint: () => void;
-  onFocus: () => void;
 }) {
   return (
     <button
       onClick={onPick}
-      onMouseEnter={onPoint}
-      onFocus={onFocus}
-      aria-current={on ? "page" : undefined}
+      aria-current={on ? true : undefined}
       aria-label={label}
       title={label}
-      data-peek={peeked}
-      className="rbtn"
+      data-testid={`nav-${id}`}
+      className="prow"
     >
-      {/* **No dot can appear on a destination**, in any state. The one mark
-          the rail ever carried — *a newer build is out* — is on the avatar
-          now, beside the menu row that says which version.
-          
-          That includes a schedule waiting to be approved. A proposal is
-          announced where a held skill's is: a *Waiting for you* section in
-          the panel that destination owns, and nothing above it. */}
-      <Glyph size={20} strokeWidth={on ? 2 : 1.8} aria-hidden />
+      <span className="ic">
+        <Glyph size={17} strokeWidth={1.6} aria-hidden />
+      </span>
+      <span className="nm">{label}</span>
     </button>
   );
 }

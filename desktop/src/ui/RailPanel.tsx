@@ -37,8 +37,6 @@ import {
   KeyRound,
   Monitor,
   Network,
-  PanelLeft,
-  PanelLeftClose,
   Pencil,
   Puzzle,
   Server,
@@ -81,35 +79,11 @@ import { useEndWorkspace } from "~/ui/end";
 import { useQueryClient } from "@tanstack/react-query";
 import { getListSessionsQueryKey, renameSession } from "~/api/generated/sessions/sessions";
 
-/**
- * Whether the panel is pinned open, and the one control that changes it.
- *
- * **Both directions, carried together, because the head draws whichever one
- * is not already true.** It used to be a bare `onCollapse`, which is the only
- * half a pinned panel needs — and a browser has no title bar to hold the
- * other half, so an unpinned panel could be reopened by `⌘\` and by nothing a
- * pointer could reach. See `~/ui/Titlebar`.
- */
-export type Pin = { pinned: boolean; set: (pinned: boolean) => void };
-
-export function RailPanel({
-  at,
-  floating,
-  stale,
-  pin,
-  onEnter,
-  onLeave,
-}: {
+export function RailPanel({ at, stale }: {
   at: Surface;
-  /** Over the sheet rather than beside it: the panel is collapsed and this is
-   *  a preview, so it floats rather than pushing the page sideways. */
-  floating: boolean;
   /** This Firetower is not answering. The rows stay with what was last known
    *  on them, dimmed — a list that empties itself reads as work being lost. */
   stale: boolean;
-  pin: Pin;
-  onEnter: () => void;
-  onLeave: () => void;
 }) {
   return (
     <aside
@@ -119,20 +93,12 @@ export function RailPanel({
          `rail-panel` is what §01 calls it. */
       data-rail-panel=""
       data-testid="rail-panel"
-      onMouseEnter={onEnter}
-      onMouseLeave={onLeave}
-      onFocusCapture={onEnter}
-      /* Pinned, the 8px between the panel and the sheet is the panel's: the
-         sheet has no margin of its own, so that with the panel collapsed it
-         sits the rail's 8px from the icons and no more. See `--rail`. */
-      className={
-        floating
-          ? "panel-float absolute top-0 bottom-3 left-(--rail) z-20 flex w-(--panel) flex-col overflow-hidden"
-          : "mr-2 flex w-(--panel) shrink-0 flex-col overflow-hidden"
-      }
+      /* The 8px between the panel and the sheet is the panel's: the sheet has
+         no margin of its own. */
+      className="mr-2 flex w-(--panel) shrink-0 flex-col overflow-hidden"
     >
       <div className={`flex min-h-0 flex-1 flex-col ${stale ? "stale" : ""}`}>
-        <Contents at={at} stale={stale} pin={pin} />
+        <Contents at={at} stale={stale} />
       </div>
     </aside>
   );
@@ -160,16 +126,16 @@ const PANEL_NAME: Record<Surface, string> = {
   organisation: "Organisation",
 };
 
-function Contents({ at, stale, pin }: { at: Surface; stale: boolean; pin: Pin }) {
+function Contents({ at, stale }: { at: Surface; stale: boolean }) {
   const path = usePathname();
   /* **The composer shares the Dashboard's panel**, which is what it has always
      shown: `/new` answered `home` while Dashboard was a destination, and it is
      a destination of its own now. The surface either address opens is the list
      of what is running, so both arrive here. */
-  if (at === "home" || at === "new") return <Workspaces stale={stale} pin={pin} />;
+  if (at === "home" || at === "new") return <Workspaces stale={stale} />;
   return (
     <>
-      <Head name={PANEL_NAME[at]} pin={pin} />
+      <Head name={PANEL_NAME[at]} />
       <Scroll>
         {at === "tasks" && (
           <>
@@ -367,7 +333,7 @@ const worstFirst = (every: Workspace[]) => (a: Workspace, b: Workspace) =>
    for. `design-rules.mjs` exempts this panel and keeps counting everywhere
    else. */
 
-function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
+function Workspaces({ stale }: { stale: boolean }) {
   const path = usePathname();
   const start = useStart();
   /* The row is the way in either way; the keycap is only drawn where the key
@@ -462,7 +428,7 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
 
   return (
     <>
-      <Head name="Workspaces" pin={pin} />
+      <Head name="Workspaces" />
       {/* **Its own row.** The header already carries a name, a search and a
           collapse at 252px, and `Repository` is the longest realistic label —
           a fourth thing on that line is what overlapped the title. This
@@ -1268,36 +1234,28 @@ function whenNext(schedule: Schedule): string {
 
 /* ── The pieces every panel is made of ───────────────────────────────────── */
 
-function Head({ name, pin }: { name: string; pin: Pin }) {
+/**
+ * The head of a panel: its name, and the one glyph left on it.
+ *
+ * **The collapse has gone, in both its directions.** It was the pair of
+ * glyphs that pinned and unpinned the panel, and the panel has no collapsed
+ * state now — `Rail.tsx` carries that argument. What is left is the palette,
+ * which is a door rather than a width control.
+ */
+function Head({ name }: { name: string }) {
   return (
     <div className="rhead flex h-[38px] shrink-0 items-center gap-0.5 pr-2 pl-3.5">
       <span className="min-w-0 flex-1 truncate text-ui font-mid text-bone">{name}</span>
-      {/* **Find anything, from the panel.** The drawing puts it here beside
-          the collapse, in every destination's panel — the palette was
-          reachable only by the key, which is the one way an affordance can be
-          present and invisible at the same time. */}
+      {/* **Find anything, from the panel.** The drawing puts it here in every
+          destination's panel — the palette was reachable only by the key,
+          which is the one way an affordance can be present and invisible at
+          the same time. */}
       <Glyph
         of={Search}
         label="Find anything"
         hint={advertisedKey("K")}
         onPick={() => window.dispatchEvent(new CustomEvent("firetower:palette"))}
       />
-      {/* **One slot, and it draws the direction you are not already in.**
-          Pinned, it closes, which is what it has always done. Collapsed, this
-          panel is the preview hovering the rail opened and the only thing
-          worth offering is keeping it — so the glyph turns round rather than
-          repeating *Hide this panel* at a panel that is already hidden.
-
-          It is the whole of the pointer's way back on a served page, where
-          there is no title bar to hold the other half (`~/ui/Titlebar`), and
-          it is in the one place somebody with the panel shut is already
-          looking. Nothing moves and nothing is covered: the slot is the same
-          slot, at the end of the head the collapse was always at. */}
-      {pin.pinned ? (
-        <Glyph of={PanelLeftClose} label="Hide this panel" hint={advertisedKey("\\")} onPick={() => pin.set(false)} />
-      ) : (
-        <Glyph of={PanelLeft} label="Keep this panel open" hint={advertisedKey("\\")} onPick={() => pin.set(true)} />
-      )}
     </div>
   );
 }

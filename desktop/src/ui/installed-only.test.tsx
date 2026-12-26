@@ -352,7 +352,7 @@ const COVERED: Record<string, { how: "rendered" | "called" | "rule"; by: string;
      than left saying `rendered`: a note about coverage that is no longer true
      is the same defect as a test that no longer checks anything. */
   "src/ui/Rail.tsx": { how: "rule", by: "railKey — the gate is inside a useEffect" },
-  "src/ui/RailPanel.tsx": { how: "rendered", by: "drawn by Rail, which is pinned by default" },
+  "src/ui/RailPanel.tsx": { how: "rendered", by: "the palette keycap on its head; drawn by Rail beside it" },
   "src/ui/Resize.tsx": { how: "rendered", by: "the window's own resize strips" },
   "src/ui/Shell.tsx": { how: "rule", by: "terminalKey — the gate is inside xterm's key handler" },
   "src/ui/Titlebar.tsx": { how: "rendered", by: "the whole bar — it draws nothing at all in a browser" },
@@ -741,12 +741,27 @@ describe("the app updating itself", () => {
 /* ── 4 · The shortcuts ─────────────────────────────────────────────────── */
 
 describe("the shortcuts, where they are drawn", () => {
-  /* The bar's own toggle keeps its keycap in the window. In a browser there
-     is no bar to carry one at all — the panel's head holds both directions
-     of this control now, and the panel's glyphs are asserted below. */
-  it("advertises the window's keys in the title bar, where there is one", async () => {
+  /**
+   * **Re-pointed: the bar has no keycap left to withhold.**
+   *
+   * It asserted `Hide the panel  ⌘\` in the window against an empty string in
+   * a browser. The toggle has gone with the panel's collapsed state — there
+   * was one pointer route back from a collapsed panel, the hover preview, and
+   * retiring hover retired it — so the window half would fail and the browser
+   * half would have gone on passing over an empty string, which it does for
+   * every reason at once.
+   *
+   * What the pair is about is unchanged and is now stated without a shortcut
+   * in it: the bar is the window's and a browser is given no emptied version
+   * of it. The two controls that are left on it are named, so "draws
+   * something" cannot be satisfied by a stray wrapper.
+   */
+  it("draws the bar in a window and nothing at all in a browser", async () => {
     const { app, tab } = await titlebar();
-    expect(app).toContain("Hide the panel  ⌘\\");
+    expect(app).toContain("Switch Firetower");
+    expect(app).toContain("server-mark");
+    /* And no keycap on it, in the client that would have had one. */
+    expect(app).not.toContain("⌘\\");
     expect(tab).toBe("");
   });
 
@@ -796,14 +811,26 @@ describe("the shortcuts, where they are drawn", () => {
     }
   });
 
-  it("takes ⌘N, ⌘K and ⌘\\ off the panel and leaves the row and the glyphs", async () => {
+  /**
+   * **Re-pointed: ⌘\ and the control it named are both gone from the panel.**
+   *
+   * It checked three keycaps and three controls. `Hide this panel` was the
+   * collapse, which has no state to toggle into any more, and `⌘\` was its
+   * chord — so one third of each half would have been asserting over
+   * something that is not drawn in either client. The two that remain are
+   * real controls with real keys, and the pair still says what it always
+   * said.
+   */
+  it("takes ⌘N and ⌘K off the panel and leaves the row and the glyph", async () => {
     const { app, tab } = await rail();
-    for (const k of ["⌘N", "⌘K", "⌘\\"]) expect(app).toContain(k);
-    for (const k of ["⌘N", "⌘K", "⌘\\"]) expect(tab).not.toContain(k);
+    for (const k of ["⌘N", "⌘K"]) expect(app).toContain(k);
+    for (const k of ["⌘N", "⌘K"]) expect(tab).not.toContain(k);
     for (const html of [app, tab]) {
       expect(html).toContain("New workspace");
       expect(html).toContain("Find anything");
-      expect(html).toContain("Hide this panel");
+      /* The collapse, in either direction, in either client. */
+      expect(html).not.toContain("Hide this panel");
+      expect(html).not.toContain("Keep this panel open");
     }
   });
 
@@ -902,12 +929,24 @@ describe("the shortcuts, where they are listened for", () => {
     }
   });
 
-  it("and ⌘K ⌘N ⌘\\ with them", async () => {
+  /**
+   * **⌘\ has left this pair, and is asserted unbound rather than dropped.**
+   *
+   * It was the rail's toggle for the second panel's width. The panel has no
+   * collapsed state now, so a window that still swallowed the chord would be
+   * preventing a keystroke on behalf of nothing — `STYLE.md`'s fifth rule
+   * inverted, and the same defect as a keycap for a key nothing listens for.
+   * Inside a workspace the backslash is the workbench's and always was; that
+   * pair is two tests below and is untouched.
+   */
+  it("and ⌘K ⌘N with them, and ⌘\\ with neither", async () => {
     const { railKey } = await import("~/ui/Rail");
     expect(railKey(chord("k"), where(true))).toEqual({ at: "palette" });
     expect(railKey(chord("n"), where(true))).toEqual({ at: "new" });
-    expect(railKey(chord("\\"), where(true))).toEqual({ at: "panel" });
-    for (const k of ["k", "n", "\\"]) expect(railKey(chord(k), where(false))).toBeNull();
+    for (const k of ["k", "n"]) expect(railKey(chord(k), where(false))).toBeNull();
+    for (const installed of [true, false]) {
+      expect(railKey(chord("\\"), where(installed))).toBeNull();
+    }
   });
 
   /**
@@ -952,8 +991,13 @@ describe("the shortcuts, where they are listened for", () => {
     expect(railKey(local("k"), where(true))).toBeNull();
     // A focused terminal owns the keyboard.
     expect(railKey(chord("k"), { installed: true, inTerminal: () => true, path: "/" })).toBeNull();
-    // The workbench owns the backslash inside a workspace.
-    expect(railKey(chord("\\"), { installed: true, inTerminal: () => false, path: "/sessions/s_1" })).toBeNull();
+    /* **The backslash line has gone from here.** It read "the workbench owns
+       the backslash inside a workspace" and proved it by asking `railKey` for
+       `⌘\` on a `/sessions` path. `⌘\` is unbound everywhere now, so it
+       would have answered null for the trivial reason and the path guard
+       would have stopped being checked — the same trap as the ⌘8 lines
+       above. The claim it stood for is the workbench's and is asserted in
+       `workbenchKey`'s own tests below. */
     // And a chord nothing binds is nobody's.
     expect(railKey(chord("z"), where(true))).toBeNull();
   });
@@ -1047,13 +1091,28 @@ describe("what must not change", () => {
     }
   });
 
-  /* `platform.ts` decides what a modifier is *called* and is untouched by any
-     of this — which is only visible off a Mac, where the window's modifier is
-     Ctrl and is written out. The pair is the point: the name is the
-     platform's, and whether there is a shortcut at all is this ticket's. */
+  /**
+   * `platform.ts` decides what a modifier is *called* and is untouched by any
+   * of this — which is only visible off a Mac, where the window's modifier is
+   * Ctrl and is written out. The pair is the point: the name is the
+   * platform's, and whether there is a shortcut at all is this ticket's.
+   *
+   * **Re-pointed off the title bar, which has no shortcut left to name.** Its
+   * `⌘\` went with the panel's collapsed state. The rail's panel is where
+   * `⌘K` is written now, and it is the same `advertisedKey` reading the same
+   * `~/platform` — so the question is unchanged and the surface asking it is
+   * one that still asks.
+   */
   it("leaves the modifier's name to the platform", async () => {
-    const { app, tab } = await both((m) => <m.Titlebar serverId={HERE.id} onSwitch={() => {}} />, { platform: "Win32" });
-    expect(app).toContain("Ctrl+\\");
+    const { app, tab } = await both(
+      (m) => (
+        <m.StartProvider>
+          <m.Rail backend={HERE} onSwitch={() => {}} onForgot={() => {}} />
+        </m.StartProvider>
+      ),
+      { platform: "Win32" },
+    );
+    expect(app).toContain("Ctrl+K");
     expect(tab).not.toContain("Ctrl+");
   });
 });

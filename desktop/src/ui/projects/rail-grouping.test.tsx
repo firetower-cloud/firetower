@@ -131,11 +131,7 @@ async function draw({
       <start.StartProvider>
         <panel.RailPanel
           at="home"
-          floating={false}
           stale={false}
-          pin={{ pinned: true, set: () => {} }}
-          onEnter={() => {}}
-          onLeave={() => {}}
         />
       </start.StartProvider>
     </QueryClientProvider>,

@@ -34,12 +34,12 @@
 
 @theme {
   /* ── The native layer ──────────────────────────────────────────
-     A macOS sidebar is translucent, and `--color-panel` is not — it is
-     #111113 and the system is built on it being exactly that. So the rail
-     gets a *variant* rather than a redefinition: the same value at reduced
-     alpha, over which the window's own vibrancy shows through. The web build
-     never sees this and stays opaque. */
-  --color-panel-vibrant: rgb(17 17 19 / 0.72);
+     A macOS surface is translucent and `--color-panel` is not — it is #111113
+     and the system is built on it being exactly that — so anything that wants
+     the window's vibrancy behind it gets a *variant* rather than a
+     redefinition. `--color-panel-vibrant` was that variant and has gone with
+     its one reader: the floating preview the collapsed rail opened under the
+     pointer. The strip is the same idea and still drawn. */
   --color-strip: rgb(11 11 12 / 0.82);
 
   /* Chrome. The width is fixed by AppKit, not by taste: 78px is how much room
@@ -48,16 +48,22 @@
   --chrome-title: 40px;
   --chrome-lights: 78px;
 
-  /* The rail, and the panel beside it. 50px holds the 34px `.rbtn` with 8px
-     each side, and that 8px is the whole gap to whatever is next: the sheet
-     sits straight against the rail when the panel is collapsed, and the
-     pinned panel carries the same 8px on its own far side (`RailPanel`). It
-     was 62px around a button that had shrunk from 42 to 34, plus the sheet's
-     own 8px — 22px from the icons to the sheet. 252px is a workspace name and
-     a timestamp without either of them truncating at the widths people
-     actually use. */
-  --rail: 50px;
+  /* **The rail is the panel's width, from one declaration.** 252px is a
+     workspace name and a timestamp without either of them truncating at the
+     widths people actually use, and it is what the second panel has always
+     been.
+
+     It was 50px: enough for a 34px `.rbtn` with 8px each side, and no more,
+     which is why a destination had no label under it and the panel beside it
+     had to carry everything a name would have said. The owner asked for one
+     always-open menu instead of the pair, so the rail took the width and the
+     labels came with it.
+
+     `--panel` is still read by `RailPanel` and is removed with it; until then
+     this is a reference rather than a copy, so there is no second number to
+     update and no way for the two to drift. */
   --panel: 252px;
+  --rail: var(--panel);
 
   /* ── What covers what ──────────────────────────────────────────
      **Eight numbers, named, because there were four spellings of "a modal
@@ -295,7 +301,6 @@
 }
 
 [data-theme="light"] {
-  --color-panel-vibrant: rgb(255 255 255 / 0.72);
   --color-strip: rgb(236 238 241 / 0.82);
 
   /* **R = G, like the other nine.** The drawing's palette pass moved every
@@ -700,6 +705,31 @@
     background: var(--color-panel);
     color: var(--color-bone);
   }
+  /* **The two slots a row is made of.** The icon keeps its own column so the
+     names line up whether or not a row has one, and the name is the part that
+     gives way when the row is too narrow — a truncated label is readable and
+     a wrapped one changes the row's height.
+
+     They were written at each call site as utilities while the panel was the
+     only thing drawing rows. The rail, the Settings menu and the two foot
+     menus all draw them now, so the shape is said once here. */
+  .prow .ic,
+  .mrow .ic {
+    display: grid;
+    place-items: center;
+    flex: none;
+    color: var(--color-mute);
+  }
+  .prow[aria-current="true"] .ic {
+    color: var(--color-bone);
+  }
+  .prow .nm,
+  .mrow .nm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   /* A menu sits on `--color-raise` already, so its hover has to be the next
      step up rather than the same one. */
   .mrow {
@@ -708,24 +738,6 @@
   }
   .mrow:hover {
     background: var(--color-overlay);
-  }
-
-  /* The panel floating over the sheet rather than beside it: collapsed, and
-     previewing. It is the one translucent surface in the window that is not
-     the window's own vibrancy, so it is also the one that has to answer
-     `prefers-reduced-transparency` — see the foot of this file. */
-  .panel-float {
-    background: var(--color-panel-vibrant);
-    backdrop-filter: blur(28px) saturate(180%);
-    border-radius: var(--radius-sheet);
-    box-shadow: var(--shadow-float);
-    animation: panel-in 220ms var(--ease-swift);
-  }
-  @keyframes panel-in {
-    from {
-      opacity: 0;
-      transform: translateX(-14px) scale(0.985);
-    }
   }
 
   /* ── Waiting on you ────────────────────────────────────────────
@@ -2131,7 +2143,6 @@
 /* Off macOS there is no vibrancy to show through and no traffic lights to
    leave room for: the panels are solid and the title bar starts at the edge. */
 html:not([data-platform="macos"]) {
-  --color-panel-vibrant: var(--color-panel);
   --color-strip: var(--color-panel);
   --chrome-lights: 0.75rem;
 }
@@ -2171,14 +2182,6 @@ html[data-shell="browser"] .rhead {
 html[data-shell="browser"] .sheet {
   margin-top: --spacing(2);
 }
-/* And the panel that floats over it when the rail is hovered, whose top edge
-   would otherwise sit 8px above the sheet's. Unlayered, so it outranks the
-   `top-0` utility it is drawn with; the window keeps that, where both meet
-   the title bar. */
-html[data-shell="browser"] .panel-float {
-  top: --spacing(2);
-}
-
 /* With the walk stopped, working would be a solid square — the one shape the
    glyph never makes, and no longer one of the family. It keeps a quadrant
    away, and the glow does the work the movement was doing. */
@@ -2203,16 +2206,12 @@ html[data-shell="browser"] .panel-float {
   }
 }
 
-/* Asked for less transparency, which is a request and not a preference.
-   The floating panel is the only surface in the window that is translucent of
-   its own accord — everything else is the window's vibrancy, which AppKit
-   turns off for the same setting without being asked. */
-@media (prefers-reduced-transparency: reduce) {
-  .panel-float {
-    background: var(--color-panel);
-    backdrop-filter: none;
-  }
-}
+/* **Nothing here asks for less transparency any more**, and the absence is
+   deliberate rather than an oversight. The floating panel was the only
+   surface in the window translucent of its own accord; it was the preview a
+   collapsed rail opened under the pointer, and both have gone. Everything
+   else is the window's own vibrancy, which AppKit turns off for this setting
+   without being asked. */
 
 
 /* ═══════════════════════════════════════════════════════════════════

@@ -295,10 +295,11 @@ describe("one organisation", () => {
       for (const label of ["New", "Tasks", "Artifacts", "Schedules"]) {
         expect(html).toContain(`aria-label="${label}"`);
       }
-      /* `data-peek` rather than `.rbtn`: the organisation control borrows
-         the rail button's geometry and its class, so counting the class
-         would count the control this file is about. */
-      expect(html.match(/data-peek=/g) ?? []).toHaveLength(4);
+      /* Counted inside the rail's own element: the panel beside it draws
+         `.prow` rows too, and the organisation control borrows the row's
+         geometry, so an unscoped count would count both. */
+      const rail = html.slice(html.indexOf('data-testid="nav-rail"'), html.indexOf("</nav>"));
+      expect(rail.match(/class="prow"/g) ?? []).toHaveLength(4);
     }
   });
 });

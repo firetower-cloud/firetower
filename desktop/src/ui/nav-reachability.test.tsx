@@ -50,9 +50,12 @@ import { getListProjectsQueryKey } from "~/api/generated/projects/projects";
 import { getListReposQueryKey } from "~/api/generated/repos/repos";
 import { getListHostsQueryKey } from "~/api/generated/hosts/hosts";
 import { getListSkillsQueryKey } from "~/api/generated/skills/skills";
+import { readFileSync } from "node:fs";
+import type { Backend, Fleet } from "~/fleet";
 import { PANES } from "~/ui/config/panes";
 import { mayManageBilling, mayOperateDeployment, panesFor } from "~/ui/config/organisation";
 
+const HERE: Backend = { id: "s_acme", org: "Acme", user: "kevin", mark: "Ac", url: "https://acme.example", reach: "live" };
 const fleet = vi.hoisted(() => ({ rows: [] as unknown[] }));
 vi.mock("~/fleet", async (orig) => ({
   ...(await orig<typeof import("~/fleet")>()),
@@ -121,11 +124,7 @@ async function indexAt(address: string, user = ADMIN, canManageBilling = false) 
     <QueryClientProvider client={seeded(user, canManageBilling)}>
       <panel.RailPanel
         at={at}
-        floating={false}
         stale={false}
-        pin={{ pinned: true, set: () => {} }}
-        onEnter={() => {}}
-        onLeave={() => {}}
       />
     </QueryClientProvider>,
   );
@@ -346,5 +345,105 @@ describe("the deployment and role matrix", () => {
       const at = panesFor(w.mode, w.me, w.billing).map((p) => p.at);
       expect(at.includes("billing") && at.includes("server"), `${w.says} sees both conditional rows`).toBe(false);
     }
+  });
+});
+
+/**
+ * ## The rail is the one menu, and it is a door in its own right
+ *
+ * Four rows, each an icon and a name, at the panel's width and at every
+ * width. The demo line for the ticket that made it so is *open the app at
+ * 1280 and at 380; the rail is open, named and 252px wide at both, and
+ * nothing reveals on hover* — the first half is a render and the second is a
+ * question about the stylesheet, so both are asked.
+ */
+describe("the rail, as the one menu", () => {
+  async function drawRail(hash = "#/") {
+    stubWindow(hash.replace(/^#/, ""));
+    fleet.rows = [{ backend: HERE, sessions: [], error: null } satisfies Fleet];
+    const [{ Rail }, { OrgProvider }, { StartProvider }] = await Promise.all([
+      import("~/ui/Rail"),
+      import("~/ui/orgs"),
+      import("~/start"),
+    ]);
+    return renderToStaticMarkup(
+      <QueryClientProvider client={seeded(ADMIN, false)}>
+        <OrgProvider backendId={HERE.id} reach="live">
+          <StartProvider>
+            <Rail backend={HERE} onSwitch={() => {}} onForgot={() => {}} />
+          </StartProvider>
+        </OrgProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("draws four rows, each with its name beside its icon", async () => {
+    const html = await drawRail();
+    for (const [id, label] of [
+      ["new", "New"],
+      ["tasks", "Tasks"],
+      ["artifacts", "Artifacts"],
+      ["schedules", "Schedules"],
+    ]) {
+      expect(html).toContain(`data-testid="nav-${id}"`);
+      /* The name as text, not only as a label — an icon-only row with an
+         `aria-label` would satisfy the testid and is the state being
+         retired. */
+      expect(html).toContain(`<span class="nm">${label}</span>`);
+    }
+  });
+
+  /* And the row you are on says so, which is how a menu answers *where am
+     I* without a second surface. */
+  it("marks the row you are on", async () => {
+    const html = await drawRail("#/artifacts");
+    const rail = html.slice(html.indexOf('data-testid="nav-rail"'), html.indexOf("</nav>"));
+    expect(rail.match(/aria-current="true"/g) ?? []).toHaveLength(1);
+    expect(rail).toMatch(/data-testid="nav-artifacts"[^>]*aria-current="true"|aria-current="true"[^>]*data-testid="nav-artifacts"/);
+  });
+
+  /**
+   * **The width, asked of the stylesheet, because a static render has no
+   * computed styles.**
+   *
+   * Two halves: the rail is drawn at `--rail`, and `--rail` is the panel's
+   * 252px from one declaration rather than a second copy of the number.
+   */
+  it("is the panel's width, from one declaration", () => {
+    const rail = readFileSync(new URL("./Rail.tsx", import.meta.url), "utf8");
+    expect(rail).toContain("w-(--rail)");
+    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+    expect(css).toMatch(/--panel:\s*252px;/);
+    expect(css).toMatch(/--rail:\s*var\(--panel\);/);
+    /* The old value, in any spelling: 50px was the icon-only column and is
+       the thing a revert would reinstate. */
+    expect(css).not.toMatch(/--rail:\s*50px/);
+  });
+
+  /**
+   * **And nothing narrows it, at any width.** A rail that becomes a different
+   * control below a breakpoint is the thing being removed, not a smaller
+   * version of it — so no media query may name `.rail` or redeclare
+   * `--rail`.
+   */
+  it("is not narrowed by any breakpoint", () => {
+    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+    for (const block of css.split("@media").slice(1)) {
+      const body = block.slice(0, block.indexOf("\n}\n") + 1);
+      expect(body, "a media query redeclares --rail").not.toContain("--rail:");
+      expect(body, "a media query restyles .rail").not.toMatch(/\.rail[\s,{]/);
+    }
+  });
+
+  /* **Nothing reveals on hover.** The preview was a timer and a peek state in
+     the rail and a floating class on the panel; all three are gone, and the
+     class is the one a stylesheet could bring back on its own. */
+  it("reveals nothing on hover", async () => {
+    const html = await drawRail();
+    expect(html).not.toContain("data-peek");
+    expect(html).not.toContain("panel-float");
+    const rail = readFileSync(new URL("./Rail.tsx", import.meta.url), "utf8");
+    expect(rail).not.toContain("onMouseEnter");
+    expect(rail).not.toContain("setPeek");
   });
 });
