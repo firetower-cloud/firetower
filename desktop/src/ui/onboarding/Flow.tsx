@@ -201,6 +201,27 @@ export function Flow({
    * somebody's answer under them, and answering a question they have
    * already answered differently.
    */
+  /**
+   * **The chosen machine's name, from the catalogue where the blob did not
+   * carry one.**
+   *
+   * `size` rides across the provider in the held purchase, and a blob
+   * written before that key existed — or by a build that did not know about
+   * it — has only `shape`, the code. The code is enough: the catalogue is
+   * what named it in the first place. Without this the facts card read
+   * *" machine, starting"* and the `where` summary row vanished, for
+   * somebody who had just paid.
+   *
+   * **A fallback and not the source.** `where` takes the name at the moment
+   * of choosing because *the row they pressed is the row they saw*, and a
+   * price list that moved under a resumed purchase must not rename the
+   * machine on the receipt. So what was carried wins, and this answers only
+   * when nothing was.
+   */
+  const named =
+    answers.size || shapes.find((s) => s.code === answers.shape)?.displayName || "";
+  const shown = named === answers.size ? answers : { ...answers, size: named };
+
   const first = shapes[0];
   useEffect(() => {
     if (!first || answers.shape || answers.own) return;
@@ -532,7 +553,7 @@ export function Flow({
   /* Both derivations are `answers.ts`'s, which has no React in it so the
      tables can be asserted whole. All this adds is where each row goes back
      to. */
-  const summaries = saidSoFar(step, answers, order).map((said) => ({
+  const summaries = saidSoFar(step, shown, order).map((said) => ({
     ...said,
     onChange: () => go(said.step),
   }));
@@ -542,7 +563,7 @@ export function Flow({
       step={step}
       own={own}
       summaries={summaries}
-      facts={factsFor(step, answers, order)}
+      facts={factsFor(step, shown, order)}
       jobLine={ask.trim() || undefined}
       /* **No way back while the payment is being recorded**, which is
          `BuyOrganisation`'s rule kept rather than re-derived: they have been

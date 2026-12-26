@@ -240,6 +240,19 @@ const RENTS = ["rents", "rents-empty", "rents-nothing", "rents-coming-up", "memb
  */
 const CLOUD = ["cloud", "cloud-member"];
 
+/**
+ * **The scenes where this person is an ordinary member rather than an
+ * administrator.**
+ *
+ * `member` is the self-hosted one that drives the ⌘8 trap. `cloud-member`
+ * is a colleague in a cloud organisation somebody else bought — the state
+ * every invited person is in, and the one `/setup` answers
+ * `completed: false` for whenever the owner never pressed **Open
+ * Firetower**. It was reading `scene === "member"`, so the scene named for
+ * it answered `admin` and the state could not be produced at all.
+ */
+const MEMBER_SCENES = ["member", "cloud-member"];
+
 /* The ladder, as the catalogue answers it. Memory leads, the top shape stops
    sharing silicon — 8 cores where the column trained you to read 16 — and it
    is sold by the month, which is what makes it unresizable and what puts a
@@ -1255,12 +1268,24 @@ const server = createServer(async (req, res) => {
      real provider adds is a card form between the two, and `Held` is what
      carries the answers across either way. */
   if (req.method === "POST" && path === "/api/v1/organizations/for-me") {
-    /* Step 1 writes the organisation and the membership together, so the
-       caller stops being memberless here and starts being unpaid. The
-       server allows exactly one per account; a second call is refused, which
-       is what strands somebody who re-enters a flow holding no `orgId`. */
-    if (bought) return json(res, { code: "Conflict", message: "you already have an organisation" }, 409);
-    bought = "unpaid";
+    /* **`api::selling::register_my_organisation`'s three cases, in its
+       order**, because this one decides whether a screen is a dead end and
+       a mock that guesses at it answers the wrong question.
+       `[] => None` creates; an administrator of exactly one organisation
+       that is not the installation's is *healed* rather than refused, which
+       is what a retry after an interrupted registration does; everything
+       else — a member, or more than one membership — is
+       `ALREADY_IN_AN_ORGANISATION`. */
+    if (MEMBER_SCENES.includes(scene)) {
+      return json(
+        res,
+        { code: "InvalidRequest", message: "You are already in an organisation." },
+        400,
+      );
+    }
+    /* The heal: the organisation already written by an interrupted
+       purchase, handed back rather than duplicated. */
+    bought = bought ?? "unpaid";
     return json(res, { orgId: ORG.id, name: ORG.name });
   }
   const checkout = /^\/api\/v1\/organizations\/([^/]+)\/checkout-session$/.exec(path);
@@ -1758,7 +1783,14 @@ const server = createServer(async (req, res) => {
        without a way to be a member here, the only surface in the app that can
        be *forbidden* is the one surface nothing in the harness could reach. */
     "/api/v1/auth/me": {
-      user: { ...USER, mustChangePassword: scene === "locked", role: scene === "member" ? "member" : "admin" },
+      /* **`cloud-member` is a member**, which it was not. The role read
+         `scene === "member"`, and `member` is a self-hosted scene — so the
+         one scene named for a cloud member answered `admin` and a cloud
+         member did not exist anywhere in this harness. That is why nothing
+         caught a plain member being routed into the onboarding and asked to
+         buy an organisation they are already in. A fixture that cannot
+         express a state is not a fixture for it. */
+      user: { ...USER, mustChangePassword: scene === "locked", role: MEMBER_SCENES.includes(scene) ? "member" : "admin" },
       /* **Where this session is, which `organization` below does not answer.**
          Three fields here name an organisation and they answer three
          questions: `current` is the one being looked at, `organizations` is
@@ -1778,7 +1810,7 @@ const server = createServer(async (req, res) => {
       organizations:
         scene === "cloud" && !bought
           ? []
-          : [{ ...ORG, role: scene === "member" ? "member" : "admin" }],
+          : [{ ...ORG, role: MEMBER_SCENES.includes(scene) ? "member" : "admin" }],
       organization: ORG,
       /* The paywall's own field: an organisation that exists and has never
          been paid for. True only between step 1 of the purchase and the
@@ -1828,7 +1860,15 @@ const server = createServer(async (req, res) => {
          `principal.org` resolves, so `organization` is answered. That is
          exactly the shape that drew the self-hoster's finishing screen over
          a cloud purchase, and it is the one T10 has to route past. */
-      scene === "cloud"
+      /* **A colleague in somebody else's cloud organisation**, which is
+         where `completed: false` is the ordinary answer rather than a
+         half-finished signup: §6 established that the flag is only ever
+         written by somebody pressing **Open Firetower**, so every
+         organisation whose owner closed that tab answers this to every
+         member of it, for ever. */
+      scene === "cloud-member"
+        ? { needsPassword: false, needsOrganization: false, needsGithub: false, completed: false, organization: ORG, publicUrl: PUBLIC_URL }
+      : scene === "cloud"
         ? { needsPassword: false, needsOrganization: false, needsGithub: false, completed: finished, organization: bought ? ORG : null, publicUrl: PUBLIC_URL }
       /* **`organization` is answered, and it has to be.** It was null, and
          that stopped meaning *a fresh install* when `useGate` moved the

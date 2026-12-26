@@ -583,6 +583,15 @@ export function BuyOrganisation({
    *
    * Absent everywhere this flow is reached on its own, which is every
    * self-hosted path and the unpaid-administrator one.
+   *
+   * **Typed as `Held`'s own keys rather than a local list.** It was
+   * `{ ask?, own? }`, written before the blob gained `size` — so this
+   * caller could not pass one even in principle, and the machine's display
+   * name never reached the far side of its hand-off. The far side is the
+   * onboarding: `Gate` keeps `/organisation/paid` for the flow, so an
+   * unpaid administrator who pays *here* comes back *there* and read
+   * *" machine, starting"* about the machine they had just bought. Two
+   * writers, one reader, and only one of them knew about the key.
    */
   carry,
 }: {
@@ -590,7 +599,7 @@ export function BuyOrganisation({
   unpaid?: { orgId: string; name: string } | null;
   onLeave: () => void;
   onDone: () => void;
-  carry?: { ask?: string; own?: boolean };
+  carry?: Pick<Held, "ask" | "own" | "size">;
 }) {
   /**
    * **Read before the first render, not in an effect.**
@@ -894,10 +903,15 @@ export function BuyOrganisation({
         name: org.name,
         seats,
         shape,
-        /* Nothing: these four steps ask nothing the far side needs. The
-           property is required so that a caller which *does* have answers
-           cannot drop them by deleting a line — see `Held`. */
-        carry: carry ?? {},
+        /* **The machine's display name, which this flow does know.** The
+           rest of `carry` is the onboarding's and is absent here; `size`
+           is not, because the row they pressed is on this screen too and
+           the far side of the hand-off draws it. `carry` wins where it is
+           given, so a caller that has a better answer keeps it.
+
+           The property is required so that a caller which *does* have
+           answers cannot drop them by deleting a line — see `Held`. */
+        carry: { size: chosenShape?.displayName, ...carry },
       });
     } catch (e) {
       setPay(outcomeOf(e));

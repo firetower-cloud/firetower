@@ -1893,13 +1893,16 @@ describe("an organisation that was never paid for", () => {
    * **What `Gate` draws when this gate does not fire, in this cache.**
    *
    * It was the setup wizard — `${WESTLABS} is set up` — because this cache
-   * seeds `/setup` as `completed: false` with the installation named. T10
-   * is the ticket that makes that screen unreachable on a deployment that
-   * sells organisations, so the fall-through is the onboarding now. The
-   * assertion each case makes is the same one it always made: **not the
-   * buy flow**; this is only what *instead* turned out to be.
+   * seeds `/setup` as `completed: false` with the installation named, and
+   * T10 makes that screen unreachable on a deployment that sells
+   * organisations. What is left is **the product**: somebody who already
+   * has an organisation does not need one, so neither the buy flow nor the
+   * onboarding is theirs, and the honest answer is to let them in.
+   *
+   * The assertion each case makes is the one it always made — *not the buy
+   * flow*; this is only what *instead* turned out to be.
    */
-  const ORDINARY = 'data-testid="onboarding"';
+  const ORDINARY = 'data-testid="the-work"';
 
   /**
    * **Step 2, not step 1 and not step 4.**
@@ -1986,14 +1989,13 @@ describe("an organisation that was never paid for", () => {
   it("does not route a member who cannot pay into the payment flow", async () => {
     const html = await at("#/", { orgs: [MEMBER], mustSubscribe: true });
     expect(html).not.toContain('data-testid="org-step"');
-    /* What matters is that the flow they cannot finish is not drawn; which
-       screen is next is the rest of `Gate`'s business. It was the setup
-       wizard and it is the onboarding — and that is not better for them,
-       because its `pay` step would be refused too. It is a state the
-       product cannot produce, as this block's own note says: every route
-       that could add a second person to an unpaid organisation is behind
-       the same paywall, so an unpaid organisation has exactly one member
-       and they administer it. Recorded rather than designed around. */
+    /* **And neither is the onboarding**, which is the half this case
+       gained. A member cannot buy an organisation they are already in —
+       `api::selling::register_my_organisation` refuses a single `member`
+       membership — so routing them into the flow would be the same dead
+       end wearing a different screen. They get the product, refused
+       request by request, which is the honest state. */
+    expect(html).not.toContain('data-testid="onboarding"');
     expect(html).toContain(ORDINARY);
   });
 
@@ -2007,6 +2009,57 @@ describe("an organisation that was never paid for", () => {
    * `billingUrl` draws the product. The two mechanisms are the same pair
    * `Gate`'s header already describes.
    */
+  /**
+   * **A colleague is let into the product, not walked into a purchase.**
+   *
+   * Seam B, and the one state the narrowing above did not cover.
+   * `useGate().setup` is not role-scoped: a plain member of a cloud
+   * organisation whose `/setup` says `completed: false` was mounted at
+   * `task` and walked to `pay`, to buy an organisation they are already
+   * in. `api::selling::register_my_organisation` refuses a single `member`
+   * membership outright — no way forward, and the flow has no way out.
+   *
+   * **And it is the day-one state, not a corner.** §6 established that
+   * `setup.completed` is only ever written by somebody pressing **Open
+   * Firetower**, so every cloud organisation whose owner closed that tab
+   * answers `completed: false` to every member of it. Every colleague in
+   * one would have met this on their first sign-in after the release.
+   *
+   * Both halves here: not the flow, and not the self-hoster's finishing
+   * screen either — which is what the same seeding used to produce.
+   */
+  it("lets a colleague in an organisation somebody else bought reach the product", async () => {
+    const html = await at("#/", { orgs: [MEMBER] });
+    expect(html).toContain('data-testid="the-work"');
+    expect(html).not.toContain('data-testid="onboarding"');
+    expect(html).not.toContain('data-testid="org-step"');
+    expect(html).not.toContain("is set up");
+  });
+
+  /**
+   * **And an administrator who has paid and not finished**, which is the
+   * same shape from the other side: `for-me` would *heal* their
+   * organisation rather than refuse it, and then send them to the provider
+   * for a second subscription on one that already has one.
+   */
+  it("lets an administrator who already paid reach the product", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: false });
+    expect(html).toContain('data-testid="the-work"');
+    expect(html).not.toContain('data-testid="onboarding"');
+    expect(html).not.toContain("is set up");
+  });
+
+  /**
+   * **The control on both.** The one person who does need an organisation
+   * still gets the flow — otherwise the two above hold for a `Gate` that
+   * had stopped mounting it at all.
+   */
+  it("still sends somebody with no organisation into the flow", async () => {
+    const html = await at("#/");
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
   it("is never drawn on a deployment that sells nothing", async () => {
     const html = await at("#/", { orgs: [ACME], mustSubscribe: true, billingUrl: null });
     expect(html).not.toContain('data-testid="org-step"');
@@ -2029,11 +2082,16 @@ describe("an organisation that was never paid for", () => {
     const html = await at("#/", { orgs: [ACME], mustSubscribe: false });
     expect(html).not.toContain('data-testid="org-step"');
     expect(html).toContain(ORDINARY);
-    /* **And once it has also finished onboarding, the work.** The other
-       end of §6, and the half this cache could not show while it seeded
-       `completed: false` for every case: with it true, nothing in the
-       chain fires and the product is drawn. Without this the assertion
-       above holds for a `Gate` that drew the onboarding for everybody. */
+    /* **And not the wizard either**, which is what this seeding used to
+       produce and is §6's defect: *"{their own organisation} is set up"*
+       over **Open Firetower**, drawn at somebody who has nothing to set
+       up. It is unreachable on a deployment that sells organisations now,
+       whether or not they ever finish the flow. */
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain('data-testid="onboarding"');
+    /* The same with onboarding genuinely finished, which is the other end
+       of §6 and the half this cache could not show while it seeded
+       `completed: false` for every case. */
     const done = await at("#/", { orgs: [ACME], mustSubscribe: false, completed: true });
     expect(done).toContain('data-testid="the-work"');
     expect(done).not.toContain('data-testid="onboarding"');

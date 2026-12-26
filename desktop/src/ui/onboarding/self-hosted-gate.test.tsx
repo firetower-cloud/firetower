@@ -28,8 +28,14 @@
  *
  * T10 — the one branch in `Gate` that mounts the flow — **has landed**, and
  * the last block is its acceptance criterion: the same states with
- * `billingUrl` set draw the onboarding instead. It was written in advance
- * and skipped, and un-skipping it is how T10 knew it was done.
+ * `billingUrl` set draw something else. It was written in advance and
+ * skipped, and un-skipping it is how T10 knew it was done.
+ *
+ * **It asserted that all four draw the onboarding, and driving it showed
+ * that three of them must not.** The block says why in full. What it
+ * controls for is unchanged: each of the four differs from its self-hosted
+ * render, so the goldens cannot be satisfied by a `Gate` that stopped
+ * branching.
  *
  * It is here rather than in a file of its own because the goldens above are
  * only worth something with it: a `Gate` that had stopped branching
@@ -249,23 +255,80 @@ describe("a self-hosted Firetower, after this release", () => {
  */
 describe("the same three states on the cloud", () => {
   /**
-   * **The control on every golden above.**
+   * **The control on every golden above**, and it is four states drawing
+   * two different things rather than four drawing one.
    *
-   * One field differs — `billingUrl` — and all three states draw the
-   * onboarding instead. Without this, the goldens are equally satisfied by
-   * a `Gate` that had stopped branching and drew the self-hosted chain for
-   * everybody.
+   * **This block asserted that all four draw the onboarding, and that was
+   * wrong.** It was written before T10 and never driven; driving it found
+   * that three of its four rows are dead ends. They are kept, with what
+   * each is actually owed, because the control they provide is what makes
+   * the goldens mean anything and it does not depend on which screen they
+   * get — only on it differing from the self-hosted one.
+   *
+   * ## Why only `memberless` draws the flow
+   *
+   * The flow's `pay` step calls `register_my_organisation`, and the server
+   * admits exactly two shapes: no membership at all, and an administrator
+   * of one organisation that is not the installation's, which it *heals*
+   * rather than creates. Everything else is
+   * `ALREADY_IN_AN_ORGANISATION`.
+   *
+   * `memberless` is the first. The other three states here all hold a
+   * membership — `needsNaming` and `namedNotOnboarded` are an
+   * administrator of one, `behindAProxy` is the same person with no
+   * current organisation — so routing them into the flow walks them to a
+   * screen asking them to buy an organisation they already have. A member
+   * is refused outright; an administrator is *healed* and then sent to the
+   * provider for a **second** subscription on an organisation that already
+   * has one, which is worse.
+   *
+   * **And it is the common case, not a corner.** §6 established that
+   * `setup.completed` is only ever written by somebody pressing **Open
+   * Firetower**, so every cloud organisation whose owner closed that tab
+   * answers `completed: false` to every member of it, for ever. Routing on
+   * `setup` would have met every one of those people on their first
+   * sign-in after the release.
+   *
+   * ## What the other three are owed, and why it is still §6 satisfied
+   *
+   * The product. They have an organisation and they do not need one; what
+   * they must not get is *"{name} is set up"* over **Open Firetower**,
+   * which is the self-hoster's finishing screen and is §6's whole subject.
+   * It is unreachable here now because `Gate` does not draw `Setup` where
+   * `billingUrl` is set — by construction rather than by being covered
+   * over, which is stronger than what this block originally asked for.
+   *
+   * **The control still holds, by two mechanisms instead of one.** Every
+   * one of the four differs from its self-hosted render: `memberless` gets
+   * the flow where a self-hoster gets the door, and the other three get
+   * the work where a self-hoster gets the wizard. A `Gate` that had
+   * stopped branching and drew the self-hosted chain for everybody fails
+   * all four.
    */
-  it.each(Object.keys(STATES) as (keyof typeof STATES)[])(
-    "draws the onboarding for %s instead",
+  it("draws the onboarding for a cloud signup, which is the one with no organisation", () => {
+    const html = draw("memberless", CLOUD);
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).toContain('class="sc"');
+    /* And none of the three screens it replaces. */
+    expect(html).not.toContain("Name this Firetower");
+    expect(html).not.toContain("Open Firetower");
+    expect(html).not.toBe(draw("memberless", SELF_HOSTED));
+  });
+
+  it.each(["needsNaming", "namedNotOnboarded", "behindAProxy"] as const)(
+    "lets %s through to the product, because they already have an organisation",
     (state) => {
       const html = draw(state, CLOUD);
-      expect(html).toContain('data-testid="onboarding"');
-      expect(html).toContain('class="sc"');
-      /* And none of the three screens it replaces. */
-      expect(html).not.toContain("Name this Firetower");
+      expect(html).toContain('data-testid="the-work"');
+      /* **Not the flow**, which would ask them to buy what they have. */
+      expect(html).not.toContain('data-testid="onboarding"');
+      expect(html).not.toContain('class="sc"');
+      /* **And not the self-hoster's finishing screen**, which is §6. */
+      expect(html).not.toContain("is set up");
       expect(html).not.toContain("Open Firetower");
-      /* It is also not the same markup as the self-hosted render. */
+      expect(html).not.toContain("Name this Firetower");
+      /* The control each one is: on a self-hosted `/bootstrap` the very
+         same state draws the wizard, byte for byte, in the goldens above. */
       expect(html).not.toBe(draw(state, SELF_HOSTED));
     },
   );

@@ -245,11 +245,35 @@ describe("the onboarding is mounted in one place", () => {
    * `9caa6d4f` shipped a third time.
    */
   it("mounts it behind the deployment's own answer, with the hold in front", () => {
-    const gate = readFileSync(join(SRC, "ui/Gate.tsx"), "utf8");
+    /* **The code, not the prose**, and the prose here names every one of
+       these while explaining the trap. */
+    const gate = readFileSync(join(SRC, "ui/Gate.tsx"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+
+    /* **The mount itself, first.** Both strings below were in this file
+       before T10 — the buy flow is behind `billingUrl` and the
+       no-organisation door already held for a pending-or-failed read — so
+       on their own they are green against a build with the whole T10
+       branch deleted. Naming `<Flow` is what makes the rest of this case
+       about T10 rather than about its neighbours. */
+    expect(gate).toMatch(/<Flow\b/);
     expect(gate).toContain("boot.data?.billingUrl");
     expect(gate).toContain("boot.isPending || boot.isError");
+
+    /* §5's trap: the deployment question is `/bootstrap`'s, never
+       `deploymentMode()`, which is hardcoded `"self-hosted"`. */
     expect(gate).not.toContain("deploymentMode");
     expect(gate).not.toContain("config/organisation");
+
+    /* **What this case does not prove**, said here rather than implied: a
+       source read cannot tell you which screen a given server answer
+       produces, only which words are in the file. That is
+       `onboarding/self-hosted-gate.test.tsx` — four byte-identical goldens
+       for the self-hosted states and T10's criterion for the cloud ones —
+       and it is the only layer that can. This is the grep §4 asks a
+       reviewer to be able to run. */
+    expect(gate).not.toContain("the hardest rule in the brief");
   });
 
   /* The control: a filter that matched nothing would make both lists empty

@@ -282,11 +282,52 @@ export function Gate({
    * self-hosted box, and `ReplacePassword` is the same form either way. */
   const beforeTheProduct =
     payingForAnOrganisation ||
-    (!unpaid && (memberless || setup) && !path.startsWith("/account"));
+    ((memberless || !!unpaid || setup) && !path.startsWith("/account"));
 
-  if (ready && beforeTheProduct) {
-    if (boot.isPending || boot.isError) return null;
-    if (boot.data?.billingUrl) {
+  if (ready && beforeTheProduct && (boot.isPending || boot.isError)) return null;
+
+  /**
+   * **The flow is for somebody who has no organisation.** That is the whole
+   * condition, and it is the question the branch is actually asking.
+   *
+   * It was `memberless || setup`, with exclusions bolted on for the states
+   * that turned out to be wrong. `setup` is the server's answer to *has
+   * this organisation finished onboarding*, which is a different question
+   * that mostly agreed — and the fourth time on this branch that one value
+   * stood in for another it happened to agree with.
+   *
+   * **What it cost.** `useGate().setup` is not role-scoped, so a plain
+   * **member** of a cloud organisation with `completed: false` was mounted
+   * at `task` and walked to `pay`, where they were asked to buy an
+   * organisation they already belong to —
+   * `api::selling::register_my_organisation` refuses a single `member`
+   * membership outright. No way forward and no way out. And it is not a
+   * corner: §6 established that an existing cloud organisation only ever
+   * got `completed` written by somebody pressing **Open Firetower**, so
+   * every organisation whose owner closed that tab has `completed: false`
+   * and every colleague in it would have hit this on their first sign-in
+   * after the release.
+   *
+   * The same is true of an administrator who has paid and not finished —
+   * `for-me` would heal their organisation rather than refuse it, and then
+   * send them to the provider for a **second** subscription on an
+   * organisation that already has one.
+   *
+   * So: no organisation. `memberless` is both of `orgChrome`'s
+   * zero-membership states, and the server agrees about what it admits —
+   * `[] => None` is the create branch, and every membership-holding shape
+   * but one is `ALREADY_IN_AN_ORGANISATION`.
+   *
+   * `/organisation/paid` is the second term, and it is the one person with
+   * a membership who belongs here: step 1 of the flow wrote it a moment ago
+   * and the held purchase proves it. See below.
+   */
+  if (
+    ready &&
+    boot.data?.billingUrl &&
+    (payingForAnOrganisation || (memberless && !path.startsWith("/account")))
+  ) {
+    {
       return (
         <Flow
           email={email}
@@ -394,6 +435,31 @@ export function Gate({
      membership gone, one of two deleted, or a reload that can no longer
      name what went — because `complete_setup` refuses in all four and this
      screen does not render the refusal. `useGate` has the argument. */
-  if (ready && setup && !path.startsWith("/account")) return <Setup onDone={() => navigate("/")} />;
+  /**
+   * **And not where this deployment sells organisations**, which is the
+   * other half of T10 and the end of §6.
+   *
+   * *"{their own organisation} is set up"* over **Open Firetower** is the
+   * self-hoster's finishing screen, and a cloud customer reached it on the
+   * way back from Stripe. `ready` calling `complete_setup` removes it for
+   * anybody who finishes the flow; this removes it for everybody else —
+   * the colleague invited into an organisation whose owner never pressed
+   * that button, and the administrator who closed the tab. Both have an
+   * organisation, both are owed the product, and neither has anything to
+   * set up.
+   *
+   * It is the branch rather than the value, because the value is right: the
+   * server really is saying *this organisation has not been onboarded*.
+   * What is wrong is that the sentence it draws is written for somebody who
+   * has just named a server. There is exactly one finishing screen on each
+   * deployment now — `ready` on the cloud, this one everywhere else.
+   *
+   * `boot.data?.billingUrl` is read behind the hold above, which covers
+   * `setup` as one of its terms: a pending read is undefined here too, and
+   * drawing this on one would be the same flash from the other side.
+   */
+  if (ready && setup && !boot.data?.billingUrl && !path.startsWith("/account")) {
+    return <Setup onDone={() => navigate("/")} />;
+  }
   return <>{children}</>;
 }

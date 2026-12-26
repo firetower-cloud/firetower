@@ -308,6 +308,31 @@ describe("what crosses the payment provider", () => {
   });
 
   /**
+   * **A purchase made by the other writer still names its machine.**
+   *
+   * `BuyOrganisation` writes the same blob through the same
+   * `leaveForTheProvider`, and its `carry` type was written before `size`
+   * existed — so it could not pass one even in principle. The far side of
+   * its hand-off is the onboarding, because `Gate` keeps
+   * `/organisation/paid` for the flow: an unpaid administrator who paid
+   * *there* came back *here* and read *" machine, starting"* about the
+   * machine they had just bought.
+   *
+   * Two writers and one reader. The type is `Held`'s own keys now, and the
+   * flow falls back to the catalogue for a blob that still has none — so a
+   * purchase written by any build names its machine.
+   */
+  it("reads a blob that carried no machine name", async () => {
+    const back = heldFrom((await leave({ ...EVERYTHING, size: "" })).raw);
+    expect(back).not.toBeNull();
+    /* Absent rather than empty: `heldFrom` narrows a non-string away, and
+       absent is what a blob from before the key looks like. The shape code
+       is still there, which is what the catalogue is looked up by. */
+    expect(back?.size ?? "").toBe("");
+    expect(back?.ask).toBe("Find and fix a failing test");
+  });
+
+  /**
    * The control on all four: `carried` reads the answers it claims to, and
    * nothing else. Without it every assertion above is satisfied by a
    * `heldFrom` that happened to echo whatever it was handed.
