@@ -168,12 +168,19 @@ const ALSO = [
   { file: "./StartComposer.tsx", token: "need", rules: [".chip .need", ".chip .need::before"] },
   { file: "./config/AgentTeams.tsx", token: "box stack", rules: [".fld .box.stack", ".fld .box.stack > input", ".fld .box.stack .rows"] },
   /* The project group, which moved out of the second panel and into the rail
-     with everything else it drew. `.pgroup`, `.pkids` and `.pquiet` are
-     top-level names a search finds; these three are not — a compound on a
-     class that exists for something else, and a sibling combinator that is
-     the whole of how a collapsed group's mark and its count share the right
-     edge. */
-  { file: "./RailProjects.tsx", token: "pband seam", rules: [".pband.seam", ".pband.seam .lk", ".pband.seam .gly"] },
+     with everything else it drew. `.pgroup` and `.pkids` are top-level names
+     a search finds; these are not — a compound on a class that exists for
+     something else, and a sibling combinator that is the whole of how a
+     collapsed group's mark and its count share the right edge.
+
+     **`.pband.seam .lk` was here and was pinning dead CSS.** The `+` it
+     styled moved onto the Projects rail row, and `.lk` lost its last
+     consumer — but this entry keys on the token `pband seam`, which the
+     surviving ungrouped band still writes, so the guard stayed green over a
+     rule nothing used. That is the defect this file exists to catch,
+     committed by this file. A rule listed here is required to exist, so
+     listing one that is no longer worn makes the contract demand dead code. */
+  { file: "./RailProjects.tsx", token: "pband seam", rules: [".pband.seam", ".pband.seam .gly"] },
   { file: "./RailProjects.tsx", token: "rollup", rules: [".pgroup .rollup", ".pgroup .rollup ~ .n"] },
 ];
 

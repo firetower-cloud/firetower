@@ -17,6 +17,14 @@ So: **no page interior is edited.** A page that renders today renders identicall
 after. If a ticket finds itself editing what is inside a page, it has left scope —
 stop and raise it.
 
+**Qualified once, by the owner, in T7.** Having seen the result he asked for
+Runs to live inside the Schedules page — *"la page run est dans la page schedule
+c'est tout"* — which is a page interior by this rule's own definition. The rule
+still binds every other ticket; T7 records the exception and why it was his to
+make. A rule with an unrecorded exception is worse than one with a recorded
+one, which is why this paragraph exists rather than the rule being quietly
+dropped.
+
 **No page may be orphaned.** The owner's words:
 
 > make sure we don't miss any page, what I mean is no page must be orphan after

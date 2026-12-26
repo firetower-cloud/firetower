@@ -6842,14 +6842,6 @@ html[data-shell="browser"] .sheet {
   .pband.seam {
     padding-top: 15px;
   }
-  .pband.seam .lk {
-    flex: none;
-    color: var(--color-mute);
-    transition: color var(--dur-native) var(--ease-swift);
-  }
-  .pband.seam .lk:hover {
-    color: var(--color-bone);
-  }
   .pband.seam .gly {
     display: grid;
     place-items: center;
@@ -6940,13 +6932,10 @@ html[data-shell="browser"] .sheet {
     border-left: 1px solid var(--color-line-soft);
   }
 
-  /* Nothing loose, said quietly. Not a `Blank` — this is one region of
-     a panel being empty, not the panel. */
-  .pquiet {
-    padding: 4px 9px 2px;
-    font-size: var(--text-meta);
-    color: var(--color-mute);
-  }
+  /* **`.pquiet` has gone with the sentence it styled.** It was *Nothing
+     here.* under an empty project list — a line whose only job was to say a
+     list was empty, which the empty space already said. The rail now draws
+     the Projects row and nothing beneath it. */
 
   /* **`.prepo` has gone with the Repository banding.** It was the heading
      over a run of rows sharing a repository — a name, a count and a folder

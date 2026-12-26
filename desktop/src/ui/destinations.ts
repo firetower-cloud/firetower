@@ -61,7 +61,7 @@
  * pushed two destinations down, then Organisation was appended at `⌘8`
  * specifically to avoid paying it a third time.
  *
- * Going from eight destinations to four is exactly the remap that argument was
+ * Going from eight destinations to five is exactly the remap that argument was
  * written to prevent. **Deleting the numbers settles it instead of incurring
  * it.** Nothing in the rail advertises a key, so nothing has a key to learn,
  * and the hazard cannot come back a release later: there is no field to put a
