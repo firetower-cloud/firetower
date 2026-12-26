@@ -11,7 +11,7 @@
         "Cargo.toml"
       ],
       "exclude-paths": [
-        "desktop",
+        "desktop/src-tauri",
         "mobile"
       ]
     },
