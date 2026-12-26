@@ -43,6 +43,13 @@
  * into icons. A rail that is sometimes a different control is the thing being
  * removed, not a smaller version of it.
  *
+ * ## The organisation is named at the top and switched at the foot
+ *
+ * `OrgControl` did both from one 34px square. The organisation row at the top
+ * names where you are and opens the Dashboard; *Switch organisation* is a row
+ * in the gear's menu at the foot, beside *Switch Firetower*. `OrgSwitcher`
+ * carries that argument, and `ProfileMenu` carries the two menus.
+ *
  * ## The second panel stopped being collapsible, and that is forced
  *
  * The panel had three ways to shut and **one way back for a pointer**:
@@ -67,10 +74,10 @@ import { installedApp } from "~/installed-app";
 import { isGlobalMod } from "~/platform";
 import { useStart } from "~/start";
 import { DESTINATIONS, destinationAt, type Surface } from "~/ui/destinations";
-import { OrgControl } from "~/ui/OrgSwitcher";
+import { OrgRow } from "~/ui/OrgSwitcher";
 import { useOrgs } from "~/ui/orgs";
 import { Palette } from "~/ui/Palette";
-import { ProfileMenu } from "~/ui/ProfileMenu";
+import { RailFoot } from "~/ui/ProfileMenu";
 import { RailPanel } from "~/ui/RailPanel";
 
 /**
@@ -215,12 +222,13 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
         data-testid="nav-rail"
         className="rail relative z-5 flex w-(--rail) shrink-0 flex-col px-2 pt-0.5 pb-3.5"
       >
-        {/* **Above the destinations, and nothing at all with one
-            organisation.** The rail is the one piece of chrome both
-            renderings of this bundle draw, which is what decides that the
-            organisation lives here rather than on the title bar. See
-            `~/ui/OrgSwitcher`. */}
-        <OrgControl />
+        {/* **The organisation, and the Dashboard behind it.** The rail is the
+            one piece of chrome both renderings of this bundle draw, which is
+            what decides that the organisation lives here rather than on the
+            title bar. It is the only door to `/`: the Dashboard has no row of
+            its own, because a second row underneath saying *Dashboard* would
+            be the same door drawn twice. See `~/ui/OrgSwitcher`. */}
+        <OrgRow />
 
         <div className="flex flex-col gap-px pt-2">
           {DESTINATIONS.map((d) => (
@@ -237,7 +245,10 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
 
         <span className="flex-1" />
 
-        <ProfileMenu backend={backend} waitingElsewhere={elsewhere} onSwitch={onSwitch} onForgot={onForgot} />
+        {/* Who you are, and the overflow beside you. `~/ui/ProfileMenu` holds
+            what is in each of the two menus and why the division falls where
+            it does. */}
+        <RailFoot backend={backend} waitingElsewhere={elsewhere} onSwitch={onSwitch} onForgot={onForgot} />
       </nav>
 
       <Palette open={palette} onClose={() => setPalette(false)} />

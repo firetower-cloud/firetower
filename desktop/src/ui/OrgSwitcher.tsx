@@ -1,5 +1,6 @@
 /**
- * The organisation you are looking at, at the top of the rail.
+ * The organisation you are looking at — named at the top of the rail, and
+ * switched at its foot.
  *
  * ## Why the rail, and not the title bar
  *
@@ -11,30 +12,36 @@
  * `Rail.tsx` as drawn in both. Anchoring on the title bar would have put the
  * switcher in the surface that is going away.
  *
- * The two controls answer two questions and only one of them can be asked in
- * a browser: the rail says **which organisation**, and in a window the title
- * bar still says **which Firetower**. That is also why this popover carries
- * no Firetower row — in a browser there is nothing to offer, and in a window
- * the title bar already offers it.
+ * ## The two jobs were one control, and are two now
  *
- * ## With one organisation it draws the mark, and it cannot be pressed
+ * This answered *which organisation* and *take me to another one* from one
+ * 34px square at the top of a 50px rail. The approved navigation splits them,
+ * and the split is what makes each of them legible:
  *
- * Which is every installation today and most self-hosters for ever. **This
- * reverses what shipped**, and the reversal is the point: `chrome.at ===
- * "nothing"` returned null for one membership, and `Titlebar.tsx` draws
- * nothing at all in a browser — so on the surface this bundle is actually
- * for, the name of the organisation you were standing in appeared nowhere on
- * screen. *Deliberate, not empty* cannot be built out of null.
+ * - **At the top, the organisation row.** The product's mark, the
+ *   organisation's name, and the Dashboard behind it. It says where you are
+ *   and it is the only door to `/` — the Dashboard has no row of its own,
+ *   because a second row underneath saying *Dashboard* would be the same door
+ *   drawn twice.
+ * - **At the foot, *Switch organisation*.** A row in the gear's menu, beside
+ *   *Switch Firetower*, which is the other question of the same kind. It is
+ *   drawn only where there is more than one membership, and `OrgMenu` below
+ *   is unchanged — it is the same card, opened from somewhere else.
  *
- * Identity is not a choice. The mark says **where you are**; with several
- * organisations it also lets you leave. Same object, same place, same size,
- * one of its two jobs withheld where it has no object — which `at: "gone"`
- * already does, so a non-pressable mark in this rail has precedent in this
- * component rather than being a new kind of thing.
+ * **The stacked mark has gone with the merge.** It was a sliver of a second
+ * square behind the first, saying *there is more than one of these* at the
+ * moment the control became pressable. The top row is pressable for every
+ * membership count now and leads to the Dashboard, so a mark about *how many
+ * organisations* on it would be a signal about the thing it no longer does.
+ * The count is said in words on the row that does it: *2 organisations*.
  *
- * **A card with one organisation in it was drawn and rejected.** A press that
- * produces no choice teaches people the control is not worth pressing,
- * including on the installations where it later is.
+ * ## With one organisation the row still draws, and it is still pressable
+ *
+ * Which is every installation today and most self-hosters for ever. The name
+ * of the organisation you are standing in has to be on screen — `chrome.at
+ * === "nothing"` returning null was how it came to be nowhere at all, since
+ * `Titlebar.tsx` draws nothing in a browser. What changes with one membership
+ * is only that the gear offers no switch.
  *
  * ## Where you are is a head, not a row in the list of places you are not
  *
@@ -44,24 +51,11 @@
  * destination. It is a head above the list now, and the list below it is only
  * places you can go. `YOU_ARE_HERE` is still exported and the phone still
  * draws it — see the note in `org-copy.ts`.
- *
- * ## Shape
- *
- * `.rbtn`'s geometry — 34px, 11px radius, the rail's own hover ground — with
- * a 26px `.server-mark` in it, so the only new thing in the product is one
- * square above a hairline. The monogram is `markOf()`, the same derivation
- * the fleet switcher has drawn organisation marks with all along, and it is
- * never a colour: a colour-coded organisation would put a second loud thing
- * next to ember and be unreadable to a dichromat.
- *
- * **The one thing this redesign draws that was not here before is a shape.**
- * `STYLE.md`: *"anything new is identified by shape, weight, or position —
- * never by a new hue."* Several organisations give the mark a stacked edge, a
- * sliver of a second square behind the first in `--color-line`. It is 2px of
- * an existing colour, and it is the whole of the new drawing.
  */
 import { useState } from "react";
 import { markOf } from "~/fleet";
+import { navigate, usePathname } from "~/shims/next-navigation";
+import { Mark as Tower } from "~/ui/Mark";
 import { Pop } from "~/ui/Pop";
 import * as copy from "~/ui/org-copy";
 import { useOrgs, type Org } from "~/ui/orgs";
@@ -73,14 +67,16 @@ const MANY = 8;
 const roleWord = (role: string) => (role === "admin" ? copy.ROLE.admin : copy.ROLE.member);
 
 /**
- * The control, and nothing where there is no choice to offer.
+ * The organisation row at the top of the rail, and the Dashboard behind it.
  *
- * Renders the hairline with itself: a rule under nothing is a rule across the
- * top of every rail that has one organisation.
+ * Four states, and the first two of them draw no name on purpose. A remembered
+ * name over a `/bootstrap` that has not answered is a wrong name corrected a
+ * moment later, and a rail drawn where there is no membership at all is a row
+ * above a door — `Gate` has replaced the body in that case.
  */
-export function OrgControl() {
+export function OrgRow() {
   const { chrome, stale } = useOrgs();
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const path = usePathname();
 
   /* `unplaced` beside `nothing` because the rail is not drawn at all when
      there is no organisation — `Gate` has replaced the body with the door.
@@ -95,97 +91,60 @@ export function OrgControl() {
        would be a wrong name corrected a moment later. So: a block, and never
        a remembered name. */
     return (
-      <>
-        <span
-          data-testid="org-control"
-          data-state="loading"
-          aria-busy="true"
-          aria-label={copy.WHICH_ORGANISATION}
-          className="grid h-[34px] w-[34px] shrink-0 place-items-center"
-        >
-          <span className="settling h-[26px] w-[26px] rounded-sm" />
-        </span>
-        <Rule />
-      </>
+      <span
+        data-testid="nav-home"
+        data-state="loading"
+        aria-busy="true"
+        aria-label={copy.WHICH_ORGANISATION}
+        className="rbrand"
+      >
+        <span className="settling h-[19px] w-[19px] rounded-sm" />
+        <span className="settling h-3 w-24 rounded-sm" />
+      </span>
     );
   }
 
-  /* The membership behind the mark has gone. The control stays — taking it
-     away would leave the surface that says so with no explanation above it —
-     and it cannot be opened, because the list is on that surface. */
+  /* The membership behind the row has gone. The row stays — taking it away
+     would leave the surface that says so with no explanation above it — and
+     it cannot be pressed, because the Dashboard it would open is the
+     organisation's and the organisation is what has been lost. */
   if (chrome.at === "gone") {
     return (
-      <>
-        <span
-          data-testid="org-control"
-          data-state="gone"
-          aria-label={copy.WHICH_ORGANISATION}
-          className="grid h-[34px] w-[34px] shrink-0 place-items-center"
-        >
-          <Mark name={chrome.lost.name} dark />
+      <span data-testid="nav-home" data-state="gone" aria-label={copy.WHICH_ORGANISATION} className="rbrand">
+        <span className="grid place-items-center text-dim">
+          <Tower size={19} />
         </span>
-        <Rule />
-      </>
-    );
-  }
-
-  /* One membership. The mark and the rule, and nothing to open — so no
-     button, no `aria-haspopup`, and the name said outright rather than
-     through *switch organisation*, which is not on offer here. The existing
-     `gone` state above withholds the press the same way and does **not** say
-     the name; that is a gap in it rather than the precedent to follow. */
-  if (chrome.at === "only") {
-    return (
-      <>
-        <span
-          data-testid="org-control"
-          data-state="only"
-          aria-label={copy.WHICH_ORGANISATION}
-          title={chrome.here.name}
-          className="grid h-[34px] w-[34px] shrink-0 place-items-center"
-        >
-          <Mark name={chrome.here.name} dark={stale} />
-          <span data-testid="org-control-name" className="sr-only">
-            {chrome.here.name}
-          </span>
-        </span>
-        <Rule />
-      </>
-    );
-  }
-
-  const label = copy.switchOrganisationFrom(chrome.here.name);
-  return (
-    <>
-      <button
-        data-testid="org-control"
-        data-state="here"
-        onClick={(e) => setAnchor((held) => (held ? null : e.currentTarget))}
-        aria-haspopup="menu"
-        aria-expanded={!!anchor}
-        title={label}
-        aria-label={label}
-        className="rbtn"
-      >
-        <StackedMark name={chrome.here.name} dark={stale} />
-        {/* The name, for a screen reader and for a test that has to read what
-            the page says rather than what it was told. */}
+        <span className="nm text-dim">{chrome.lost.name}</span>
         <span data-testid="org-control-name" className="sr-only">
-          {chrome.here.name}
+          {chrome.lost.name}
         </span>
-      </button>
-      <Rule />
-      {anchor && (
-        <Pop anchor={anchor} onClose={() => setAnchor(null)} width={296} beside="top">
-          <OrgMenu here={chrome.here} orgs={chrome.orgs} />
-        </Pop>
-      )}
-    </>
-  );
-}
+      </span>
+    );
+  }
 
-function Rule() {
-  return <span className="my-[5px] h-px w-[22px] shrink-0 bg-line" />;
+  const here = chrome.here;
+  return (
+    <button
+      data-testid="nav-home"
+      data-state="here"
+      onClick={() => navigate("/")}
+      aria-current={path === "/" ? true : undefined}
+      title={here.name}
+      aria-label={here.name}
+      className="rbrand"
+    >
+      <span className={`grid place-items-center ${stale ? "text-dim" : "text-bone"}`}>
+        <Tower size={19} />
+      </span>
+      <span className="nm">{here.name}</span>
+      {/* The name, for a test that has to read what the page says rather than
+          what it was told. It is already the row's text; this keeps the one
+          query every surface naming an organisation is checked by. */}
+      <span data-testid="org-control-name" className="sr-only">
+        {here.name}
+      </span>
+    </button>
+  );
 }
 
 function Mark({ name, dark }: { name: string; dark?: boolean }) {
@@ -196,38 +155,6 @@ function Mark({ name, dark }: { name: string; dark?: boolean }) {
       aria-hidden
     >
       {markOf(name)}
-    </span>
-  );
-}
-
-/**
- * The same mark, with a sliver of a second one behind it.
- *
- * **The only new drawn thing in the whole switcher, and it is a shape.** It
- * says *there is more than one of these* at the moment that becomes true,
- * which is also the moment the control becomes pressable — so the affordance
- * and the fact arrive together. A hue would have been the obvious answer and
- * is forbidden: `STYLE.md` keeps ember as the one loud thing on screen, and a
- * colour-coded organisation is unreadable to a dichromat anyway.
- *
- * Behind the mark rather than beside it, so the control keeps its 26px and
- * the rail keeps its column.
- */
-function StackedMark({ name, dark }: { name: string; dark?: boolean }) {
-  return (
-    <span className="relative grid h-[26px] w-[26px] shrink-0 place-items-center">
-      <span
-        aria-hidden
-        className="absolute inset-0 rounded-sm border border-line bg-ground"
-        style={{ transform: "translate(2.5px,-2.5px)" }}
-      />
-      <span
-        className="server-mark relative grid h-[26px] w-[26px] shrink-0 place-items-center text-micro"
-        data-reach={dark ? "unreachable" : "live"}
-        aria-hidden
-      >
-        {markOf(name)}
-      </span>
     </span>
   );
 }
@@ -320,7 +247,7 @@ export function OrgMenu({ here, orgs }: { here: Org; orgs: Org[] }) {
           </p>
         ) : (
           shown.map((o) => (
-            <OrgRow
+            <MembershipRow
               key={o.id}
               org={o}
               busy={pending === o.id}
@@ -360,7 +287,7 @@ export function OrgMenu({ here, orgs }: { here: Org; orgs: Org[] }) {
  * drop in, at which point `RUNNING_CARRIES_ON` under the list goes. That read
  * has no endpoint — see `org-copy.ts`.
  */
-function OrgRow({
+function MembershipRow({
   org,
   busy,
   dim,
@@ -457,7 +384,7 @@ export function OrgRevoked({ lost, others, onSignOut }: { lost: Org; others: Org
       <p className="mt-[26px] mb-1 text-meta text-mute">{copy.YOUR_OTHER_ORGANISATIONS}</p>
       <div data-testid="org-revoked-others" className="-mx-2.5 max-w-[340px]">
         {others.map((o) => (
-          <OrgRow
+          <MembershipRow
             key={o.id}
             org={o}
             busy={pending === o.id}

@@ -54,6 +54,7 @@ import { readFileSync } from "node:fs";
 import type { Backend, Fleet } from "~/fleet";
 import { PANES } from "~/ui/config/panes";
 import { mayManageBilling, mayOperateDeployment, panesFor } from "~/ui/config/organisation";
+import { FIRST, paneAt } from "~/ui/config/panes";
 
 const HERE: Backend = { id: "s_acme", org: "Acme", user: "kevin", mark: "Ac", url: "https://acme.example", reach: "live" };
 const fleet = vi.hoisted(() => ({ rows: [] as unknown[] }));
@@ -96,9 +97,27 @@ const addressNow = () => (window.location.hash || "#/").replace(/^#/, "");
 const ADMIN = { id: "u_1", username: "kevin", slug: "kevin", role: "admin" };
 const MEMBER = { id: "u_2", username: "ana", slug: "ana", role: "member" };
 
-function seeded(user: typeof ADMIN, canManageBilling: boolean) {
+/**
+ * A seeded `/auth/me`.
+ *
+ * `organizations` and `current` are the fields the organisation row reads —
+ * `organization` is the *installation's* and does not move on a switch — so
+ * both are here rather than only the one that happens to make a render
+ * non-empty. See `org-switcher.test.tsx`, which pins the distinction.
+ */
+function seeded(user: typeof ADMIN, canManageBilling: boolean, orgs = 1) {
+  const every = [
+    { id: "o_acme", name: "Acme", role: user.role },
+    ...(orgs > 1 ? [{ id: "o_north", name: "Northwind", role: "member" }] : []),
+  ];
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnMount: false } } });
-  cache.setQueryData(getMeQueryKey(), { user, organization: { name: "Acme" }, canManageBilling });
+  cache.setQueryData(getMeQueryKey(), {
+    user: { ...user, orgId: "o_acme" },
+    organization: { id: "o_acme", name: "Acme" },
+    organizations: every,
+    current: { id: "o_acme", name: "Acme" },
+    canManageBilling,
+  });
   cache.setQueryData(getListSessionsQueryKey(undefined), []);
   cache.setQueryData(getListProjectsQueryKey(), []);
   cache.setQueryData(getListReposQueryKey(), []);
@@ -445,5 +464,165 @@ describe("the rail, as the one menu", () => {
     const rail = readFileSync(new URL("./Rail.tsx", import.meta.url), "utf8");
     expect(rail).not.toContain("onMouseEnter");
     expect(rail).not.toContain("setPeek");
+  });
+});
+
+/**
+ * ## The organisation row, and the two menus at the foot
+ *
+ * The rail's drawing has one row above the four and two controls below them,
+ * and between them they carry every door that is not a destination: the
+ * Dashboard, Settings, the two switches, and the end of the session.
+ *
+ * The limit named at the top of this file applies here too — a handler cannot
+ * be fired without a DOM — so what is asserted is that the row exists under
+ * the name the prototype gives it, with the copy the prototype gives it, and
+ * that the address behind it resolves to what the label promises.
+ */
+describe("the organisation row, and the two foot menus", () => {
+  async function drawRail(hash = "#/") {
+    stubWindow(hash.replace(/^#/, ""));
+    fleet.rows = [{ backend: HERE, sessions: [], error: null } satisfies Fleet];
+    const [{ Rail }, { OrgProvider }, { StartProvider }] = await Promise.all([
+      import("~/ui/Rail"),
+      import("~/ui/orgs"),
+      import("~/start"),
+    ]);
+    return renderToStaticMarkup(
+      <QueryClientProvider client={seeded(ADMIN, false)}>
+        <OrgProvider backendId={HERE.id} reach="live">
+          <StartProvider>
+            <Rail backend={HERE} onSwitch={() => {}} onForgot={() => {}} />
+          </StartProvider>
+        </OrgProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  async function drawGear(user = ADMIN, canManageBilling = false) {
+    stubWindow("/");
+    fleet.rows = [{ backend: HERE, sessions: [], error: null } satisfies Fleet];
+    const [{ SettingsMenu }, { OrgProvider }] = await Promise.all([
+      import("~/ui/ProfileMenu"),
+      import("~/ui/orgs"),
+    ]);
+    return renderToStaticMarkup(
+      <QueryClientProvider client={seeded(user, canManageBilling)}>
+        <OrgProvider backendId={HERE.id} reach="live">
+          <SettingsMenu
+            backend={HERE}
+            elsewhere={false}
+            onSwitchFiretower={() => {}}
+            onSwitchOrganisation={() => {}}
+            onGetTheApp={() => {}}
+            onClose={() => {}}
+          />
+        </OrgProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  async function drawPerson() {
+    stubWindow("/");
+    const { Profile } = await import("~/ui/ProfileMenu");
+    return renderToStaticMarkup(
+      <QueryClientProvider client={seeded(ADMIN, false)}>
+        <Profile
+          backend={HERE}
+          who="kevin"
+          updates={{ label: "Update to 0.89.0", dot: true }}
+          onClose={() => {}}
+          onForgot={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+  }
+
+  /* **The Dashboard's only door.** It has no row among the four — a second
+     row saying *Dashboard* under the organisation's name would be the same
+     door drawn twice — so this row going missing orphans `/`. */
+  it("is the Dashboard's door, and the Dashboard has no other row", async () => {
+    const html = await drawRail();
+    expect(html).toContain('data-testid="nav-home"');
+    expect(html).toContain("Acme");
+    const rail = html.slice(html.indexOf('data-testid="nav-rail"'), html.indexOf("</nav>"));
+    expect(rail).not.toContain(">Dashboard<");
+  });
+
+  /* And it marks itself when you are on it, which is how the one menu
+     answers *where am I* without a second surface. */
+  it("marks itself on the Dashboard and not elsewhere", async () => {
+    expect(await drawRail("#/")).toMatch(/data-testid="nav-home"[^>]*aria-current="true"/);
+    expect(await drawRail("#/artifacts")).not.toMatch(/data-testid="nav-home"[^>]*aria-current="true"/);
+  });
+
+  /* The owner's five, by the names the prototype gives them. */
+  it("puts Settings, Invite people, Billing, the mobile app and the switch under the gear", async () => {
+    const html = await drawGear(ADMIN, true);
+    for (const [id, label] of [
+      ["menu-settings", "Settings"],
+      ["menu-invite", "Invite people"],
+      ["menu-billing", "Billing"],
+      ["menu-mobile", "Get the mobile app"],
+    ]) {
+      expect(html, id).toContain(`data-testid="${id}"`);
+      expect(html, label).toContain(label);
+    }
+    expect(html).toContain('data-testid="nav-settings-menu"');
+  });
+
+  /* **Settings opens on the first row of its own menu.** The row reads
+     `FIRST` rather than writing the address out, so this checks the address
+     that produces resolves to a real pane rather than falling back. */
+  it("sends Settings to a pane that resolves, and it is the first of the menu", async () => {
+    expect(FIRST).toBe("repositories");
+    expect(paneAt(`/configuration/${FIRST}`)).toBe(FIRST);
+    const html = await drawGear();
+    expect(html).toContain('data-testid="menu-settings"');
+  });
+
+  /* **Billing is the gear's one conditional row**, and it is a shortcut
+     rather than a gate: `Configuration.tsx` is what refuses the address, and
+     the Settings menu lists the pane for whoever may see it. A member on any
+     deployment gets no shortcut and loses nothing else. */
+  it("offers Billing to an administrator who may manage it, and to nobody else", async () => {
+    expect(await drawGear(ADMIN, true)).toContain('data-testid="menu-billing"');
+    for (const html of [await drawGear(ADMIN, false), await drawGear(MEMBER, false)]) {
+      expect(html).not.toContain('data-testid="menu-billing"');
+    }
+  });
+
+  /* Inviting is an administrator's, as it was before this. */
+  it("offers Invite people to an administrator and to nobody else", async () => {
+    expect(await drawGear(ADMIN, false)).toContain('data-testid="menu-invite"');
+    expect(await drawGear(MEMBER, false)).not.toContain('data-testid="menu-invite"');
+  });
+
+  /**
+   * **The four the owner's list does not name.** They are the person's menu,
+   * and this is the assertion standing between a reshuffle and a regression:
+   * Sign out in particular is the one row in either menu that ends something.
+   */
+  it("keeps Account, Updates, Appearance and Sign out under the person", async () => {
+    const html = await drawPerson();
+    expect(html).toContain('data-testid="nav-account-menu"');
+    for (const [id, label] of [
+      ["menu-account", "Account"],
+      ["menu-updates", "Update to 0.89.0"],
+      ["menu-sign-out", "Sign out"],
+    ]) {
+      expect(html, id).toContain(`data-testid="${id}"`);
+      expect(html, label).toContain(label);
+    }
+    expect(html).toContain("Appearance");
+  });
+
+  /* And the foot draws both controls, under the names the prototype gives
+     them, so a menu that cannot be opened fails here rather than in QA. */
+  it("draws both foot controls on the rail", async () => {
+    const html = await drawRail();
+    expect(html).toContain('data-testid="nav-account"');
+    expect(html).toContain('data-testid="nav-settings-button"');
+    expect(html).toContain('aria-label="Settings"');
   });
 });

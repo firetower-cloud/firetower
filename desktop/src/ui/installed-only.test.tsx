@@ -204,7 +204,8 @@ function stubWindow() {
 type Parts = {
   Titlebar: typeof import("~/ui/Titlebar").Titlebar;
   Profile: typeof import("~/ui/ProfileMenu").Profile;
-  ProfileMenu: typeof import("~/ui/ProfileMenu").ProfileMenu;
+  SettingsMenu: typeof import("~/ui/ProfileMenu").SettingsMenu;
+  RailFoot: typeof import("~/ui/ProfileMenu").RailFoot;
   Account: typeof import("~/ui/Account").Account;
   Updates: typeof import("~/ui/Updates").Updates;
   Rail: typeof import("~/ui/Rail").Rail;
@@ -256,7 +257,8 @@ async function draw(
       {what({
         Titlebar: titlebar.Titlebar,
         Profile: menu.Profile,
-        ProfileMenu: menu.ProfileMenu,
+        SettingsMenu: menu.SettingsMenu,
+        RailFoot: menu.RailFoot,
         Account: account.Account,
         Updates: updates.Updates,
         Rail: rail.Rail,
@@ -294,17 +296,27 @@ async function bothOf<T>(ask: () => Promise<T> | T): Promise<{ app: T; tab: T }>
 }
 
 const titlebar = () => both((m) => <m.Titlebar serverId={HERE.id} onSwitch={() => {}} />);
-const profile = (elsewhere = false) =>
+/** The person's menu: Account, Updates, Appearance, Sign out. */
+const profile = () =>
   both((m) => (
     <m.Profile
       backend={HERE}
       who="kevin"
-      elsewhere={elsewhere}
       updates={{ label: "Updates", dot: false }}
-      onSwitch={() => {}}
-      onGetTheApp={() => {}}
       onClose={() => {}}
       onForgot={() => {}}
+    />
+  ));
+/** The gear's menu, which is where the two switchers' doors are. */
+const gear = (elsewhere = false) =>
+  both((m) => (
+    <m.SettingsMenu
+      backend={HERE}
+      elsewhere={elsewhere}
+      onSwitchFiretower={() => {}}
+      onSwitchOrganisation={() => {}}
+      onGetTheApp={() => {}}
+      onClose={() => {}}
     />
   ));
 const rail = () =>
@@ -342,7 +354,7 @@ const COVERED: Record<string, { how: "rendered" | "called" | "rule"; by: string;
   "src/update.ts": { how: "called", by: "look, then currentBuild" },
   "src/ui/Account.tsx": { how: "rendered", by: "the Forget control" },
   "src/ui/Palette.tsx": { how: "rendered", by: "the keycaps; commands() for the Connect entry, which is past the nine drawn at rest" },
-  "src/ui/ProfileMenu.tsx": { how: "rendered", by: "the avatar, and Profile for the switch row" },
+  "src/ui/ProfileMenu.tsx": { how: "rendered", by: "the avatar's ember dot, and SettingsMenu for the Firetower switcher's door" },
   /* **It was `rendered`, and the thing that was rendered has gone.** The
      destinations carried `⌘1`–`⌘8` keycaps, withheld in a browser because
      Safari never delivers those chords; the numbers are deleted, so the rail
@@ -431,8 +443,12 @@ describe("the list of gated modules", () => {
 /* ── 1 · Multi-installation switching ──────────────────────────────────── */
 
 describe("switching between Firetowers", () => {
-  it("is the profile menu's second page, and its door is gone in a browser", async () => {
-    const { app, tab } = await profile();
+  /* **Re-pointed from the person's menu to the gear's.** The row moved there
+     to sit beside *Switch organisation* — the same question asked about a
+     different object — and nothing about its gate changed: a served page has
+     one Firetower, which is the origin it came from. */
+  it("is the gear menu's second page, and its door is gone in a browser", async () => {
+    const { app, tab } = await gear();
     expect(app).toContain("Switch Firetower");
     expect(app).toContain("In Acme");
     expect(tab).not.toContain("Switch Firetower");
@@ -440,18 +456,27 @@ describe("switching between Firetowers", () => {
   });
 
   it("takes the menu's server mark with it", async () => {
-    const { app, tab } = await profile();
+    const { app, tab } = await gear();
     expect(app).toContain("server-mark");
     expect(tab).not.toContain("server-mark");
   });
 
-  /* The rest of the menu is untouched: the point is that one row went, not
-     that the menu did. Checked in the browser render, because that is the one
-     a mistake here would empty. */
-  it("leaves everything else in the menu alone", async () => {
+  /* The rest of the two menus is untouched: the point is that one row went,
+     not that a menu did. Checked in the browser render, because that is the
+     one a mistake here would empty.
+
+     **The four the owner's list does not name are the ones to hold onto.**
+     Account, Updates, Appearance and Sign out are the person's menu, and
+     dropping Sign out in a reshuffle would be a regression nobody asked
+     for. */
+  it("leaves everything else in both menus alone", async () => {
     const { tab } = await profile();
     for (const row of ["Account", "Updates", "Appearance", "Sign out"]) {
       expect(tab).toContain(row);
+    }
+    const cog = await gear();
+    for (const row of ["Settings", "Get the mobile app"]) {
+      expect(cog.tab).toContain(row);
     }
   });
 
@@ -485,11 +510,11 @@ describe("switching between Firetowers", () => {
 
   it("takes the avatar's ember dot, because there is no elsewhere to be waited on in", async () => {
     const { app, tab } = await both((m) => (
-      <m.ProfileMenu backend={HERE} waitingElsewhere onSwitch={() => {}} onForgot={() => {}} />
+      <m.RailFoot backend={HERE} waitingElsewhere onSwitch={() => {}} onForgot={() => {}} />
     ));
-    expect(app).toContain("bg-ember");
+    expect(app).toContain('class="wait"');
     expect(app).toContain("someone is waiting elsewhere");
-    expect(tab).not.toContain("bg-ember");
+    expect(tab).not.toContain('class="wait"');
     expect(tab).not.toContain("someone is waiting elsewhere");
   });
 
@@ -765,17 +790,24 @@ describe("the shortcuts, where they are drawn", () => {
     expect(tab).toBe("");
   });
 
-  /* **There is no ⌘, in either render, which is not this file's rule doing
-     the work.** The Settings row carried the only keycap in the menu, and
-     both have gone: the row opened the Vault, which is the Organisation
-     destination's pane now. Asserted on the app render too, because a keycap
-     for a key `railKey` no longer claims is exactly `STYLE.md`'s fifth rule
-     inverted — the window saying it can do something it cannot. */
-  it("advertises no ⌘, anywhere, there being no Settings to open", async () => {
-    const { app, tab } = await profile();
+  /**
+   * **Settings is a row again, and it still advertises no key.**
+   *
+   * This used to read *there being no Settings to open* and asserted the word
+   * absent from the person's menu. Settings is a place again — its own page
+   * with a sixteen-row menu — so the row is back, in the gear's menu, and
+   * what survives of the old assertion is the half that was really about the
+   * keyboard: `railKey` claims no `⌘,`, so nothing may draw one. A keycap for
+   * a key nothing listens for is `STYLE.md`'s fifth rule inverted.
+   */
+  it("advertises no ⌘, anywhere, on a row that is a place again", async () => {
+    const { app, tab } = await gear();
     expect(app).not.toContain("⌘,");
     expect(tab).not.toContain("⌘,");
-    expect(app).not.toContain("Settings");
+    for (const html of [app, tab]) expect(html).toContain("Settings");
+    const person = await profile();
+    expect(person.app).not.toContain("⌘,");
+    expect(person.tab).not.toContain("⌘,");
   });
 
   /**

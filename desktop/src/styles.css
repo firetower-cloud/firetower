@@ -199,6 +199,14 @@
   --row: 42px;         /* 40 → 42: a name and a sub-line each gained a pixel */
   --row-tight: 36px;   /* 34 → 36, which is what the panel row is drawn at */
   --control: 30px;     /* unchanged — the drawing grew the label, not the box */
+
+  /* **The faint wash a control in the rail takes, hovered or held open.** It
+     was declared inside `.rbtn`, which was fine while the rail was four
+     identical squares and nothing else. The rail is a menu now and three more
+     things take the same ground — the organisation row at the top, the person
+     row at the foot and the gear beside it — so it is a token rather than a
+     property of one class, read by all four and declared once. */
+  --rbtn-ground: rgb(255 255 255 / 0.06);
 }
 
 /* ── The native layer, in light ─────────────────────────────────────────
@@ -301,6 +309,7 @@
 }
 
 [data-theme="light"] {
+  --rbtn-ground: rgb(22 22 23 / 0.05);
   --color-strip: rgb(236 238 241 / 0.82);
 
   /* **R = G, like the other nine.** The drawing's palette pass moved every
@@ -462,12 +471,6 @@
     transition:
       background var(--dur-native) var(--ease-swift),
       color var(--dur-native) var(--ease-swift);
-    /* The one ground a rail button takes, hovered or current — a faint wash
-       in the ink. One value read by both rules, so the two cannot drift. */
-    --rbtn-ground: rgb(255 255 255 / 0.06);
-  }
-  [data-theme="light"] .rbtn {
-    --rbtn-ground: rgb(22 22 23 / 0.05);
   }
   /* **Hover does not apply to the destination you are already on.**
      `[data-theme="light"] .rbtn:hover` has three compound parts against
@@ -519,6 +522,134 @@
     border-radius: 99px;
     background: var(--color-text);
     box-shadow: 0 0 0 2px var(--color-ground);
+  }
+
+  /* ── The organisation row, at the top of the rail ──────────────
+     **Every class in this family is prefixed `r`.** `foot`, `who` and
+     `elsewhere` are each already worn by two or three other screens — the
+     mobile-app dialog's footer, the workbench's author column, the Home
+     page's elsewhere note — and a bare name here would have restyled all of
+     them from a stylesheet none of them reads. `get-the-mobile-app.test.tsx`
+     catches exactly that and did.
+     The mark, the organisation's name, and the Dashboard behind it. The row
+     shape `.prow` has, with the name at the heavier weight: it is the one
+     row in the rail that names where you *are* rather than where you can go,
+     so it reads as a head without being drawn as one. */
+  .rbrand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-height: var(--row-tight);
+    padding: 5px 9px;
+    border-radius: 9px;
+    color: var(--color-text);
+    text-align: left;
+    transition: background var(--dur-native) var(--ease-swift);
+  }
+  .rbrand:hover {
+    background: var(--rbtn-ground);
+  }
+  .rbrand[aria-current="true"] {
+    background: var(--color-panel);
+    color: var(--color-bone);
+  }
+  .rbrand .nm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: var(--font-weight-mid);
+    letter-spacing: -0.008em;
+    color: var(--color-bone);
+  }
+
+  /* ── The rail's foot: who you are, and the overflow ────────────
+     Two targets in one row, which is the shape a project head already uses.
+     The person's row takes the width and the gear takes a square, because
+     one of them has a name to show and the other has a glyph everybody
+     already knows. */
+  .rfoot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 6px;
+    padding-top: 7px;
+    border-top: 1px solid var(--color-line-soft);
+  }
+  .rwho {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex: 1;
+    min-width: 0;
+    min-height: var(--row-tight);
+    padding: 5px 9px;
+    border-radius: 9px;
+    transition: background var(--dur-native) var(--ease-swift);
+  }
+  .rwho:hover,
+  .rwho[aria-expanded="true"] {
+    background: var(--rbtn-ground);
+  }
+  .rwho .av {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 99px;
+    background: var(--color-raise);
+    color: var(--color-dim);
+    font-size: var(--text-micro);
+    font-weight: var(--font-weight-mid);
+  }
+  .rwho:hover .av,
+  .rwho[aria-expanded="true"] .av {
+    color: var(--color-bone);
+  }
+  /* The two marks the avatar may draw, and no third. `ProfileMenu.tsx` holds
+     the rule about what may set them; this only places them. */
+  .rwho .av .news {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+  }
+  .rwho .av .wait {
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: var(--color-ember);
+    box-shadow: 0 0 0 2px var(--color-ground);
+  }
+  .rwho .nm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--color-text);
+  }
+  .rcog {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    color: var(--color-mute);
+    transition:
+      background var(--dur-native) var(--ease-swift),
+      color var(--dur-native) var(--ease-swift);
+  }
+  .rcog:hover,
+  .rcog[aria-expanded="true"] {
+    background: var(--rbtn-ground);
+    color: var(--color-bone);
   }
 
   /* ── A section label ───────────────────────────────────────────
