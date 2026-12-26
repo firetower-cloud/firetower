@@ -56,7 +56,11 @@ export type Answers = {
    * reachable: `ready` can go back to `code` and forward again.
    */
   noCode: boolean;
-  /** Whether the rented machine has answered yet. */
+  /** The address typed at `computer`, as `you@your-computer`. */
+  address: string;
+  /** The host this flow made, once it exists. Empty on the rented path until `pay`. */
+  hostId: string;
+  /** Whether the machine has answered yet. */
   up: boolean;
 };
 
@@ -69,6 +73,8 @@ export const NOTHING: Answers = {
   agent: "",
   repo: "",
   noCode: false,
+  address: "",
+  hostId: "",
   up: false,
 };
 

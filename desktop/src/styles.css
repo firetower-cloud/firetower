@@ -4138,6 +4138,82 @@ html[data-shell="browser"] .sheet {
     color: var(--color-dim);
   }
 
+  /* ── The key to install, and what the server said ────────────────
+     `computer` is the one step with a prerequisite the person has to go and
+     do somewhere else, so the key is a panel rather than a line: it has to
+     be found, read and copied in full. */
+  .ob-step .fld.mono {
+    font-family: var(--font-mono);
+    font-size: 0.9375rem;
+  }
+  .ob-key {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 16px;
+    border-radius: 14px;
+    background: var(--color-raise);
+  }
+  .ob-key b {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.9375rem;
+    font-weight: 400;
+    color: var(--color-dim);
+  }
+  .ob-key s,
+  .ob-key .row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-decoration: none;
+    font-size: 0.84375rem;
+    color: var(--color-mute);
+  }
+  /* The key itself scrolls rather than wrapping: it is one token, and a
+     wrapped one cannot be read back to check it against the machine. */
+  .ob-key code {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--color-panel);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--color-dim);
+  }
+  /* **A brick rule, not a brick box** — `.first .bad`'s reason: a refusal
+     that fills a panel with colour reads as the app having broken rather
+     than the address being wrong, and the address being wrong is the common
+     case. */
+  .ob-told {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 13px 15px;
+    border-radius: 12px;
+    background: var(--color-raise);
+    border-left: 2px solid var(--color-brick);
+  }
+  .ob-told b {
+    font-size: 0.96875rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
+  .ob-told code {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--color-brick);
+  }
+  .ob-told s {
+    text-decoration: none;
+    font-size: 0.875rem;
+    color: var(--color-dim);
+  }
+
   /* ── The scene column ────────────────────────────────────────────
      The sky is painted on this element rather than on the SVG, so the
      corners stay rounded while the picture bleeds to the edges under

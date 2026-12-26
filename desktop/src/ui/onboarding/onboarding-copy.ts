@@ -154,6 +154,27 @@ export const COMPUTER_PLACEHOLDER = "you@your-computer";
 export const CONNECT = "Connect";
 export const COMPUTER_FIELD = "Computer address";
 
+/* ── computer: the key, which the prototype does not draw ────────────────
+   The drawing is one field and a button. The product is a public key the
+   person has to install on their machine first, then an ssh probe. The key
+   cannot be left out — without it the probe refuses every time and the step
+   is a button that always fails — so these four are **reused verbatim from
+   `config/Machines.tsx`**, which is the screen that already does this. Not
+   written here, and not reworded: somebody who meets this twice should meet
+   the same words. */
+
+/** Over the key. The product's sentence, from the Add-a-machine sheet. */
+export const GETS_IN_WITH_THIS_KEY = "Firetower gets in with this key";
+
+/** While the key is being read. */
+export const READING_THE_KEY = "Reading the key…";
+
+/** The Connect button, while the ssh probe is out. */
+export const REACHING_IT = "Reaching it…";
+
+/** And while the machine is being saved. */
+export const ADDING_IT = "Adding…";
+
 /* ── agent ───────────────────────────────────────────────────────────── */
 
 export const AGENT_HEADING = "Sign in to your agent";

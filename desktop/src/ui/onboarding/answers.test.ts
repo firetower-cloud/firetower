@@ -21,6 +21,8 @@ const EVERYTHING: Answers = {
   agent: copy.CLAUDE_CODE,
   repo: "firetower-cloud/firetower",
   noCode: false,
+  address: "",
+  hostId: "",
   up: false,
 };
 

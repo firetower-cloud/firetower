@@ -299,7 +299,21 @@ const WHERE = {
   ],
 };
 
-const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE, ONBOARDING, TOWER, WHERE];
+/**
+ * The `computer` step: the key to install, and the server's refusal.
+ *
+ * `.ob-key code` is the one that carries the symptom — without
+ * `white-space: nowrap` and the scroll, an ssh public key wraps across five
+ * lines and cannot be read back to check it against the machine. `.ob-told`
+ * without its brick rule is a refusal that looks like a note.
+ */
+const COMPUTER = {
+  file: "./onboarding/steps/Computer.tsx",
+  token: 'className="ob-key"',
+  rules: [".ob-step .fld.mono", ".ob-key", ".ob-key b", ".ob-key code", ".ob-told", ".ob-told b"],
+};
+
+const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE, ONBOARDING, TOWER, WHERE, COMPUTER];
 
 describe("the rules the plugin screens are drawn with", () => {
   it.each(SCREENS.flatMap((s) => s.rules.map((r) => [r] as const)))("defines %s", (rule) => {
@@ -365,6 +379,15 @@ describe("the rules the plugin screens are drawn with", () => {
     '.ob-size[data-on="true"]',
   ])("shows which option was chosen, with %s", (selector) => {
     expect(css).toContain(selector);
+  });
+
+  it("keeps an ssh key on one line, where it can be read back", () => {
+    expect(declarations(".ob-key code")).toMatch(/white-space:\s*nowrap/);
+    expect(declarations(".ob-key code")).toMatch(/overflow-x:\s*auto/);
+  });
+
+  it("marks a refusal with the brick rule rather than a brick box", () => {
+    expect(declarations(".ob-told")).toMatch(/border-left: 2px solid var\(--color-brick\)/);
   });
 
   it("stacks the two columns on a narrow screen", () => {
