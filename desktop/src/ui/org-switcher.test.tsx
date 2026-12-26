@@ -186,7 +186,10 @@ describe("which organisation the chrome names", () => {
     const inAcme = await rail(me([ACME, NORTHWIND], ACME));
     const inNorthwind = await rail(me([ACME, NORTHWIND], NORTHWIND));
 
-    expect(inAcme).toContain('data-testid="org-control-name"');
+    /* The element the name is read out of, named — so a helper that found
+       nothing and answered "" fails as a missing row rather than as a wrong
+       name. */
+    expect(inAcme).toContain('data-testid="nav-home"');
     expect(name(inAcme)).toBe("Acme");
     expect(name(inNorthwind)).toBe("Northwind");
     /* **The monogram is not on this row any more and the assertion moved
@@ -396,7 +399,11 @@ describe("the startup window", () => {
        letters, so drawing one from `backend.org`, which the rail is handed
        as a prop and which carries `/bootstrap`'s organisation name, would be
        the guess this state exists to refuse. */
-    expect(html).not.toContain('data-testid="org-control-name"');
+    /* **The row is drawn and carries no name**, which is the state. It used
+       to be asserted by the absence of the `sr-only` span; that span has gone
+       and its absence would have been true of every state. The row's own
+       name slot is what says it. */
+    expect(html).toContain('data-testid="nav-home"');
     expect(html).not.toContain("server-mark");
     expect(name(html)).toBe("");
   });
@@ -557,9 +564,30 @@ describe("another tab of this browser switched", () => {
   });
 });
 
-/** The name the rail actually drew, read back out of the markup. */
+/**
+ * The name the rail actually drew, read back out of the markup.
+ *
+ * **It read a hidden copy of the name and now reads the visible one, which is
+ * the whole of what it was always claiming to do.** `OrgRow` drew the name
+ * twice — once as the row's text and once `sr-only` under
+ * `org-control-name` — and this matched only the second. QA proved what that
+ * cost: replacing the *visible* name with a literal left all 3,226 tests
+ * green, including the one directly above whose entire subject is the rail
+ * naming the wrong organisation after a switch. The hidden span is deleted
+ * and this reads the row.
+ *
+ * Scoped to the organisation row rather than matched loosely, because `.nm`
+ * is the name slot on every row in the rail — the four destinations, the
+ * projects, the person at the foot. An unscoped match would read whichever
+ * came first and pass for the wrong reason, which is the same defect wearing
+ * different clothes.
+ */
 function name(html: string): string {
-  return html.match(/data-testid="org-control-name"[^>]*>([^<]*)</)?.[1] ?? "";
+  const at = html.indexOf('data-testid="nav-home"');
+  if (at === -1) return "";
+  const next = html.indexOf('data-testid="nav-new"', at);
+  const row = html.slice(at, next === -1 ? undefined : next);
+  return row.match(/<span class="nm[^"]*">([^<]*)</)?.[1] ?? "";
 }
 
 /** The monogram beside it. */

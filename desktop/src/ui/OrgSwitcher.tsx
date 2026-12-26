@@ -115,9 +115,6 @@ export function OrgRow() {
           <Tower size={19} />
         </span>
         <span className="nm text-dim">{chrome.lost.name}</span>
-        <span data-testid="org-control-name" className="sr-only">
-          {chrome.lost.name}
-        </span>
       </span>
     );
   }
@@ -136,13 +133,16 @@ export function OrgRow() {
       <span className={`grid place-items-center ${stale ? "text-dim" : "text-bone"}`}>
         <Tower size={19} />
       </span>
+      {/* **The name, once.** There was a second copy of it here, `sr-only`
+          under `org-control-name`, and its comment claimed it was *for a test
+          that has to read what the page says rather than what it was told*.
+          It did the opposite. While this control was a 34px mark with no
+          visible text the hidden span genuinely was the only name, and the
+          test helper read it; the row gained a visible name and the span
+          stayed, so the helper went on reading the copy nobody sees. QA
+          proved it: replacing the line below with a literal left the whole
+          suite green. One name, read by the test that is about it. */}
       <span className="nm">{here.name}</span>
-      {/* The name, for a test that has to read what the page says rather than
-          what it was told. It is already the row's text; this keeps the one
-          query every surface naming an organisation is checked by. */}
-      <span data-testid="org-control-name" className="sr-only">
-        {here.name}
-      </span>
     </button>
   );
 }

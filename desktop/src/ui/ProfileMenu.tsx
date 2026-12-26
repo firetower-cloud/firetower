@@ -139,7 +139,19 @@ export function RailFoot({
       <div className="rfoot">
         <button
           data-testid="nav-account"
-          onClick={(e) => setWho((held) => (held ? null : e.currentTarget))}
+          onClick={(e) => {
+            /* **Read before the updater, never inside it.** `currentTarget`
+               is nulled when React pools the event, and a `useState`
+               updater is re-invoked during render under `StrictMode` — by
+               which point it is null, so the anchor stored null and the
+               popover never mounted. The first press was swallowed and the
+               second worked. `main.tsx` has `StrictMode` ungated, so it
+               cost every dev build and every dev-mode demo; a production
+               bundle opened on the first press, which is why it did not
+               ship. The gear below reads it the same way. */
+            const at = e.currentTarget;
+            setWho((held) => (held ? null : at));
+          }}
           aria-haspopup="menu"
           aria-expanded={!!who$}
           title={`${who} — ${backend.org}${mark}${updates.dot ? ` · ${updates.label}` : ""}`}
@@ -160,8 +172,11 @@ export function RailFoot({
         <button
           data-testid="nav-settings-button"
           onClick={(e) => {
+            /* Captured before the updater — see the note on the person's
+               row above. */
+            const at = e.currentTarget;
             setPage("rows");
-            setCog((held) => (held ? null : e.currentTarget));
+            setCog((held) => (held ? null : at));
           }}
           aria-haspopup="menu"
           aria-expanded={!!cog$}

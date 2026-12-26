@@ -689,6 +689,38 @@ describe("the organisation row, and the two foot menus", () => {
     expect(html).toContain("Appearance");
   });
 
+  /**
+   * **Both foot menus open on the first press, including in a dev build.**
+   *
+   * Each control stored its anchor with `setX((held) => held ? null : e.currentTarget)`.
+   * `currentTarget` is nulled once React has pooled the event, and a `useState`
+   * updater is re-invoked during render under `StrictMode` — which `main.tsx`
+   * turns on ungated — so by the time it ran the anchor was null, the popover
+   * never mounted, and the first press was swallowed. A production bundle
+   * opened on the first press; every dev build needed two.
+   *
+   * **Asserted at the source, because this suite cannot press anything.**
+   * `renderToStaticMarkup` drops handlers, so there is no render in which the
+   * menu can fail to open. `browser-chrome.test.tsx` sets the precedent for
+   * reading a file when what is under test is a wiring decision rather than
+   * an output. What it checks is the shape that was wrong, so putting it back
+   * fails here.
+   */
+  it("captures each foot control's anchor before the updater runs", async () => {
+    const src = readFileSync(new URL("./ProfileMenu.tsx", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    /* The defect, in the spelling it had and in the one a reinstatement
+       would most likely take. */
+    expect(src).not.toMatch(/\(held\)\s*=>\s*\(?\s*held\s*\?\s*null\s*:\s*e\.currentTarget/);
+    expect(src).not.toMatch(/set(?:Who|Cog)\([^)]*e\.currentTarget/);
+    /* And the capture that replaced it, for both controls — so this cannot
+       pass by the handlers having been deleted. */
+    expect([...src.matchAll(/const at = e\.currentTarget;/g)]).toHaveLength(2);
+    expect(src).toContain("setWho((held) => (held ? null : at))");
+    expect(src).toContain("setCog((held) => (held ? null : at))");
+  });
+
   /* And the foot draws both controls, under the names the prototype gives
      them, so a menu that cannot be opened fails here rather than in QA. */
   it("draws both foot controls on the rail", async () => {
