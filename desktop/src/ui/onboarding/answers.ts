@@ -29,8 +29,17 @@ export type Answers = {
   ask: string;
   /** Whether a computer of their own was chosen at `where`. */
   own: boolean;
-  /** The size of the rented machine, as the catalogue named it. Empty until `where`. */
+  /**
+   * The chosen shape's **display name**, which is what every surface shows:
+   * *Small*, *Standard*. Empty until one is chosen.
+   *
+   * Separate from [`shape`] because the two are different strings for
+   * different jobs and conflating them puts `standard-4x16` on the facts
+   * card. The catalogue is the only source of either.
+   */
   size: string;
+  /** The chosen shape's code, which is what is rented and what crosses the provider. */
+  shape: string;
   /** What they called their Firetower at `pay`. */
   org: string;
   /** The agent signed in to at `agent`, or empty where *Do this later* was pressed. */
@@ -55,6 +64,7 @@ export const NOTHING: Answers = {
   ask: "",
   own: false,
   size: "",
+  shape: "",
   org: "",
   agent: "",
   repo: "",

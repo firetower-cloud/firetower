@@ -121,6 +121,15 @@ import {
   useRentMachine,
 } from "~/api/generated/machines/machines";
 import type { Shape, ShapeCode } from "~/api/generated/model";
+/* **Three questions about the catalogue, asked from two places now.** The
+   onboarding's `where` step asks them a step earlier than this flow does —
+   see `machine-catalogue.ts`, which is where they went and why. */
+import {
+  anythingOfferable,
+  notAfterA404,
+  offeredShapes,
+  rentsMachines,
+} from "~/ui/machine-catalogue";
 import {
   cheapest,
   money as formatMoney,
@@ -211,47 +220,6 @@ const PLAN = "team";
  */
 const TEAM = { name: "Team", centsPerSeat: 1500, retentionDays: 180 };
 
-/**
- * The sizes step 3 offers, in the order it offers them.
- *
- * **One kind.** `LINUX_FOR` and `MAC_FOR` belong to the kind card the create
- * sheet draws first, and onboarding draws no kind card: Apple hardware is a
- * different production line carrying `READY_IN_HOURS`, at about eight times
- * the price, and it is not a first-ninety-seconds decision.
- *
- * **And one term.** `A_FULL_MONTH` is the one string that tells a price you
- * cannot stop from a price you can, and this step has no slot for it — the
- * approved drawing has a single line under the rows and it is
- * `CHARGED_ONCE_READY`. Firetower Cloud's catalogue is prorated throughout,
- * so this removes nothing today; the day it carries a monthly shape, that
- * shape is rented from the full sheet with its term beside it rather than
- * offered here without one.
- *
- * **And out of stock is not drawn at all.** The owner's instruction, and it
- * reverses the approved artifact, which refused exactly this and gave a
- * reason that is a property of the field rather than a preference: `inStock`
- * under-reports — a size reported unavailable has been created successfully
- * and the machine booted — so a screen that hides a row on the strength of
- * it is hiding a machine that works. Every hidden row is a possible sale the
- * customer is never shown, nothing logs that it was removed, and a lease
- * that waits is `awaiting_stock`, which is not a failure and charges nothing
- * while it waits. The reversal is drawn the owner's way and written down
- * here so the next reader meets a decision rather than an oversight.
- *
- * The middle option, offered and not taken, is one word either way: `.sort`
- * on `inStock` instead of `.filter`, which keeps every sale while putting
- * the doubtful rows where nobody lands first.
- *
- * **It is what decides whether the step exists.** Nothing offerable means no
- * step 3, which is why this returns the list the step would draw rather than
- * a list something else then filters.
- *
- * `filter` only, so the catalogue's own array is never reordered under the
- * query cache that holds it.
- */
-export function offeredShapes(shapes: Shape[]): Shape[] {
-  return shapes.filter((s) => s.kind === "general" && s.term === "prorated" && s.inStock);
-}
 
 /**
  * Integer money, formatted. Nothing here multiplies a float by a seat count.
@@ -281,64 +249,7 @@ type Step = "organisation" | "seats" | "machines" | "card";
 /** What the last step is doing, which the artifact names as its states. */
 type Pay = "summary" | "redirecting" | "finishing" | "down" | "declined";
 
-/**
- * Whether this deployment rents machines at all, read off the catalogue's
- * own refusal.
- *
- * **404 and nothing else.** `api::router_for` mounts the rented-machine
- * routes only where the installation has a supplier, so on one without, the
- * route is not there and the request never reaches a handler. Production is
- * in exactly that state today: `GET /api/v1/machines/shapes` answers
- * `404 NotFound` while `/api/v1/organizations/for-me` answers 401, which is
- * the pair that tells *not mounted* from *mounted and refusing me*.
- *
- * **Every other refusal means not proven absent**, and that is the half
- * worth writing down. A 500, a timeout, a dropped connection and a
- * `Forbidden` are all deployments that do rent machines and could not say so
- * this second; reading any of them as *no supplier* would make the shape of
- * the flow depend on a flaky request, so somebody retrying a purchase would
- * be offered three steps and then four. The step stays, and an answer that
- * never arrives is drawn the way an empty catalogue is.
- */
-export function rentsMachines(catalogueError: unknown): boolean {
-  return statusOf(catalogueError) !== 404;
-}
 
-/**
- * How a settled catalogue answers *is there anything to rent*.
- *
- * **Three cases, two outcomes, and a third answer that is not an outcome.**
- *
- * * No supplier — the routes are not mounted, the question 404s, and there
- *   is nothing to rent anywhere on this deployment.
- * * A catalogue that answered — the step exists if [`offeredShapes`] left
- *   anything in it. An empty list and a list emptied by hiding out-of-stock
- *   rows are the same answer, which is the owner's change.
- * * A catalogue that could not answer — **not proven absent**. A 500, a
- *   timeout and a dropped connection are deployments that do rent machines
- *   and could not say so this second; dropping the step on one would make
- *   the shape of the flow depend on a flaky request.
- * * Anything still in flight is `null`, which is *not yet known* and is a
- *   third answer rather than a falsy fourth.
- *
- * **A refused probe is in flight, not an error.** `may_rent` wants an
- * administrator of an organisation and somebody walking this flow is in
- * none until step 1 finishes, so a 403 before then is the question not
- * having been put yet by somebody entitled to ask it. Reading it as *not
- * proven absent* would latch four steps at mount on every signup, and a
- * catalogue that then came back empty would leave a step 3 with no rows on
- * it. That is why the probe's refusal leaves this `null` and the ask after
- * step 1 is what settles it — the one case that cannot be a source-read.
- */
-export function anythingOfferable(
-  rents: boolean,
-  answer: { settled: "success" | "error" | "pending"; error?: unknown; offered: number },
-): boolean | null {
-  if (!rents) return false;
-  if (answer.settled === "success") return answer.offered > 0;
-  if (answer.settled === "error") return rentsMachines(answer.error);
-  return null;
-}
 
 /**
  * How many rules the indicator draws, and which one each step lights.
@@ -379,9 +290,6 @@ export function stepsOf(offerable: boolean | null): {
  * and asking again doubles how long the indicator spends drawing a step
  * that does not exist.
  */
-const notAfterA404 = (count: number, error: unknown) =>
-  statusOf(error) !== 404 && count < 1;
-
 /**
  * Where you are, and the way back, as one row at the top of the card.
  *

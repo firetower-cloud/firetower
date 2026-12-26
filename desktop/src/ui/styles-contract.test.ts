@@ -274,7 +274,32 @@ const TOWER = {
   ],
 };
 
-const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE, ONBOARDING, TOWER];
+/**
+ * The `where` step: two cards and a grid of sizes.
+ *
+ * Its own entry rather than more rows on `ONBOARDING`, so the list shrinks
+ * with the screen. `.ob-pick[data-on="true"]` is the whole of how the chosen
+ * option is shown — without it both cards look alike and the step is a
+ * question with no visible answer.
+ */
+const WHERE = {
+  file: "./onboarding/steps/Where.tsx",
+  token: 'className="ob-pick"',
+  rules: [
+    ".ob-picks",
+    ".ob-pick",
+    ".ob-pick .hd",
+    ".ob-pick .dot",
+    ".ob-pick .tx",
+    ".ob-pick .tx b",
+    ".ob-pick .tx s",
+    ".ob-sizes",
+    ".ob-size",
+    ".ob-size b",
+  ],
+};
+
+const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE, ONBOARDING, TOWER, WHERE];
 
 describe("the rules the plugin screens are drawn with", () => {
   it.each(SCREENS.flatMap((s) => s.rules.map((r) => [r] as const)))("defines %s", (rule) => {
@@ -323,6 +348,25 @@ describe("the rules the plugin screens are drawn with", () => {
   });
 
   /** The scene becomes a band above the question at 860px, not a second column. */
+  /**
+   * **The chosen option, which the scanner above structurally cannot see.**
+   *
+   * `bare` blanks every quoted string so that a selector inside one cannot
+   * be mistaken for a rule — which also blanks `[data-on="true"]` down to
+   * `[data-on=   ]`, so these three can never appear in `defined`. They are
+   * checked against the raw sheet instead.
+   *
+   * They are not decoration: without them both cards on `where` look
+   * identical and the step is a question with no visible answer to it.
+   */
+  it.each([
+    '.ob-pick[data-on="true"]',
+    '.ob-pick[data-on="true"] .dot',
+    '.ob-size[data-on="true"]',
+  ])("shows which option was chosen, with %s", (selector) => {
+    expect(css).toContain(selector);
+  });
+
   it("stacks the two columns on a narrow screen", () => {
     expect(bare).toMatch(/@media \(max-width: 860px\) \{[\s\S]*?\.ob \{\s*flex-direction: column;/);
   });

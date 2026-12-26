@@ -23,9 +23,18 @@
  * held here, spent at `ready`, and dropped if no agent was ever connected —
  * which is one of the three lines that step has.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useListShapes } from "~/api/generated/machines/machines";
+import {
+  catalogueState,
+  notAfterA404,
+  offeredShapes,
+  offersAMachine,
+  type CatalogueState,
+} from "~/ui/machine-catalogue";
 import { Onboarding } from "~/ui/onboarding/Onboarding";
 import { Task } from "~/ui/onboarding/steps/Task";
+import { Where } from "~/ui/onboarding/steps/Where";
 import { factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
 import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
 
@@ -53,6 +62,28 @@ export function Flow({
   const go = (to: Step) => setStep(to);
   const onward = () => go(next(step, own));
 
+  /**
+   * **What this deployment rents, asked once and latched.**
+   *
+   * The purchase flow latches the same answer in a ref and
+   * `BuyOrganisation` says why: a refetch, a reconnect, a window regaining
+   * focus or stock arriving mid-flow all produce a fresh answer, and none
+   * of them may change what is on the screen under somebody about to be
+   * charged. **That rule now has to hold across a step boundary** rather
+   * than inside one component, which is what this ref is — the flow outlives
+   * every step in it.
+   *
+   * Only the *shape of the step* is latched. The prices are not: they are
+   * read on every answer, because a price that went stale is a price, and
+   * the one thing this screen must never show is a figure the catalogue has
+   * stopped agreeing with.
+   */
+  const catalogue = useListShapes({ query: { retry: notAfterA404 } });
+  const state = catalogueState(catalogue);
+  const latched = useRef<CatalogueState | null>(null);
+  if (latched.current === null || latched.current === "waiting") latched.current = state;
+  const shapes = offeredShapes(catalogue.data ?? []);
+
   /* Both derivations are `answers.ts`'s, which has no React in it so the
      tables can be asserted whole. All this adds is where each row goes back
      to. */
@@ -71,6 +102,28 @@ export function Flow({
       onBack={() => go(previous(step, own))}
       onSignOut={onSignOut}
     >
+      {step === "where" && (
+        <Where
+          shapes={shapes}
+          offersAMachine={offersAMachine(latched.current ?? state)}
+          own={own}
+          size={answers.shape}
+          onCloud={() => answer({ own: false })}
+          onOwn={() => answer({ own: true, size: "", shape: "" })}
+          onSize={(code) =>
+            answer({
+              own: false,
+              shape: code,
+              /* The name is taken from the catalogue at the moment of
+                 choosing rather than looked up again later: the row they
+                 pressed is the row they saw. */
+              size: shapes.find((s) => s.code === code)?.displayName ?? "",
+            })
+          }
+          onContinue={() => go(next("where", own))}
+        />
+      )}
+
       {step === "task" && (
         <Task
           ask={ask}

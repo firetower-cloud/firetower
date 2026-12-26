@@ -1,0 +1,237 @@
+/**
+ * *Where should it run?* — the fork, the prices, and the three states the
+ * catalogue can be in.
+ *
+ * The catalogue half is the part worth the words. `GET
+ * /api/v1/machines/shapes` is behind `may_rent`, which wants an
+ * administrator of an organisation, and this step runs **before** `pay`
+ * creates one. So on a real signup it is refused, and *refused* has to be a
+ * different screen from *this deployment rents nothing* — one of them still
+ * offers the machine and the other must not.
+ */
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Where } from "~/ui/onboarding/steps/Where";
+import { catalogueState, offeredShapes, offersAMachine } from "~/ui/machine-catalogue";
+import type { Shape } from "~/api/generated/model";
+import * as copy from "~/ui/onboarding/onboarding-copy";
+
+const shape = (code: string, name: string, cents: number, cpus: number, mb: number): Shape =>
+  ({
+    code,
+    displayName: name,
+    cpus,
+    memoryMb: mb,
+    diskGb: 40,
+    kind: "general",
+    term: "prorated",
+    inStock: true,
+    region: "eu",
+    regionLabel: null,
+    architecture: "arm64",
+    pricePerHour: { micros: 16_000, currency: "USD" },
+    pricePerMonth: { cents, currency: "USD" },
+  }) as unknown as Shape;
+
+/** Four sizes, priced the way the catalogue prices them: computed on read. */
+const SHAPES = [
+  shape("small-2x4", "Small", 1168, 2, 4096),
+  shape("standard-4x8", "Standard", 2482, 4, 8192),
+  shape("large-8x16", "Large", 5110, 8, 16384),
+  shape("xl-16x32", "Extra large", 22630, 16, 32768),
+];
+
+const draw = (on: Partial<Parameters<typeof Where>[0]> = {}) =>
+  renderToStaticMarkup(
+    <Where
+      shapes={SHAPES}
+      offersAMachine
+      own={false}
+      size=""
+      onCloud={() => {}}
+      onOwn={() => {}}
+      onSize={() => {}}
+      onContinue={() => {}}
+      {...on}
+    />,
+  ).replace(/&#x27;/g, "'");
+
+describe("the fork", () => {
+  it("asks the prototype's question and offers both answers", () => {
+    const html = draw();
+    expect(html).toContain(copy.WHERE_HEADING);
+    expect(html).toContain(copy.WHERE_SUB);
+    expect(html).toContain(copy.A_FIRETOWER_MACHINE);
+    expect(html).toContain(copy.WE_SET_IT_UP);
+    expect(html).toContain(copy.MY_OWN_COMPUTER);
+    expect(html).toContain(copy.FREE);
+    expect(html).toContain(copy.OWN_COMPUTER_SUB);
+  });
+
+  /** Which one is chosen, both ways round, in one test. */
+  it("shows which of the two was chosen", () => {
+    const cloud = draw({ size: "small-2x4" });
+    expect(cloud).toContain('data-testid="ob-pick-cloud"');
+    expect(cloud).toMatch(/ob-pick" data-on="true"[\s\S]*?ob-pick-cloud/);
+
+    const own = draw({ own: true });
+    expect(own).toMatch(/ob-pick" data-on="true"[\s\S]*?ob-pick-own/);
+    /* And the sizes are gone with it: they belong to the other answer. */
+    expect(own).not.toContain('data-testid="ob-size-small-2x4"');
+    expect(cloud).toContain('data-testid="ob-size-small-2x4"');
+  });
+
+  /**
+   * **Nothing may be continued past until something has been answered.**
+   *
+   * Both halves, because a disabled button is also what a broken render
+   * produces.
+   */
+  it("holds Continue until one of them is picked", () => {
+    expect(draw()).toMatch(/<button disabled[^>]*data-testid="ob-continue"/);
+    expect(draw({ size: "small-2x4" })).not.toMatch(
+      /<button disabled[^>]*data-testid="ob-continue"/,
+    );
+    expect(draw({ own: true })).not.toMatch(/<button disabled[^>]*data-testid="ob-continue"/);
+  });
+});
+
+describe("the prices", () => {
+  /**
+   * **Every figure is the catalogue's.**
+   *
+   * The prototype's `$11.68` is what the catalogue answered on the day it
+   * was drawn, not a constant. This asserts the rendered figures come from
+   * the shapes handed in — change the fixture and the screen changes.
+   */
+  it("prints what the catalogue said, and nothing written down here", () => {
+    const html = draw({ size: "small-2x4" });
+    for (const s of SHAPES) {
+      expect(html).toContain(`data-testid="ob-size-price-${s.code}"`);
+    }
+    expect(html).toContain("$11.68");
+    expect(html).toContain("$24.82");
+    expect(html).toContain("$226.30");
+    /* The chosen one's price is on the card above, as *a month*. */
+    expect(html).toContain(copy.aMonth("$11.68"));
+
+    /* **The control that makes the three figures above mean something**:
+       a different catalogue prints different figures. Without it they are
+       assertions about a constant somewhere. */
+    const dearer = renderToStaticMarkup(
+      <Where
+        shapes={[shape("small-2x4", "Small", 9999, 2, 4096)]}
+        offersAMachine
+        own={false}
+        size="small-2x4"
+        onCloud={() => {}}
+        onOwn={() => {}}
+        onSize={() => {}}
+        onContinue={() => {}}
+      />,
+    );
+    expect(dearer).toContain("$99.99");
+    expect(dearer).not.toContain("$11.68");
+  });
+
+  it("names each size as the catalogue names it, and says what is in it", () => {
+    const html = draw();
+    for (const name of ["Small", "Standard", "Large", "Extra large"]) {
+      expect(html).toContain(name);
+    }
+    expect(html).toContain("2 cores, 4 GB");
+    expect(html).toContain("16 cores, 32 GB");
+  });
+
+  it("groups the sizes for a screen reader", () => {
+    expect(draw()).toContain(`aria-label="${copy.SIZE_GROUP}"`);
+  });
+});
+
+describe("what the catalogue is able to say", () => {
+  /**
+   * The four answers, as a table.
+   *
+   * `later` and `none` are the pair this exists for: both are failures, and
+   * one of them still offers the machine.
+   */
+  it("tells a refusal from an absence from a wait", () => {
+    const at = (isSuccess: boolean, isError: boolean, status?: number) =>
+      catalogueState({ isSuccess, isError, error: status ? { status } : undefined });
+
+    expect({
+      answered: at(true, false),
+      noSupplier: at(false, true, 404),
+      notAnAdministratorYet: at(false, true, 403),
+      brokenRightNow: at(false, true, 500),
+      inFlight: at(false, false),
+    }).toEqual({
+      answered: "ready",
+      noSupplier: "none",
+      notAnAdministratorYet: "later",
+      brokenRightNow: "waiting",
+      inFlight: "waiting",
+    });
+  });
+
+  /**
+   * **Only a proven 404 takes the option away.**
+   *
+   * A 403 is this person's standing, not the deployment's; a 500 and a
+   * timeout are deployments that do rent and could not say so this second.
+   * Dropping the option on any of them would hide the thing a cloud
+   * customer came to buy.
+   */
+  it("keeps the Firetower machine on the menu for everything but a 404", () => {
+    expect({
+      ready: offersAMachine("ready"),
+      later: offersAMachine("later"),
+      waiting: offersAMachine("waiting"),
+      none: offersAMachine("none"),
+    }).toEqual({ ready: true, later: true, waiting: true, none: false });
+  });
+
+  /**
+   * A deployment with no supplier draws one option, and the person can
+   * still finish. The opposite case is beside it, because *one card* is
+   * also what a broken render looks like.
+   */
+  it("draws one option where nothing is rented and two where something is", () => {
+    const nothing = draw({ offersAMachine: false, shapes: [] });
+    expect(nothing).not.toContain(copy.A_FIRETOWER_MACHINE);
+    expect(nothing).toContain(copy.MY_OWN_COMPUTER);
+    expect(nothing).not.toContain('data-testid="ob-pick-cloud"');
+
+    expect(draw()).toContain('data-testid="ob-pick-cloud"');
+  });
+
+  /**
+   * **Refused: the option, with no figure and no grid.**
+   *
+   * This is every real signup, because `where` runs before there is an
+   * organisation to read the catalogue as. The option has to be there — the
+   * deployment does rent — and a price must not be, because the only
+   * honest number is the one the catalogue gave and it gave none.
+   */
+  it("offers the machine without a price where the catalogue is not readable yet", () => {
+    const html = draw({ shapes: [] });
+    expect(html).toContain(copy.A_FIRETOWER_MACHINE);
+    expect(html).toContain(copy.WE_SET_IT_UP);
+    expect(html).not.toContain('data-testid="ob-cloud-price"');
+    expect(html).not.toContain("ob-size-");
+    expect(html).not.toContain("$");
+  });
+
+  /** Out of stock and the wrong kind never reach the step. */
+  it("offers only what is general, prorated and in stock", () => {
+    const hidden = [
+      { ...SHAPES[0], inStock: false },
+      { ...SHAPES[1], kind: "gpu" },
+      { ...SHAPES[2], term: "monthly" },
+      SHAPES[3],
+    ] as Shape[];
+    expect(offeredShapes(hidden).map((s) => s.code)).toEqual(["xl-16x32"]);
+    /* The control: with nothing hidden, all four are offered. */
+    expect(offeredShapes(SHAPES)).toHaveLength(4);
+  });
+});

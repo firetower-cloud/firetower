@@ -4026,6 +4026,118 @@ html[data-shell="browser"] .sheet {
     gap: 4px;
   }
 
+  /* ── Picking one of two, with what it costs ──────────────────────
+     The `where` step: two cards, the chosen one ringed, and under the
+     Firetower machine a grid of sizes. The ring is 2px on the chosen card
+     and a hairline on the other, which is the prototype's way of saying
+     *this one* without a second colour. */
+  .ob-picks {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ob-pick {
+    border-radius: 18px;
+    background: var(--color-panel);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .ob-pick[data-on="true"] {
+    box-shadow: inset 0 0 0 2px var(--color-bone);
+  }
+  .ob-pick .hd {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    width: 100%;
+    padding: 18px;
+    text-align: left;
+  }
+  /* The tick, filled when chosen and an empty ring when not. */
+  .ob-pick .dot {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1.5px var(--color-mute);
+    color: transparent;
+  }
+  .ob-pick[data-on="true"] .dot {
+    background: var(--color-bone);
+    box-shadow: inset 0 0 0 1.5px var(--color-bone);
+    color: var(--color-panel);
+  }
+  .ob-pick .tx {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  /* The name and what it costs, on one line with the price hard right. */
+  .ob-pick .tx b {
+    display: flex;
+    gap: 10px;
+    justify-content: space-between;
+    font-size: 1.0625rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
+  .ob-pick .tx b > span:last-child {
+    white-space: nowrap;
+  }
+  .ob-pick .tx s {
+    text-decoration: none;
+    font-size: 0.9375rem;
+    line-height: 1.45;
+    color: var(--color-dim);
+  }
+  /* Two columns of sizes, inside the card they belong to. */
+  .ob-sizes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 0 18px 18px;
+  }
+  .ob-size {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 11px 13px;
+    border-radius: 12px;
+    text-align: left;
+    background: var(--color-panel);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .ob-size:hover {
+    background: var(--color-raise);
+  }
+  .ob-size[data-on="true"] {
+    background: var(--color-raise);
+    box-shadow: inset 0 0 0 1.5px var(--color-bone);
+  }
+  .ob-size b {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
+  /* The figure beside the name is not emphasis: it is the second half of
+     the row, and bolding it would make four prices the loudest thing on a
+     screen whose question is *where*, not *how much*. */
+  .ob-size b > span:last-child {
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  .ob-size s {
+    text-decoration: none;
+    font-size: 0.84375rem;
+    color: var(--color-dim);
+  }
+
   /* ── The scene column ────────────────────────────────────────────
      The sky is painted on this element rather than on the SVG, so the
      corners stay rounded while the picture bleeds to the edges under

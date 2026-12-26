@@ -16,6 +16,7 @@ const EVERYTHING: Answers = {
   ask: "Find and fix a failing test",
   own: false,
   size: "Small",
+  shape: "small-2x4",
   org: "Kevin's Firetower",
   agent: copy.CLAUDE_CODE,
   repo: "firetower-cloud/firetower",
@@ -63,7 +64,7 @@ describe("the collapsed rows", () => {
 
   /** The eight-step order shows the same rows, with the machine step in it. */
   it("walks the own-computer order too", () => {
-    const own: Answers = { ...EVERYTHING, own: true, size: "" };
+    const own: Answers = { ...EVERYTHING, own: true, size: "", shape: "" };
     /* `pay` is behind `computer` in this order — the machine step is
        inserted *after* paying — so its row is there too. */
     expect(rowsAt("computer", own)).toEqual([
@@ -176,7 +177,7 @@ describe("the facts card", () => {
 
   /** A computer of your own is never *starting*: it is theirs and it is on. */
   it("never says a computer of your own is starting", () => {
-    const own: Answers = { ...EVERYTHING, own: true, size: "" };
+    const own: Answers = { ...EVERYTHING, own: true, size: "", shape: "" };
     for (const step of ORDER_OWN) {
       expect(factsAt(step, own).join()).not.toContain("starting");
     }
