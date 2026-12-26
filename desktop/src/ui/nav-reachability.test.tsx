@@ -1,0 +1,350 @@
+/**
+ * **No page may be orphaned.** The owner's words, and the one acceptance
+ * criterion every ticket in the navigation redesign carries rather than
+ * closing with:
+ *
+ * > make sure we don't miss any page, what I mean is no page must be orphan
+ * > after the rewrite.
+ *
+ * `config/panes.ts` records what that is guarding against by name. The Vault
+ * sat in `PANES` looking indexed while the only door to it was a menu row
+ * called *Settings*; when Settings emptied out, the row was a door onto one
+ * room and the Vault had no index at all. **A pane is reachable when something
+ * draws a row for it**, not when it appears in a table.
+ *
+ * So this file does not read the tables. It **presses the door** — a palette
+ * command's `run()` is invoked for real against a stubbed `location`, and the
+ * address it lands on is read back off the hash rather than asserted against
+ * the thing that produced it — and then renders the index that address opens
+ * and asks whether a row there is bound to the pane.
+ *
+ * ## What "bound to the pane" means here, exactly
+ *
+ * There is no DOM in this suite: `renderToStaticMarkup` keeps attributes and
+ * drops handlers, so a row's `onClick` cannot be fired. What survives is
+ * `aria-current`, which every index row computes from the pane in the address.
+ * Rendering the index **at the pane's own address** and finding exactly one
+ * current row is therefore the proof that a row exists carrying that pane's
+ * id — a row for the wrong pane, or no row, fails.
+ *
+ * The one thing it cannot see is a row whose label and `aria-current` are the
+ * pane's while its `to` points elsewhere. That gap closes in T4, where the
+ * Settings menu is the rendering of `PANES` and a row's address, testid and
+ * mark are all built from the one `at` string, so there is nothing left for
+ * two halves to disagree about.
+ *
+ * ## It is re-pointed every ticket, never inherited
+ *
+ * The doors move: the palette's written-out commands are scaffolding until the
+ * Settings page exists, the indexes move out of `RailPanel` and into the rail
+ * and the Settings menu, and the panel is deleted. What does not move is the
+ * arithmetic — sixteen panes, plus `/schedules/runs` — so this file is
+ * rewritten around whatever the doors are and the count stays exact.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getMeQueryKey } from "~/api/generated/auth/auth";
+import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
+import { getListProjectsQueryKey } from "~/api/generated/projects/projects";
+import { getListReposQueryKey } from "~/api/generated/repos/repos";
+import { getListHostsQueryKey } from "~/api/generated/hosts/hosts";
+import { getListSkillsQueryKey } from "~/api/generated/skills/skills";
+import { PANES } from "~/ui/config/panes";
+import { mayManageBilling, mayOperateDeployment, panesFor } from "~/ui/config/organisation";
+
+const fleet = vi.hoisted(() => ({ rows: [] as unknown[] }));
+vi.mock("~/fleet", async (orig) => ({
+  ...(await orig<typeof import("~/fleet")>()),
+  useFleet: () => fleet.rows,
+}));
+
+/**
+ * A window whose address really changes when something navigates.
+ *
+ * The hash is the whole address in this app — `shims/next-navigation` reads it
+ * and writes it — so a stub that remembers is the difference between pressing
+ * a door and asserting that a function was called with an argument.
+ */
+function stubWindow(at = "/") {
+  vi.resetModules();
+  const held: Record<string, string> = {};
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  vi.stubGlobal("window", {
+    localStorage: {
+      getItem: (k: string) => held[k] ?? null,
+      setItem: (k: string, v: string) => void (held[k] = v),
+      removeItem: (k: string) => void delete held[k],
+    },
+    location: { hash: `#${at}`, search: "", origin: "https://acme.example", protocol: "https:" },
+    history: { pushState: () => {}, replaceState: () => {}, back: () => {}, forward: () => {} },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => true,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    innerWidth: 1440,
+  });
+}
+
+/** Where the window is now, the way the router reads it. */
+const addressNow = () => (window.location.hash || "#/").replace(/^#/, "");
+
+const ADMIN = { id: "u_1", username: "kevin", slug: "kevin", role: "admin" };
+const MEMBER = { id: "u_2", username: "ana", slug: "ana", role: "member" };
+
+function seeded(user: typeof ADMIN, canManageBilling: boolean) {
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnMount: false } } });
+  cache.setQueryData(getMeQueryKey(), { user, organization: { name: "Acme" }, canManageBilling });
+  cache.setQueryData(getListSessionsQueryKey(undefined), []);
+  cache.setQueryData(getListProjectsQueryKey(), []);
+  cache.setQueryData(getListReposQueryKey(), []);
+  cache.setQueryData(getListHostsQueryKey(), []);
+  cache.setQueryData(getListSkillsQueryKey(), []);
+  return cache;
+}
+
+/**
+ * The index a given address opens, drawn.
+ *
+ * The second panel is still the thing that draws every configuration index, so
+ * that is what is rendered here. T5 and T6 move these rows into the rail and
+ * into the Settings menu, and this helper is re-pointed at whatever draws them
+ * then.
+ */
+async function indexAt(address: string, user = ADMIN, canManageBilling = false) {
+  stubWindow(address);
+  const [panel, dest] = await Promise.all([import("~/ui/RailPanel"), import("~/ui/destinations")]);
+  const at = dest.destinationAt(address);
+  if (!at) throw new Error(`nothing indexes ${address}`);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={seeded(user, canManageBilling)}>
+      <panel.RailPanel
+        at={at}
+        floating={false}
+        stale={false}
+        pin={{ pinned: true, set: () => {} }}
+        onEnter={() => {}}
+        onLeave={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+/**
+ * Press a row in the palette, and answer where the window went.
+ *
+ * **It starts somewhere that is not the answer.** `/account` is nobody's
+ * destination, so every expectation below — the Dashboard's `/` included — is
+ * a move that had to happen rather than an address that was already there.
+ */
+async function press(label: string): Promise<string> {
+  stubWindow("/account");
+  const { commands } = await import("~/ui/Palette");
+  const row = commands().find((c) => c.label === label);
+  expect(row, `the palette has no row called ${label}`).toBeTruthy();
+  row!.run();
+  return addressNow();
+}
+
+beforeEach(() => {
+  fleet.rows = [];
+});
+
+/** Every pane that has an address, and the count the arithmetic turns on. */
+const EVERY = PANES.flatMap((g) => g.items.map((i) => i.at));
+
+describe("the arithmetic", () => {
+  it("is sixteen panes, and this file checks all of them", () => {
+    expect(EVERY).toHaveLength(16);
+    expect(new Set(EVERY).size).toBe(16);
+  });
+});
+
+/**
+ * ## The doors, pressed
+ *
+ * Five addresses have no rail row between the rail shrinking to four and the
+ * Settings page existing, so the palette carries them — Dashboard permanently,
+ * the other four until T4 takes them. Each is pressed, and where the window
+ * ended up is read off the address rather than off the call.
+ */
+describe("every door the rail gave up is still a row somebody can press", () => {
+  it("the Dashboard, which is the organisation row's address", async () => {
+    expect(await press("Dashboard")).toBe("/");
+  });
+
+  it("the four configuration indexes", async () => {
+    expect(await press("Customize")).toBe("/configuration/skills");
+    expect(await press("Repositories")).toBe("/configuration/repositories");
+    expect(await press("Machines")).toBe("/configuration/machines");
+    expect(await press("Organisation")).toBe("/configuration/people");
+  });
+
+  /* **And every one of them lands on a real pane.** `/configuration/skills`
+     is the sharp case: the pane was renamed and the address is kept alive by
+     `MOVED`, so a door pointing at it would silently become a door to
+     Repositories if that redirect were dropped. */
+  it("and each one lands on the pane it names", async () => {
+    stubWindow("/");
+    const { paneAt } = await import("~/ui/config/panes");
+    expect(paneAt("/configuration/skills")).toBe("plugins");
+    expect(paneAt("/configuration/repositories")).toBe("repositories");
+    expect(paneAt("/configuration/machines")).toBe("machines");
+    expect(paneAt("/configuration/people")).toBe("people");
+  });
+});
+
+/**
+ * ## The sixteen, one at a time
+ *
+ * For each pane: the index that holds it is opened by a door that was pressed
+ * above, and rendering that index at the pane's own address finds exactly one
+ * row marked current — the row bound to this pane.
+ *
+ * `billing` and `server` are the two conditional rows and are checked under
+ * the role and deployment that have them. They are mirror images:
+ * `mayManageBilling` is a cloud administrator's and `mayOperateDeployment` is
+ * a self-hosted administrator's, so **no one person ever sees all sixteen**
+ * and counting sixteen rows on one screen would be the wrong check.
+ */
+describe("every pane has a row, and pressing the door reaches the index that draws it", () => {
+  const DOOR: Record<string, string> = {
+    plugins: "Customize",
+    roles: "Customize",
+    "agent-teams": "Customize",
+    agents: "Customize",
+    repositories: "Repositories",
+    environments: "Repositories",
+    "git-hosts": "Repositories",
+    machines: "Machines",
+    trackers: "Tasks",
+    people: "Organisation",
+    teams: "Organisation",
+    directories: "Organisation",
+    usage: "Organisation",
+    vault: "Organisation",
+    billing: "Organisation",
+    server: "Organisation",
+  };
+
+  it("names a door for all sixteen and invents none", () => {
+    expect(Object.keys(DOOR).sort()).toEqual([...EVERY].sort());
+  });
+
+  for (const at of [
+    "plugins",
+    "roles",
+    "agent-teams",
+    "agents",
+    "repositories",
+    "environments",
+    "git-hosts",
+    "machines",
+    "trackers",
+    "people",
+    "teams",
+    "directories",
+    "usage",
+    "vault",
+  ]) {
+    it(`${at} is drawn by the index its door opens`, async () => {
+      const address = `/configuration/${at}`;
+      const html = await indexAt(address);
+      expect(html.match(/aria-current="true"/g) ?? []).toHaveLength(1);
+    });
+  }
+
+  /* **Billing, for the person who has it.** A cloud administrator — the one
+     role `mayManageBilling` is true for — and absent for everybody else, which
+     is the next test rather than this one. */
+  it("billing is drawn for an administrator who may manage it", async () => {
+    const html = await indexAt("/configuration/billing", ADMIN, true);
+    expect(html).toContain("Billing");
+    expect(html.match(/aria-current="true"/g) ?? []).toHaveLength(1);
+  });
+
+  /* **This Firetower, for the person who has it.** `deploymentMode()` answers
+     self-hosted for every deployment today — deliberately, and not this
+     change's to alter — so an administrator is the operator and the row is
+     drawn. */
+  it("the deployment pane is drawn for an administrator of the deployment", async () => {
+    const html = await indexAt("/configuration/server", ADMIN, false);
+    expect(html).toContain("This Firetower");
+    expect(html.match(/aria-current="true"/g) ?? []).toHaveLength(1);
+  });
+
+  /* `/schedules/runs` is Schedules' own sub-page rather than a configuration
+     pane, and it is the one address in the rewrite that is neither. The door
+     is the Schedules rail row; the row for it is in the index that row
+     opens. */
+  it("and /schedules/runs is a row under the destination that owns it", async () => {
+    expect(await press("Schedules")).toBe("/schedules");
+    const html = await indexAt("/schedules/runs");
+    expect(html).toContain("All runs");
+    expect(html.match(/aria-current="true"/g) ?? []).toHaveLength(1);
+  });
+});
+
+/**
+ * ## Self-hosters must not regress
+ *
+ * The matrix, as a rule rather than as a render: two deployments, two roles.
+ * **Usage is in all four**, because `/consumption` has no role check at all —
+ * it narrows by `filed_within` with no administrator bypass — and so is the
+ * Vault, which has no other index. The two conditional rows appear in one cell
+ * each.
+ */
+describe("the deployment and role matrix", () => {
+  const WHO = [
+    { says: "cloud administrator", mode: "hosted" as const, me: ADMIN, billing: { canManageBilling: true } },
+    { says: "cloud member", mode: "hosted" as const, me: MEMBER, billing: { canManageBilling: false } },
+    { says: "self-hosted administrator", mode: "self-hosted" as const, me: ADMIN, billing: { canManageBilling: false } },
+    { says: "self-hosted member", mode: "self-hosted" as const, me: MEMBER, billing: { canManageBilling: false } },
+  ];
+
+  for (const w of WHO) {
+    it(`gives a ${w.says} Usage and the Vault, and never an empty list`, () => {
+      const at = panesFor(w.mode, w.me, w.billing).map((p) => p.at);
+      expect(at).toContain("usage");
+      expect(at).toContain("vault");
+      expect(at).toContain("people");
+      expect(at.length).toBeGreaterThan(0);
+    });
+  }
+
+  it("gives Billing to the cloud administrator and to nobody else", () => {
+    for (const w of WHO) {
+      const has = panesFor(w.mode, w.me, w.billing).some((p) => p.at === "billing");
+      expect(has, w.says).toBe(mayManageBilling(w.billing));
+    }
+    expect(panesFor("hosted", ADMIN, { canManageBilling: true }).map((p) => p.at)).toContain("billing");
+    expect(panesFor("self-hosted", MEMBER, { canManageBilling: false }).map((p) => p.at)).not.toContain("billing");
+  });
+
+  it("gives This Firetower to the self-hosted administrator and to nobody else", () => {
+    for (const w of WHO) {
+      const has = panesFor(w.mode, w.me, w.billing).some((p) => p.at === "server");
+      expect(has, w.says).toBe(mayOperateDeployment(w.mode, w.me));
+    }
+    expect(panesFor("self-hosted", ADMIN, null).map((p) => p.at)).toContain("server");
+    expect(panesFor("hosted", ADMIN, { canManageBilling: true }).map((p) => p.at)).not.toContain("server");
+  });
+
+  /* **The two are mirror images, so the union is sixteen and no cell is.**
+     Counting sixteen rows on one screen would pass only by forcing one of the
+     two gates open, which is a self-hoster regression wearing an acceptance
+     test's clothes. */
+  it("covers all sixteen across the matrix and never in one cell", () => {
+    const seen = new Set(WHO.flatMap((w) => panesFor(w.mode, w.me, w.billing).map((p) => p.at)));
+    /* The Organisation panel holds seven of the sixteen; the other nine are
+       the three other indexes', and the describe above presses each of them. */
+    for (const at of ["people", "teams", "directories", "usage", "vault", "billing", "server"]) {
+      expect(seen, at).toContain(at);
+    }
+    for (const w of WHO) {
+      const at = panesFor(w.mode, w.me, w.billing).map((p) => p.at);
+      expect(at.includes("billing") && at.includes("server"), `${w.says} sees both conditional rows`).toBe(false);
+    }
+  });
+});

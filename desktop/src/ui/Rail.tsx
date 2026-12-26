@@ -1,27 +1,29 @@
 /**
- * The 50px rail, and the panel it opens.
+ * The rail, and the panel it still opens.
  *
- * What used to be here was a 256px column doing three jobs at once —
- * navigation, the workspace list and the configuration index — and swapping
- * between them. It is two things now: this, which is **where you can go**, and
- * `RailPanel`, which is **what is in the place you are pointing at**.
+ * **Where you can go**, as a short list of named rows. `RailPanel` is the other
+ * half — **what is in the place you are pointing at** — and it is being taken
+ * apart: its indexes move into the rail and into the Settings page, and the
+ * panel itself goes with the last of them.
  *
- * Seven destinations at the top, and Organisation at the foot just above the
- * avatar. 34px targets, 20px icons, 4px gaps. Selection is the hover's own
- * faint ground with the glyph at full ink; nothing in the rail fills.
+ * Four destinations. `destinations.ts` carries the argument for which four and
+ * for the four that left.
  *
- * **The rule and the two doors below it are gone.** Settings and Updates were
- * drawn here *and* as rows in the profile menu, and a thing in two places is a
- * thing with no home; the menu is the home. `destinations.ts` carries that
- * argument in full. What the rail keeps of Updates is the mark on the avatar,
- * which is `ProfileMenu`'s.
+ * ## There are no number keys and no keycaps
  *
- * **In a browser the number keys are gone, and so are their keycaps.** Which
- * is measured rather than assumed — `evidence/ticket-06/` has both browsers
- * driven with real keystrokes — and is the user's call rather than this file's:
- * Chrome delivers `⌘1`–`⌘8` and Safari never does, and a rail that promised a
- * shortcut half the browsers swallow would be `STYLE.md`'s fifth rule
- * inverted. The icons are unchanged and are the way in. `~/installed-app`.
+ * `⌘1`–`⌘8` are gone — deleted rather than renumbered, which is the whole of
+ * the decision and is argued in `destinations.ts`. Nothing in this file binds a
+ * digit, so there is nothing for a keycap to advertise and nothing for the
+ * rail's tooltips to promise.
+ *
+ * That also retires an old asymmetry this file used to explain at length:
+ * Chrome delivers `⌘1`–`⌘8` to a page and Safari never does, so the numbers
+ * were a window-only affordance whose keycaps had to be withheld in a browser.
+ * With no numbers there is no half-kept promise to manage. `~/installed-app`.
+ *
+ * What is left on the keyboard is the keys that name an act rather than a
+ * position: `⌘K` opens the palette, `⌘N` starts a workspace, `⌘\` toggles the
+ * panel for as long as there is one to toggle.
  *
  * ## Hover previews, and so does focus
  *
@@ -37,10 +39,10 @@ import { useEffect, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import { navigate, usePathname } from "~/shims/next-navigation";
 import { useFleet, waitingIn, type Backend } from "~/fleet";
-import { advertisedKey, installedApp } from "~/installed-app";
+import { installedApp } from "~/installed-app";
 import { isGlobalMod } from "~/platform";
 import { useStart } from "~/start";
-import { DESTINATIONS, destinationAt, type DestinationId } from "~/ui/destinations";
+import { DESTINATIONS, destinationAt, type Surface } from "~/ui/destinations";
 import { usePanel } from "~/ui/panel";
 import { OrgControl } from "~/ui/OrgSwitcher";
 import { useOrgs } from "~/ui/orgs";
@@ -63,12 +65,15 @@ import { RailPanel } from "~/ui/RailPanel";
  * exactly the branches that used to call it themselves, and for a keystroke
  * this returns `null` for nothing is prevented, as before.
  *
- * **Nothing at all on a served page.** Chrome delivers `⌘1`–`⌘8` and Safari
- * never does, so half of these would work in one browser and none in the
- * other; the user's answer was to keep none of it but `⌘F`, which is not
- * here. Every one of them is still a control — the icons, the panel's two
- * glyphs, the New workspace row, the Settings row in the profile menu. See
- * `~/installed-app` and `evidence/ticket-06/`.
+ * **Nothing at all on a served page.** Each of these is still a control
+ * somewhere a pointer can reach — the panel's two glyphs, the New workspace
+ * row — so withholding the chord in a browser costs nobody an ability. See
+ * `~/installed-app`.
+ *
+ * **`{ at: "go" }` has gone with the number keys.** It was the one variant
+ * that carried an address, and the only thing that produced one was matching a
+ * digit against `DESTINATIONS`. The icons call `go()` directly and always did;
+ * what has been removed is the keyboard's way of reaching it, not the rail's.
  *
  * `inTerminal` is a function rather than a boolean, deliberately: it walks the
  * focused element's ancestors, and this runs on every keystroke anywhere in
@@ -76,12 +81,7 @@ import { RailPanel } from "~/ui/RailPanel";
  * this would otherwise claim — which is the order `Chat.tsx` and
  * `ArtifactTab.tsx` already read it in.
  */
-export type RailKey =
-  | { at: "go"; href: string }
-  | { at: "palette" }
-  | { at: "new" }
-  | { at: "panel" }
-  | null;
+export type RailKey = { at: "palette" } | { at: "new" } | { at: "panel" } | null;
 
 export function railKey(
   e: { key: string; ctrlKey: boolean; altKey: boolean; metaKey: boolean },
@@ -96,16 +96,12 @@ export function railKey(
      is the one exception. */
   if (where.inTerminal()) return null;
 
-  const numbered = DESTINATIONS.find((d) => d.key === e.key);
-  if (numbered) return { at: "go", href: numbered.href };
   /* **⌘, is not bound, and that is deliberate.** It survived the rail's
      Settings door on the argument that a window-level gesture belongs to the
-     window rather than to the menu listing it — but that argument was about
-     where the key lives, not about whether Settings is a place. It is not one
-     any more: the last pane under the name was the Vault, which is the
-     Organisation destination's at ⌘8. Leaving ⌘, aimed at one pane would be
-     the removed menu row one keystroke along, and aiming it at Organisation
-     would be a second key for ⌘8. */
+     window rather than to the menu listing it. Settings is a place again —
+     its own page with its own sixteen-row menu — and binding a key to it
+     would be a fourth way in beside the gear, the palette and the address,
+     none of which anybody asked for. */
   /* **Inside the terminal ⌘K clears the buffer**, which is shipped behaviour
      and stays — the guard above has already returned by then, and `Shell.tsx`
      stops the key reaching here at all. Everywhere else it opens the palette. */
@@ -133,7 +129,7 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
 
   /* Which destination the panel is showing, when it is not the one you are
      in. Null means "the one you are in". */
-  const [peek, setPeek] = useState<DestinationId | null>(null);
+  const [peek, setPeek] = useState<Surface | null>(null);
   const [pinned, setPinned] = usePanel(path);
   /* ⌘K. It lived in `Palette.tsx` with nothing importing it, no key opening
      it and nothing rendering it — so the tooltip-shaped promise of a palette
@@ -162,12 +158,12 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
    */
   const previews = !pinned;
 
-  const startPeek = (to: DestinationId) => {
+  const startPeek = (to: Surface) => {
     hold();
     if (!previews) return;
     timer.current = setTimeout(() => setPeek(to), 180);
   };
-  const showPeek = (to: DestinationId) => {
+  const showPeek = (to: Surface) => {
     hold();
     setPeek(previews ? to : null);
   };
@@ -220,8 +216,7 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
       });
       if (!act) return;
       e.preventDefault();
-      if (act.at === "go") go(act.href);
-      else if (act.at === "palette") setPalette((o) => !o);
+      if (act.at === "palette") setPalette((o) => !o);
       else if (act.at === "new") start();
       else {
         setPeek(null);
@@ -257,10 +252,8 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
         {DESTINATIONS.map((d) => (
           <RailButton
             key={d.id}
-            foot={d.foot}
             icon={d.icon}
             label={d.label}
-            hint={advertisedKey(d.key)}
             on={d.id === here}
             peeked={peek === d.id && previews}
             onPick={() => go(d.href)}
@@ -269,10 +262,10 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
           />
         ))}
 
-        {/* A destination at the foot pushes itself, and the avatar after it,
-            to the bottom (`mt-auto` on its button); a spacer here as well
-            would take that room first and leave it at the top. */}
-        {!DESTINATIONS.some((d) => d.foot) && <span className="flex-1" />}
+        {/* Nothing sits at the foot of the rail but the avatar, so the spacer
+            is unconditional again. It was skipped while Organisation was a
+            destination drawn with `mt-auto`, which took the room first. */}
+        <span className="flex-1" />
 
         <ProfileMenu backend={backend} waitingElsewhere={elsewhere} onSwitch={onSwitch} onForgot={onForgot} />
       </nav>
@@ -313,23 +306,23 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
  * there is no label under it to help. That is why these do not go through
  * `Icon`, which exists to stop exactly this kind of per-site weight: the rule
  * it enforces is right, and this is the one surface that argues with it.
+ *
+ * **The title is the label and nothing else.** It used to append a keycap when
+ * the window was listening for one; there are no number keys now, so the
+ * tooltip has one thing to say. `STYLE.md`'s fifth rule is that the window says
+ * what it can do, and a keycap for a key nothing binds is that rule inverted.
  */
 function RailButton({
-  foot,
   icon: Glyph,
   label,
-  hint,
   on,
   peeked,
   onPick,
   onPoint,
   onFocus,
 }: {
-  /** At the foot of the rail rather than the top. See `Destination.foot`. */
-  foot?: boolean;
   icon: LucideIcon;
   label: string;
-  hint?: string;
   on: boolean;
   peeked: boolean;
   onPick: () => void;
@@ -343,9 +336,9 @@ function RailButton({
       onFocus={onFocus}
       aria-current={on ? "page" : undefined}
       aria-label={label}
-      title={hint ? `${label}  ${hint}` : label}
+      title={label}
       data-peek={peeked}
-      className={foot ? "rbtn mt-auto" : "rbtn"}
+      className="rbtn"
     >
       {/* **No dot can appear on a destination**, in any state. The one mark
           the rail ever carried — *a newer build is out* — is on the avatar

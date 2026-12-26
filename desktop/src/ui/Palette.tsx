@@ -33,40 +33,65 @@ type Item = {
  * Every address this palette offers, in order.
  *
  * Every destination the rail has, so the palette is a second way to the same
- * places rather than a shorter list of its own — and the one way in for
- * somebody who has collapsed the panel and does not know the number keys yet.
- * "Everything, across servers" used to open `/fleet`; that screen went with
- * the "all" scope, and the fleet is a menu under the avatar now.
+ * places rather than a shorter list of its own. "Everything, across servers"
+ * used to open `/fleet`; that screen went with the "all" scope, and the fleet
+ * is a menu under the avatar now.
  *
- * **Settings and Updates are written out rather than mapped.** They were in
- * `EVERY` while they were doors in the rail, and taking them out of the rail
- * would have quietly taken them out of here too — which is the one place that
- * would hurt, because the palette is the second way to everything and these
- * two now have exactly one first way. They are not destinations, so they get
- * no number and no rail icon; they are still addresses, so they stay typeable.
+ * **No keycaps on the destinations, because they have no keys.** `⌘1`–`⌘8` are
+ * deleted rather than renumbered — `destinations.ts` argues it — so there is
+ * nothing to advertise. `⌘N` survives and is the one hint left here, on the
+ * row it actually opens.
+ *
+ * **New is one row, not two.** It was a destination *and* a written-out *New
+ * workspace* command, both navigating to `/new`, because `/new` had no rail
+ * icon to be the one row. It has one now, so the palette says what the rail
+ * says and carries the key that opens it.
+ *
+ * ## The five doors below are written out, and four of them are temporary
+ *
+ * **Settings and Updates set the precedent**: they were in the mapped list
+ * while they were doors in the rail, and taking them out of the rail would
+ * have quietly taken them out of here too — which is the one place that would
+ * hurt, because the palette is the second way to everything.
+ *
+ * Dashboard, Customize, Repositories, Machines and Organisation are in exactly
+ * that position now. The rail has four rows and none of them is these.
+ * **Dashboard is permanent here**: the organisation row at the top of the rail
+ * is its door, and a palette that could not reach `/` would be the one address
+ * you can only get to by pointing at a logo. The other four are **scaffolding
+ * with a removal date**: they are the only remaining index for fifteen
+ * configuration panes until the Settings page draws its own menu, and they go
+ * when it does, replaced by one row that says Settings.
  *
  * **Exported because the list is longer than the palette draws at rest.** Nine
- * rows are shown until somebody types, and *Connect to a Firetower…* is the
- * thirteenth — so the one entry this ticket gates is the one a static render
- * can never see. A test that could only read the rendered list would have
- * asserted nothing about it, which is the failure this whole file exists to
- * stop.
+ * rows are shown until somebody types, so the entries at the bottom are the
+ * ones a static render can never see. A test that could only read the rendered
+ * list would have asserted nothing about them, which is the failure this whole
+ * file exists to stop.
  */
 export function commands(): Item[] {
   return [
     ...DESTINATIONS.map((d) => ({
       id: `c:${d.id}`,
       label: d.label,
-      hint: advertisedKey(d.key),
+      /* The one destination with a key, and it is a key for an *act* rather
+         than for a position in a list. */
+      hint: d.id === "new" ? advertisedKey("N") : undefined,
       kind: "command" as const,
       run: () => navigate(d.href),
     })),
-    { id: "c:new", label: "New workspace", hint: advertisedKey("N"), kind: "command", run: () => navigate("/new") },
-    /* **No Settings command, and no ⌘, to advertise.** It navigated to the
-       Vault, which was all Settings had left; the Vault is a pane of the
-       Organisation destination now and the palette already lists that
-       destination above. A command named for a category that opens one pane
-       is the profile menu's removed row by another route. */
+    { id: "c:home", label: "Dashboard", kind: "command", run: () => navigate("/") },
+    /* ── Until the Settings menu exists ─────────────────────────────────
+       The four addresses the rail used to carry as icons. Every
+       configuration pane is indexed by the panel one of these opens, so
+       removing them before there is a Settings page to replace them would
+       leave fifteen panes reachable only by typing an address — which is
+       precisely the Vault's bug, at ten times the size. Labels are the ones
+       these rows have always had. */
+    { id: "c:customize", label: "Customize", kind: "command", run: () => navigate("/configuration/skills") },
+    { id: "c:repos", label: "Repositories", kind: "command", run: () => navigate("/configuration/repositories") },
+    { id: "c:machines", label: "Machines", kind: "command", run: () => navigate("/configuration/machines") },
+    { id: "c:organisation", label: "Organisation", kind: "command", run: () => navigate("/configuration/people") },
     { id: "c:updates", label: "Updates", kind: "command", run: () => navigate("/updates") },
     { id: "c:account", label: "Account", kind: "command", run: () => navigate("/account") },
     /* **The one command that needs more than one Firetower to mean
@@ -84,11 +109,12 @@ export function commands(): Item[] {
 
 export function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const fleet = useFleet();
-  /* **The organisations, as commands.** ⌘1–⌘8, ⌘K, ⌘N, ⌘\ and ⌘, are spent
-     and `destinations.ts` is explicit that renumbering is paid for by
-     everybody, so the switcher gets no key of its own. It gets rows here
-     instead, which cost nothing and are where somebody typing a name already
-     looks. Nothing at all with one organisation. */
+  /* **The organisations, as commands.** The switcher gets no key of its own:
+     the keys that are left name acts rather than places, and *which
+     organisation* is a place. It gets rows here instead, which cost nothing
+     and are where somebody typing a name already looks — and a row at the
+     foot of the rail, which is where it is pressed. Nothing at all with one
+     organisation. */
   const orgs = useOrgs();
   const [q, setQ] = useState("");
   const [at, setAt] = useState(0);

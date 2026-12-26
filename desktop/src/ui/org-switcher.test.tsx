@@ -280,14 +280,25 @@ describe("one organisation", () => {
     expect(orgChrome(read([], null))).toEqual({ at: "unplaced" });
   });
 
-  /* The rail is otherwise untouched: eight destinations and the avatar,
+  /* The rail is otherwise untouched: every destination and the avatar,
      exactly as before. The easy mistake is a control that pushes the
-     destinations down or takes the foot's place. */
+     destinations down or takes the foot's place.
+
+     **Re-pointed, not relaxed.** Four of the six labels it named — Dashboard,
+     Machines, Organisation — stopped being rail rows when the rail went down
+     to four, so naming them would have made this a test about the redesign
+     rather than about the organisation control. It asserts the four that are
+     there, and it asserts the count, so a row quietly going missing under the
+     control still fails here. */
   it("leaves the destinations alone", async () => {
     for (const html of [await rail(me([ACME], ACME)), await rail(me([ACME, NORTHWIND], ACME))]) {
-      for (const label of ["Dashboard", "Tasks", "Artifacts", "Schedules", "Machines", "Organisation"]) {
+      for (const label of ["New", "Tasks", "Artifacts", "Schedules"]) {
         expect(html).toContain(`aria-label="${label}"`);
       }
+      /* `data-peek` rather than `.rbtn`: the organisation control borrows
+         the rail button's geometry and its class, so counting the class
+         would count the control this file is about. */
+      expect(html.match(/data-peek=/g) ?? []).toHaveLength(4);
     }
   });
 });
@@ -390,19 +401,30 @@ describe("revoked", () => {
 
 describe("what survives a switch", () => {
   /**
-   * The destination, and not the object in it. Everything you can be looking
-   * at belongs to the organisation you are leaving — `/sessions/abc` is a 404
-   * in the next one — so the switch goes to the href of the destination you
-   * are in.
+   * The place, and not the object in it. Everything you can be looking at
+   * belongs to the organisation you are leaving — `/sessions/abc` is a 404 in
+   * the next one — so the switch goes to the address of the place you are in.
+   *
+   * **The configuration panes still land on themselves**, which is what they
+   * did when each of them belonged to a rail destination and is the half of
+   * this that the rail going down to four would otherwise have taken. The
+   * Vault is the sharp case: it used to land on People, because People was
+   * what the Organisation destination opened on, and it lands on the Vault
+   * now.
    */
-  it("keeps the destination and drops the object", () => {
+  it("keeps the place and drops the object", () => {
     expect(landing("/sessions/s_1")).toBe("/");
     expect(landing("/")).toBe("/");
     expect(landing("/tasks")).toBe("/tasks");
+    expect(landing("/new")).toBe("/new");
     expect(landing("/configuration/repositories")).toBe("/configuration/repositories");
+    expect(landing("/configuration/vault")).toBe("/configuration/vault");
+    /* An address from an older build resolves the way the page resolves it,
+       rather than landing on a pane that draws nothing. */
+    expect(landing("/configuration/skills")).toBe("/configuration/plugins");
     expect(landing("/artifacts/a_1")).toBe("/artifacts");
-    /* A screen that is nobody's destination lands on the Dashboard rather
-       than on a blank rail. */
+    /* A screen that is nobody's lands on the Dashboard rather than on a
+       blank rail. */
     expect(landing("/account")).toBe("/");
   });
 

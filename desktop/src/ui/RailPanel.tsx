@@ -74,7 +74,7 @@ import { advertisedKey } from "~/installed-app";
 import { navigate, usePathname } from "~/shims/next-navigation";
 import { useStart } from "~/start";
 import { useNow } from "~/ui/clock";
-import { DESTINATIONS, type DestinationId } from "~/ui/destinations";
+import { type Surface } from "~/ui/destinations";
 import { ContextMenu, useMenu } from "~/ui/ContextMenu";
 import { usePrompt } from "~/ui/Confirm";
 import { useEndWorkspace } from "~/ui/end";
@@ -100,7 +100,7 @@ export function RailPanel({
   onEnter,
   onLeave,
 }: {
-  at: DestinationId;
+  at: Surface;
   /** Over the sheet rather than beside it: the panel is collapsed and this is
    *  a preview, so it floats rather than pushing the page sideways. */
   floating: boolean;
@@ -138,12 +138,38 @@ export function RailPanel({
   );
 }
 
-function Contents({ at, stale, pin }: { at: DestinationId; stale: boolean; pin: Pin }) {
+/**
+ * What the head of each panel is called.
+ *
+ * **Written here rather than read off `DESTINATIONS`, because four of these
+ * stopped being destinations.** Customize, Repositories, Machines and
+ * Organisation are Settings panes now and the rail points at none of them; the
+ * panel still draws their indexes until the Settings menu takes them, so it has
+ * to be able to name them. The four labels are the ones they have always had,
+ * copied once, and they go with this file.
+ */
+const PANEL_NAME: Record<Surface, string> = {
+  home: "Workspaces",
+  new: "Workspaces",
+  tasks: "Tasks",
+  artifacts: "Artifacts",
+  schedules: "Schedules",
+  customize: "Customize",
+  repos: "Repositories",
+  machines: "Machines",
+  organisation: "Organisation",
+};
+
+function Contents({ at, stale, pin }: { at: Surface; stale: boolean; pin: Pin }) {
   const path = usePathname();
-  if (at === "home") return <Workspaces stale={stale} pin={pin} />;
+  /* **The composer shares the Dashboard's panel**, which is what it has always
+     shown: `/new` answered `home` while Dashboard was a destination, and it is
+     a destination of its own now. The surface either address opens is the list
+     of what is running, so both arrive here. */
+  if (at === "home" || at === "new") return <Workspaces stale={stale} pin={pin} />;
   return (
     <>
-      <Head name={DESTINATIONS.find((d) => d.id === at)?.label ?? ""} pin={pin} />
+      <Head name={PANEL_NAME[at]} pin={pin} />
       <Scroll>
         {at === "tasks" && (
           <>
