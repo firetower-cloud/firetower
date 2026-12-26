@@ -770,10 +770,10 @@ mod tests {
         )
         .expect("this module");
         /* **The handlers only, not this module's tests.** The last handler
-           in the file would otherwise run to the end of it and swallow the
-           assertions below, which name both predicates and would satisfy
-           every check about themselves. That is how the first draft of this
-           passed over `release_machine`. */
+        in the file would otherwise run to the end of it and swallow the
+        assertions below, which name both predicates and would satisfy
+        every check about themselves. That is how the first draft of this
+        passed over `release_machine`. */
         let body = whole
             .split_once("#[cfg(test)]")
             .map(|(before, _)| before)
@@ -786,7 +786,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is no longer a handler in this module"));
             let rest = &src[at..];
             /* To the next item at column zero, which is the next handler,
-               the next `fn`, or whatever follows the last one. */
+            the next `fn`, or whatever follows the last one. */
             let end = rest[1..]
                 .match_indices("\n")
                 .find(|(i, _)| {
@@ -802,8 +802,8 @@ mod tests {
         }
 
         /* The control: without it, a `body_of` that returned an empty
-           string would satisfy every `!contains` below and three quarters
-           of this test. */
+        string would satisfy every `!contains` below and three quarters
+        of this test. */
         assert!(
             body_of(body, "rent_machine").len() > 200,
             "`body_of` is not finding handler bodies, so the assertions \
@@ -828,7 +828,7 @@ mod tests {
         }
 
         /* The other half, so the pair cannot both be satisfied by a module
-           where every predicate was deleted. */
+        where every predicate was deleted. */
         assert!(
             body_of(body, "list_shapes").contains("may_read_the_catalogue(&principal)"),
             "`list_shapes` no longer asks `may_read_the_catalogue`. It is \
