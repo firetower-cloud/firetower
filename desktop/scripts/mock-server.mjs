@@ -220,7 +220,25 @@ const HOSTS = [
 /* **The scenes where this installation rents machines.** Named rather than
    inferred, so that adding a scene does not quietly turn the verb on: the
    default everywhere is a Firetower whose machines are its operator's own. */
-const RENTS = ["rents", "rents-empty", "rents-nothing", "rents-coming-up", "member"];
+const RENTS = ["rents", "rents-empty", "rents-nothing", "rents-coming-up", "member", "cloud", "cloud-member"];
+
+/**
+ * **The scenes that are Firetower Cloud**, which is the whole of how this
+ * mock tells the two products apart.
+ *
+ * `/bootstrap` answers a `billingUrl` on these and null on every other
+ * scene, because that field is the one signal `Gate` mounts the onboarding
+ * behind — and `deploymentMode()` is hardcoded `"self-hosted"` and must
+ * never be read for this. Named as a list rather than inferred from the
+ * name so that adding a scene does not quietly put the tower in front of
+ * somebody.
+ *
+ * `cloud` is a fresh signup: no organisation, nothing paid for, nothing set
+ * up, so `Gate` draws the flow at `task`. `cloud-member` is the same
+ * deployment with the purchase already made and onboarding finished, which
+ * is the control — the same build must reach the product.
+ */
+const CLOUD = ["cloud", "cloud-member"];
 
 /* The ladder, as the catalogue answers it. Memory leads, the top shape stops
    sharing silicon — 8 cores where the column trained you to read 16 — and it
@@ -673,6 +691,28 @@ const asked = (item, text) => [
  */
 let scene = "default";
 
+/**
+ * **How far the cloud purchase has got**, which is the only state in this
+ * mock that a scene does not set outright.
+ *
+ * `null` is a fresh signup in no organisation. `"unpaid"` is after step 1 —
+ * the organisation and the membership exist and nothing has been paid for,
+ * which is `mustSubscribe`. `"paid"` is after the subscription is recorded.
+ * It is here rather than in the scene because it is a sequence somebody
+ * walks, not a state to be dropped into, and the whole point of driving the
+ * flow is that each step moves the one behind it.
+ */
+let bought = null;
+/**
+ * Where the app is served, so the checkout hand-off can point back at its
+ * own return address and the Stripe round trip stays inside this machine.
+ */
+const APP_ORIGIN = process.env.APP_ORIGIN ?? "http://localhost:5273";
+/** This mock's own address, which stands in for the payment provider's. */
+const SELF_ORIGIN = process.env.SELF_ORIGIN ?? `http://localhost:${PORT}`;
+/** Whether `complete_setup` has run, which is what `ready` does last. */
+let finished = false;
+
 /** A tool call a subagent made, which belongs on its rail and not the main one. */
 const delegated = (item, kind, title, task) => [
   { lineNo: 0, type: "ItemStarted", item, kind, title, task },
@@ -972,8 +1012,26 @@ const server = createServer(async (req, res) => {
 
   // Back to a workspace that has just come up, so a second scene can be
   // photographed without restarting the process.
+  /* **The payment page, as one button on another origin.** What a real
+     provider adds between the two is a card form; what matters to the flow
+     is that leaving and coming back is a document load, and that the return
+     address is the one the client asked for. */
+  if (path === "/__checkout") {
+    res.writeHead(200, { "content-type": "text/html" });
+    return res.end(
+      `<!doctype html><meta charset="utf-8"><title>Payment</title>` +
+        `<body style="font:16px system-ui;padding:3rem">` +
+        `<h1>Stand-in payment page</h1><p>Another origin, as the provider is.</p>` +
+        `<a id="pay" href="${APP_ORIGIN}/#/organisation/paid">Pay</a>` +
+        `<script>setTimeout(()=>{location.href=document.getElementById("pay").href},150)</script>`,
+    );
+  }
+
   if (path === "/__reset") {
     scene = url.searchParams.get("scene") ?? "default";
+    /* The purchase walks forward, so a scene change rewinds it. */
+    bought = null;
+    finished = false;
     checkouts = START();
     PEOPLE = PEOPLE_START();
     COLLEAGUES = COLLEAGUES_START();
@@ -1170,7 +1228,50 @@ const server = createServer(async (req, res) => {
   }
   if (req.method === "POST" && (path === "/api/v1/setup/organization" || path === "/api/v1/setup/complete")) {
     if (path.endsWith("organization")) scene = "setup-done";
+    /* **What `ready` does last, and what makes the self-hoster's finishing
+       screen unreachable on cloud.** Once this has run, `/setup` answers
+       `completed: true`, `useGate().setup` is false, and the flow is behind
+       them. It is the same call `Setup.tsx` makes; nothing about that
+       changed. */
+    if (path.endsWith("complete")) finished = true;
     return json(res, { detail: "done" });
+  }
+
+  /* ── The cloud purchase, in `purchase.ts`'s order ──────────────────────
+     Four calls, and the hand-off in the middle is the only part of the flow
+     that leaves this origin. The checkout URL points back at the app's own
+     return address, so the round trip is local and can be driven: what a
+     real provider adds is a card form between the two, and `Held` is what
+     carries the answers across either way. */
+  if (req.method === "POST" && path === "/api/v1/organizations/for-me") {
+    /* Step 1 writes the organisation and the membership together, so the
+       caller stops being memberless here and starts being unpaid. The
+       server allows exactly one per account; a second call is refused, which
+       is what strands somebody who re-enters a flow holding no `orgId`. */
+    if (bought) return json(res, { code: "Conflict", message: "you already have an organisation" }, 409);
+    bought = "unpaid";
+    return json(res, { orgId: ORG.id, name: ORG.name });
+  }
+  const checkout = /^\/api\/v1\/organizations\/([^/]+)\/checkout-session$/.exec(path);
+  if (req.method === "POST" && checkout) {
+    /* **The provider's page, and it is this mock's own address rather than
+       the app's.** The hand-off has to be a real document load or it is not
+       the thing being tested: `window.location.assign` to the same origin
+       with a different hash changes the hash and nothing else, so `Flow`
+       would never re-mount and the held return would never be read. Stripe
+       is another origin, and coming back from it is a fresh document. This
+       is the smallest thing that is honest about that. */
+    return json(res, { url: `${SELF_ORIGIN}/__checkout` });
+  }
+  const subscribe = /^\/api\/v1\/organizations\/([^/]+)\/subscription$/.exec(path);
+  if (req.method === "POST" && subscribe) {
+    bought = "paid";
+    return json(res, { detail: "recorded" });
+  }
+  if (req.method === "POST" && path === "/api/v1/machines") {
+    /* Rented after the subscription is recorded, and a failure here does not
+       fail the purchase — `recordAndRent` says why. */
+    return json(res, { reference: "m_1", state: "Starting" });
   }
 
   /* ── Teams, written to ────────────────────────────────────────────────
@@ -1619,6 +1720,12 @@ const server = createServer(async (req, res) => {
         scene === "wide-open" ? ["open"] : scene === "proxied" ? ["password", "proxy"] : ["password"],
       organization: ORG.name,
       serverId: "o_1",
+      /* **The one field that tells a cloud control plane from a self-hosted
+         installation**, and the only thing the onboarding is mounted behind.
+         Null everywhere else, which is every other scene here — a mock that
+         answered a URL by default would make the tower the default screen
+         and the self-hosted path the one nobody could reach. */
+      billingUrl: CLOUD.includes(scene) ? "https://usefiretower.com/" : null,
     },
     /* `locked` and `needs-setup` are what `Gate.tsx` stands between a
        connected server and the app for, and neither could be reached. */
@@ -1640,9 +1747,20 @@ const server = createServer(async (req, res) => {
          no-organisation door over the tabs for it. One membership, because
          one organisation is every installation today, and the role tracks
          `user.role` above so the `member` scene stays one person throughout. */
-      current: ORG,
-      organizations: [{ ...ORG, role: scene === "member" ? "member" : "admin" }],
+      /* **A cloud signup is in no organisation until the purchase writes
+         one**, which is the state `Gate` mounts the onboarding for and the
+         state `bought` below moves them out of. Every other scene is an
+         installation whose first administrator already has one. */
+      current: scene === "cloud" && !bought ? null : ORG,
+      organizations:
+        scene === "cloud" && !bought
+          ? []
+          : [{ ...ORG, role: scene === "member" ? "member" : "admin" }],
       organization: ORG,
+      /* The paywall's own field: an organisation that exists and has never
+         been paid for. True only between step 1 of the purchase and the
+         subscription being recorded. */
+      mustSubscribe: scene === "cloud" && bought === "unpaid",
       /* **The capability gate, and the default is off.** Every scene that
          does not say otherwise is a self-hosted Firetower with no machine
          supplier — which is the ordinary product and the state the
@@ -1669,10 +1787,35 @@ const server = createServer(async (req, res) => {
        server's own answer rather than whatever host served the page, because
        the interface and the control plane can be two names behind a proxy. */
     "/api/v1/setup":
-      scene === "needs-setup"
-        ? { needsPassword: false, needsOrganization: true, needsGithub: false, completed: false, organization: null, publicUrl: PUBLIC_URL }
+      /* **What a fresh cloud organisation answers**, which is the trace in
+         §6 of the specification: the installation is named, so
+         `needsOrganization` is false; nothing has written `setup.completed`
+         for the new organisation, so `completed` is false; and
+         `principal.org` resolves, so `organization` is answered. That is
+         exactly the shape that drew the self-hoster's finishing screen over
+         a cloud purchase, and it is the one T10 has to route past. */
+      scene === "cloud"
+        ? { needsPassword: false, needsOrganization: false, needsGithub: false, completed: finished, organization: bought ? ORG : null, publicUrl: PUBLIC_URL }
+      /* **`organization` is answered, and it has to be.** It was null, and
+         that stopped meaning *a fresh install* when `useGate` moved the
+         question to the server: `setup` is now false for any request acting
+         in no organisation, so this scene fell straight through to the
+         product and the first screen of the wizard could not be reached at
+         all. `create_first_admin` writes the organisation and the
+         membership together, so a first administrator **is** acting in one
+         — `needsOrganization` is true because `installation.named_at` is
+         still empty, which is a different question. This is the state
+         `onboarding/self-hosted-gate.test.tsx` calls `needsNaming`, and
+         without it the self-hosted no-regression row of the QA plan cannot
+         be driven. */
+      : scene === "needs-setup"
+        ? { needsPassword: false, needsOrganization: true, needsGithub: false, completed: false, organization: ORG, publicUrl: PUBLIC_URL }
+        /* `completed` follows the button rather than being frozen false, so
+           the wizard's second screen can actually be finished: pressing
+           **Open Firetower** calls `complete_setup`, and a mock that kept
+           answering *not finished* drew the same screen again for ever. */
         : scene === "setup-done"
-          ? { needsPassword: false, needsOrganization: false, needsGithub: false, completed: false, organization: ORG, publicUrl: PUBLIC_URL }
+          ? { needsPassword: false, needsOrganization: false, needsGithub: false, completed: finished, organization: ORG, publicUrl: PUBLIC_URL }
           : { needsPassword: false, needsOrganization: false, needsGithub: false, completed: true, organization: ORG, publicUrl: PUBLIC_URL },
     "/api/v1/sessions": dashboard(),
     "/api/v1/sessions/s_1": session(),

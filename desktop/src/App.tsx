@@ -322,10 +322,6 @@ function Window() {
           <Suspense fallback={null}>
             <StylePage />
           </Suspense>
-        ) : onboardingPreview ? (
-          <Suspense fallback={null}>
-            <OnboardingPreview />
-          </Suspense>
         ) : body === "connect" ? (
           /* **`at` only on the first run, and only in a browser.** A page
              served by a control plane knows which Firetower it is for — it was
@@ -386,6 +382,31 @@ function Window() {
                 reads this server's repositories, so it needs the same
                 QueryClient as the screen that opened it. */}
             <StartProvider>
+              {/* **The onboarding preview, inside the providers and not above
+                  them.** It was mounted beside `StylePage`, in the branch
+                  that runs before a server is chosen — and `BackendProvider`
+                  is the only `QueryClientProvider` in this app, so
+                  `?live=1`, the only route to the real flow, threw *No
+                  QueryClient set* and drew the error boundary. Every step
+                  behind the sign-in therefore had never run.
+
+                  `StylePage` can live up there because it reads nothing.
+                  This cannot: the flow is eight screens of requests against
+                  a signed-in server, so it needs the same client, the same
+                  backend id and the same session as the gate it stands
+                  beside. The cost is that it now wants a Firetower chosen,
+                  which is true of anything that can ask one a question.
+
+                  Still `import.meta.env.DEV`, still lazy, still not in a
+                  production bundle, and still not how anybody reaches the
+                  flow for real — that is `Gate`'s one branch, below, off
+                  `/bootstrap`. */}
+              {onboardingPreview ? (
+                <Suspense fallback={null}>
+                  <OnboardingPreview />
+                </Suspense>
+              ) : (
+              <>
               {/* **The gate replaces the body**, rail and all. A password that
                   must be replaced and a server mid-setup are both doors, not
                   destinations: drawing a rail of six places beside them offers
@@ -448,6 +469,8 @@ function Window() {
                 </div>
               </Boundary>
               </Gate>
+              </>
+              )}
             </StartProvider>
             </OrgProvider>
           </BackendProvider>

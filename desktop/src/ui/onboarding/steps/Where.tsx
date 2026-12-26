@@ -51,9 +51,17 @@ import {
   aMonth,
 } from "~/ui/onboarding/onboarding-copy";
 
-/** The two specifications the prototype's size tiles carry. */
+/**
+ * The two specifications the prototype's size tiles carry.
+ *
+ * **`gb()` carries its own unit**, so appending a second one printed *4 GB
+ * GB* on every row of the one screen where somebody chooses what to pay
+ * for. Found by driving the flow; the test above it read
+ * `toContain("2 cores, 4 GB")`, which is a prefix of the wrong string and
+ * so was green against it.
+ */
 function specOf(shape: Shape): string {
-  return `${shape.cpus} cores, ${gb(shape.memoryMb)} GB`;
+  return `${shape.cpus} cores, ${gb(shape.memoryMb)}`;
 }
 
 export function Where({

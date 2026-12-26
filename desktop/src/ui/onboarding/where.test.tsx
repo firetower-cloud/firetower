@@ -141,6 +141,12 @@ describe("the prices", () => {
     }
     expect(html).toContain("2 cores, 4 GB");
     expect(html).toContain("16 cores, 32 GB");
+    /* **The unit, once.** `gb()` returns *4 GB* and the row appended a
+       second *GB* to it, so every tile read *4 GB GB* — and both assertions
+       above stayed green, because the right string is a prefix of the wrong
+       one. A `toContain` over a line that ends in a unit has to say what
+       comes after it. */
+    expect(html).not.toContain("GB GB");
   });
 
   it("groups the sizes for a screen reader", () => {

@@ -233,7 +233,11 @@ export function Flow({
         /* The two answers that have to survive the round trip. `heldFrom`
            tolerates both being absent, which is every purchase not made
            through this flow. */
-        carry: { ask: answers.ask, own: answers.own },
+        /* **And the machine's display name**, which is the only one of
+           these a person reads. See `Held.size`: without it the facts card
+           on the far side says *" machine, starting"* about a machine they
+           have just paid for. */
+        carry: { ask: answers.ask, own: answers.own, size: answers.size },
       });
     } catch (e) {
       setPayState(outcomeOf(e));
@@ -261,6 +265,7 @@ export function Flow({
       org: held.name,
       seats: held.seats,
       shape: held.shape ?? "",
+      size: held.size ?? a.size,
       ask: held.ask ?? a.ask,
       own: held.own ?? a.own,
     }));

@@ -46,6 +46,26 @@ export type Held = {
   ask?: string;
   /** Whether a computer of their own was chosen, which is what makes the flow eight steps. */
   own?: boolean;
+  /**
+   * The chosen shape's **display name**, which is the only thing on the
+   * other side of the hand-off that a person reads.
+   *
+   * `shape` is the code — what is rented — and the two are different
+   * strings for the same choice. Carried rather than looked up again on the
+   * way back for the reason `where` takes the name at the moment of
+   * choosing: *the row they pressed is the row they saw*, and a catalogue
+   * that has not answered yet when a resumed purchase lands would make the
+   * name arrive a render late or not at all.
+   *
+   * **Found by driving the round trip.** Without it, a customer coming back
+   * from the provider got *" machine, starting"* on the facts card — a
+   * leading space where the machine they had just paid for should be — and
+   * no `where` row at all, so the choice was neither shown nor changeable.
+   * Optional on the same terms as the three above: absent is a purchase
+   * made before this key existed, and absent means *unnamed*, which is
+   * exactly what it was.
+   */
+  size?: string;
 };
 export const HELD = "firetower.buying-an-organisation";
 
@@ -102,6 +122,12 @@ export function heldFrom(raw: string | null): Held | null {
       ...held,
       ask: typeof held.ask === "string" ? held.ask : undefined,
       own: typeof held.own === "boolean" ? held.own : undefined,
+      /* Narrowed with the other two, and for a weaker version of their
+         reason: this one is only ever drawn, never spent, so the worst a
+         number would do is render. It is dropped to absent all the same —
+         three keys narrowed one way and one trusted is the inconsistency
+         somebody copies. */
+      size: typeof held.size === "string" ? held.size : undefined,
     };
   } catch {
     return null;
@@ -133,7 +159,7 @@ export async function leaveForTheProvider({
   seats: number;
   shape: ShapeCode | null;
   /** Anything the onboarding needs back on the other side. */
-  carry?: { ask?: string; own?: boolean };
+  carry?: { ask?: string; own?: boolean; size?: string };
 }): Promise<void> {
   const page = await openPage({ orgId, data: { plan: PLAN, seats } });
   window.sessionStorage.setItem(
