@@ -19,6 +19,8 @@ const EVERYTHING: Answers = {
   shape: "small-2x4",
   org: "Kevin's Firetower",
   agent: copy.CLAUDE_CODE,
+  agentKind: "claude-code",
+  accountId: "acc_1",
   repo: "firetower-cloud/firetower",
   noCode: false,
   address: "",

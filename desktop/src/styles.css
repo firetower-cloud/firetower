@@ -4311,6 +4311,94 @@ html[data-shell="browser"] .sheet {
     color: var(--color-dim);
   }
 
+  /* `agent`'s picker is `components/ui/Segmented`, which brings its own
+     `.seg` rules. The step only widens it to the card. */
+  .ob-step .seg {
+    width: 100%;
+  }
+  .ob-step .seg button {
+    flex: 1;
+    min-height: 44px;
+  }
+  /* The numbered half of `agent`: run this, then paste that. */
+  .ob-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .ob-steps li {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    font-size: 1rem;
+    color: var(--color-bone);
+  }
+  /* The command, on the ink surface, with the copy control inside it. */
+  .ob-steps .cmd {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 50px;
+    padding: 0 6px 0 16px;
+    border-radius: 14px;
+    background: var(--color-bone);
+    color: var(--color-panel);
+  }
+  .ob-steps .cmd code {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 0.9375rem;
+  }
+  .ob-steps .cmd button {
+    flex: none;
+    min-height: 38px;
+    padding: 0 14px;
+    border-radius: 10px;
+    background: var(--color-text);
+    color: var(--color-panel);
+    font-size: 0.875rem;
+  }
+  /* Waiting on a machine somewhere else, which is the one honest wait in
+     this flow. */
+  .ob-wait {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 34px 22px;
+    border-radius: 18px;
+    background: var(--color-raise);
+    text-align: center;
+    font-size: 1rem;
+    color: var(--color-bone);
+  }
+  /* The device code, which is read off the screen and typed somewhere else,
+     so it is the largest thing on the step. */
+  .ob-code {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 22px;
+    border-radius: 18px;
+    background: var(--color-raise);
+  }
+  .ob-code s {
+    text-decoration: none;
+    font-size: 0.9375rem;
+    color: var(--color-dim);
+  }
+  .ob-code b {
+    font-family: var(--font-mono);
+    font-size: 1.875rem;
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    color: var(--color-bone);
+  }
+
   /* ── The scene column ────────────────────────────────────────────
      The sky is painted on this element rather than on the SVG, so the
      corners stay rounded while the picture bleeds to the edges under

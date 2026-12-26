@@ -337,7 +337,41 @@ const PAY = {
   ],
 };
 
-const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE, ONBOARDING, TOWER, WHERE, COMPUTER, PAY];
+/**
+ * The `agent` step: the picker, the command, the wait and the code.
+ *
+ * `.ob-code b` is the one carrying the symptom — a device code is read off
+ * this screen and typed into another device, so losing its size and its
+ * letter-spacing turns a nine-character code into a word somebody mistypes.
+ */
+const AGENT = {
+  file: "./onboarding/steps/Agent.tsx",
+  token: "ob-pick-agent",
+  rules: [
+    ".ob-step .seg",
+    ".ob-step .seg button",
+    ".ob-steps",
+    ".ob-steps li",
+    ".ob-steps .cmd",
+    ".ob-steps .cmd code",
+    ".ob-wait",
+    ".ob-code",
+    ".ob-code b",
+  ],
+};
+
+const SCREENS = [
+  DISCOVER,
+  TAKE,
+  ...ALSO,
+  CODE,
+  ONBOARDING,
+  TOWER,
+  WHERE,
+  COMPUTER,
+  PAY,
+  AGENT,
+];
 
 describe("the rules the plugin screens are drawn with", () => {
   it.each(SCREENS.flatMap((s) => s.rules.map((r) => [r] as const)))("defines %s", (rule) => {
@@ -417,6 +451,11 @@ describe("the rules the plugin screens are drawn with", () => {
   it("lines the money up, digit under digit", () => {
     expect(declarations(".ob-receipt .amt")).toMatch(/font-variant-numeric:\s*tabular-nums/);
     expect(declarations(".ob-receipt .total b")).toMatch(/font-variant-numeric:\s*tabular-nums/);
+  });
+
+  it("keeps a device code big enough to read off a screen", () => {
+    expect(declarations(".ob-code b")).toMatch(/letter-spacing/);
+    expect(declarations(".ob-code b")).toMatch(/font-family: var\(--font-mono\)/);
   });
 
   it("stacks the two columns on a narrow screen", () => {

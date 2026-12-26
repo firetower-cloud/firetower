@@ -53,9 +53,25 @@ import { Task } from "~/ui/onboarding/steps/Task";
 import { Where } from "~/ui/onboarding/steps/Where";
 import { Computer } from "~/ui/onboarding/steps/Computer";
 import { Pay, type PayState } from "~/ui/onboarding/steps/Pay";
+import { Agent } from "~/ui/onboarding/steps/Agent";
+import { useHostReadiness, useListHosts } from "~/api/generated/hosts/hosts";
+import { useSignAgentIn } from "~/api/generated/agents/agents";
+import { useCreateAccount, useUpdateAccount } from "~/api/generated/accounts/accounts";
+import { useAgents, why } from "~/data";
+import { isReady } from "~/components/HostReadiness";
 import { factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
 import { parseDestination } from "~/api/environments";
 import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
+
+/**
+ * The agents this flow offers.
+ *
+ * Two, by decision. The prototype draws a third — Kimi — and it does not
+ * ship; the specification's assumptions record it. A set rather than a
+ * filter on the picker, so the reduction is one named place rather than a
+ * condition inside a component.
+ */
+const SHIPPED = new Set(["claude-code", "codex"]);
 
 export function Flow({
   start = "task",
@@ -239,6 +255,108 @@ export function Flow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /**
+   * **Signing in to an agent, and the one honest wait in this flow.**
+   *
+   * `ConnectAccount`'s sequence, reduced to one decision: make the named
+   * account, then attach the credential, then make it the default. Which
+   * half of the step draws is `agent.signsInWithACode` — the server's
+   * answer — and never a comparison against a name.
+   *
+   * **Kimi is dropped.** The prototype's third option does not ship.
+   */
+  const allAgents = useAgents();
+  const agents = allAgents.data.filter(
+    (a) => a.enabled && a.supported && SHIPPED.has(a.kind as string),
+  );
+  const chosenAgent = agents.find((a) => a.kind === answers.agentKind);
+  const createAccount = useCreateAccount();
+  const updateAccount = useUpdateAccount();
+  const signIn = useSignAgentIn();
+  const [token, setToken] = useState("");
+  const [agentTrouble, setAgentTrouble] = useState<string | null>(null);
+
+  /**
+   * **Whether the machine a device code needs has answered.**
+   *
+   * The prototype arms a six-second timer; this is the readiness report for
+   * the host the flow actually made. On the own-computer path it is where
+   * `computer`'s hand-off lands — the worker is still installing while
+   * somebody reads this step — and on the rented path it is the machine the
+   * purchase asked for.
+   *
+   * A host that is not ours yet means not ready, which is the honest
+   * answer and is also what the step says.
+   */
+  const hosts = useListHosts({ query: { enabled: step === "agent", refetchInterval: 4000 } });
+  const theHost = answers.hostId || hosts.data?.[0]?.id || "";
+  const readiness = useHostReadiness(
+    theHost,
+    chosenAgent ? { agent: chosenAgent.kind } : undefined,
+    { query: { enabled: step === "agent" && !!theHost && !!chosenAgent, retry: false } },
+  );
+  /* **`isReady` rather than a rule of our own.** `components/HostReadiness`
+     already decides what *ready* means — every required check available,
+     and at least one check, so an empty report is not ready — and a second
+     answer here would be free to disagree with the panel the rest of the
+     product draws. */
+  const machineReady = isReady(readiness.data);
+
+  const connectTheAgent = async () => {
+    if (!chosenAgent) return;
+    setAgentTrouble(null);
+    try {
+      const row = await createAccount.mutateAsync({
+        data: {
+          kind: chosenAgent.kind,
+          name: chosenAgent.label,
+          mode: "Subscription" as never,
+          secret: chosenAgent.signsInWithACode ? null : token.trim(),
+        },
+      });
+      await updateAccount.mutateAsync({ id: row.id, data: { isDefault: true } });
+      answer({ agent: chosenAgent.label, accountId: row.id });
+      go(next("agent", own));
+    } catch (e) {
+      setAgentTrouble(why(e));
+    }
+  };
+
+  /* A device code is asked for once the machine can run the agent, which is
+     what makes *your sign-in code appears here as soon as the machine is
+     ready* a statement rather than a countdown. */
+  const [deviceCode, setDeviceCode] = useState<{
+    userCode: string;
+    verificationUri: string;
+  } | null>(null);
+  const asked = useRef("");
+  useEffect(() => {
+    if (!chosenAgent?.signsInWithACode || !machineReady || deviceCode) return;
+    if (asked.current === chosenAgent.kind) return;
+    asked.current = chosenAgent.kind;
+    void (async () => {
+      try {
+        const row = await createAccount.mutateAsync({
+          data: {
+            kind: chosenAgent.kind,
+            name: chosenAgent.label,
+            mode: "Subscription" as never,
+            secret: null,
+          },
+        });
+        answer({ accountId: row.id });
+        const out = await signIn.mutateAsync({
+          kind: chosenAgent.kind,
+          data: { accountId: row.id },
+        });
+        setDeviceCode({ userCode: out.userCode, verificationUri: out.verificationUri });
+      } catch (e) {
+        setAgentTrouble(why(e));
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chosenAgent?.kind, machineReady]);
+
   const connectTheirComputer = async () => {
     setTold(null);
     const typed = parseDestination(answers.address);
@@ -289,6 +407,30 @@ export function Flow({
       onBack={() => go(previous(step, own))}
       onSignOut={onSignOut}
     >
+      {step === "agent" && (
+        <Agent
+          agents={agents}
+          chosen={answers.agentKind}
+          onChoose={(kind) => {
+            setAgentTrouble(null);
+            setDeviceCode(null);
+            asked.current = "";
+            answer({ agentKind: kind });
+          }}
+          token={token}
+          onToken={setToken}
+          code={deviceCode}
+          machineReady={machineReady}
+          busy={createAccount.isPending || updateAccount.isPending}
+          trouble={agentTrouble}
+          onConnect={() => void connectTheAgent()}
+          onLater={() => {
+            answer({ agent: "", accountId: "" });
+            go(next("agent", own));
+          }}
+        />
+      )}
+
       {step === "pay" && (
         <Pay
           org={answers.org}

@@ -42,8 +42,12 @@ export type Answers = {
   shape: string;
   /** What they called their Firetower at `pay`. */
   org: string;
-  /** The agent signed in to at `agent`, or empty where *Do this later* was pressed. */
+  /** The agent signed in to at `agent`, by label, or empty where *Do this later* was pressed. */
   agent: string;
+  /** Which agent is chosen, by kind. Separate from the label for `specsOf`'s reason. */
+  agentKind: string;
+  /** The account row this flow made, once it has one. */
+  accountId: string;
   /** The repository chosen at `code`. Empty until one is. */
   repo: string;
   /**
@@ -75,6 +79,8 @@ export const NOTHING: Answers = {
   shape: "",
   org: "",
   agent: "",
+  agentKind: "",
+  accountId: "",
   repo: "",
   noCode: false,
   address: "",
