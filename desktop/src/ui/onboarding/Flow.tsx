@@ -67,6 +67,7 @@ import { useCreateAccount, useUpdateAccount } from "~/api/generated/accounts/acc
 import { useAgents, why } from "~/data";
 import { isReady } from "~/components/HostReadiness";
 import { carried, factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
+import { finish } from "~/ui/onboarding/finish";
 import { parseDestination } from "~/api/environments";
 import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
 
@@ -483,36 +484,15 @@ export function Flow({
   const open = async () => {
     setFinishing(true);
     setReadyTrouble(null);
-    const job = answers.ask.trim();
-    if (job && answers.agentKind && answers.accountId) {
-      try {
-        await createSession.mutateAsync({
-          data: {
-            /* The job, as the workspace is called. 80 is what
-               `StartComposer` cuts to. */
-            name: job.slice(0, 80),
-            prompt: job,
-            agent: answers.agentKind as never,
-            accountId: answers.accountId,
-            hostId: answers.hostId || undefined,
-            repos: answers.repoId ? [{ repoId: answers.repoId as never }] : [],
-          },
-        });
-      } catch (e) {
-        setReadyTrouble(why(e));
-      }
-    }
-    /* **After the session, and whether or not it started.** What this marks
-       is that onboarding is finished, which it is either way — and leaving
-       it unmarked is what puts the self-hoster's finishing screen in front
-       of a cloud customer on their next load. */
-    try {
-      await completeSetup.mutateAsync();
-    } catch {
-      /* The server refuses this without an organisation, and there is one
-         by now. A refusal here is not worth a screen: the worst of it is
-         `Setup` drawing once more, which `Gate` handles. */
-    }
+    /* The sequence is `finish.ts`'s, so that it can be executed by a test
+       rather than read off this file's source. What is here is the three
+       pieces of React state around it. */
+    await finish({
+      answers,
+      createSession: (args) => createSession.mutateAsync(args as never),
+      completeSetup: () => completeSetup.mutateAsync(),
+      onTrouble: (e) => setReadyTrouble(why(e)),
+    });
     setFinishing(false);
     onLanded();
   };

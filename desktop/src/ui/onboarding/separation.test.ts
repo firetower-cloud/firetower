@@ -55,10 +55,32 @@ const SRC = fileURLToPath(new URL("../../", import.meta.url));
  * absent is the opposite of the defect. This file could not otherwise refer
  * to the thing it forbids. The list is asserted to contain named files
  * below, so the exclusion cannot quietly become everything.
+ *
+ * **It recurses, and it did not.** `readdirSync(HERE)` reads one level, so
+ * every assertion below ran over the six files beside this one and over
+ * none of `steps/` — the seven step components, which are the files the
+ * rule exists to protect and the only ones a deployment flag would
+ * plausibly be reached for. A guard that scans the wrong depth has never
+ * looked at its subject. `steps/Pay.tsx` is named in the inventory below so
+ * the depth cannot quietly go back.
  */
-const ours = readdirSync(HERE)
-  .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))
-  .map((f) => ({ name: f, text: readFileSync(join(HERE, f), "utf8") }));
+function underHere(dir: string, found: { name: string; text: string }[] = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) underHere(full, found);
+    else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+      /* Named relative to this directory, so `steps/Pay.tsx` reads as
+         itself in a failure rather than as `Pay.tsx` beside the surface. */
+      found.push({
+        name: full.slice(HERE.length).split(sep).join("/"),
+        text: readFileSync(full, "utf8"),
+      });
+    }
+  }
+  return found;
+}
+
+const ours = underHere(HERE);
 
 /** Every source file in `desktop/src`, excluding this directory. */
 function everythingElse(dir: string, found: { path: string; text: string }[] = []) {
@@ -80,9 +102,17 @@ describe("the onboarding never reads a deployment flag", () => {
        assertions that pressed a key which had just been unbound. Named
        files rather than a count, so dropping one is a failure rather than a
        smaller number. */
-    expect(ours.map((f) => f.name).sort()).toContain("Onboarding.tsx");
-    expect(ours.map((f) => f.name).sort()).toContain("TowerScene.tsx");
-    expect(ours.length).toBeGreaterThan(4);
+    const names = ours.map((f) => f.name).sort();
+    expect(names).toContain("Onboarding.tsx");
+    expect(names).toContain("TowerScene.tsx");
+    /* **The seven steps, each by name.** They live a directory down and
+       were scanned by nothing: `readdirSync` reads one level. Every one is
+       listed rather than counted, so a step that stops being checked is a
+       failure that says which. */
+    for (const step of ["Task", "Where", "Computer", "Pay", "Agent", "Code", "Ready"]) {
+      expect(names, `steps/${step}.tsx is not being checked`).toContain(`steps/${step}.tsx`);
+    }
+    expect(ours.length).toBeGreaterThan(12);
   });
 
   it.each(["deploymentMode", "DeploymentMode", "mayOperateDeployment"])(
