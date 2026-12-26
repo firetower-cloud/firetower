@@ -2294,15 +2294,13 @@ html[data-shell="browser"] {
 }
 
 /* **And what the bar used to provide, the top of the page now has to.** With
-   the title bar gone the rail's first destination and the panel's own name sat
-   hard against the edge of the viewport — in a window they never do, because
-   40px of chrome is above them. Nothing here is needed in the app, where that
-   bar still draws, so both are scoped to a tab. */
+   the title bar gone the rail's first row sat hard against the edge of the
+   viewport — in a window it never does, because 40px of chrome is above it.
+   Nothing here is needed in the app, where that bar still draws, so it is
+   scoped to a tab. `.rhead` had the same rule and went with the second
+   panel's head. */
 html[data-shell="browser"] .rail {
   padding-top: 12px;
-}
-html[data-shell="browser"] .rhead {
-  margin-top: 6px;
 }
 /* The sheet too. In a window the title bar is above it, so its top edge meets
    chrome and its rounded corner reads; in a tab it ran into the top of the
@@ -6741,20 +6739,11 @@ html[data-shell="browser"] .sheet {
     color: var(--color-dim);
   }
 
-  /* ── The workspaces panel — proposition C ──────────────────────
-     Flat and status-ordered rather than status-grouped: one hairline and a
-     word where the band turns, not a section. A grouped list reorders under
-     the pointer — the row you reached for jumps elsewhere the moment its
-     state changes — which is why the grouped proposition was not shipped.
-
-     **The switch gets a row of its own.** At 252px the header already
-     carries a name, a search and a collapse, and "Repository" is the longest
-     realistic label; a fourth thing on that line is what overlapped the
-     title. Measure at that label, not at "Status". */
-  .pswitch {
-    padding: 2px 8px 8px;
-    flex: none;
-  }
+  /* **There is no grouping switch, so there is no row for one.** `.pswitch`
+     held it apart from the panel's header, because at 252px a fourth thing on
+     that line overlapped the title. The three bandings became one and the
+     control went; `.seg2` below is still the segmented shape and is still
+     worn elsewhere. */
   .seg2 {
     display: inline-flex;
     gap: 2px;
@@ -6933,31 +6922,11 @@ html[data-shell="browser"] .sheet {
     color: var(--color-mute);
   }
 
-  .prepo {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 14px 9px 4px;
-    font-size: 0.84375rem; /* 13.5px */
-    color: var(--color-dim);
-  }
-  .prepo > span:first-of-type {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .prepo .n {
-    margin-left: auto;
-    flex: none;
-    font-size: 0.78125rem; /* 12.5px */
-    color: var(--color-mute);
-    font-variant-numeric: tabular-nums;
-  }
-  .prepo svg {
-    flex: none;
-    color: var(--color-mute);
-  }
+  /* **`.prepo` has gone with the Repository banding.** It was the heading
+     over a run of rows sharing a repository — a name, a count and a folder
+     glyph — and the banding that drew it is given up deliberately. The
+     specification names it under *what is deliberately given up*. */
+
 
   /* The mark's column is held whether or not there is a mark in it, so a
      capped row does not shift its name left of the rows above.

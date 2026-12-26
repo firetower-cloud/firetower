@@ -74,12 +74,12 @@ export type DestinationId = "new" | "tasks" | "artifacts" | "schedules";
 /**
  * What surface a path is in — the four above, and the Dashboard.
  *
- * **It held four more until the Settings page existed.** `RailPanel` is a
+ * **It held four more while there was a second panel.** That panel was a
  * per-destination surface and was the only index fifteen configuration panes
  * had, so `customize`, `repos`, `machines` and `organisation` had to keep
- * resolving while that was true. The Settings page draws its own
- * sixteen-row menu now — `~/ui/SettingsRail`, rendered from `PANES` — so a
- * `/configuration` address is that page's and no rail row is current for it.
+ * resolving while it was. The Settings page draws its own sixteen-row menu
+ * now — `~/ui/SettingsRail`, rendered from `PANES` — so a `/configuration`
+ * address is that page's and no rail row is current for it.
  */
 export type Surface = DestinationId | "home";
 

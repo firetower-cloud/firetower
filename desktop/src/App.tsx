@@ -287,8 +287,8 @@ function Window() {
     <div className="flex h-full w-full flex-col overflow-hidden bg-ground text-text">
       {/* Nothing in a browser, and no space where it was — the gate is inside
           it rather than here, so this and `Starting` above cannot disagree.
-          What a browser loses with it is the panel toggle, which `RailPanel`'s
-          head now carries in both directions. See `~/ui/Titlebar`. */}
+          The panel toggle it used to carry went with the second panel; the
+          rail is the whole of the navigation now. See `~/ui/Titlebar`. */}
       <Titlebar serverId={on} onSwitch={pick} />
       {/* The window's own edges, where there is no frame to grab. Beside the
           title bar and not inside it: nested, one mousedown would start a

@@ -1,7 +1,7 @@
 /**
  * The projects, and the workspaces in them, in the rail.
  *
- * **Half of what `RailPanel`'s Workspaces list was.** It lived in a second
+ * **Half of what the second panel's Workspaces list was.** It lived in a
  * 252px panel beside a 50px icon rail; the rail is that width now and always
  * open, so the list is in it and there is one surface rather than two.
  *

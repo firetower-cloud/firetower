@@ -1,13 +1,18 @@
 /**
- * The rail, and the panel it still opens.
+ * The rail. One menu, always open, and the only navigation there is.
  *
- * **Where you can go**, as a short list of named rows. `RailPanel` is the other
- * half — **what is in the place you are pointing at** — and it is being taken
- * apart: its indexes move into the rail and into the Settings page, and the
- * panel itself goes with the last of them.
+ * **It was two surfaces.** A 50px column of icons, and a second 252px panel
+ * beside it that appeared on hover or on a toggle and carried both
+ * sub-navigation and every page index. The owner found the pair overwhelming
+ * and asked for one straightforward always-open menu, closer to Claude Code,
+ * with everything reachable without a second surface. This is that menu, and
+ * the second panel is gone: its configuration indexes are the Settings page's,
+ * its workspace tree is in here, and its `/schedules/runs` row is here too.
  *
- * Four destinations. `destinations.ts` carries the argument for which four and
- * for the four that left.
+ * The organisation at the top with the Dashboard behind it, four destinations,
+ * the projects and their workspaces, and two menus at the foot.
+ * `destinations.ts` carries the argument for which four and for the four that
+ * left.
  *
  * ## There are no number keys and no keycaps
  *
@@ -32,12 +37,11 @@
  * at it, and the owner's complaint was the pair: two surfaces, one of which
  * appeared under the pointer, where one straightforward menu would do.
  *
- * So the rail takes `--panel`'s width — `--rail` is that value now, from one
- * declaration, so the two cannot drift apart while the panel is still being
- * taken apart — and every row is an icon **and** a name. That is the whole of
- * what the previous width bought: labels were withheld because 50px could not
- * hold them, and the tooltip was the only place a destination said what it
- * was.
+ * The rail takes `--panel`'s width — one declaration, and `--panel` outlives
+ * the panel it was named for — and every row is an icon **and** a name. That
+ * is the whole of what the previous width bought: labels were withheld
+ * because 50px could not hold them, and the tooltip was the only place a
+ * destination said what it was.
  *
  * **At every width.** No breakpoint collapses it, hides it or turns it back
  * into icons. A rail that is sometimes a different control is the thing being
@@ -50,21 +54,14 @@
  * in the gear's menu at the foot, beside *Switch Firetower*. `OrgSwitcher`
  * carries that argument, and `ProfileMenu` carries the two menus.
  *
- * ## The second panel stopped being collapsible, and that is forced
+ * ## There is nothing to collapse, and so nothing collapses it
  *
- * The panel had three ways to shut and **one way back for a pointer**:
- * hovering a rail icon floated it in as a preview, and the glyph on that
- * preview's head pinned it. Retiring hover retires that route — and the
- * window's title bar, which held the other one, draws nothing at all in a
- * browser. A control that shuts a surface with no way to reopen it is a
- * one-way door, and the surface behind this one is the only index fifteen
- * configuration panes have until the Settings page exists.
- *
- * So the panel is drawn whenever there is something to draw. The head's
- * toggle, the title bar's toggle and `⌘\` go with the state they were three
- * doors to. They were controls over scaffolding: the panel is deleted with
- * its indexes, and `⌘\` inside a workspace is the workbench's and is
- * untouched.
+ * The second panel could be shut three ways — its own head, the window's
+ * title bar and `⌘\` — and reopened by one: hovering a rail icon floated it
+ * in as a preview. Retiring hover retired the only pointer route back, so the
+ * collapse and its three controls went with it, and now the panel has gone
+ * too. `⌘\` inside a workspace is the workbench's, collapsing the inspector,
+ * and is untouched.
  */
 import { Fragment, useEffect, useState } from "react";
 import { FileClock, type LucideIcon } from "lucide-react";
@@ -80,7 +77,6 @@ import { Palette } from "~/ui/Palette";
 import { RailFoot } from "~/ui/ProfileMenu";
 import { SettingsHead, SettingsPanes } from "~/ui/SettingsRail";
 import { RailProjects } from "~/ui/RailProjects";
-import { RailPanel } from "~/ui/RailPanel";
 
 /**
  * What a keystroke means to the window, or nothing.
@@ -307,14 +303,6 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
           organisation has gone — its reads are refused too, and a list of the
           organisation you were removed from, beside the surface saying so, is
           the defect wearing the fix's clothes. */}
-      {/* **What is left of the second panel.** Tasks, Artifacts and Schedules
-          still have indexes in it; the Dashboard's went into the rail above
-          and the configuration panes went into the Settings menu, so neither
-          `/` nor a `/configuration` address draws one. It goes entirely with
-          those three. */}
-      {!settings && showing !== "home" && showing !== "new" && !path.startsWith("/sessions") && !revoked && (
-        <RailPanel at={showing} stale={backend.reach === "unreachable"} />
-      )}
     </>
   );
 }

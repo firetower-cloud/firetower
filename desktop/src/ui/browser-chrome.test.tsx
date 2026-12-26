@@ -14,12 +14,12 @@
  *    main one. The gate is inside the component so that neither has to ask,
  *    and that is the claim: `Starting` is the easy one to forget, because it
  *    is only on screen while a keychain answers.
- * 3. **The second panel is drawn in both clients, without hovering.** This
- *    was *the toggle has a home in both states* — deleting the bar took the
- *    only pointer-driven way to pin the panel, so the panel's head had to
- *    carry both directions. There is no collapsed state to carry a direction
- *    into any more; what is left to protect is that a browser is not quietly
- *    shown one surface fewer than the window.
+ * 3. **The rail is the whole of the navigation, in both clients.** This was
+ *    *the toggle has a home in both states* — deleting the bar took the only
+ *    pointer-driven way to pin the second panel, so the panel's head had to
+ *    carry both directions. There is no second panel any more; what is left
+ *    to protect is that a browser is not quietly shown one surface fewer than
+ *    the window.
  *
  * `renderToStaticMarkup` with a seeded cache, as the rest of `ui/` does: no
  * jsdom, no testing-library, no network. The seam is `~/bridge`, which is the
@@ -109,7 +109,6 @@ function stubWindow({ hash = "#/" }: { hash?: string } = {}) {
 type Parts = {
   Titlebar: typeof import("~/ui/Titlebar").Titlebar;
   Rail: typeof import("~/ui/Rail").Rail;
-  RailPanel: typeof import("~/ui/RailPanel").RailPanel;
   StartProvider: typeof import("~/start").StartProvider;
 };
 
@@ -130,10 +129,9 @@ async function draw(
   stubWindow({ hash });
   shell.bridge.native = installed;
   fleet.rows = [{ backend: HERE, sessions: [], error: null } satisfies Fleet];
-  const [titlebar, rail, railPanel, start] = await Promise.all([
+  const [titlebar, rail, start] = await Promise.all([
     import("~/ui/Titlebar"),
     import("~/ui/Rail"),
-    import("~/ui/RailPanel"),
     import("~/start"),
   ]);
   return renderToStaticMarkup(
@@ -141,7 +139,6 @@ async function draw(
       {what({
         Titlebar: titlebar.Titlebar,
         Rail: rail.Rail,
-        RailPanel: railPanel.RailPanel,
         StartProvider: start.StartProvider,
       })}
     </QueryClientProvider>,
@@ -239,100 +236,69 @@ describe("the title bar, in a browser", () => {
   });
 });
 
-/* ── 2 · The second panel, which a browser now always has ─────────────── */
+/* ── 2 · The one menu, in both clients ────────────────────────────────── */
 
 /**
- * **Retired: the panel's collapse, and the toggle this section was named for.**
+ * **Retired: everything about the second panel.**
  *
- * Six tests stood here. They proved that the panel's head carried *both*
- * directions of a pin — *Hide this panel* when it was open, *Keep this panel
- * open* when it was a hovered preview — because the title bar that used to
- * hold the other half draws nothing at all in a browser, and a panel that
- * could only be closed was a panel with no way back.
+ * This section was first *where the panel toggle went* — six tests proving
+ * the panel's head carried both directions of a pin, because the title bar
+ * that held the other half draws nothing at all in a browser. It became *the
+ * second panel, in both clients* when the collapse was removed. The panel
+ * itself is gone now: its configuration indexes are the Settings page's, its
+ * workspace tree is in the rail, and `/schedules/runs` is a rail row.
  *
- * **The state they were about does not exist.** Retiring hover retired the
- * preview, which was the only pointer route back from a collapsed panel; the
- * honest consequence is that the panel has no collapsed state at all, so its
- * head's toggle, the title bar's toggle and `⌘\` all went with it.
- * `Rail.tsx` carries the argument.
- *
- * Kept as tests rather than deleted, because the half that still matters is
- * the half this file exists for: the panel is drawn in **both** clients, and
- * it is drawn without anybody hovering anything. A browser losing the second
- * surface while the window kept it is exactly the silent asymmetry the file
- * was written against.
+ * **What this file exists for survives the removal.** A browser must not be
+ * shown one surface fewer than the window — the risk is the same shape
+ * whether the surface is a panel or a menu — so the assertions below are the
+ * old pair asked of the thing that replaced it.
  */
-describe("the second panel, in both clients", () => {
+describe("the one menu, in both clients", () => {
   const railIn = (m: Parts) => (
     <m.StartProvider>
       <m.Rail backend={HERE} onSwitch={() => {}} onForgot={() => {}} />
     </m.StartProvider>
   );
 
-  /**
-   * On an ordinary screen, with nothing pointed at and nothing pressed.
-   *
-   * **The Dashboard has no panel any more** — its list of workspaces is in
-   * the rail — so the surface this file is about is checked where it still
-   * is. What the pair protects is unchanged: a browser must not be shown one
-   * surface fewer than the window.
-   */
-  it("is drawn at rest on a destination that has one, in a window and in a tab", async () => {
-    const { app, tab } = await both(railIn, { hash: "#/artifacts" });
+  /** Everything the rail holds, at rest, with nothing pointed at. */
+  it("draws one rail with everything in it, in a window and in a tab", async () => {
+    const { app, tab } = await both(railIn);
     for (const html of [app, tab]) {
-      expect(html).toContain("data-rail-panel");
-      expect(html).toContain("Artifacts");
+      expect(html).toContain('data-testid="nav-rail"');
+      expect(html).toContain('data-testid="nav-new"');
+      expect(html).toContain('data-testid="rail-projects"');
+      /* The organisation row is not here, and that is this render rather
+         than the rail: it reads `OrgProvider`, which these renders do not
+         stand up. `nav-reachability.test.tsx` holds it. */
+      expect(html).toContain('data-testid="nav-account"');
+      expect(html).toContain('data-testid="nav-settings-button"');
     }
   });
 
-  /* And the Dashboard draws none, in either client: a panel there would be
-     the workspace tree in the rail, drawn twice. */
-  it("draws none on the Dashboard, in either client", async () => {
+  /** And no second surface, anywhere, in either. */
+  it("draws no second panel, in either client", async () => {
     const { app, tab } = await both(railIn);
     for (const html of [app, tab]) {
       expect(html).not.toContain("data-rail-panel");
-      expect(html).toContain('data-testid="rail-projects"');
-    }
-  });
-
-  /**
-   * And no control on it claims to change its width, in either client.
-   *
-   * The assertion is on the **labels**, because that is what a regression
-   * would reintroduce: a glyph saying *Hide this panel* with nothing able to
-   * show it again is the one-way door this change removed.
-   */
-  it("offers no way to collapse it, in either client", async () => {
-    const { app, tab } = await both(railIn, { hash: "#/artifacts" });
-    for (const html of [app, tab]) {
+      expect(html).not.toContain("panel-float");
+      /* The collapse's labels, in either direction: a control that shuts a
+         surface with no way back is what took the panel's toggle out, and it
+         is the shape a revert would bring back. */
       expect(html).not.toContain("Hide this panel");
       expect(html).not.toContain("Keep this panel open");
-      expect(html).not.toContain("panel-float");
     }
-    /* The window's bar held the third door to the same state. */
-    const bar = await both((m) => <m.Titlebar serverId={HERE.id} onSwitch={() => {}} />);
-    expect(bar.app).not.toContain("Hide the panel");
-    expect(bar.app).not.toContain("Show the panel");
   });
 
-  /* The palette's door is what the head keeps, and it is drawn in both — the
-     keycap beside it is the half a browser does not get, which
-     `installed-only.test.tsx` holds. */
-  it("keeps the palette's door on the head in both", async () => {
-    const { app, tab } = await both(railIn, { hash: "#/artifacts" });
-    for (const html of [app, tab]) expect(html).toContain("Find anything");
-  });
-
-  /**
-   * **And a workspace still has no panel beside it.** The sheet there is a
-   * conversation and the room belongs to it, which is what the panel's
-   * per-path answer was really saying before it was a stored preference.
-   */
-  it("leaves a workspace without one, as it always has", async () => {
+  /** A workspace is the same rail, which is the point of there being one. */
+  it("draws the same rail inside a workspace", async () => {
     const { app, tab } = await both(railIn, { hash: "#/sessions/w_1" });
-    for (const html of [app, tab]) expect(html).not.toContain("data-rail-panel");
+    for (const html of [app, tab]) {
+      expect(html).toContain('data-testid="nav-rail"');
+      expect(html).not.toContain("data-rail-panel");
+    }
   });
 });
+
 
 describe("the space the title bar used to take", () => {
   const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");

@@ -219,11 +219,12 @@ export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serve
    *
    * It expands in place, which is the drawing's default and what was asked
    * for. The alternative — opening the workspaces panel at the same list —
-   * was built and withdrawn: **the panel is usually already pinned open**, so
-   * on the common path the press would do nothing at all. A control that is
+   * was built and withdrawn: **the panel was usually already open**, so on
+   * the common path the press would do nothing at all. A control that is
    * inert depending on state the press does not change is a worse defect than
    * a loud screen, and it is the exact class `assert-connected.mjs` exists to
-   * find.
+   * find. The panel has since gone entirely and the workspaces are in the
+   * rail, which settles it: there is nothing left to open.
    *
    * The ember cost is real and accepted, and it is **not** the expansion's.
    * Measured on a rendered page at 36 workspaces: two rows put **5 ember on

@@ -33,13 +33,14 @@
  * mark are all built from the one `at` string, so there is nothing left for
  * two halves to disagree about.
  *
- * ## It is re-pointed every ticket, never inherited
+ * ## It was re-pointed every ticket, never inherited
  *
- * The doors move: the palette's written-out commands are scaffolding until the
- * Settings page exists, the indexes move out of `RailPanel` and into the rail
- * and the Settings menu, and the panel is deleted. What does not move is the
- * arithmetic — sixteen panes, plus `/schedules/runs` — so this file is
- * rewritten around whatever the doors are and the count stays exact.
+ * The doors moved: the palette carried four written-out commands while the
+ * rail had shrunk and the Settings page did not exist, the indexes moved out
+ * of the second panel into the rail and into the Settings menu, and the panel
+ * was deleted. What never moved is the arithmetic — sixteen panes, plus
+ * `/schedules/runs` — so this file was rewritten around whatever the doors
+ * were and the count stayed exact.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -50,8 +51,9 @@ import { getListProjectsQueryKey } from "~/api/generated/projects/projects";
 import { getListReposQueryKey } from "~/api/generated/repos/repos";
 import { getListHostsQueryKey } from "~/api/generated/hosts/hosts";
 import { getListSkillsQueryKey } from "~/api/generated/skills/skills";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { Backend, Fleet } from "~/fleet";
+import { DESTINATIONS } from "~/ui/destinations";
 import { PANES } from "~/ui/config/panes";
 import { mayManageBilling, mayOperateDeployment, panesFor } from "~/ui/config/organisation";
 import { FIRST, paneAt } from "~/ui/config/panes";
@@ -130,12 +132,12 @@ function seeded(user: typeof ADMIN, canManageBilling: boolean, orgs = 1) {
  * The index a given address opens, drawn.
  *
  * **It was the second panel and it is the Settings menu.** Every
- * configuration index was a hand-written per-destination list in
- * `RailPanel`; the Settings page draws one menu rendered from `PANES`, and it
- * replaces the rail rather than sitting beside it. So this renders the rail
- * at the address and lets it decide which of the two surfaces that is — which
- * is also the honest shape of the question, since *the index you land on* is
- * exactly what the rail answers.
+ * configuration index was a hand-written per-destination list in a panel
+ * beside the rail; the Settings page draws one menu rendered from `PANES`,
+ * and it replaces the rail rather than sitting beside it. So this renders the
+ * rail at the address and lets it decide which of the two surfaces that is —
+ * which is also the honest shape of the question, since *the index you land
+ * on* is exactly what the rail answers.
  */
 async function indexAt(address: string, user = ADMIN, canManageBilling = false) {
   stubWindow(address);
@@ -790,5 +792,83 @@ describe("the projects, and the workspaces in them", () => {
     const html = await indexAt("/");
     expect(html).toContain('data-testid="rail-projects"');
     expect(html).not.toContain("data-rail-panel");
+  });
+});
+
+/**
+ * ## There is one surface, and everything is on it
+ *
+ * The closing check, asked of the whole app rather than of a component: no
+ * second panel exists anywhere, and every address the rewrite touched is a row
+ * somebody can press. It is the same arithmetic as the describes above, asked
+ * once more at the end, because *the indexes already have homes* is the claim
+ * deleting the panel rests on.
+ */
+describe("the second panel is gone, and nothing went with it", () => {
+  const SURFACES = ["/", "/new", "/tasks", "/artifacts", "/schedules", "/schedules/runs", "/sessions/w_1"];
+
+  it("draws no panel on any surface, and no module can import one", async () => {
+    for (const at of SURFACES) {
+      const html = await indexAt(at);
+      expect(html, at).not.toContain("data-rail-panel");
+      expect(html, at).not.toContain("panel-float");
+    }
+    for (const at of ["/configuration/repositories", "/configuration/vault"]) {
+      expect(await indexAt(at), at).not.toContain("data-rail-panel");
+    }
+    /* The file, not just its output: a module nothing imports is still a
+       module somebody can import again. */
+    expect(existsSync(new URL("./RailPanel.tsx", import.meta.url))).toBe(false);
+  });
+
+  /**
+   * **`⌘\` is gone, which is the ticket's own demo line.**
+   *
+   * It toggled the panel's width. Inside a workspace the backslash is the
+   * workbench's and collapses the inspector; that is a different handler and
+   * is untouched, so this asks `railKey` rather than searching for a string.
+   */
+  it("claims no backslash at the window level, in either client", async () => {
+    stubWindow("/");
+    const { railKey } = await import("~/ui/Rail");
+    for (const installed of [true, false]) {
+      expect(railKey({ key: "\\", metaKey: true, ctrlKey: false, altKey: false }, { installed, inTerminal: () => false })).toBeNull();
+    }
+  });
+
+  /**
+   * **Every address, from one list, pressed or opened.**
+   *
+   * Sixteen panes, `/schedules/runs`, the four destinations and the
+   * Dashboard. Twenty-two addresses, which is the whole of what the rewrite
+   * had to keep reachable.
+   */
+  it("reaches all twenty-two addresses the rewrite touched", async () => {
+    const addresses = [
+      "/",
+      ...DESTINATIONS.map((d) => d.href),
+      "/schedules/runs",
+      ...EVERY.map((at) => `/configuration/${at}`),
+    ];
+    expect(addresses).toHaveLength(22);
+
+    /* The four destinations and `/schedules/runs` are rail rows; the
+       Dashboard is the organisation row; the sixteen are Settings rows. Each
+       is asked of the surface the rail draws at that address. */
+    for (const at of addresses) {
+      const html = await indexAt(at, ADMIN, true);
+      const id = at === "/" ? "nav-home"
+        : at === "/schedules/runs" ? "nav-schedules-runs"
+        : at.startsWith("/configuration/") ? `settings-${at.slice("/configuration/".length)}`
+        : `nav-${DESTINATIONS.find((d) => d.href === at)!.id}`;
+      expect(html, at).toContain(`data-testid="${id}"`);
+    }
+  });
+
+  /* And the two gated rows are reached by the person who has them, which is
+     the half a single-render count would have forced open. */
+  it("reaches the two conditional panes under the role that has them", async () => {
+    expect(await indexAt("/configuration/billing", ADMIN, true)).toContain('data-testid="settings-billing"');
+    expect(await indexAt("/configuration/server", ADMIN, false)).toContain('data-testid="settings-server"');
   });
 });

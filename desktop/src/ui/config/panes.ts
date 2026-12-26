@@ -7,9 +7,10 @@
  * It used to be that **nothing rendered this list**. It was the set of names
  * `paneAt` accepts — so an address in it resolves instead of falling back to
  * Repositories — and the rows a person could actually press were written by
- * hand, per destination, in `RailPanel.tsx`. Two tables, one of which was
- * prose, and the index and the menu could disagree without anything failing.
- * Those four hand-written lists have gone; `~/ui/SettingsRail` draws this one.
+ * hand, per destination, in a second panel beside the rail. Two tables, one
+ * of which was prose, and the index and the menu could disagree without
+ * anything failing. Those four hand-written lists have gone with the panel;
+ * `~/ui/SettingsRail` draws this one.
  *
  * That distinction cost one bug and is worth keeping the paragraph for. The
  * Vault sat in here under *Credentials*, looking indexed, while the only way

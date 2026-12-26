@@ -18,7 +18,8 @@
  * named a Firetower nobody could have arrived at by mistake and could not
  * leave — so the row went too, and with it 40px of grey across the top of
  * every screen in a tab. The one control on it that still did something, the
- * panel toggle, is the panel's own now (`ui/RailPanel.tsx`'s head).
+ * panel toggle, went with the second panel itself — there is one menu now,
+ * always open, and nothing to toggle. See `ui/Rail.tsx`.
  *
  * | what | why it needs an installed app |
  * |---|---|
@@ -47,13 +48,15 @@
  * separately and does arrive in both — and whose `preventDefault` takes the
  * browser's own find bar back, so the app's find bar is what opens.
  *
- * Nothing becomes unreachable by it. The palette has the panel's Search glyph
- * (`RailPanel.tsx`, the same `firetower:palette` event `⌘K` sent), New
- * workspace is a row above it, the panel has a glyph at each end, the
- * destinations are the rail's icons, Settings is a profile-menu row, a tab has
- * an ×, and the inspector has its own close. The one shortcut with no button
- * behind it is `⌘K` clearing the terminal, and the door there is the one every
- * terminal has: typing `clear`.
+ * Nothing becomes unreachable by it. The destinations, the projects, the
+ * organisation and Settings are all rows in the rail; a tab has an ×, and the
+ * inspector has its own close. **Two shortcuts have no button behind them.**
+ * `⌘K` clearing the terminal is one, and the door there is the one every
+ * terminal has: typing `clear`. `⌘K` opening the palette is the other — it
+ * was the second panel's *Find anything* glyph, and the panel has gone while
+ * the owner has asked for Search to be left out of the rail for now. The
+ * palette is a power user's door and is deliberately not advertised; the
+ * addresses it reaches are all rows somewhere else.
  *
  * **Not touched, because they are not what was meant.** Escape, `⏎` / `⇧⏎` and
  * `⌘⏎` in a composer, the arrow keys, `⌘C` on a selection — in-field editing

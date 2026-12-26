@@ -25,15 +25,15 @@
  * fifteenth module that reads `~/installed-app` and is not listed here fails
  * this file, and a listed module that stops reading it fails too.
  *
- * **Two gates cannot be reached by a render at all** — `App`'s dock badge is
- * inside a `useEffect` and `Shell`'s key claim is inside xterm's own handler,
- * and effects do not run in a static render. Three more are drawn *and* ask
- * the question somewhere a render cannot see: `Rail` and `Workbench` keep
- * their keyboards in effects, and `Palette` draws nine rows of a list whose
- * gated entry is the thirteenth. Each exports its decision as a pure function
- * for the half that is out of reach, the way `Inspector.tsx` exports
- * `tabsFor` and `shownTab` for `inspector-tabs.test.ts`. The handlers call
- * them; they do not re-implement them.
+ * **Three gates cannot be reached by a render at all** — `App`'s dock badge
+ * is inside a `useEffect`, `Shell`'s key claim is inside xterm's own handler,
+ * and `Rail`'s keyboard is in an effect too. Two more are drawn *and* ask the
+ * question somewhere a render cannot see: `Workbench` keeps its keyboard in
+ * an effect, and `Palette` draws nine rows of a list whose gated entry is
+ * past them. Each exports its decision as a pure function for the half that
+ * is out of reach, the way `Inspector.tsx` exports `tabsFor` and `shownTab`
+ * for `inspector-tabs.test.ts`. The handlers call them; they do not
+ * re-implement them.
  *
  * **Nothing is left uncovered, and that was not true an hour ago.** This file
  * recorded `Workbench` as impossible to render — "six `useSyncExternalStore`
@@ -375,7 +375,6 @@ const COVERED: Record<string, { how: "rendered" | "called" | "rule"; by: string;
      than left saying `rendered`: a note about coverage that is no longer true
      is the same defect as a test that no longer checks anything. */
   "src/ui/Rail.tsx": { how: "rule", by: "railKey — the gate is inside a useEffect" },
-  "src/ui/RailPanel.tsx": { how: "rendered", by: "the palette keycap on its head; drawn by Rail beside it" },
   "src/ui/Resize.tsx": { how: "rendered", by: "the window's own resize strips" },
   "src/ui/Shell.tsx": { how: "rule", by: "terminalKey — the gate is inside xterm's key handler" },
   "src/ui/Titlebar.tsx": { how: "rendered", by: "the whole bar — it draws nothing at all in a browser" },
@@ -860,33 +859,31 @@ describe("the shortcuts, where they are drawn", () => {
   });
 
   /**
-   * **Re-pointed twice, and down to one key and one control.**
+   * **Retired: the second panel's two keycaps.**
    *
-   * It checked three keycaps and three controls. *Hide this panel* and the
-   * backslash went when the panel stopped being collapsible. *New workspace*
-   * and the `N` chord went with the Dashboard's panel itself: the list of
-   * workspaces it headed is in the rail now, and the row was the same
-   * address as the rail's own **New**, so keeping it would have been one door
-   * drawn twice.
+   * It was three keycaps and three controls, then two, then one. *Hide this
+   * panel* and the backslash went when the panel stopped being collapsible;
+   * *New workspace* and the `N` chord went with the Dashboard's panel,
+   * because the row was the same address as the rail's own **New**. What was
+   * left was the palette's door on the panel's head — and the panel has gone
+   * too.
    *
-   * What is left is the palette's door on the panel's head, and that pair is
-   * the whole of this test. The `N` chord is still bound and still
-   * advertised, in the palette's own New row, which the test above holds.
-   *
-   * Asked at `/artifacts`, because the Dashboard has no panel to put a keycap
-   * on.
+   * **The `N` chord is still bound and still advertised**, in the palette's
+   * own New row, which the test above holds in both clients. The palette's
+   * chord is advertised nowhere, which is deliberate rather than an
+   * oversight: the row that named it was the second panel's *Find anything*
+   * glyph, and the owner asked for Search to be left out of the rail for now.
+   * Asserted here so that a keycap reappearing on a surface that cannot
+   * listen for one fails.
    */
-  it("takes the palette's keycap off the panel's head and leaves the glyph", async () => {
+  it("draws no panel keycap anywhere, there being no panel", async () => {
     const { app, tab } = await rail("#/artifacts");
-    expect(app).toContain("⌘K");
-    expect(tab).not.toContain("⌘K");
     for (const html of [app, tab]) {
-      expect(html).toContain("Find anything");
-      /* The collapse, in either direction, in either client. */
-      expect(html).not.toContain("Hide this panel");
-      expect(html).not.toContain("Keep this panel open");
-      /* And the row that was the rail's New by another name. */
+      expect(html).not.toContain("Find anything");
       expect(html).not.toContain("New workspace");
+      expect(html).not.toContain("Hide this panel");
+      expect(html).not.toContain("⌘K");
+      expect(html).not.toContain("⌘\\");
     }
   });
 
@@ -1166,15 +1163,12 @@ describe("what must not change", () => {
    * one that still asks.
    */
   it("leaves the modifier's name to the platform", async () => {
-    const { app, tab } = await both(
-      (m) => (
-        <m.StartProvider>
-          <m.Rail backend={HERE} onSwitch={() => {}} onForgot={() => {}} />
-        </m.StartProvider>
-      ),
-      { platform: "Win32", hash: "#/artifacts" },
-    );
-    expect(app).toContain("Ctrl+K");
-    expect(tab).not.toContain("Ctrl+");
+    const { app, tab } = await bothOf(async () => {
+      vi.stubGlobal("navigator", { platform: "Win32" });
+      const { advertisedKey } = await import("~/installed-app");
+      return advertisedKey("N") ?? "nothing";
+    });
+    expect(app).toBe("Ctrl+N");
+    expect(tab).toBe("nothing");
   });
 });

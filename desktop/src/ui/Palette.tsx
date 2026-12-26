@@ -91,11 +91,11 @@ export function commands(): Item[] {
     { id: "c:updates", label: "Updates", kind: "command", run: () => navigate("/updates") },
     { id: "c:account", label: "Account", kind: "command", run: () => navigate("/account") },
     /* **The one command that needs more than one Firetower to mean
-       anything.** It is the switcher's second row by another route, and the
-       palette is still openable in a browser from the panel's Search glyph —
-       so leaving it here would be the one place a served page still offered
-       to connect to somewhere else. The rest of this list is addresses within
-       this Firetower and is everybody's. */
+       anything.** It is the switcher's second row by another route, and this
+       palette is openable in a browser — so leaving it here would be the one
+       place a served page still offered to connect to somewhere else. The
+       rest of this list is addresses within this Firetower and is
+       everybody's. */
     ...(installedApp()
       ? [{ id: "c:connect", label: "Connect to a Firetower…", kind: "command" as const, run: () => navigate("/connect") }]
       : []),
