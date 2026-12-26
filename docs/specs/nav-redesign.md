@@ -1,0 +1,243 @@
+# Navigation redesign — specification
+
+**Approved by the owner on 2026-12-23**, against the artifact at
+`.firetower/artifacts/nav-redesign/index.html`. That artifact is normative for
+*structure*. This document is normative for *behaviour*. Where they disagree on
+what gets stored or what a route resolves to, this document wins and the artifact
+is redrawn.
+
+## What this changes, and what it must not
+
+**It changes navigation only.** The rail, the two foot menus, the Settings shell
+and the Settings menu. The owner's words:
+
+> Do not change the inner page contents because your prototype is not adapted.
+
+So: **no page interior is edited.** A page that renders today renders identically
+after. If a ticket finds itself editing what is inside a page, it has left scope —
+stop and raise it.
+
+**No page may be orphaned.** The owner's words:
+
+> make sure we don't miss any page, what I mean is no page must be orphan after
+> the rewrite.
+
+This is an acceptance criterion on every ticket, not a closing check.
+`config/panes.ts:4` records that an indexed-looking-but-unreachable pane has
+already cost one bug here — the Vault. Sixteen panes exist; the approved
+Settings menu lists all sixteen; the arithmetic must stay exact.
+
+**Self-hosters must not regress.** Standing constraint. Exactly one row is
+conditional — Billing — and it is conditional *today*; nothing else may become so.
+
+## The problem
+
+Navigation is two panels: a 50px icon-only rail (`--rail`, `styles.css:59`) plus
+a 252px second panel (`--panel`, `styles.css:60`) that appears on open or hover
+and carries both sub-navigation *and* page indexes. The owner finds it
+overwhelming and wants one straightforward always-open menu, closer to Claude
+Code — everything reachable without a second surface.
+
+## The target
+
+### The main rail
+
+One always-open rail at the panel's width, 252px. **Always icon plus name.**
+No icon-only state, no hover-to-reveal, no keycaps.
+
+```
+Firetower ▸ [organisation]     → Dashboard, at /
+  New                          → /new
+  Tasks                        → /tasks
+  Artifacts                    → /artifacts
+  Schedules                    → /schedules
+    Runs                       → /schedules/runs
+  PROJECTS
+    [project] ▾                 grouped, folding
+      [workspace]
+    ─────
+    [ungrouped workspace]
+  ────────────────────────────
+  [person]  ▸  Account · Updates · Appearance · Sign out
+  ⚙         ▸  Settings · Invite people · Billing ·
+               Get the mobile app · Switch organisation
+```
+
+- **No Search.** The owner: *"don't add it for now."* The row, the view and any
+  placeholder page are absent, not hidden. `⌘K` keeps the job.
+- **Tasks stays in the rail.** The tracker's removal is specified separately and
+  deprioritised; until it lands, Tasks is a rail item and `trackers` is a Settings
+  pane. Removing the tracker later deletes both — see `.firetower/artifacts/remove-tasks/`.
+- **Projects group the workspaces**, and only projects do. The Status and
+  Repository banding in today's `Workspaces` panel (`RailPanel.tsx:204`, `type By`)
+  is **given up deliberately**. What is lost is *what is waiting on me across
+  everything*; the Dashboard is now its only answer, which is why the Dashboard
+  stays reachable.
+- **The Dashboard has no rail item.** It is the organisation row at the top — mark,
+  organisation name, pressing it opens `/`.
+- **The organisation is named at the top and switched at the bottom.** Today's
+  `OrgControl` does both at the top; the approved design splits them.
+
+### The Settings page
+
+Settings replaces the rail with its own menu. **All sixteen panes, flat.** No
+second level, no hover. Labels are the ones already in `panes.ts:38` — do not
+invent new ones.
+
+| Group | Panes |
+|---|---|
+| Your setup | `repositories` Repositories · `environments` Environments · `git-hosts` Git hosts · `machines` Machines |
+| Work | `trackers` Trackers |
+| Make it yours | `agents` Agents · `roles` Profiles · `agent-teams` Agent teams · `plugins` Skills & MCP |
+| Organisation | `people` People · `teams` Teams · `directories` Directories |
+| What you pay | `billing` Billing |
+| What it cost | `usage` Usage |
+| Advanced | `vault` Vault · `server` This Firetower |
+
+- **Settings opens on the first item in its own menu** — `repositories`. The owner:
+  *"The first one of the left nav list. So any."* This resolves a disagreement in
+  the code today: `panes.ts:145` says `FIRST = "repositories"` while
+  `Configuration.tsx:141` uses `opensOn()`, which answers `people`. Both are
+  tested; one of those assertions changes.
+- **Billing is the only conditional row.** `panesFor` (`organisation.ts:821`)
+  splices it in only when `mayManageBilling` is true, and `Configuration.tsx:138`
+  independently refuses `/configuration/billing`. **Usage is ungated by deliberate
+  decision** — `/consumption` has no role check at all, narrowing reads by
+  `filed_within` with no admin bypass (`organisation.ts:700`). Merging Billing and
+  Usage into one row would cost every member and every self-hoster a page they
+  have today. **They are two rows.**
+
+### What is deliberately given up
+
+Named here so no reviewer mistakes any of it for an oversight:
+
+- The **grouping switch** (Status / Repository banding).
+- The **⌘1–⌘8 shortcuts**. The owner: *"remove the shortcuts we don't care."*
+  `destinations.ts` loses its `key` field. This **settles** the "second remap in
+  three releases" hazard that file raises by name rather than incurring it.
+  `⌘K`, `⌘N` survive; `⌘\` loses its subject with the panel.
+- **Search**, for now.
+
+## Technical decisions
+
+1. **`destinations.ts` is the single route table and stays so.** `Rail.tsx:257`,
+   `Palette.tsx:56` and `orgs.tsx:176` all map over `DESTINATIONS`. Eight entries
+   become four (`home` folds into the organisation row; `customize`, `repos`,
+   `machines` and `organisation` become Settings panes; `tasks`, `artifacts`,
+   `schedules` stay). The file opens with 101 lines of prose arguing for the eight
+   and the numbering — **that argument must be rewritten in the file**, not merely
+   contradicted by the diff.
+2. **The Settings menu renders `PANES`.** Today three tables decide what a person
+   sees — `PANES` (what resolves), `PANE_HOME` (which icon lights), and
+   hand-written per-destination functions in `RailPanel.tsx:939–1120`. The Settings
+   menu must be the *rendering* of `PANES`, so the index and the menu cannot
+   disagree. `PANE_HOME` loses its purpose when the panel goes.
+3. **`panes.ts`'s `MOVED` map stays.** Old addresses keep redirecting.
+4. **No server change.** Nothing in `crates/` or `api/` is touched.
+5. **`/schedules/runs` sits under the Schedules rail item**, not in Settings — it
+   is Schedules' own sub-page and not a configuration pane.
+
+## Tickets
+
+Six, in order. Each cuts schema-to-UI for one capability. Each carries a demo line.
+
+### T0 — Make the Settings grouping data
+
+**Why first:** it removes the need for two navigations to coexist. Once the
+grouping is a property of `PANES` rather than a shape of `RailPanel`'s rendering,
+the old panel and the new Settings menu read the same array and cannot drift.
+Skip it and T1 and T4 must ship together or the product has two indexes.
+
+Give `PANES` whatever it needs to be rendered directly as the approved grouping,
+and render it. Nothing visible changes.
+
+**Demo:** open `/configuration/repositories`, see the same panes in the same
+groups as before this ticket.
+
+### T1 — The rail: four items, no keycaps, no Search
+
+`DESTINATIONS` becomes `New`, `Tasks`, `Artifacts`, `Schedules`. The `key` field
+goes. Keycaps go from `Rail.tsx:263` and `Palette.tsx:60`. The number handler at
+`Rail.tsx:99` goes, with the `{ at: "go"; href }` variant of `RailKey` and its
+branch — `go()` itself stays, the icons call it. `advertisedKey` survives for
+`⌘N`, `⌘K`, `⌘\`, `⌘J`. Rewrite the file's header argument.
+
+**Watch:** `installed-only.test.tsx:874` proves the wrong-modifier and
+focused-terminal guards and **three of its four assertions press `⌘8`**. Once 8 is
+unbound, `railKey` returns null for the trivial reason, the test stays green, and
+neither guard is checked. **Re-point it at `⌘K`.** `:838` loses its subject
+outright, and two tests have `for n of [1..8]` halves that become trivially true.
+`destinations.test.ts` changes shape rather than losing rows: the order assertions
+stay, `:49` retires, and `:63`'s `every(d => !!d.key)` **inverts** — keyless was
+the thing it guarded against and is now the rule; its "no Settings, no Updates"
+half is untouched.
+
+**Demo:** open the app, see four named items with icons and no keycaps; press
+`⌘1` and nothing happens; press `⌘K` and the palette opens.
+
+### T2 — The rail is always open, at 252px
+
+Retire the 50px icon-only state. Rail takes `--panel` width. No hover-to-reveal.
+
+**Demo:** open the app at 1280 and at 380; the rail is open, named and 252px wide
+at both, and nothing reveals on hover.
+
+### T3 — The organisation row, and the two foot menus
+
+Organisation row at the top opening `/`. Person row and gear at the foot with the
+approved menus. `OrgControl` splits: named at the top, switched at the bottom via
+**Switch organisation**. **Account, Updates, Appearance and Sign out must survive** —
+they are not in the owner's five and dropping Sign out would be a regression.
+
+**Demo:** press the organisation row and land on the Dashboard; open both foot
+menus and reach Settings, Switch organisation and Sign out.
+
+### T4 — The Settings page and its sixteen-row menu
+
+Settings becomes its own page rendering `PANES` flat, in the approved groups,
+opening on `repositories`. Reconcile `FIRST` and `opensOn()`.
+
+**Acceptance — the orphan criterion:** every one of the sixteen panes is reachable
+by pressing a row in this menu. Prove it by pressing all sixteen, not by reading
+the table. Billing is absent for a self-hosted member and present for a cloud
+administrator; Usage is present for both.
+
+**Demo:** open Settings, press each of the sixteen rows in turn, land on sixteen
+distinct panes.
+
+### T5 — Projects in the rail, and `/schedules/runs`
+
+Hoist the project-grouped workspace tree out of `RailPanel.tsx:343` into the rail.
+Drop the `By` switch. Put Runs under Schedules.
+
+**Demo:** see projects with their workspaces in the rail, fold one, open a
+workspace; reach `/schedules/runs` from the Schedules item.
+
+### T6 — Delete `RailPanel.tsx` and the indexes it carried
+
+The panel's 1317 lines go. **Its page indexes must already have homes** — this is
+where an orphan would surface, so T4's criterion is re-proved here against the
+whole app.
+
+**Demo:** no second panel exists anywhere; all sixteen panes and
+`/schedules/runs` still reachable; `⌘\` is gone.
+
+## Testing strategy
+
+- **Every ticket:** the sixteen panes plus `/schedules/runs` are reachable by
+  pressing rows. Mechanical, repeated, not inherited.
+- **Every ticket:** self-hosted member and cloud administrator both exercised.
+  Billing conditional, Usage never.
+- **No page interior changes.** A diff touching a page body is out of scope.
+- **The vacuous-test register.** `installed-only.test.tsx:874` is the known case.
+  Any test that still passes but no longer checks anything must be re-pointed or
+  retired with a note — not left green. This repository's recurring defect is a
+  green signal over something that stopped being checked.
+- Mutation testing is the bar.
+
+## Assumptions
+
+- Tasks stays in the rail until the tracker removal lands. Stated, not assumed.
+- `/style`'s dev-only account-menu row stays.
+- The Usage page's landing dimension is **not** this work's concern — it changes
+  because `task` is deleted, and the removal spec owns it.
