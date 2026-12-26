@@ -121,6 +121,21 @@ import {
   useRentMachine,
 } from "~/api/generated/machines/machines";
 import type { Shape, ShapeCode } from "~/api/generated/model";
+/* **The two calls that move money, and the order they go in.** Shared with
+   the onboarding's `pay` step — see `purchase.ts`, which is where they went
+   and why two copies of that order would be two chances to get it wrong.
+   `Held`, `heldFrom` and `heldReturn` went with them: the blob is written on
+   one side of a navigation and read on the other, and one definition of it
+   is the whole guarantee. */
+import {
+  HELD,
+  PLAN,
+  heldFrom,
+  heldReturn,
+  leaveForTheProvider,
+  recordAndRent,
+  type Held,
+} from "~/ui/purchase";
 /* **Three questions about the catalogue, asked from two places now.** The
    onboarding's `where` step asks them a step earlier than this flow does —
    see `machine-catalogue.ts`, which is where they went and why. */
@@ -176,10 +191,10 @@ import { useDeleteOrganisation } from "~/ui/config/use-delete-organisation";
  * formatter below stopped being one — 500 seats is $7,500 and wants its
  * separator.
  */
-const MAX_SEATS = 500;
+export const MAX_SEATS = 500;
 
 /** The only plan sold here today. */
-const PLAN = "team";
+
 
 /**
  * What a seat costs, and how long analytics data is kept, as the catalogue
@@ -218,7 +233,7 @@ const PLAN = "team";
  * Rendered through `copy.keptFor` rather than written as *6 months*, so a
  * catalogue that moves re-words its own card.
  */
-const TEAM = { name: "Team", centsPerSeat: 1500, retentionDays: 180 };
+export const TEAM = { name: "Team", centsPerSeat: 1500, retentionDays: 180 };
 
 
 /**
@@ -793,36 +808,27 @@ export function BuyOrganisation({
 
   async function finish(orgId: string, forSeats: number, forShape: ShapeCode | null) {
     try {
-      await record.mutateAsync({ orgId, data: { plan: PLAN, seats: forSeats } });
+      await recordAndRent({
+        record: (args) => record.mutateAsync(args),
+        rent: (args) => rent.mutateAsync(args),
+        orgId,
+        seats: forSeats,
+        shape: forShape,
+      });
     } catch (e) {
-      // **Declined and unreachable are two different sentences**, and giving
-      // somebody the wrong one costs: a decline is permanent and wants a
-      // different card, an outage is temporary and wants the same button
-      // again. The status is what tells them apart — the server answers 402
-      // for one and 502 for the other.
-      //
-      // And a refusal carries its own words, which is the third case: the
-      // server answers 400 with Firetower Cloud's sentence, written for a
-      // customer to read. `sentenceOf` is what keeps it.
+      /* **Declined and unreachable are two different sentences**, and giving
+         somebody the wrong one costs: a decline is permanent and wants a
+         different card, an outage is temporary and wants the same button
+         again. The status is what tells them apart — the server answers 402
+         for one and 502 for the other.
+
+         And a refusal carries its own words, which is the third case: the
+         server answers 400 with Firetower Cloud's sentence, written for a
+         customer to read. `sentenceOf` is what keeps it. */
       setWhyRefused(sentenceOf(e));
       setPay(outcomeOf(e));
       return;
     }
-    /* **The machine is asked for after the subscription exists**, which is
-       the artifact's order: a lease opened before it would belong to an
-       organisation that may never be paid for.
-
-       **And a lease that fails does not fail the purchase.** The
-       subscription is recorded and the card has been charged; nothing is
-       charged for a machine that was never made, the step it was chosen on
-       was optional, and `Configuration → Machines` is where one is rented
-       with every control this step left out. Turning that into a refusal on
-       this screen would tell somebody their payment went wrong when it did
-       not. */
-    if (forShape) {
-      await rent.mutateAsync({ data: { shape: forShape } }).catch(() => undefined);
-    }
-    window.sessionStorage.removeItem(HELD);
     onDone();
   }
 
@@ -876,28 +882,14 @@ export function BuyOrganisation({
     if (!org) return;
     setPay("redirecting");
     try {
-      const page = await openPage.mutateAsync({
+      await leaveForTheProvider({
+        openPage: (args) => openPage.mutateAsync(args),
         orgId: org.orgId,
-        data: { plan: PLAN, seats },
+        name: org.name,
+        seats,
+        shape,
+        carry,
       });
-      // **Held before leaving, not after.** The browser is about to leave this
-      // origin; anything written after `assign` may never run.
-      window.sessionStorage.setItem(
-        HELD,
-        JSON.stringify({
-          orgId: org.orgId,
-          name: org.name,
-          seats,
-          shape,
-          /* **Whatever the onboarding handed down, carried across.** Spread
-             rather than two named keys, so this call site does not have to
-             change again when a third thing has to survive the round trip —
-             and absent when this flow is reached on its own, which is every
-             self-hosted path and the unpaid-administrator one. */
-          ...carry,
-        } satisfies Held),
-      );
-      window.location.assign(page.url);
     } catch (e) {
       setPay(outcomeOf(e));
       setWhyRefused(sentenceOf(e));
@@ -1379,93 +1371,6 @@ export function BuyOrganisation({
  * *none chosen*, which is what it was.
  */
 /**
- * What a browser carries across the provider and back.
- *
- * Four keys the purchase has always had, and two the onboarding added. The
- * two are optional for the same reason `shape` is: a build that returns
- * holding a blob written before they existed must come back to a finished
- * organisation rather than a broken screen. See [`heldFrom`].
- */
-type Held = {
-  orgId: string;
-  name: string;
-  seats: number;
-  shape?: ShapeCode | null;
-  /**
-   * The job somebody asked for at step 2 of the onboarding, held because
-   * nothing can start it until the last step.
-   *
-   * It leaves this origin in `sessionStorage` and comes back, which is the
-   * only part of the flow that is not simply client-side state. Progress is
-   * client-side by decision; this is not persistence, it is the same tab
-   * finishing the same purchase.
-   */
-  ask?: string;
-  /** Whether a computer of their own was chosen, which is what makes the flow eight steps. */
-  own?: boolean;
-};
-const HELD = "firetower.buying-an-organisation";
-
-/**
- * The purchase this browser left with, if it has just come back from paying.
- *
- * Two conditions and **both are required**. The address says a payment
- * succeeded; the held purchase says which one, and is the only thing that
- * survives the browser leaving this origin. Either alone is somebody who
- * arrived another way, and finishing a purchase for them would record a
- * payment that may not exist.
- */
-function heldReturn(): Held | null {
-  if (typeof window === "undefined") return null;
-  if (!window.location.hash.startsWith("#/organisation/paid")) return null;
-  return heldFrom(window.sessionStorage?.getItem(HELD) ?? null);
-}
-
-/**
- * The held purchase, read from what `sessionStorage` has.
- *
- * **A value written by an older build still reads.** Somebody mid-purchase
- * when a build deploys left with `{ orgId, name, seats }` and comes back to
- * a reader that also knows about machines; `shape` is absent, which is
- * *none chosen* and is exactly what it was. Refusing it would strand a
- * payment that has already been taken, on the one screen where that is the
- * most expensive thing this product can do.
- *
- * A value that cannot be parsed at all is a different thing and is still
- * refused: it is not a purchase to finish, and the summary step is where
- * they land with nothing charged twice.
- */
-export function heldFrom(raw: string | null): Held | null {
-  if (!raw) return null;
-  try {
-    const held = JSON.parse(raw) as Held;
-    /* The three the hand-off has always written. Anything missing one of
-       them is not a purchase this build left with. */
-    if (typeof held?.orgId !== "string" || typeof held?.seats !== "number") return null;
-    /* **The onboarding's two, narrowed rather than trusted.** They are
-       optional, so absent is a state — a blob from a build before the
-       onboarding, or a purchase that did not come through it. Absent means
-       *no job was asked for* and *a Firetower machine*, which is what both
-       meant before they existed.
-
-       Narrowed because `JSON.parse` answers `any` and these two are
-       *spent*: `ask` becomes the first message of a real session and `own`
-       decides how many steps the flow has. A number where a string belongs
-       would be rendered into a session; `"false"` is truthy and would put
-       somebody on the wrong path. Neither is worth refusing a paid-for
-       purchase over, so the wrong type is dropped to absent rather than
-       failing the parse. */
-    return {
-      ...held,
-      ask: typeof held.ask === "string" ? held.ask : undefined,
-      own: typeof held.own === "boolean" ? held.own : undefined,
-    };
-  } catch {
-    return null;
-  }
-}
-
-/**
  * The shape of an address, checked here only so the refusal arrives without a
  * round trip.
  *
@@ -1555,7 +1460,7 @@ const OUR_OWN_SENTENCE = ["SupplierUnavailable", "Internal"];
  * sentence for those, which is why it stays as the fallback rather than being
  * replaced.
  */
-function sentenceOf(error: unknown): string {
+export function sentenceOf(error: unknown): string {
   const code = codeOf(error);
   if (!code || OUR_OWN_SENTENCE.includes(code)) return copy.PROVIDER_SILENT;
   return messageOf(error) ?? copy.PROVIDER_SILENT;
@@ -1591,6 +1496,8 @@ function messageOf(error: unknown): string | undefined {
  * One named export instead of several, so what a test may see is a list in
  * this file rather than whatever happens to be exported.
  */
+export { heldFrom };
+
 export const __test = {
   /* The machine step's row, so that what it draws can be asserted on the
      markup it draws rather than on the source that draws it. `ShapeRow` is

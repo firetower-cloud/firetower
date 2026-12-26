@@ -60,6 +60,10 @@ export type Answers = {
   address: string;
   /** The host this flow made, once it exists. Empty on the rented path until `pay`. */
   hostId: string;
+  /** How many people it is being bought for. One until somebody says otherwise. */
+  seats: number;
+  /** The organisation this flow made, once `pay` has made it. */
+  orgId: string;
   /** Whether the machine has answered yet. */
   up: boolean;
 };
@@ -75,6 +79,8 @@ export const NOTHING: Answers = {
   noCode: false,
   address: "",
   hostId: "",
+  seats: 1,
+  orgId: "",
   up: false,
 };
 

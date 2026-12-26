@@ -23,7 +23,7 @@
  * held here, spent at `ready`, and dropped if no agent was ever connected —
  * which is one of the three lines that step has.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useListShapes } from "~/api/generated/machines/machines";
 import {
@@ -32,7 +32,15 @@ import {
   useInstallWorker,
   useProbeHost,
 } from "~/api/generated/hosts/hosts";
-import type { Compute, Diagnosis } from "~/api/generated/model";
+import type { Compute, Diagnosis, ShapeCode } from "~/api/generated/model";
+import {
+  useCreateMyOrganisation,
+  useOpenPaymentPage,
+  useRecordSubscription,
+} from "~/api/generated/organization/organization";
+import { useRentMachine } from "~/api/generated/machines/machines";
+import { outcomeOf, sentenceOf } from "~/ui/BuyOrganisation";
+import { heldReturn, leaveForTheProvider, recordAndRent } from "~/ui/purchase";
 import {
   catalogueState,
   notAfterA404,
@@ -44,12 +52,14 @@ import { Onboarding } from "~/ui/onboarding/Onboarding";
 import { Task } from "~/ui/onboarding/steps/Task";
 import { Where } from "~/ui/onboarding/steps/Where";
 import { Computer } from "~/ui/onboarding/steps/Computer";
+import { Pay, type PayState } from "~/ui/onboarding/steps/Pay";
 import { factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
 import { parseDestination } from "~/api/environments";
 import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
 
 export function Flow({
   start = "task",
+  email = "",
   onSignOut,
 }: {
   /**
@@ -61,6 +71,8 @@ export function Flow({
    * `Connect`'s `Who` does with `from`.
    */
   start?: Step;
+  /** The account's own address, which pre-fills the billing one. */
+  email?: string;
   onSignOut: () => void;
 }) {
   const [step, setStep] = useState<Step>(start);
@@ -114,6 +126,98 @@ export function Flow({
   const installWorker = useInstallWorker();
   const [told, setTold] = useState<Diagnosis | null>(null);
 
+  /**
+   * **The purchase, which is `BuyOrganisation`'s four calls in its order.**
+   *
+   * `purchase.ts` holds the two that move money so that there is one copy of
+   * the order they go in. What is here is the three-state walk around them:
+   * make the organisation if there is not one, leave for the provider, and
+   * — on the way back — record what was paid for.
+   */
+  const createOrg = useCreateMyOrganisation();
+  const openPage = useOpenPaymentPage();
+  const record = useRecordSubscription();
+  const rent = useRentMachine();
+  const [payState, setPayState] = useState<PayState>("summary");
+  const [whyRefused, setWhyRefused] = useState<string | null>(null);
+
+  const buy = async () => {
+    setWhyRefused(null);
+    setPayState("redirecting");
+    try {
+      /* Step 1 writes the organisation and the membership. Only once: a
+         second press would make a second organisation. */
+      const orgId =
+        answers.orgId ||
+        (await createOrg.mutateAsync({
+          data: { name: answers.org.trim(), billingEmail: email },
+        }).then((made) => {
+          answer({ orgId: made.orgId });
+          return made.orgId;
+        }));
+      await leaveForTheProvider({
+        openPage: (args) => openPage.mutateAsync(args),
+        orgId,
+        name: answers.org.trim(),
+        seats: answers.seats,
+        shape: (answers.shape || null) as ShapeCode | null,
+        /* The two answers that have to survive the round trip. `heldFrom`
+           tolerates both being absent, which is every purchase not made
+           through this flow. */
+        carry: { ask: answers.ask, own: answers.own },
+      });
+    } catch (e) {
+      setPayState(outcomeOf(e));
+      setWhyRefused(sentenceOf(e));
+    }
+  };
+
+  /**
+   * **Coming back from the provider, which is the only part of this flow
+   * that leaves the origin.**
+   *
+   * Everything answered before `pay` rode across in the held blob. Landing
+   * on the return address means the card was charged, so this records it
+   * before anything else happens — once, because a second attempt would be a
+   * second attempt at recording a payment already being recorded.
+   */
+  const resumed = useRef(false);
+  useEffect(() => {
+    const held = heldReturn();
+    if (resumed.current || !held) return;
+    resumed.current = true;
+    setAnswers((a) => ({
+      ...a,
+      orgId: held.orgId,
+      org: held.name,
+      seats: held.seats,
+      shape: held.shape ?? "",
+      ask: held.ask ?? a.ask,
+      own: held.own ?? a.own,
+    }));
+    setPayState("finishing");
+    void (async () => {
+      try {
+        await recordAndRent({
+          record: (args) => record.mutateAsync(args),
+          rent: (args) => rent.mutateAsync(args),
+          orgId: held.orgId,
+          seats: held.seats,
+          shape: held.shape ?? null,
+        });
+      } catch (e) {
+        setPayState(outcomeOf(e));
+        setWhyRefused(sentenceOf(e));
+        setStep("pay");
+        return;
+      }
+      setPayState("summary");
+      setStep(held.own ? "computer" : "agent");
+    })();
+    // Once, on arrival. See above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const connectTheirComputer = async () => {
     setTold(null);
     const typed = parseDestination(answers.address);
@@ -164,6 +268,20 @@ export function Flow({
       onBack={() => go(previous(step, own))}
       onSignOut={onSignOut}
     >
+      {step === "pay" && (
+        <Pay
+          org={answers.org}
+          onOrg={(v) => answer({ org: v })}
+          seats={answers.seats}
+          onSeats={(n) => answer({ seats: n })}
+          machine={answers.size}
+          machineCents={shapes.find((s) => s.code === answers.shape)?.pricePerMonth.cents ?? null}
+          state={payState}
+          whyRefused={whyRefused}
+          onGo={() => void buy()}
+        />
+      )}
+
       {step === "computer" && (
         <Computer
           address={answers.address}

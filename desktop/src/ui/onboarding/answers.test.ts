@@ -23,6 +23,8 @@ const EVERYTHING: Answers = {
   noCode: false,
   address: "",
   hostId: "",
+  seats: 1,
+  orgId: "",
   up: false,
 };
 

@@ -184,6 +184,15 @@ async function at(
 }
 
 const SOURCE = readFileSync(new URL("./BuyOrganisation.tsx", import.meta.url), "utf8");
+/**
+ * The two calls that move money now live in `purchase.ts`.
+ *
+ * The onboarding's `pay` step makes the same two in the same order, and two
+ * copies of that order would be two chances to get it wrong — so the
+ * sequence moved to a module both import and the source pins below moved
+ * with it. They are pinning the same lines; only the file changed.
+ */
+const PURCHASE = readFileSync(new URL("./purchase.ts", import.meta.url), "utf8");
 
 /* ── 1 · Step 1, which is where the flow starts ──────────────────────── */
 
@@ -1568,13 +1577,13 @@ describe("the held purchase", () => {
        Re-pointed when the onboarding added `...carry`: the four keys are
        still named here, so dropping one is still red, and `carry` is what
        the step below is about. */
-    const code = source();
-    expect(code).toContain("orgId: org.orgId,");
-    expect(code).toContain("name: org.name,");
-    expect(code).toContain("seats,");
-    expect(code).toContain("shape,");
-    expect(code).toContain("...carry,");
-    expect(code).toContain("} satisfies Held),");
+    const code = bare(PURCHASE);
+    expect(code).toContain("JSON.stringify({ orgId, name, seats, shape, ...carry } satisfies Held)");
+    /* **Written before the browser leaves**, which is the half that cannot
+       be driven here: anything after `assign` may never run. */
+    expect(code.indexOf("sessionStorage.setItem")).toBeLessThan(
+      code.indexOf("window.location.assign"),
+    );
   });
 
   /**
@@ -1684,17 +1693,21 @@ describe("the held purchase", () => {
    * for a machine that was never made.
    */
   it("rents after it records, and does not fail the purchase if it cannot", () => {
-    const code = source();
-    const recorded = code.indexOf("record.mutateAsync");
-    const rented = code.indexOf("rent.mutateAsync");
+    const code = bare(PURCHASE);
+    const recorded = code.indexOf("await record(");
+    const rented = code.indexOf("rent({ data: { shape } })");
     expect(recorded).toBeGreaterThan(-1);
     expect(rented).toBeGreaterThan(recorded);
-    expect(code).toContain(
-      "await rent.mutateAsync({ data: { shape: forShape } }).catch(() => undefined);",
-    );
+    expect(code).toContain("if (shape) await rent({ data: { shape } }).catch(() => undefined);");
+    /* And the blob is cleared only once the subscription is recorded, so a
+       failure leaves the purchase finishable rather than lost. */
+    expect(code.indexOf("sessionStorage.removeItem")).toBeGreaterThan(recorded);
     /* And the two refusals that *are* about the payment are still decided in
-       one place, which the suite above holds to one `=== 402`. */
-    expect([...code.matchAll(/setPay\(outcomeOf\(/g)]).toHaveLength(2);
+       one place, which the suite above holds to one `=== 402`. **Still this
+       component's**: `purchase.ts` throws, and which of the five payment
+       states a throw becomes is the screen's decision rather than the
+       sequence's. */
+    expect([...source().matchAll(/setPay\(outcomeOf\(/g)]).toHaveLength(2);
   });
 });
 
@@ -1706,7 +1719,12 @@ describe("the held purchase", () => {
  * otherwise answer a question about what the component *does*.
  */
 function source(): string {
-  return SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  return bare(SOURCE);
+}
+
+/** Any module's source with its prose taken out, for the same reason. */
+function bare(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
 

@@ -313,7 +313,31 @@ const COMPUTER = {
   rules: [".ob-step .fld.mono", ".ob-key", ".ob-key b", ".ob-key code", ".ob-told", ".ob-told b"],
 };
 
-const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE, ONBOARDING, TOWER, WHERE, COMPUTER];
+/**
+ * The `pay` step's receipt.
+ *
+ * `.ob-receipt .amt` is the one that carries the symptom: without
+ * `tabular-nums` and a fixed width, two figures being compared in a column
+ * disagree about where the decimal point is, which is the single worst
+ * place in the product for that to happen.
+ */
+const PAY = {
+  file: "./onboarding/steps/Pay.tsx",
+  token: 'className="ob-receipt"',
+  rules: [
+    ".ob-label",
+    ".ob-receipt",
+    ".ob-receipt .row",
+    ".ob-receipt .tx",
+    ".ob-receipt .step",
+    ".ob-receipt .step button",
+    ".ob-receipt .amt",
+    ".ob-receipt .total",
+    ".ob-today",
+  ],
+};
+
+const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE, ONBOARDING, TOWER, WHERE, COMPUTER, PAY];
 
 describe("the rules the plugin screens are drawn with", () => {
   it.each(SCREENS.flatMap((s) => s.rules.map((r) => [r] as const)))("defines %s", (rule) => {
@@ -388,6 +412,11 @@ describe("the rules the plugin screens are drawn with", () => {
 
   it("marks a refusal with the brick rule rather than a brick box", () => {
     expect(declarations(".ob-told")).toMatch(/border-left: 2px solid var\(--color-brick\)/);
+  });
+
+  it("lines the money up, digit under digit", () => {
+    expect(declarations(".ob-receipt .amt")).toMatch(/font-variant-numeric:\s*tabular-nums/);
+    expect(declarations(".ob-receipt .total b")).toMatch(/font-variant-numeric:\s*tabular-nums/);
   });
 
   it("stacks the two columns on a narrow screen", () => {

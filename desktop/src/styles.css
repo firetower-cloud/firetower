@@ -4214,6 +4214,103 @@ html[data-shell="browser"] .sheet {
     color: var(--color-dim);
   }
 
+  /* ── The receipt ─────────────────────────────────────────────────
+     `pay`, as one card: a name, a seat row with its stepper, the machine if
+     one was chosen, and the monthly total under a rule. Rows rather than
+     prose, because what somebody is checking here is a number against a
+     number. */
+  .ob-label {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 0.9375rem;
+    color: var(--color-dim);
+  }
+  .ob-receipt {
+    display: flex;
+    flex-direction: column;
+  }
+  .ob-receipt .row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 64px;
+    border-bottom: 1px solid var(--color-line);
+  }
+  .ob-receipt .tx {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .ob-receipt .tx b {
+    font-size: 1rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
+  .ob-receipt .tx s {
+    text-decoration: none;
+    font-size: 0.875rem;
+    color: var(--color-dim);
+  }
+  .ob-receipt .step {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: 22px;
+    background: var(--color-raise);
+  }
+  .ob-receipt .step button {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    color: var(--color-bone);
+  }
+  .ob-receipt .step button:hover {
+    background: var(--color-line);
+  }
+  .ob-receipt .step button:disabled {
+    color: var(--color-mute);
+  }
+  /* **Tabular, and a fixed width.** Two figures in a column that is being
+     compared, and proportional digits make them disagree about where the
+     decimal point is. */
+  .ob-receipt .amt {
+    width: 74px;
+    text-align: right;
+    font-size: 1rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-bone);
+  }
+  .ob-receipt .total {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding-top: 18px;
+  }
+  .ob-receipt .total span {
+    font-size: 1rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
+  .ob-receipt .total b {
+    font-size: 1.625rem;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-bone);
+  }
+  /* What leaves the account today, under the button that does it. */
+  .ob-today {
+    margin-top: 8px;
+    text-align: center;
+    font-size: 0.90625rem;
+    color: var(--color-dim);
+  }
+
   /* ── The scene column ────────────────────────────────────────────
      The sky is painted on this element rather than on the SVG, so the
      corners stay rounded while the picture bleeds to the edges under
