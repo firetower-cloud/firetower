@@ -48,8 +48,10 @@ export type Answers = {
   agentKind: string;
   /** The account row this flow made, once it has one. */
   accountId: string;
-  /** The repository chosen at `code`. Empty until one is. */
+  /** The repository chosen at `code`, by slug. Empty until one is. */
   repo: string;
+  /** Its id, which is what a session is started against. */
+  repoId: string;
   /**
    * Whether *No code for this one* was pressed.
    *
@@ -82,6 +84,7 @@ export const NOTHING: Answers = {
   agentKind: "",
   accountId: "",
   repo: "",
+  repoId: "",
   noCode: false,
   address: "",
   hostId: "",

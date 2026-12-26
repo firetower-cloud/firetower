@@ -55,6 +55,9 @@ import { Computer } from "~/ui/onboarding/steps/Computer";
 import { Pay, type PayState } from "~/ui/onboarding/steps/Pay";
 import { Agent } from "~/ui/onboarding/steps/Agent";
 import { Code } from "~/ui/onboarding/steps/Code";
+import { Ready } from "~/ui/onboarding/steps/Ready";
+import { useCreateSession } from "~/api/generated/sessions/sessions";
+import { useCompleteSetup } from "~/api/generated/setup/setup";
 import { useConnect } from "~/ui/config/connect";
 import { useListRepos } from "~/api/generated/repos/repos";
 import { useListProviders } from "~/api/generated/providers/providers";
@@ -97,6 +100,7 @@ export function Flow({
   start = "task",
   email = "",
   onSignOut,
+  onLanded,
 }: {
   /**
    * Where to open.
@@ -110,6 +114,14 @@ export function Flow({
   /** The account's own address, which pre-fills the billing one. */
   email?: string;
   onSignOut: () => void;
+  /**
+   * Out of the flow and into the product.
+   *
+   * By the time this runs the organisation is paid for, the agent is
+   * connected, the job has been started if there was one, and
+   * `complete_setup` has recorded that onboarding is finished.
+   */
+  onLanded: () => void;
 }) {
   const [step, setStep] = useState<Step>(start);
   const [answers, setAnswers] = useState<Answers>(NOTHING);
@@ -399,6 +411,76 @@ export function Flow({
     query: { enabled: step === "code" && gitHosts.some((h) => h.connected) },
   });
 
+  /**
+   * **Finishing, which is the only step that spends anything.**
+   *
+   * Two things happen here and nowhere else.
+   *
+   * **The held job is spent.** It was asked for at step 2 and could not be
+   * started until now — there was no host, no agent account and no
+   * repository. If an agent was connected and something was typed, this is
+   * the session that *Your agent has started on its first job* is
+   * promising. If no agent was connected the job is dropped, and `ready`'s
+   * first line is what says so.
+   *
+   * **`complete_setup` is called.** This is the fix for a defect the
+   * specification traced: `Setup.tsx` is the only thing in the product that
+   * calls it, and a cloud customer reached that screen on the way back from
+   * Stripe — *"{their own organisation} is set up"* over **Open Firetower**,
+   * the self-hoster's finishing screen, shown to somebody who had just paid
+   * for a subscription. Once this has run, `useGate().setup` is false and
+   * `Gate` never draws it for a cloud customer again. `Setup.tsx` is not
+   * edited and keeps working for self-hosters, for whom it is the right
+   * screen and the only one.
+   *
+   * **A session that fails does not strand them.** The organisation exists
+   * and is paid for; the agent and the repository are connected. Refusing
+   * to let somebody into a working product because one workspace would not
+   * start would be the worst trade on this screen. The refusal is shown and
+   * the way in stays open.
+   */
+  const createSession = useCreateSession();
+  const completeSetup = useCompleteSetup();
+  const [finishing, setFinishing] = useState(false);
+  const [readyTrouble, setReadyTrouble] = useState<string | null>(null);
+
+  const open = async () => {
+    setFinishing(true);
+    setReadyTrouble(null);
+    const job = answers.ask.trim();
+    if (job && answers.agentKind && answers.accountId) {
+      try {
+        await createSession.mutateAsync({
+          data: {
+            /* The job, as the workspace is called. 80 is what
+               `StartComposer` cuts to. */
+            name: job.slice(0, 80),
+            prompt: job,
+            agent: answers.agentKind as never,
+            accountId: answers.accountId,
+            hostId: answers.hostId || undefined,
+            repos: answers.repoId ? [{ repoId: answers.repoId as never }] : [],
+          },
+        });
+      } catch (e) {
+        setReadyTrouble(why(e));
+      }
+    }
+    /* **After the session, and whether or not it started.** What this marks
+       is that onboarding is finished, which it is either way — and leaving
+       it unmarked is what puts the self-hoster's finishing screen in front
+       of a cloud customer on their next load. */
+    try {
+      await completeSetup.mutateAsync();
+    } catch {
+      /* The server refuses this without an organisation, and there is one
+         by now. A refusal here is not worth a screen: the worst of it is
+         `Setup` drawing once more, which `Gate` handles. */
+    }
+    setFinishing(false);
+    onLanded();
+  };
+
   const connectTheirComputer = async () => {
     setTold(null);
     const typed = parseDestination(answers.address);
@@ -449,6 +531,16 @@ export function Flow({
       onBack={() => go(previous(step, own))}
       onSignOut={onSignOut}
     >
+      {step === "ready" && (
+        <Ready
+          agent={answers.agent}
+          ask={answers.ask}
+          busy={finishing}
+          trouble={readyTrouble}
+          onOpen={() => void open()}
+        />
+      )}
+
       {step === "code" && (
         <Code
           hosts={gitHosts}
@@ -461,10 +553,10 @@ export function Flow({
                firing against the host that was selected a moment ago. */
             setTimeout(() => connect.start(), 0);
           }}
-          onChoose={(slug) => answer({ repo: slug, noCode: false })}
+          onChoose={(repo) => answer({ repo: repo.slug, repoId: repo.id, noCode: false })}
           onUse={() => go(next("code", own))}
           onNoCode={() => {
-            answer({ repo: "", noCode: true });
+            answer({ repo: "", repoId: "", noCode: true });
             go(next("code", own));
           }}
           connecting={connect.node}

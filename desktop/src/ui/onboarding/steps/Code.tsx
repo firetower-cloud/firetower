@@ -64,7 +64,7 @@ export function Code({
   /** The chosen repository's slug — `acme/backend` — or empty. */
   chosen: string;
   onConnect: (host: ProviderStatus) => void;
-  onChoose: (slug: string) => void;
+  onChoose: (repo: Repo) => void;
   onUse: () => void;
   onNoCode: () => void;
   /** The node `useConnect` wants drawn: a device-code modal, or a token field. */
@@ -108,7 +108,7 @@ export function Code({
               <button
                 key={repo.slug}
                 aria-pressed={repo.slug === chosen}
-                onClick={() => onChoose(repo.slug)}
+                onClick={() => onChoose(repo)}
                 data-testid={`ob-repo-${repo.slug}`}
                 data-on={repo.slug === chosen}
               >

@@ -22,6 +22,7 @@ const EVERYTHING: Answers = {
   agentKind: "claude-code",
   accountId: "acc_1",
   repo: "firetower-cloud/firetower",
+  repoId: "r_1",
   noCode: false,
   address: "",
   hostId: "",

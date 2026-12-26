@@ -44,7 +44,13 @@ export function OnboardingPreview() {
   const i = at(step, own);
 
   if (params.get("live") === "1") {
-    return <Flow start={step === "sign" ? "task" : step} onSignOut={() => go("sign")} />;
+    return (
+      <Flow
+        start={step === "sign" ? "task" : step}
+        onSignOut={() => go("sign")}
+        onLanded={() => go("sign")}
+      />
+    );
   }
 
   /* The answered steps, as the real flow will build them: a row per step
