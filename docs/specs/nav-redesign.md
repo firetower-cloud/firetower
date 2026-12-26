@@ -27,8 +27,9 @@ This is an acceptance criterion on every ticket, not a closing check.
 already cost one bug here — the Vault. Sixteen panes exist; the approved
 Settings menu lists all sixteen; the arithmetic must stay exact.
 
-**Self-hosters must not regress.** Standing constraint. Exactly one row is
-conditional — Billing — and it is conditional *today*; nothing else may become so.
+**Self-hosters must not regress.** Standing constraint. **Two rows are
+conditional, and they are mirror images of each other** — see *The two
+conditional rows* below. Both are conditional *today*; nothing else may become so.
 
 ## The problem
 
@@ -99,13 +100,37 @@ invent new ones.
   the code today: `panes.ts:145` says `FIRST = "repositories"` while
   `Configuration.tsx:141` uses `opensOn()`, which answers `people`. Both are
   tested; one of those assertions changes.
-- **Billing is the only conditional row.** `panesFor` (`organisation.ts:821`)
-  splices it in only when `mayManageBilling` is true, and `Configuration.tsx:138`
-  independently refuses `/configuration/billing`. **Usage is ungated by deliberate
-  decision** — `/consumption` has no role check at all, narrowing reads by
-  `filed_within` with no admin bypass (`organisation.ts:700`). Merging Billing and
-  Usage into one row would cost every member and every self-hoster a page they
-  have today. **They are two rows.**
+### The two conditional rows
+
+An earlier draft of this spec said Billing was the only one. **That was wrong.**
+`panesFor` (`organisation.ts:821`) gates **two**, and they are mirror images:
+
+| Pane | Shown when | Where that is true |
+|---|---|---|
+| `billing` Billing | `mayManageBilling(billing)` — `/auth/me`'s `canManageBilling`, true when the installation sells organisations *and* this person administers this one | cloud, administrators |
+| `server` This Firetower | `mayOperateDeployment(mode, me)` = `mode === "self-hosted" && mayAdminister(me)` | self-hosted, administrators |
+
+A hosted tenant is deliberately **not** the operator — the comment at
+`organisation.ts:772` is explicit that the proxy, the deployment and the
+installation's telemetry all belong to whoever runs it.
+
+**So no single person ever sees all sixteen rows.** The orphan criterion is
+*"sixteen rows reach sixteen panes across the deployments and roles that exist"*,
+not *"any one person sees sixteen"*. Counting sixteen on one screen is the wrong
+check and would force one of these two gates open.
+
+**One live caveat.** `deploymentMode()` (`organisation.ts:691`) is hardcoded to
+`"self-hosted"`, so today *every* deployment answers self-hosted and
+`This Firetower` is in fact listed for administrators everywhere, cloud included.
+Its conditionality is latent rather than active. **Do not "fix" that here** — the
+file says switching it on is a one-function change made deliberately, and doing it
+inside a navigation rewrite would hide a behaviour change inside a layout change.
+Implement the gate as written and leave the mode alone.
+
+- **Usage is ungated by deliberate decision** — `/consumption` has no role check at
+  all, narrowing reads by `filed_within` with no admin bypass
+  (`organisation.ts:700`). Merging Billing and Usage into one row would cost every
+  member and every self-hoster a page they have today. **They are two rows.**
 
 ### What is deliberately given up
 
@@ -227,7 +252,7 @@ whole app.
 - **Every ticket:** the sixteen panes plus `/schedules/runs` are reachable by
   pressing rows. Mechanical, repeated, not inherited.
 - **Every ticket:** self-hosted member and cloud administrator both exercised.
-  Billing conditional, Usage never.
+  Both conditional rows exercised per the table above, Usage never conditional.
 - **No page interior changes.** A diff touching a page body is out of scope.
 - **The vacuous-test register.** `installed-only.test.tsx:874` is the known case.
   Any test that still passes but no longer checks anything must be re-pointed or
