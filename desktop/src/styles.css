@@ -3756,6 +3756,398 @@ html[data-shell="browser"] .sheet {
     }
   }
 
+
+  /* ── The onboarding, and the tower beside it ─────────────────────
+     Two columns: the question on the left, the scene on the right. One
+     surface rather than a wizard — the answered steps collapse into rows
+     above the live one and stay changeable, so nothing is ever a page you
+     have left behind.
+
+     The colours are tokens, which is the one place this departs from the
+     prototype's own stylesheet. It hard-codes the light palette — #161617,
+     #55555c, #f3f3f6 — and those are what `--color-bone`, `--color-dim` and
+     `--color-raise` already resolve to in this theme. Taking the tokens
+     means the chrome follows the theme instead of being a light island in a
+     dark app, and it is the same thing `.first` above does. The *scene* is
+     not themed and should not be: see `Scene.tsx`. */
+  .ob {
+    height: 100%;
+    display: flex;
+    min-height: 0;
+  }
+  /* The question column. `min-width: 0` for `.first`'s reason — a flex item
+     keeps its min-content floor otherwise, and the card's 440px becomes a
+     width the pane can never go under. */
+  .ob-side {
+    flex: 1 1 50%;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    order: 1;
+  }
+  .ob-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 22px clamp(20px, 3vw, 36px);
+    min-height: 40px;
+  }
+  .ob-head .mk {
+    display: flex;
+    flex: none;
+    color: var(--color-bone);
+  }
+  .ob-head .nm {
+    flex: 1;
+    font-size: 1.0625rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--color-bone);
+  }
+  .ob-head .n {
+    font-size: 0.90625rem;
+    color: var(--color-dim);
+  }
+  /* The round controls either side of the header: Back on the left, Sign out
+     on the right. 40px because it is the smallest comfortable target, and
+     the negative margin pulls the ink back to the column's own edge while
+     leaving the target where it is. */
+  .ob-head .bk {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    margin-left: -10px;
+    border-radius: 50%;
+    color: var(--color-bone);
+  }
+  .ob-head .out {
+    min-height: 40px;
+    padding: 0 12px;
+    margin-right: -12px;
+    border-radius: 20px;
+    font-size: 0.90625rem;
+    color: var(--color-dim);
+  }
+  .ob-head .bk:hover,
+  .ob-head .out:hover {
+    background: var(--color-raise);
+  }
+  .ob-body {
+    flex: 1 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px clamp(20px, 4vw, 48px) 56px;
+  }
+  .ob-card {
+    width: 100%;
+    max-width: 440px;
+  }
+  /* Each step's own contents. The gap is the step's rhythm and every step
+     uses it, so a step that sets its own spacing is drifting. */
+  .ob-step {
+    display: flex;
+    flex-direction: column;
+    gap: 26px;
+  }
+  .ob-step h1 {
+    font-size: clamp(1.875rem, 3.4vw, 2.625rem);
+    font-weight: var(--font-weight-mid);
+    letter-spacing: -0.035em;
+    line-height: 1.08;
+    text-wrap: balance;
+    color: var(--color-bone);
+  }
+  .ob-step h1 + p {
+    margin-top: 12px;
+  }
+  .ob-step p {
+    font-size: 1.0625rem;
+    line-height: 1.5;
+    color: var(--color-dim);
+    text-wrap: pretty;
+  }
+  /* ── The answered steps ──────────────────────────────────────────
+     A row per answered step: a tick, what they said, and the way back to
+     saying it differently. The owner's shape, from the setup markup — a
+     filled row rather than a ruled one, so the answered steps read as
+     settled rather than as a list still being written.
+
+     The literal palette in that drawing is #f6f6f9 on #00582b with #55555c
+     on the link; those are `--color-raise`, `--color-sage` and
+     `--color-dim` in this theme, so the tokens are what is written here. */
+  .ob-sums {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 22px;
+  }
+  .ob-sum {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 16px;
+    border-radius: 14px;
+    background: var(--color-raise);
+  }
+  .ob-sum > i {
+    display: flex;
+    flex: none;
+    color: var(--color-sage);
+  }
+  /* **`min-width: 0` and the ellipsis together.** A flex item keeps its
+     min-content floor, so a long answer — and the answer is whatever they
+     typed — pushes `Change` off the right of the row rather than
+     truncating. The floor is what the owner's drawing sets; the ellipsis is
+     what makes the truncation legible rather than a hard clip. */
+  .ob-sum > span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.9375rem;
+    color: var(--color-bone);
+  }
+  /* Underlined rather than coloured: it is the one interactive thing on a
+     row of plain text, and the underline says so without putting a second
+     accent colour on the screen. */
+  .ob-sum .ch {
+    flex: none;
+    min-height: 32px;
+    padding: 0 6px;
+    font-size: 0.875rem;
+    color: var(--color-dim);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .ob-sum .ch:hover {
+    color: var(--color-bone);
+  }
+  /* ── The scene column ────────────────────────────────────────────
+     The sky is painted on this element rather than on the SVG, so the
+     corners stay rounded while the picture bleeds to the edges under
+     `overflow: hidden`. It transitions on the same 1.4s the shapes do, or
+     the frame would change colour before the picture did. */
+  .ob-scene {
+    flex: 1 1 50%;
+    position: relative;
+    order: 2;
+    margin: 8px 8px 8px 0;
+    border-radius: 22px;
+    overflow: hidden;
+    transition: background 1.4s ease;
+  }
+  /* The facts card, over the bottom-left of the scene: what has been decided
+     so far, as the tower gains the parts that stand for it. */
+  .ob-facts {
+    position: absolute;
+    left: 28px;
+    bottom: 28px;
+    width: min(340px, calc(100% - 56px));
+    box-sizing: border-box;
+    padding: 18px 20px;
+    border-radius: 18px;
+    background: var(--color-panel);
+    box-shadow: var(--shadow-float);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .ob-facts b {
+    font-size: 1rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--color-bone);
+  }
+  .ob-facts .f {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.90625rem;
+    color: var(--color-text);
+  }
+  .ob-facts .f > i {
+    display: flex;
+    justify-content: center;
+    flex: none;
+    width: 18px;
+    color: var(--color-sage);
+  }
+  .ob-facts .f > span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Three dots, for the one thing on this flow that is genuinely waiting on
+     a machine somewhere else. */
+  .wk {
+    display: inline-flex;
+    gap: 2.5px;
+    flex: none;
+  }
+  .wk i {
+    width: 3.5px;
+    height: 3.5px;
+    border-radius: 50%;
+    background: var(--color-mute);
+    animation: wk 1.2s infinite;
+  }
+  .wk i:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+  .wk i:nth-child(3) {
+    animation-delay: 0.4s;
+  }
+  @keyframes wk {
+    50% {
+      opacity: 0.25;
+    }
+  }
+  /* ── The same two columns, stacked ───────────────────────────────
+     860px is where the prototype breaks. The scene becomes a 170px band
+     above the question, cropped to its top — `translateY(-17.5%)` is what
+     puts the cabin in the band rather than the lake.
+
+     **The facts card goes rather than shrinking.** At this width it would
+     cover most of a 170px band, which is the whole picture. The prototype
+     decides this in JavaScript off `matchMedia`; here it is the media query
+     that already exists, which means it is also right on a server render,
+     where there is no `matchMedia` to ask. */
+  @media (max-width: 860px) {
+    .ob {
+      flex-direction: column;
+    }
+    .ob-scene {
+      flex: 0 0 170px;
+      order: 0;
+      margin: 8px 8px 0;
+    }
+    .ob-scene .sc {
+      height: auto;
+      aspect-ratio: 800 / 860;
+      transform: translateY(-17.5%);
+    }
+    .ob-facts {
+      display: none;
+    }
+  }
+
+  /* ── What moves the tower ────────────────────────────────────────
+     Ten rules and seven keyframes, lifted from the approved prototype's own
+     stylesheet and not re-authored. `.t` is the crossfade every shape takes
+     when the step changes; the other eight are loops the browser owns, and
+     no JavaScript runs between steps.
+
+     `fill` and `stroke` are not compositor-friendly, which is the known cost
+     and the reason the crossfade is 1.4s and happens once per step rather
+     than continuously.
+
+     **The reduced-motion guard is part of the block, not an addition.** It
+     stops all seven loops and the transition with them, which on this screen
+     means the tower is simply already built. */
+  .sc {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .sc .t {
+    transition:
+      fill 1.4s ease,
+      stroke 1.4s ease,
+      opacity 0.8s ease,
+      transform 1.3s cubic-bezier(0.2, 0.75, 0.2, 1);
+  }
+  .sc .tw {
+    animation: tw 4.5s ease-in-out infinite;
+  }
+  .sc .pulse {
+    transform-origin: 504px 236px;
+    animation: pl 3.6s ease-in-out infinite;
+  }
+  .sc .puff {
+    opacity: 0;
+    animation: pf 6s linear infinite;
+  }
+  .sc .drift {
+    animation: dr 40s ease-in-out infinite alternate;
+  }
+  .sc .sweep {
+    transform-origin: 504px 236px;
+    animation: sw 14s ease-in-out infinite alternate;
+  }
+  .sc .swing {
+    transform-origin: 520px 352px;
+    animation: sg 4s ease-in-out infinite alternate;
+  }
+  .sc .birds {
+    animation: bd 18s ease-in-out infinite alternate;
+  }
+  @keyframes tw {
+    50% {
+      opacity: 0.25;
+    }
+  }
+  @keyframes pl {
+    50% {
+      transform: scale(1.25);
+    }
+  }
+  @keyframes pf {
+    0% {
+      opacity: 0;
+      transform: none;
+    }
+    12% {
+      opacity: 0.26;
+    }
+    100% {
+      opacity: 0;
+      transform: translate(30px, -66px) scale(2.2);
+    }
+  }
+  @keyframes dr {
+    to {
+      transform: translateX(34px);
+    }
+  }
+  @keyframes sw {
+    from {
+      transform: rotate(-5deg);
+    }
+    to {
+      transform: rotate(6deg);
+    }
+  }
+  @keyframes sg {
+    from {
+      transform: rotate(-2deg);
+    }
+    to {
+      transform: rotate(2deg);
+    }
+  }
+  @keyframes bd {
+    to {
+      transform: translate(46px, -22px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sc *,
+    .wk i {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
   /* ── The workspace's own chrome ──────────────────────────────────
      A title row that says what this workspace is and who is in it, then the
      editor strip under it. Two rows, not one: the build had the name, the

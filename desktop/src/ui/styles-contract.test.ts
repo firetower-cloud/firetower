@@ -206,7 +206,69 @@ const CODE = {
   rules: [".first .code", ".first .code .box", ".first .code .box:focus"],
 };
 
-const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE];
+/**
+ * The onboarding: the two-column surface, and what moves the tower.
+ *
+ * Here for this file's reason and not as housekeeping. The scene is 223
+ * plain shapes with no animation of their own — every bit of motion it has
+ * is the ten rules below, and the eight `@keyframes` they name. Lose them
+ * and the tower still renders, fully built, in silence, on every step: a
+ * screen that looks deliberate and is wrong, with nothing else in the app
+ * going red. `.sc` itself is the only thing positioning the SVG inside its
+ * column, so losing that one leaves an 800×860 picture in the corner of the
+ * page.
+ *
+ * The chrome half is the same argument one step down: `.ob` is the two
+ * columns, and without it the question and the scene stack as two blocks of
+ * a document.
+ */
+const ONBOARDING = {
+  file: "./onboarding/Onboarding.tsx",
+  token: 'className="ob"',
+  rules: [
+    ".ob",
+    ".ob-side",
+    ".ob-head",
+    ".ob-head .nm",
+    ".ob-head .n",
+    ".ob-head .bk",
+    ".ob-head .out",
+    ".ob-body",
+    ".ob-card",
+    ".ob-step",
+    ".ob-step h1",
+    ".ob-sums",
+    ".ob-sum",
+    ".ob-sum > i",
+    ".ob-sum > span",
+    ".ob-sum .ch",
+    ".ob-scene",
+    ".ob-facts",
+    ".ob-facts .f",
+    ".wk",
+    ".wk i",
+  ],
+};
+
+const TOWER = {
+  file: "./onboarding/TowerScene.tsx",
+  /* The attribute rather than the word: `sc` appears in that file's prose,
+     and `CODE` above has the argument for why that matters. */
+  token: 'className="sc"',
+  rules: [
+    ".sc",
+    ".sc .t",
+    ".sc .tw",
+    ".sc .pulse",
+    ".sc .puff",
+    ".sc .drift",
+    ".sc .sweep",
+    ".sc .swing",
+    ".sc .birds",
+  ],
+};
+
+const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE, ONBOARDING, TOWER];
 
 describe("the rules the plugin screens are drawn with", () => {
   it.each(SCREENS.flatMap((s) => s.rules.map((r) => [r] as const)))("defines %s", (rule) => {
@@ -221,6 +283,42 @@ describe("the rules the plugin screens are drawn with", () => {
   it.each(SCREENS.map((s) => [s.file, s.token] as const))("%s still asks for .%s", (file, token) => {
     const src = readFileSync(new URL(file, import.meta.url), "utf8");
     expect(src).toContain(token);
+  });
+
+  /**
+   * The declarations that carry the symptom, not just the selectors.
+   *
+   * `.sc .t` without its transition is a tower that teleports between steps
+   * instead of building; `.sc` without `position: absolute` is a picture
+   * outside the column it belongs to. A selector-only check calls both of
+   * those restored.
+   */
+  it("keeps the crossfade and the scene's own position", () => {
+    expect(declarations(".sc .t")).toMatch(/transition:/);
+    expect(declarations(".sc .t")).toMatch(/fill 1\.4s ease/);
+    expect(declarations(".sc")).toMatch(/position:\s*absolute/);
+  });
+
+  /**
+   * The eight loops the rules above name, and the guard that stops them.
+   *
+   * `@keyframes` are at-rules, so the scanner above does not collect them —
+   * a rule animating `tw` with no `@keyframes tw` is silent, and the part
+   * simply does not move. The reduced-motion query is in the same check
+   * because it is part of the block rather than an addition to it: without
+   * it, seven infinite loops run for somebody who has asked for none.
+   */
+  it.each(["tw", "pl", "pf", "dr", "sw", "sg", "bd", "wk"])("defines @keyframes %s", (name) => {
+    expect(css).toMatch(new RegExp(`@keyframes ${name}\\s*\\{`));
+  });
+
+  it("stops the tower for anybody who has asked for less motion", () => {
+    expect(bare).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.sc \*,\s*\.wk i \{/);
+  });
+
+  /** The scene becomes a band above the question at 860px, not a second column. */
+  it("stacks the two columns on a narrow screen", () => {
+    expect(bare).toMatch(/@media \(max-width: 860px\) \{[\s\S]*?\.ob \{\s*flex-direction: column;/);
   });
 
   /** The one media variant in the restored set; a row of cards at 900px wide. */
