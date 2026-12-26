@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.94.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.94.0...firetower-v0.94.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **desktop:** one Schedules row, Projects as a destination, no chrome over nothing ([#797](https://github.com/firetower-cloud/firetower/issues/797)) ([6ca367d](https://github.com/firetower-cloud/firetower/commit/6ca367d17ddfc90c2d3fe4b6eb128fd567bf7c30))
+
 ## [0.94.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.93.0...firetower-v0.94.0) (2026-12-26)
 
 
