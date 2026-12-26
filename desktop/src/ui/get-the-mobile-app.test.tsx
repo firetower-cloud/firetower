@@ -66,23 +66,28 @@ function cache() {
 const draw = (node: React.ReactElement) =>
   renderToStaticMarkup(<QueryClientProvider client={cache()}>{node}</QueryClientProvider>);
 
-/** The menu's first page, as one client or the other. */
+/**
+ * The menu the row is in, as one client or the other.
+ *
+ * **It was the person's menu and is the gear's.** *Get the mobile app* is
+ * something you do about this organisation's software rather than something
+ * true of you and this window, which is the division the two foot menus are
+ * drawn along. The row, its label and its dialog are unchanged.
+ */
 async function menu(installed: boolean): Promise<string> {
   vi.resetModules();
   vi.stubGlobal("navigator", { platform: "MacIntel" });
   stubWindow();
   shell.bridge.native = installed;
-  const { Profile } = await import("./ProfileMenu");
+  const { SettingsMenu } = await import("./ProfileMenu");
   return draw(
-    <Profile
+    <SettingsMenu
       backend={HERE}
-      who="kevin"
       elsewhere={false}
-      updates={{ label: "Update to 0.35.1", dot: true }}
-      onSwitch={() => {}}
+      onSwitchFiretower={() => {}}
+      onSwitchOrganisation={() => {}}
       onGetTheApp={() => {}}
       onClose={() => {}}
-      onForgot={() => {}}
     />,
   );
 }
@@ -169,8 +174,8 @@ describe("the row in the profile menu", () => {
   it("is drawn in both clients, identically", async () => {
     for (const installed of [true, false]) {
       const html = await menu(installed);
-      expect(idsIn(html)).toContain("profile-get-the-mobile-app");
-      expect(textOf(html, "profile-get-the-mobile-app")).toBe("Get the mobile app");
+      expect(idsIn(html)).toContain("menu-mobile");
+      expect(textOf(html, "menu-mobile")).toBe("Get the mobile app");
     }
   });
 
@@ -189,7 +194,7 @@ describe("the row in the profile menu", () => {
   it("carries no keycap, in either client", async () => {
     for (const installed of [true, false]) {
       const html = await menu(installed);
-      const row = html.slice(html.indexOf('data-testid="profile-get-the-mobile-app"'));
+      const row = html.slice(html.indexOf('data-testid="menu-mobile"'));
       const end = row.indexOf("</button>");
       expect(row.slice(0, end)).not.toContain("text-micro");
       /* **And the slice is looking for something this render emits.** It
@@ -206,13 +211,13 @@ describe("the row in the profile menu", () => {
   it("sits under Updates and above the dev-only Style guide", async () => {
     const html = await menu(true);
     expect(html.indexOf("Update to 0.35.1")).toBeLessThan(
-      html.indexOf('data-testid="profile-get-the-mobile-app"'),
+      html.indexOf('data-testid="menu-mobile"'),
     );
     /* No rule between them: the next hairline is below the new row, which is
        what "last in this group" means. */
     const between = html.slice(
       html.indexOf("Update to 0.35.1"),
-      html.indexOf('data-testid="profile-get-the-mobile-app"'),
+      html.indexOf('data-testid="menu-mobile"'),
     );
     expect(between).not.toContain("bg-line");
   });
@@ -221,7 +226,7 @@ describe("the row in the profile menu", () => {
      a new APK is not one of them. */
   it("never takes a mark, and nothing in this change reaches for ember", async () => {
     const html = await menu(true);
-    const row = html.slice(html.indexOf('data-testid="profile-get-the-mobile-app"'));
+    const row = html.slice(html.indexOf('data-testid="menu-mobile"'));
     expect(row.slice(0, row.indexOf("</button>"))).not.toContain("bg-ember");
     for (const found of Object.values(STATES)) {
       expect(await dialog(found)).not.toContain("ember");
@@ -239,7 +244,7 @@ describe("the row in the profile menu", () => {
  * against every render would make four of the five assertions vacuous.
  */
 const IDS: [id: string, where: "row" | "always" | keyof typeof STATES][] = [
-  ["profile-get-the-mobile-app", "row"],
+  ["menu-mobile", "row"],
   ["mobile-app-scrim", "always"],
   ["mobile-app-dialog", "always"],
   ["mobile-app-title", "always"],
@@ -286,6 +291,17 @@ describe("the shared vocabulary of ids", () => {
     }
   });
 
+  /**
+   * The menu the row sits in, which is not this contract's.
+   *
+   * `menu()` renders the whole gear menu, so its other rows arrive in the
+   * same markup. They are named here rather than added to `IDS`, which is
+   * the mobile-app design's table and should stay that: the check below is
+   * still the one that matters — an id **this** change grows and the
+   * contract does not name fails it.
+   */
+  const AROUND = ["nav-settings-menu", "menu-settings", "menu-invite", "menu-billing", "menu-switch-org", "menu-switch-firetower"];
+
   /* The other direction, which is the one the previous contract failed: an id
      the product grows and the contract does not name. */
   it("renders nothing the contract does not name", async () => {
@@ -294,7 +310,9 @@ describe("the shared vocabulary of ids", () => {
       ...idsIn(await menu(false)),
       ...(await Promise.all(Object.values(STATES).map((f) => dialog(f)))).flatMap(idsIn),
     ]);
-    expect([...drawn].filter((id) => !IDS.some(([named]) => named === id)).sort()).toEqual([]);
+    expect(
+      [...drawn].filter((id) => !AROUND.includes(id)).filter((id) => !IDS.some(([named]) => named === id)).sort(),
+    ).toEqual([]);
   });
 
   /* And every id in the table is reached by *some* state, so a row of the
@@ -314,7 +332,7 @@ describe("what the dialog says", () => {
   it("names the room after the door it was opened by", async () => {
     const html = await dialog(STATES.ready);
     expect(textOf(html, "mobile-app-title")).toBe("Get the mobile app");
-    expect(textOf(await menu(true), "profile-get-the-mobile-app")).toBe("Get the mobile app");
+    expect(textOf(await menu(true), "menu-mobile")).toBe("Get the mobile app");
   });
 
   /* The only thing on screen that explains the absence of an App Store badge,

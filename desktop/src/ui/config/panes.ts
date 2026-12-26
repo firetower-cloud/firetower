@@ -1,23 +1,36 @@
 /**
- * The configuration index, and the only place its order is decided.
+ * The configuration index, and the only place its order and its grouping are
+ * decided.
  *
- * ## Being in here does not make a pane reachable
+ * ## Being in here is what draws a row, and that is new
  *
- * **Nothing renders this list.** It is the set of pane names `paneAt` accepts
- * — so an address in it resolves instead of falling back to Repositories —
- * and it is the order of record that the panels below it follow. The rows a
- * person can actually press are written by each destination's own panel in
- * `RailPanel.tsx`, from `destinations.ts`'s `PANE_HOME` and, for Organisation,
- * `config/organisation.ts`'s `panesFor`.
+ * It used to be that **nothing rendered this list**. It was the set of names
+ * `paneAt` accepts — so an address in it resolves instead of falling back to
+ * Repositories — and the rows a person could actually press were written by
+ * hand, per destination, in a second panel beside the rail. Two tables, one
+ * of which was prose, and the index and the menu could disagree without
+ * anything failing. Those four hand-written lists have gone with the panel;
+ * `~/ui/SettingsRail` draws this one.
  *
- * That distinction is worth the paragraph because it has already cost one
- * bug. The Vault sat in here under *Credentials*, looking indexed, while the
- * only way to it was a profile-menu row called *Settings* — and when the rest
- * of Settings emptied out, the row was a door to one room and the Vault had
- * no index at all. **A pane is reachable when a panel draws a row for it**,
- * not when it appears here; `configuration-panes.test.ts` checks this list
- * against the switch, and `destinations.test.ts` checks it against the table
- * that gives a pane a destination.
+ * That distinction cost one bug and is worth keeping the paragraph for. The
+ * Vault sat in here under *Credentials*, looking indexed, while the only way
+ * to it was a profile-menu row called *Settings* — and when the rest of
+ * Settings emptied out, the row was a door to one room and the Vault had no
+ * index at all. **A pane was reachable when a panel drew a row for it**, not
+ * when it appeared here.
+ *
+ * That gap is closed by deleting the second table: the Settings menu is the
+ * *rendering* of this array, group headings included, so a pane listed here
+ * has a row by construction and the two cannot drift. The `group` field below
+ * is therefore load-bearing rather than documentation — it is the heading
+ * somebody reads, and `config/organisation.ts`'s `settingsFor` is the only
+ * thing between this array and the screen.
+ *
+ * `configuration-panes.test.ts` checks this list against `Configuration`'s
+ * switch, so a pane listed here with nothing to draw fails rather than
+ * quietly rendering Repositories under its own name.
+ *
+ * ## The grouping
  *
  * Grouped by what a thing *is*, not by what it produces. An earlier draft put
  * Integrations and Repositories under "Sources", which reads as a promise that
@@ -30,37 +43,62 @@
  * saying "connects above" — so three hosts filled six rows with three things,
  * and the tracker half was pushed off the bottom as hosts were added.
  *
- * **Repositories goes first and is where Configuration opens.** It is the job;
- * the hosts underneath it are the prerequisite, touched once. That only works
+ * **Machines joined the repositories under *Your setup*.** They were a group
+ * of their own called *Compute*, which is a category word for a single row;
+ * what a machine has in common with a repository and an environment is that
+ * it is a thing you point Firetower at once and then stop thinking about.
+ * `Machines.tsx` already records *Compute* being wrong over the page itself.
+ *
+ * **The Vault and This Firetower are one group, *Advanced*.** They were
+ * *Credentials* and *Server*, one row each — two headings for two rows at the
+ * bottom of a sixteen-row menu, where the thing being said is the same thing
+ * both times: most people never open these. One heading says it once, and a
+ * group that holds two rows is a group rather than a label.
+ *
+ * **Repositories goes first and is where Settings opens.** It is the job; the
+ * hosts underneath it are the prerequisite, touched once. That only works
  * because the Repositories screen can connect a host on its own — see `Repos`
  * — so landing there with nothing set up is a start rather than a dead end.
+ * `FIRST` below is that decision, and it is now the *only* one: the Settings
+ * page opens on the first item of its own menu, so the address fallback and
+ * the page agree by construction rather than by two functions answering
+ * separately.
  */
 export const PANES: { group: string; items: { at: string; label: string }[] }[] = [
   {
-    group: "Code",
+    group: "Your setup",
     items: [
       { at: "repositories", label: "Repositories" },
-      /* **Between the two, and under Code rather than Credentials.** An
-         environment is default repositories, a setup script and variables — a
-         repository's settings one level up — so it belongs beside them. It
-         holds secrets, which is the argument for putting it with the vault, and
-         that argument proves too much: a repository holds them too and is here.
-         What the group names is what a thing *is*. */
+      /* **Between the two.** An environment is default repositories, a setup
+         script and variables — a repository's settings one level up — so it
+         belongs beside them. It holds secrets, which is the argument for
+         putting it with the vault, and that argument proves too much: a
+         repository holds them too and is here. What the group names is what a
+         thing *is*. */
       { at: "environments", label: "Environments" },
       { at: "git-hosts", label: "Git hosts" },
+      /* Last of the four, because it is the one you point at hardware rather
+         than at code, and because *Your setup* reads outward from the work. */
+      { at: "machines", label: "Machines" },
     ],
   },
+  /* **One row, and it keeps its own group.** Trackers is where work is read
+     *from*, which is neither setup nor a thing you make yours; folding it
+     into either would put Linear under a heading about repositories or about
+     agents. The tracker's removal is specified separately and deprioritised —
+     until it lands this pane resolves, is listed, and is nobody's orphan. */
   { group: "Work", items: [{ at: "trackers", label: "Trackers" }] },
   {
-    group: "Compute",
-    items: [{ at: "machines", label: "Machines" }],
-  },
-  {
-    // What shapes how an agent runs, rather than where. Firetower is a harness
-    // for coding agents; this is the part of it you configure — the agents it
-    // can run, the profiles they take on and delegate to, and the skills they
-    // can read.
-    group: "Harness",
+    /* What shapes how an agent runs, rather than where. Firetower is a harness
+       for coding agents; this is the part of it you configure — the agents it
+       can run, the profiles they take on and delegate to, and the skills they
+       can read.
+
+       **The heading is the owner's word and is kept as given.** It names how
+       you will feel rather than what is under it, which the other six do not
+       do; *How agents work* would name these four accurately. Said once here
+       so the choice is on the record, and left alone. */
+    group: "Make it yours",
     items: [
       // The connected accounts — Claude Code, Codex, Kimi — an agent runs on.
       { at: "agents", label: "Agents" },
@@ -72,7 +110,7 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
       // Directly after Profiles, because it is the other half of the same
       // idea: a profile is what an agent is, and a team is where it sits and
       // who is under it. `agent-teams`, never `teams` — that one is teams of
-      // *people* and is in the Access group below.
+      // *people* and is in the Organisation group below.
       { at: "agent-teams", label: "Agent teams" },
       // **One entry, both words.** Somebody scanning for "Skills" and
       // somebody scanning for "MCP" want the same page: one library listing
@@ -83,7 +121,10 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
     ],
   },
   {
-    group: "Access",
+    /* *Organisation* rather than *Access*: the three rows are the people, the
+       groups they sit in and where their work is filed, and only the last of
+       those is about what anybody may reach. */
+    group: "Organisation",
     items: [
       { at: "people", label: "People" },
       { at: "teams", label: "Teams" },
@@ -94,17 +135,17 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
      money standing and the other is tokens already spent, and they are two
      groups rather than one because neither label covers both.
 
-     Between Access and Usage because seats are the hinge between the money
-     and the people: assigning a seat is inviting somebody and releasing one
-     is removing somebody, so it belongs beside People rather than three
-     groups away.
+     After Organisation because seats are the hinge between the money and the
+     people: assigning a seat is inviting somebody and releasing one is
+     removing somebody, so it belongs beside People rather than three groups
+     away.
 
-     **In this index for everybody, and listed for almost nobody.** Being
-     here is what makes `/configuration/billing` resolve rather than falling
-     back to Repositories; whether a row is drawn is `config/organisation.ts`'s
-     `panesFor`, and whether the pane renders at all is `Configuration.tsx` —
-     which answers People for anybody who may not manage billing, exactly as
-     it already does for the deployment pane. */
+     **In this index for everybody, and drawn for almost nobody.** Being here
+     is what makes `/configuration/billing` resolve rather than falling back
+     to Repositories; whether a row is drawn is `config/organisation.ts`'s
+     `panesFor`, and whether the pane renders at all is `Configuration.tsx`.
+     It is the one conditional row in the whole menu, and it was conditional
+     before this change. */
   { group: "What you pay", items: [{ at: "billing", label: "Billing" }] },
   /* **Usage, and it is called Usage rather than Spend.** *Spend* is the
      specification's feature name; the interface has said Usage since the
@@ -112,19 +153,29 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
      the figure on it is tokens rather than money — a pane called Spend with no
      currency on it raises a question the screen cannot answer.
 
-     Its own group because it is the only pane here that is about what
-     happened rather than about who may do what: *What it cost* is the sketch's
-     own label, and it is what the Organisation panel writes over the row. */
+     **Its own group, and never merged into Billing.** `/consumption` has no
+     role check at all — it narrows by `filed_within` with no administrator
+     bypass — so Usage is every member's on every deployment, while Billing is
+     `canManageBilling` and has no route mounted on a self-hosted Firetower.
+     One row for the pair would put Usage behind a billing gate and cost every
+     member and every self-hoster a page they have today. */
   { group: "What it cost", items: [{ at: "usage", label: "Usage" }] },
-  /* **The Vault, and the Organisation panel writes this group over its row**
-     the way it writes *What it cost* over Usage. It was Settings' last pane,
-     reached by a menu row named for a category it had outgrown; it has a
-     destination now, so the order decided here is finally the order somebody
-     sees. *Credentials* rather than Settings' old *Secrets* — the pane is
-     titled Vault, and the word above it should say what a vault holds rather
-     than repeat the page. */
-  { group: "Credentials", items: [{ at: "vault", label: "Vault" }] },
-  { group: "Server", items: [{ at: "server", label: "This Firetower" }] },
+  /* **Last, and holding the two rows most people never open.** The Vault is
+     everybody's and This Firetower is the self-hosted operator's, so the
+     group is never empty on any deployment for any role — which is the
+     property that matters, because a heading with nothing under it is the
+     only way a group here can misbehave.
+
+     *Advanced* rather than *Credentials* and *Server*: those were two
+     headings over one row each, both of them saying the same thing about who
+     needs this. Its position last already says the rest. */
+  {
+    group: "Advanced",
+    items: [
+      { at: "vault", label: "Vault" },
+      { at: "server", label: "This Firetower" },
+    ],
+  },
 ];
 
 /**
@@ -137,8 +188,9 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
 const MOVED: Record<string, string> = {
   integrations: "git-hosts",
   /* Two panes became one. Without this, a remembered address — which is what
-     Customize opens on — fell through to Repositories, so pressing Customize
-     landed somewhere nobody asked for. */
+     Customize opened on — fell through to Repositories, so pressing Customize
+     landed somewhere nobody asked for. Customize has gone as a destination and
+     this redirect has not: the address is still in histories and in messages. */
   skills: "plugins",
 };
 
@@ -150,3 +202,16 @@ export function paneAt(path: string): string {
   if (PANES.some((g) => g.items.some((i) => i.at === asked))) return asked;
   return MOVED[asked] ?? FIRST;
 }
+
+/**
+ * **There is no `groupOf` any more, and the absence is the point.**
+ *
+ * It answered *which heading does this pane sit under* for a panel that drew
+ * rows one at a time and had to ask. The Settings menu renders this array
+ * whole — group, heading and rows together — so the question cannot come up:
+ * a row is drawn under its heading because it is drawn *inside* it.
+ *
+ * It replaced four hand-written `<Label>`s placed by pane name, which was two
+ * sources for one fact. One source is better than two, and none is better
+ * still.
+ */

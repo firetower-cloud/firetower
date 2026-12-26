@@ -5,7 +5,7 @@
  * they are not interchangeable. The colleague list is any signed-in user's and
  * carries a name and an id; the organisation's user list is administrators-only
  * and a member gets a 403. Building People on the second and hiding the buttons
- * for everybody else turns ⌘8 into a forbidden destination for most of the
+ * for everybody else turns Settings into a forbidden surface for most of the
  * organisation — and the specification is explicit that an empty or forbidden
  * destination *"is a defect, not an access rule"*.
  *
@@ -16,6 +16,7 @@
  * they survive the row being rearranged.
  */
 import { describe, expect, it } from "vitest";
+import { FIRST, PANES } from "~/ui/config/panes";
 import {
   actionsFor,
   administrators,
@@ -30,8 +31,8 @@ import {
   mayInvite,
   mayOperateDeployment,
   offboardingFor,
-  opensOn,
   panesFor,
+  settingsFor,
   readsFor,
   roleRead,
   ROLE_UNKNOWN,
@@ -590,7 +591,7 @@ describe("what the People pane is doing", () => {
    * **The one that settled forever.** A role that could not be read leaves no
    * feed at all — both reads are off until it arrives — so the pane read its
    * error off a feed that was never created, found none, and kept drawing a
-   * spinner behind ⌘8 with no way out.
+   * spinner behind the People pane with no way out.
    */
   it("stops settling and shows the role's own error when the role could not be read", () => {
     const state = feedState({ kind: "unreadable", error: new Error("no me") }, null);
@@ -630,7 +631,7 @@ describe("what the People pane is doing", () => {
   it.each(KINDS)("never settles forever — %s", (kind) => {
     const state = feedState(roleRead(ANSWERS[kind].me), null);
     /* Still waiting on something, or saying why it is not. Never neither,
-       which is the spinner behind ⌘8 that cannot resolve. */
+       which is the spinner behind the People pane that cannot resolve. */
     expect(state.settling || !!state.error).toBe(true);
     /* And never both, which would be a spinner over an error. */
     expect(state.settling && !!state.error).toBe(false);
@@ -753,13 +754,21 @@ describe("what a delete confirmation can honestly say", () => {
   });
 });
 
-/* ── The deployment pane ──────────────────────────────────────────────────
+/* ── The two conditional panes ────────────────────────────────────────────
 
-   Four combinations, and the one that matters is not which of them lists the
-   fourth pane — it is that **all four list something**. Hiding a pane must not
-   make the destination conditional, and ticket 02's rule is that a member
-   pressing ⌘8 lands on a populated read-only surface. This is where that is
-   kept honest.
+   Four combinations, and the one that matters is not which of them lists a
+   given pane — it is that **all four list almost everything**. Hiding a pane
+   must not make Settings conditional, and the rule is that a member opening
+   it lands on a populated read-only surface. This is where that is kept
+   honest.
+
+   **`panesFor` is `settingsFor` flattened, and `settingsFor` is `PANES` with
+   two rows taken out.** It used to be a second list written here in its own
+   order with Billing spliced in by index — a copy of the index's order and
+   labels maintained by hand, which is the drift `config/panes.ts` records as
+   having already cost a bug. The assertions below are re-pointed rather than
+   relaxed: what each of them was protecting is still protected, against a
+   list that is now sixteen panes long rather than five.
 
    The hosted branch is tested against a mode nothing produces yet. That is
    deliberate: `deploymentMode()` answers self-hosted because there is no
@@ -775,29 +784,29 @@ const WHO = [
   ["somebody whose role has not arrived", undefined],
 ] as const;
 
-describe("which panes the Organisation destination lists", () => {
+describe("which panes the Settings menu lists", () => {
+  /** The sixteen, in the index's own order, as the menu reads them. */
+  const EVERY = PANES.flatMap((g) => g.items.map((i) => i.at));
+
+  it("is the index, with the two conditional rows taken out", () => {
+    expect(EVERY).toHaveLength(16);
+    /* A self-hosted administrator is the one role `server` is true for and
+       `billing` is false for, so the list is fifteen and the one missing is
+       named rather than counted. */
+    expect(panesFor("self-hosted", admin).map((p) => p.at)).toEqual(EVERY.filter((at) => at !== "billing"));
+  });
+
   it("gives a self-hosted administrator the deployment pane", () => {
-    expect(panesFor("self-hosted", admin).map((p) => p.at)).toEqual([
-      "people",
-      "teams",
-      "directories",
-      "usage",
-      "vault",
-      "server",
-    ]);
+    expect(panesFor("self-hosted", admin).map((p) => p.at)).toContain("server");
   });
 
   /** No member-readable half to fall back to, unlike People: the name is an
    *  administrator's to change and the sign-in configuration is the
    *  operator's to read. So it is absent, not reduced. */
   it("does not give a self-hosted member the deployment pane", () => {
-    expect(panesFor("self-hosted", member).map((p) => p.at)).toEqual([
-      "people",
-      "teams",
-      "directories",
-      "usage",
-      "vault",
-    ]);
+    expect(panesFor("self-hosted", member).map((p) => p.at)).toEqual(
+      EVERY.filter((at) => at !== "billing" && at !== "server"),
+    );
   });
 
   /**
@@ -806,13 +815,30 @@ describe("which panes the Organisation destination lists", () => {
    * whoever runs it — so a hosted tenant is not shown it whatever their role.
    */
   it.each(WHO)("does not give %s the deployment pane in a hosted installation", (_who, me) => {
-    expect(panesFor("hosted", me).map((p) => p.at)).toEqual([
-      "people",
-      "teams",
-      "directories",
-      "usage",
-      "vault",
-    ]);
+    expect(panesFor("hosted", me).map((p) => p.at)).not.toContain("server");
+  });
+
+  /**
+   * **A group with no rows is not drawn.** *What you pay* holds Billing
+   * alone, so a self-hoster's menu would otherwise carry a heading over
+   * nothing — which is the greyed row this module's own rule forbids, one
+   * level up.
+   */
+  it("drops a group once its last row has gone", () => {
+    const headings = (groups: { group: string }[]) => groups.map((g) => g.group);
+    expect(headings(settingsFor("self-hosted", admin))).not.toContain("What you pay");
+    expect(headings(settingsFor("hosted", admin, { canManageBilling: true }))).toContain("What you pay");
+    /* And *Advanced* survives either way, because the Vault is in it and the
+       Vault is everybody's. */
+    for (const g of [settingsFor("self-hosted", member), settingsFor("hosted", member)]) {
+      expect(headings(g)).toContain("Advanced");
+    }
+    /* No group is ever drawn empty, in any of the four. */
+    for (const mode of MODES) {
+      for (const [, me] of WHO) {
+        expect(settingsFor(mode, me).filter((g) => g.items.length === 0)).toEqual([]);
+      }
+    }
   });
 
   /** Not until the server has said who you are, either — the same rule the
@@ -825,18 +851,26 @@ describe("which panes the Organisation destination lists", () => {
   /**
    * **The assertion this ticket exists to not break.**
    *
-   * In every combination of mode and role the destination lists at least one
-   * pane, and the pane it opens on is one of them. That is what stops hiding
-   * the deployment pane from turning ⌘8 into an empty or forbidden surface for
-   * anybody — the regression this change could have caused in ticket 02, which
-   * QA proved on the real server.
+   * In every combination of mode and role the menu lists at least one pane,
+   * and the pane Settings opens on is one of them. That is what stops hiding
+   * a conditional row from turning Settings into an empty or forbidden
+   * surface for anybody.
+   *
+   * **`FIRST` rather than `opensOn()`.** There were two functions answering
+   * this and they disagreed: `panes.ts` said *repositories* and `opensOn`
+   * said *people*, both tested, so the fallback a refused address took landed
+   * somewhere the menu does not open on. The Settings page opens on the first
+   * row of its own menu, and this is that row.
    */
   it.each(MODES.flatMap((mode) => WHO.map(([who, me]) => [mode, who, me] as const)))(
     "always lists something, and opens on it — %s, %s",
     (mode, _who, me) => {
       const panes = panesFor(mode, me);
       expect(panes.length).toBeGreaterThan(0);
-      expect(panes.map((p) => p.at)).toContain(opensOn());
+      expect(panes.map((p) => p.at)).toContain(FIRST);
+      /* And it is the *first* row, not merely a row somewhere in it, which
+         is the whole of what `FIRST` claims. */
+      expect(panes[0].at).toBe(FIRST);
     },
   );
 
@@ -862,10 +896,9 @@ describe("which panes the Organisation destination lists", () => {
    * **The Vault is everybody's too, and here the gate would not merely hide
    * it — it would delete the only way in.**
    *
-   * People, Teams, Directories and Usage all survive this list forgetting
-   * them, because ⌘8 opens on People and the rail lights for all of them. The
-   * Vault has no second door: it was Settings' last pane, reached by a
-   * profile-menu row that has been removed, so this panel is its only index.
+   * The Vault has no second door: it is listed here and reached from here,
+   * and nothing else in the product draws a row for it. A gate on this list
+   * would not hide the pane, it would delete the only way in.
    *
    * Written as its own assertion rather than left to the `toEqual`s above for
    * the reason the Usage one gives: what it protects is the *absence* of a
@@ -886,9 +919,21 @@ describe("which panes the Organisation destination lists", () => {
     expect(panesFor("self-hosted", null).map((p) => p.at)).toContain("vault");
   });
 
-  /** And the pane it opens on is the same one for everybody, always. */
-  it("opens on People whoever is asking", () => {
-    expect(opensOn()).toBe("people");
+  /**
+   * And the pane Settings opens on is the same one for everybody, always.
+   *
+   * **Re-pointed from `opensOn()`, which answered *people*.** It was the
+   * second of two functions answering one question — `panes.ts`'s `FIRST`
+   * being the other — and the spec settles it on `repositories`: Settings
+   * opens on the first item of its own menu, so the address fallback and the
+   * page agree by construction rather than by two functions agreeing by
+   * accident. `opensOn` has gone.
+   */
+  it("opens on Repositories whoever is asking", () => {
+    expect(FIRST).toBe("repositories");
+    for (const mode of MODES) {
+      for (const [, me] of WHO) expect(panesFor(mode, me)[0].at).toBe(FIRST);
+    }
   });
 
   /** Every pane it lists has a label to list it by. */

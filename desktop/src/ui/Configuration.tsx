@@ -2,14 +2,18 @@
  * Everything you set up once, as an index and one pane at a time.
  *
  * **One page became too many things.** It was five sections on one scroll —
- * fine at five, and this is nine now. What makes it survivable is that every
- * pane has an index: each one belongs to a rail destination and is indexed by
- * that destination's panel. The Vault was the last exception — it was
- * Settings', reached from a profile-menu row, and when the rest of Settings
- * emptied out that row was a door onto one room; it is Organisation's pane
- * now. The index is not a second *column*: two rails side by side was a busy
- * screen where one of them was always irrelevant, and that is still the thing
- * being avoided.
+ * fine at five, and this is sixteen panes now. What makes it survivable is the
+ * index beside it: `~/ui/SettingsRail` draws all sixteen, flat, in the groups
+ * `config/panes.ts` carries, and it **replaces the rail** rather than standing
+ * beside it. Two rails side by side was a busy screen where one of them was
+ * always irrelevant, and that is still the thing being avoided — it is avoided
+ * by there being one.
+ *
+ * Every pane that resolves has a row there by construction, because the menu
+ * is the rendering of `PANES` rather than a second list of it. That is the gap
+ * the Vault fell through: it sat in the index looking reachable while its only
+ * door was a menu row called *Settings*, and when Settings emptied out the
+ * Vault had no index at all.
  *
  * **A pane at a time is also a pane's worth of requests.** The old page asked
  * for machines, repositories, providers, trackers, agents, accounts and secrets
@@ -23,7 +27,7 @@
  */
 import { usePathname } from "~/shims/next-navigation";
 import { askedFor } from "~/ui/opened";
-import { paneAt } from "~/ui/config/panes";
+import { FIRST, paneAt } from "~/ui/config/panes";
 import { Machines } from "~/ui/config/Machines";
 import { Repos } from "~/ui/config/Repos";
 import { Environments } from "~/ui/config/environments/Environments";
@@ -46,7 +50,6 @@ import {
   deploymentMode,
   mayManageBilling,
   mayOperateDeployment,
-  opensOn,
   roleRead,
 } from "~/ui/config/organisation";
 import { Settling, Trouble } from "~/ui/config/bits";
@@ -106,10 +109,10 @@ function Pane({ at, open }: { at: string; open: string | null }) {
    * and nobody has answered it. Only a role that *arrived* and says no falls
    * back, which is the case the paragraphs above are about.
    *
-   * `RailPanel`'s Organisation list is the same question with a milder
-   * answer: `panesFor` cannot list a pane it has no role for, so the row
-   * arrives when the role does. That is a list filling in rather than a wrong
-   * screen, and it is left as it is.
+   * The Settings menu beside this is the same question with a milder answer:
+   * `settingsFor` cannot list a pane it has no role for, so the row arrives
+   * when the role does. That is a list filling in rather than a wrong screen,
+   * and it is left as it is.
    */
   const role = roleRead({ pending: me.isPending, error: me.error, user: me.data?.user });
   const deployment = at === "server";
@@ -138,7 +141,13 @@ function Pane({ at, open }: { at: string; open: string | null }) {
     (deployment && !mayOperateDeployment(deploymentMode(), me.data?.user)) ||
     (at === "billing" && !mayManageBilling(me.data));
 
-  switch (refused ? opensOn() : at) {
+  /* **One answer for where Settings opens, and it is `FIRST`.** This read
+     `opensOn()`, which said *people* while `panes.ts` said *repositories* —
+     two functions answering one question, both tested, and the fallback for a
+     refused address therefore landing somewhere the menu does not open on.
+     `opensOn` has gone; the Settings page opens on the first row of its own
+     menu and so does this. */
+  switch (refused ? FIRST : at) {
     case "repositories":
       return <Repos live open={open} />;
     case "environments":

@@ -701,7 +701,7 @@ describe("eight boxes, one value", () => {
   /**
    * One group with a name, and eight parts that say which part they are.
    *
-   * The shape `RailPanel`'s `.seg2` already uses. Eight controls all called
+   * The shape `.seg2` already uses. Eight controls all called
    * *edit* is what this is instead of.
    */
   it("is one labelled group rather than eight unlabelled boxes", () => {

@@ -38,8 +38,8 @@
  * children was drawing twenty dead rows above the three still working.
  *
  * They did not open, either. Every list in this app reads a live session list
- * — `status !== "Ended"` in Home, the dashboard, the rail, the palette and the
- * workbench itself — so an ended run belongs to no workspace the workbench can
+ * — `status !== "Ended"` in Home, the dashboard, the rail and the workbench
+ * itself — so an ended run belongs to no workspace the workbench can
  * find, and clicking its row resolved to the place's primary agent instead. A
  * row that opens somebody else is worse than no row.
  *

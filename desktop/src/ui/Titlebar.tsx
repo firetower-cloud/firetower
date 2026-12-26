@@ -25,11 +25,11 @@
  * went with it for the reason the mark did: with one Firetower, `org / user` is
  * a constant, and a constant is decoration.
  *
- * **The panel toggle was the one thing on it that still did something**, and it
- * is the panel's own now — `RailPanel`'s head carries it in both directions, so
- * a collapsed panel is pinned from the preview that hovering the rail opens.
- * Here it stays as well, because in a window there is a bar to put it on and
- * `STYLE.md` has it beside the account control. See `~/installed-app`.
+ * **The panel toggle was the one thing on it that still did something, and it
+ * has gone too.** The second panel has no collapsed state to toggle into: the
+ * hover preview was the only pointer route back from one, and retiring hover
+ * retired the route. Three doors to a state that no longer exists — this one,
+ * the panel's own head, and `⌘\` — went together. `Rail.tsx` carries it.
  *
  * **And no ember count.** It used to carry the number waiting across every
  * connected Firetower, which is now the dock's and the island's job; a third
@@ -37,16 +37,14 @@
  * window is one dot on the rail's avatar meaning *waiting somewhere you are
  * not*.
  */
-import { ChevronDown, Minus, PanelLeft, Square, X } from "lucide-react";
+import { ChevronDown, Minus, Square, X } from "lucide-react";
 import { useState } from "react";
-import { Icon, IconButton } from "~/components/ui";
+import { Icon } from "~/components/ui";
 import { bridge } from "~/bridge";
 import { drag } from "~/drag";
 import { useFleet } from "~/fleet";
-import { advertisedKey, installedApp } from "~/installed-app";
+import { installedApp } from "~/installed-app";
 import { isMac } from "~/platform";
-import { usePathname } from "~/shims/next-navigation";
-import { usePanel } from "~/ui/panel";
 import { FiretowerSwitcher } from "~/ui/ProfileMenu";
 import { SWITCH_FIRETOWER } from "~/ui/org-copy";
 import { useSeveralOrganisations } from "~/ui/orgs";
@@ -86,11 +84,7 @@ function Bar({ serverId, onSwitch }: { serverId: string | null; onSwitch: (id: s
      all there, so taking the name off here would leave the window naming it
      nowhere — and one organisation is every installation today. */
   const several = useSeveralOrganisations();
-  const path = usePathname();
-  const [pinned, setPinned] = usePanel(path);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const panelLabel = pinned ? "Hide the panel" : "Show the panel";
-  const panelKey = advertisedKey("\\");
 
   return (
     <div
@@ -103,7 +97,16 @@ function Bar({ serverId, onSwitch }: { serverId: string | null; onSwitch: (id: s
       ) : (
         <button
           data-testid="firetower-control"
-          onClick={(e) => setAnchor((held) => (held ? null : e.currentTarget))}
+          onClick={(e) => {
+            /* Read before the updater, not inside it. `main.tsx` has
+               `StrictMode` ungated, which re-invokes a functional updater
+               during render — by which point React has nulled
+               `currentTarget`, so the anchor stores null and the menu never
+               mounts. Production opened on the first press; a dev build
+               needed two. Same defect as `ProfileMenu`'s two controls. */
+            const at = e.currentTarget;
+            setAnchor((held) => (held ? null : at));
+          }}
           aria-haspopup="menu"
           aria-expanded={!!anchor}
           title={SWITCH_FIRETOWER}
@@ -123,26 +126,6 @@ function Bar({ serverId, onSwitch }: { serverId: string | null; onSwitch: (id: s
             <Icon of={ChevronDown} size={12} />
           </span>
         </button>
-      )}
-
-      {/* **Beside the account control, not at the far end.** The drawing puts
-          this in a `margin-left:auto` group at the right of the title bar,
-          which is a long way from anything and easy to miss — it was there,
-          and the person who asked for it did not know it existed. Next to the
-          name it is where you look for it.
-
-          It is no longer the only way to *close* the panel besides `⌘\`: the
-          panel's own head holds both directions, which is what a browser with
-          no bar above it is left with. Two doors to one toggle, and this one
-          is the window's. */}
-      {here && (
-        <IconButton
-          of={PanelLeft}
-          onClick={() => setPinned(!pinned)}
-          label={panelLabel}
-          hint={panelKey ? `${panelLabel}  ${panelKey}` : panelLabel}
-          className="no-drag -ml-0.5"
-        />
       )}
 
       {anchor && (

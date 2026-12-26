@@ -18,7 +18,8 @@
  * named a Firetower nobody could have arrived at by mistake and could not
  * leave — so the row went too, and with it 40px of grey across the top of
  * every screen in a tab. The one control on it that still did something, the
- * panel toggle, is the panel's own now (`ui/RailPanel.tsx`'s head).
+ * panel toggle, went with the second panel itself — there is one menu now,
+ * always open, and nothing to toggle. See `ui/Rail.tsx`.
  *
  * | what | why it needs an installed app |
  * |---|---|
@@ -47,13 +48,16 @@
  * separately and does arrive in both — and whose `preventDefault` takes the
  * browser's own find bar back, so the app's find bar is what opens.
  *
- * Nothing becomes unreachable by it. The palette has the panel's Search glyph
- * (`RailPanel.tsx`, the same `firetower:palette` event `⌘K` sent), New
- * workspace is a row above it, the panel has a glyph at each end, the
- * destinations are the rail's icons, Settings is a profile-menu row, a tab has
- * an ×, and the inspector has its own close. The one shortcut with no button
- * behind it is `⌘K` clearing the terminal, and the door there is the one every
- * terminal has: typing `clear`.
+ * Nothing becomes unreachable by it. The destinations, the projects, the
+ * organisation and Settings are all rows in the rail; a tab has an ×, and the
+ * inspector has its own close. **Two shortcuts have no button behind them.**
+ * `⌘K` clearing the terminal is one, and the door there is the one every
+ * terminal has: typing `clear`. **There is no second one any more.** `⌘K`
+ * opening the palette was it — the palette's only pointer door was the second
+ * panel's *Find anything* glyph, and the owner's answer on being told it had
+ * become undiscoverable was to remove the palette rather than advertise it.
+ * Every address it reached is a row in the rail or in one of the two menus at
+ * its foot.
  *
  * **Not touched, because they are not what was meant.** Escape, `⏎` / `⇧⏎` and
  * `⌘⏎` in a composer, the arrow keys, `⌘C` on a selection — in-field editing

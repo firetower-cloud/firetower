@@ -1,8 +1,8 @@
 /**
  * Every server's sessions, for the screens that read across all of them.
  *
- * The switcher under the avatar, the palette and the dock badge are the only
- * things that look at more than one server at once, and they are outside
+ * The switcher under the avatar and the dock badge are the only things that
+ * look at more than one server at once, and they are outside
  * any one server's provider — so they cannot use that server's cache. This is
  * the deliberate fan-out the design called for: each connected server is asked
  * directly with its own token, and the answers are merged here rather than in

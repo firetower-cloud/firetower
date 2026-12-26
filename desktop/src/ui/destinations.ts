@@ -1,259 +1,135 @@
 /**
- * The eight places you can be.
+ * The four places the rail takes you.
  *
- * The index used to live in `config/panes.ts` as twelve panes in seven groups
- * behind a Configuration screen, and in `Rail.tsx` as three nav links. Both
- * are this now: a destination is a *place*, it has an icon, a number key and a
- * panel, and the panes that used to be configuration live inside the
- * destination they belong to.
+ * ## Four, because the rail is one list now
  *
- * **Repositories and Machines are two destinations rather than one.** Merging
- * them reads cleanly and is one fewer icon, but there is no honest name for
- * the pair that is not a category word, and it buries reachability a level
- * down. If six ever feels like too many, that is the first merge to make.
+ * This was eight icons in a 50px column, each with a number key, and a second
+ * 252px panel beside it carrying everything the icons could not say. The owner
+ * found the pair overwhelming and asked for one always-open menu where
+ * everything is reachable without a second surface — so the question each entry
+ * now has to answer is not *is this a place* but **does this earn a row in the
+ * one menu there is**.
  *
- * **Schedules sits at `⌘5`, after Customize**, and Repositories and Machines
- * moved down one to make room. The rail reads top to bottom as *what is
- * happening* and then *what is set up*, and a schedule is the most
- * set-up-and-leave object in the product — so it belongs with Customize
- * rather than after the machines.
+ * Four do. `New` is the composer, `Tasks` is what came in, `Artifacts` is what
+ * was made, `Schedules` is what runs without being asked. They are the things
+ * you go to during a day's work, and each is a page rather than an index of
+ * pages.
  *
- * This was first shipped appended at `⌘7`, on the argument that the numbers
- * here are written down so they do not move: a remap is paid by everybody,
- * every day, while the grouping cost is paid once by somebody reading the
- * rail for the first time. Both halves of that are still true, and the
- * decision went the other way once both arrangements had been seen — the
- * insertion here renumbers two destinations rather than the four that
- * inserting after Tasks would have. **The cost is real and it is paid once:**
- * anybody's muscle memory for `⌘5` and `⌘6` now lands one place further
- * down.
+ * Four do not, and they left by two different doors:
  *
- * It is a destination rather than a pane under Customize, which was asked for
- * twice and declined twice. What was refused was Schedules living *inside*
- * Customize, not Schedules living beside it. The merge above stays available,
- * and taking it here would spend the escape hatch on the seventh rather than
- * the eighth.
+ * - **Dashboard folded upward.** It is the organisation row at the top of the
+ *   rail — the mark, the organisation's name, and pressing it opens `/`. A
+ *   second row underneath saying *Dashboard* would be the same door drawn
+ *   twice, which is the argument that took Settings out of the rail in the
+ *   first place and is just as good here.
+ * - **Customize, Repositories, Machines and Organisation folded downward**,
+ *   into the Settings page and its sixteen-row menu. They were destinations
+ *   because the configuration index was not a screen; it is one again, so a
+ *   rail icon standing for *four panes under a category word* is a door to a
+ *   list rather than a place. `config/panes.ts` is that list, and the Settings
+ *   menu is its rendering.
  *
- * ## Organisation is the eighth, and it is **appended**
+ * The previous arrangement's own notes called seven near the limit and
+ * nominated a merge — Repositories and Machines into one — as the remedy. That
+ * escape hatch is spent differently and more cheaply here: both are rows in a
+ * menu that can hold sixteen without the count being the problem.
  *
- * People, Teams and Directories are the only place accounts, teams and filing
- * exist now the administration site is gone, and a surface that is the only home
- * of a thing is a place rather than a mirror of one. The reasoning that put
- * Settings in the profile menu — *nobody goes to Settings to do their work*,
- * and *it was drawn twice* — does not survive that: nothing here is drawn
- * twice, and inviting a colleague is work. It is also not administrator-only,
- * which is what removes the objection that would otherwise sink it: People is
- * every member's, read-only for a member, and Directories already answers with
- * whatever the asker can reach.
+ * ## There are no number keys, and that is the decision rather than a casualty
  *
- * **Appended, so nothing renumbers.** Everything the Schedules insertion above
- * says about the cost of a remap is still true, and that insertion is on the
- * record as a cost paid once — paying it a second time, two releases later,
- * would make the numbers something people stop learning. So Organisation takes
- * `⌘8` at the bottom and `⌘1`–`⌘7` are exactly where they were.
+ * `⌘1`–`⌘8` are **deleted, not renumbered**, and this file no longer carries a
+ * `key` field for anything to renumber. The argument this file used to make at
+ * length was that a remap is paid by everybody every day, so the numbering must
+ * not move — and it had already moved twice: Schedules was inserted at `⌘5` and
+ * pushed two destinations down, then Organisation was appended at `⌘8`
+ * specifically to avoid paying it a third time.
  *
- * The honest cost is an eighth icon in a rail whose own notes call seven near
- * the limit. The remedy those notes nominate — Repositories and Machines into
- * one — is still sitting there unspent, and is deliberately *not* taken here:
- * it is a separate argument, and taking it in the same change would hide this
- * one.
+ * Going from eight destinations to four is exactly the remap that argument was
+ * written to prevent. **Deleting the numbers settles it instead of incurring
+ * it.** Nothing in the rail advertises a key, so nothing has a key to learn,
+ * and the hazard cannot come back a release later: there is no field to put a
+ * number in.
  *
- * It is `organisation` here and `organization` on the wire. The prose in this
- * client is British — *organisation*, *colleague*, *filed* — and the generated
- * client is the contract's spelling; the two meet at the import and nowhere
- * else, which is cheaper than either side pretending.
+ * What survives is the keys that name an *act* rather than a position — `⌘K`
+ * for the palette, `⌘N` for a new workspace, `⌘J` for the terminal. Those are
+ * `Rail.tsx`'s and `Workbench.tsx`'s, and none of them moves when a list is
+ * reordered.
  *
- * Labels do not rest under the icons. They double the rail's width to say what
- * hover, focus and the tooltip already say, and six destinations are few
- * enough to learn.
+ * ## Labels are drawn, not hidden
  *
- * ## Settings and Updates are not in here, and there is no rule under the six
+ * The old rail argued that labels under icons double its width to say what
+ * hover, focus and the tooltip already say. The rail is the panel's width now
+ * and is always open, so there is no width to save and nothing for a tooltip to
+ * be the only carrier of. **Icon plus name, every row.**
  *
- * They were two doors below a hairline, on the argument that nobody *goes* to
- * Settings to do their work and that Updates is somewhere you are sent rather
- * than somewhere you go. This finishes that argument: a door drawn beside the
- * destinations, in the same 34px square with the same selected pill, is read
- * as one — and both were drawn **twice**, once in the rail and once as a row
- * in the profile menu, which is how a screenshot showed Settings in two
- * places at once.
- *
- * The profile menu holds the account, the Firetower switcher and the
- * appearance control, which are the same category of thing: what is true of
- * *you and this window* rather than where the work is. Updates is a row there
- * and a mark on the avatar, which `ProfileMenu.tsx` explains.
- *
- * ## And Settings is not in the profile menu either, now
- *
- * It was the menu's single home for a while, and that division — the menu
- * keeps what is true of *you and this window*, a destination keeps what is
- * true of *the organisation* — is what emptied it. People, Teams and
- * Directories went to Organisation, then the deployment pane did, and what
- * was left under *Settings* was the Vault: one row in a menu, named for a
- * category, opening one screen about secrets. **A door to one room is not a
- * category, it is a mislabelled door**, and somebody looking for a control
- * that had moved spent the trip finding that out.
- *
- * So the row has gone, with `⌘,` and the palette's command, and the Vault is
- * a pane of the Organisation destination like the four before it — in
- * `PANE_HOME` below, listed by `config/organisation.ts`'s `panesFor`. There
- * is no `SETTINGS` list and no `SETTINGS_HOME` any more: one table decides
- * which destination owns a pane, and nothing decides it by array order.
+ * It is `organisation` in this client's prose and `organization` on the wire.
+ * The prose here is British — *organisation*, *colleague*, *filed* — and the
+ * generated client is the contract's spelling; the two meet at the import and
+ * nowhere else, which is cheaper than either side pretending.
  */
-import { type LucideIcon, Building2, Clock, FolderGit2, House, ListTodo, Puzzle, Server, Shapes } from "lucide-react";
-import { paneAt } from "~/ui/config/panes";
+import { type LucideIcon, Clock, ListTodo, Plus, Shapes } from "lucide-react";
 
-export type DestinationId =
-  | "home"
-  | "tasks"
-  | "artifacts"
-  | "customize"
-  | "repos"
-  | "machines"
-  | "schedules"
-  | "organisation";
+/** The rail's four, by id. */
+export type DestinationId = "new" | "tasks" | "artifacts" | "schedules";
+
+/**
+ * What surface a path is in — the four above, and the Dashboard.
+ *
+ * **It held four more while there was a second panel.** That panel was a
+ * per-destination surface and was the only index fifteen configuration panes
+ * had, so `customize`, `repos`, `machines` and `organisation` had to keep
+ * resolving while it was. The Settings page draws its own sixteen-row menu
+ * now — `~/ui/SettingsRail`, rendered from `PANES` — so a `/configuration`
+ * address is that page's and no rail row is current for it.
+ */
+export type Surface = DestinationId | "home";
 
 export type Destination = {
   id: DestinationId;
   label: string;
   icon: LucideIcon;
-  /** Where pressing it lands. The panel beside it offers the rest. */
+  /** Where pressing it lands. */
   href: string;
-  /** `⌘1`–`⌘8`. Required, now that the two keyless doors have gone: a place
-   *  in the rail with no number was the thing that made them read as doors. */
-  key: string;
-  /** Drawn at the foot of the rail, just above the avatar, rather than with
-   *  the others at the top. Where it is drawn only: its place in this list,
-   *  and so its key and its place in the palette, are unchanged. */
-  foot?: true;
 };
 
-/** The eight. Order is the keyboard's order, so ⌘3 is always Artifacts. */
+/**
+ * The four, in the order the rail draws them.
+ *
+ * Order is a reading order rather than a keyboard's: start something, then what
+ * arrived, then what was made, then what runs on its own. Nothing downstream
+ * depends on the positions, so moving one costs a reader a moment and nobody
+ * anything else — which is the whole of what deleting the numbers bought.
+ */
 export const DESTINATIONS: Destination[] = [
-  { id: "home", label: "Dashboard", icon: House, href: "/", key: "1" },
-  { id: "tasks", label: "Tasks", icon: ListTodo, href: "/tasks", key: "2" },
-  { id: "artifacts", label: "Artifacts", icon: Shapes, href: "/artifacts", key: "3" },
-  { id: "customize", label: "Customize", icon: Puzzle, href: "/configuration/skills", key: "4" },
-  { id: "schedules", label: "Schedules", icon: Clock, href: "/schedules", key: "5" },
-  { id: "repos", label: "Repositories", icon: FolderGit2, href: "/configuration/repositories", key: "6" },
-  { id: "machines", label: "Machines", icon: Server, href: "/configuration/machines", key: "7" },
-  /* Opens on People, which is the pane anybody has a reason to be on: Teams is
-     read until the next change lands and Directories is a thing you set up
-     once. A building rather than a person, because the two panes under it are
-     already a person and a group of them — the rail icon has to say *the
-     organisation* and not *the first row of its first pane*. */
-  /* At the foot, beside the avatar: the organisation is the other thing in
-     the rail that is about who rather than where. */
-  { id: "organisation", label: "Organisation", icon: Building2, href: "/configuration/people", key: "8", foot: true },
+  { id: "new", label: "New", icon: Plus, href: "/new" },
+  /* **Tasks stays**, and stays first of the three. The tracker's removal is
+     specified separately and has been deprioritised; until it lands, `/tasks`
+     and `/tasks/mine` resolve and `trackers` is a Settings pane. Removing the
+     tracker later deletes both together. */
+  { id: "tasks", label: "Tasks", icon: ListTodo, href: "/tasks" },
+  { id: "artifacts", label: "Artifacts", icon: Shapes, href: "/artifacts" },
+  { id: "schedules", label: "Schedules", icon: Clock, href: "/schedules" },
 ];
 
 /**
- * Which configuration pane belongs to which destination.
+ * Which surface a path is in.
  *
- * The panes themselves are untouched — they are still `/configuration/<pane>`
- * and still rendered by `Configuration.tsx`. What has changed is that the
- * index is no longer a screen: a pane listed here has a destination that owns
- * it, so the rail stays lit on the right icon and the panel beside it offers
- * that destination's other panes.
- *
- * **The Vault is in here now, and it was the last pane that was not.** It was
- * deliberately absent while Settings existed: it had no destination to light,
- * and the argument was that inventing one would mark a work surface you are
- * not in. That argument rested on the profile menu's Settings row being a way
- * in. The row has gone — it said *Settings* and opened one screen about
- * secrets, which is the dead end that took it out — and Settings' own list
- * went with it, so this table is the only thing left that can make a pane
- * reachable.
- *
- * **Being in `config/panes.ts`'s `PANES` was never enough**, which is the
- * trap worth writing down: nothing renders `PANES`. It tells `paneAt` that an
- * address resolves, and each destination's panel names its own rows, so a
- * pane listed there and owned by nobody is reachable only by typing it.
- * `destinations.test.ts` now asserts this table names *every* pane in `PANES`
- * — no second table to fall into, so the check is the stronger one.
- *
- * **People, Teams and Directories moved into Organisation first, and the
- * Vault was the last to follow.** They kept their addresses and they are
- * still drawn by `Configuration.tsx`; what changed is which table names them,
- * which is the whole of what decides whether the rail lights and which index
- * the pane carries. They were Settings' because they had no destination to
- * belong to, and now every pane has one.
+ * A workspace keeps the Dashboard's — you are still in Dashboard when you are
+ * reading one — and so does `/`, which is the organisation row at the top of
+ * the rail rather than a row among the four. `null` is for the screens that are
+ * nobody's: the account, the style page, the connect and setup screens, and
+ * Updates — and for every `/configuration` address, which the Settings menu
+ * indexes rather than the rail. Nothing as current is the honest answer in
+ * both cases.
  */
-const PANE_HOME: Record<string, DestinationId> = {
-  skills: "customize",
-  plugins: "customize",
-  roles: "customize",
-  "agent-teams": "customize",
-  agents: "customize",
-  repositories: "repos",
-  /* The same destination as the repositories it brings, which is where its
-     index row is drawn. See `RailPanel`'s `Repositories`. */
-  environments: "repos",
-  "git-hosts": "repos",
-  machines: "machines",
-  trackers: "tasks",
-  people: "organisation",
-  teams: "organisation",
-  directories: "organisation",
-  /* What the organisation's agents spent. It is the organisation's ledger
-     rather than anybody's work surface, and it is everybody's — consumption
-     has no role gate on the server, so `panesFor` lists it for every member
-     and this table has no condition on it either. */
-  /* **The organisation's standing bill, and the pair of Usage below it.**
-     Seats are the hinge between the money and the people — assigning one is
-     inviting somebody, releasing one is removing somebody — so it belongs in
-     the destination that holds People rather than anywhere else. Whether a
-     row is *drawn* is a separate question with a separate answer, in
-     `config/organisation.ts`'s `panesFor`. */
-  billing: "organisation",
-  usage: "organisation",
-  /* **The deployment pane, which was Settings' until it had somewhere better
-     to be.** It is the organisation's installation — what it is called,
-     whether it reports telemetry, what is running and how it lets people in —
-     so it belongs beside the organisation's people. Whether it is *listed* is
-     a separate question with a separate answer, in `config/organisation.ts`'s
-     `panesFor`: this table says which destination owns a pane, and the rail
-     has to light the same one whether or not the panel offered a row to get
-     there. A member who typed the address still gets a destination that makes
-     sense; what they get drawn is `Configuration.tsx`'s business. */
-  server: "organisation",
-  /* **The Vault, which followed the deployment pane out of Settings for the
-     same reason and one release later.** A secret is held *by* this
-     installation for whoever can reach it — that was the argument for keeping
-     it out of every destination while it had a menu row of its own, and it is
-     just as good an argument for putting it beside the installation now that
-     the row has gone. Unlike `server` it is listed for everybody: `panesFor`
-     has it among the ungated panes, because this is its only index. */
-  vault: "organisation",
-};
-
-/**
- * Which destination a path is in.
- *
- * A workspace keeps the Dashboard's: you are still in Dashboard when you are
- * reading one, the way you are still in Customize when you are reading one
- * skill. `null` is for the screens that are nobody's — the account, the style
- * page, the connect and setup screens, and Updates — where the rail shows
- * nothing as current rather than guessing. Nothing as current is the honest
- * answer there: you are not in a work surface, and the place you *are* in is
- * a row in the profile menu, which the rail cannot point at.
- *
- * **The Vault used to be in that list and is not any more.** It is the
- * Organisation destination's pane now, so the rail lights ⌘8 for it — which
- * is the point: a screen the rail marks nothing for is a screen with no index
- * and no way out but the back button, and that was the Vault's whole problem.
- */
-export function destinationAt(path: string): DestinationId | null {
-  if (path.startsWith("/configuration")) {
-    /* Through `paneAt`, so this agrees with the pane the screen actually
-       draws. An address from an older build, or one somebody typed, falls back
-       to a real pane — and the rail has to light whoever owns *that* one. It
-       used to read the raw segment and answer "settings" for `/configuration`
-       and for any nonsense after it, while `Configuration.tsx` drew
-       Repositories: the mark and the page disagreed. */
-    return PANE_HOME[paneAt(path)] ?? null;
-  }
-  const found = DESTINATIONS.find((d) => d.id !== "home" && d.href !== "/" && path.startsWith(d.href));
+export function destinationAt(path: string): Surface | null {
+  /* **A configuration address is the Settings page's, and no rail row is
+     it.** `PANE_HOME` used to map every pane onto the rail icon that owned
+     it; the Settings menu is the index now and it replaces the rail rather
+     than lighting a row in it, so there is nothing here to answer. Which row
+     of *that* menu is current is `SettingsRail`'s, through `paneAt`. */
+  if (path.startsWith("/configuration")) return null;
+  const found = DESTINATIONS.find((d) => path.startsWith(d.href));
   if (found) return found.id;
-  if (path === "/" || path.startsWith("/sessions") || path.startsWith("/new")) return "home";
+  if (path === "/" || path.startsWith("/sessions")) return "home";
   return null;
 }

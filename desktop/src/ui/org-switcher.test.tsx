@@ -129,6 +129,43 @@ async function rail(
   );
 }
 
+/**
+ * The gear's menu, inside the provider that answers it.
+ *
+ * **This is where the switch lives now.** `OrgControl` asked *which
+ * organisation* and *take me to another* from one square at the top of the
+ * rail; the approved navigation splits them, so the top row is the
+ * organisation and the Dashboard and this is the other half.
+ */
+async function gear(
+  answer: ReturnType<typeof me> | undefined,
+  { installed = false }: { installed?: boolean } = {},
+): Promise<string> {
+  vi.resetModules();
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  stubWindow();
+  shell.bridge.native = installed;
+  fleet.rows = [{ backend: HERE, sessions: [], error: null } satisfies Fleet];
+  const [{ SettingsMenu }, { OrgProvider }] = await Promise.all([
+    import("~/ui/ProfileMenu"),
+    import("~/ui/orgs"),
+  ]);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={cache(answer)}>
+      <OrgProvider backendId={HERE.id} reach="live">
+        <SettingsMenu
+          backend={HERE}
+          elsewhere={false}
+          onSwitchFiretower={() => {}}
+          onSwitchOrganisation={() => {}}
+          onGetTheApp={() => {}}
+          onClose={() => {}}
+        />
+      </OrgProvider>
+    </QueryClientProvider>,
+  );
+}
+
 beforeEach(() => {
   shell.bridge.native = true;
   setSeveralOrganisations(false);
@@ -149,27 +186,54 @@ describe("which organisation the chrome names", () => {
     const inAcme = await rail(me([ACME, NORTHWIND], ACME));
     const inNorthwind = await rail(me([ACME, NORTHWIND], NORTHWIND));
 
-    expect(inAcme).toContain('data-testid="org-control-name"');
+    /* The element the name is read out of, named — so a helper that found
+       nothing and answered "" fails as a missing row rather than as a wrong
+       name. */
+    expect(inAcme).toContain('data-testid="nav-home"');
     expect(name(inAcme)).toBe("Acme");
     expect(name(inNorthwind)).toBe("Northwind");
-    /* And the monogram with it — the mark is derived from the name, so a
-       rail that changed the name and not the mark would be half-switched. */
-    expect(mark(inAcme)).toBe("Ac");
-    expect(mark(inNorthwind)).toBe("No");
+    /* **The monogram is not on this row any more and the assertion moved
+       with it.** The top row draws the product's own mark — the same glyph
+       in every organisation — because what it opens is the Dashboard rather
+       than a switcher. Checking `server-mark` here would have gone on
+       passing over the one in the panel's rows, which is not about the
+       organisation at all. The derivation is still the thing worth proving,
+       so it is proved where the monogram is actually drawn. */
+    expect(mark(inAcme)).toBe("");
+    const acmeCard = await menu({ here: ACME, orgs: [ACME, NORTHWIND] });
+    const northCard = await menu({ here: NORTHWIND, orgs: [ACME, NORTHWIND] });
+    expect(mark(acmeCard)).toBe("Ac");
+    expect(mark(northCard)).toBe("No");
   });
 
   /**
-   * **The label, character for character.** The prototype declares it and a
-   * QA pass compares it that way, including the case after the dash, which
-   * is lower in the markup and capitalised in the table of strings only
-   * because the table is naming the string rather than quoting the
-   * attribute.
+   * **Re-pointed, because the row stopped being a switcher.**
+   *
+   * It asserted `Northwind — switch organisation` on the title and the
+   * label, and `aria-haspopup` on the control. The top row opens the
+   * Dashboard now — it is the Dashboard's only door, which is why the
+   * Dashboard has no row of its own — so a label promising a switch would be
+   * `STYLE.md`'s fifth rule inverted, and `aria-haspopup` would be a lie
+   * told to a screen reader.
+   *
+   * The string it was checking has not gone: it is the row in the gear's
+   * menu, asserted below.
    */
-  it("says which organisation and what pressing it does", async () => {
+  it("says which organisation, and opens the Dashboard", async () => {
     const html = await rail(me([ACME, NORTHWIND], NORTHWIND));
-    expect(html).toContain('title="Northwind — switch organisation"');
-    expect(html).toContain('aria-label="Northwind — switch organisation"');
-    expect(html).toContain('aria-haspopup="menu"');
+    expect(html).toContain('data-testid="nav-home"');
+    expect(html).toContain('title="Northwind"');
+    expect(html).toContain('aria-label="Northwind"');
+    expect(control(html)).not.toContain("aria-haspopup");
+    expect(control(html)).not.toContain("switch organisation");
+  });
+
+  /** And the switch, at the foot, where the owner's list puts it. */
+  it("offers the switch at the foot, with the number of organisations on it", async () => {
+    const html = await gear(me([ACME, NORTHWIND], NORTHWIND));
+    expect(html).toContain('data-testid="menu-switch-org"');
+    expect(html).toContain("Switch organisation");
+    expect(html).toContain("2 organisations");
   });
 
   it("names the one you are in even when it is not the first you belong to", () => {
@@ -199,53 +263,63 @@ describe("one organisation", () => {
    * true about this state is still a question about one render: the mark is
    * drawn, the name is readable, and there is nothing to press.
    */
-  it("draws the mark and the rule, names the organisation, and opens nothing", async () => {
+  it("names the organisation and opens the Dashboard, and offers no switch", async () => {
     const one = await rail(me([ACME], ACME));
-    expect(one).toContain('data-state="only"');
-    expect(one).toContain("server-mark");
-    /* The hairline is drawn with the control, so a rail with one
-       organisation has a rule under something rather than across nothing. */
-    expect(one).toContain("w-[22px]");
-    /* The name is on the page, which is the whole of what this state gained.
-       A `title` for a pointer and an `sr-only` span for a screen reader. */
+    /* The name is on the page, which is the whole of what this state gained
+       when the title bar went. A visible row, a `title` for a pointer and an
+       `sr-only` span for a screen reader. */
     expect(name(one)).toBe("Acme");
     expect(one).toContain('title="Acme"');
-    expect(one).toContain('aria-label="Which organisation you are in"');
-    /* **And nothing says it can be opened.** A card with one organisation in
-       it and nothing to choose was drawn and rejected: a press that produces
-       no choice teaches people the control is not worth pressing.
-
-       Asked of the control's own tag rather than of the rail: the account
-       button at the foot has `aria-haspopup` of its own, so a whole-rail
-       assertion here would be a test of the wrong element. */
-    expect(control(one)).toMatch(/^<span /);
+    expect(one).toContain('aria-label="Acme"');
+    /* **Pressable, and that is the reversal.** It used to be a `<span>` with
+       one organisation, because a press that produced no choice teaches
+       people the control is not worth pressing. The press does something
+       else now — it opens the Dashboard — which is true whatever the
+       membership count is. */
+    expect(control(one)).toMatch(/^<button /);
     expect(control(one)).not.toContain("aria-haspopup");
-    expect(one).not.toContain('data-testid="org-menu"');
+
+    /* **And the switch is absent, not inert.** One membership is every
+       installation today; a row that opens a card with nothing in it is the
+       rejected design by another route. */
+    const cog = await gear(me([ACME], ACME));
+    expect(cog).not.toContain('data-testid="menu-switch-org"');
+    expect(cog).not.toContain("Switch organisation");
   });
 
   /**
-   * **What arrives at two is the affordance, not the control.** The control
-   * was already there. It becomes a button, gains `aria-haspopup`, and gains
-   * the stacked edge — a sliver of a second mark behind the first, which is
-   * the one thing this redesign draws that was not here before.
+   * **Re-pointed to where the affordance went.**
+   *
+   * It asserted that the top control gained a press, `aria-haspopup` and a
+   * stacked edge — a sliver of a second mark behind the first — the moment
+   * there was a second organisation. The top row is pressable at one
+   * membership now and leads somewhere else, so all three of those would
+   * have been assertions about a control that no longer answers the
+   * question. The stacked mark is deleted with them: a shape saying *there
+   * is more than one of these* on a row that opens the Dashboard is a signal
+   * about something the row does not do.
+   *
+   * What arrives at two is a **row**, and it says the count in words, which
+   * is what the shape was standing in for.
    */
-  it("gains a press and a stacked edge the moment there is a second", async () => {
-    const one = await rail(me([ACME], ACME));
-    const two = await rail(me([ACME, NORTHWIND], ACME));
+  it("gains the switch row at the foot the moment there is a second", async () => {
+    const one = await gear(me([ACME], ACME));
+    const two = await gear(me([ACME, NORTHWIND], ACME));
 
-    expect(two).toContain('data-state="here"');
-    expect(control(two)).toMatch(/^<button /);
-    expect(control(two)).toContain('aria-haspopup="menu"');
-    expect(two).toContain("server-mark");
-    expect(two).toContain("w-[22px]");
+    expect(one).not.toContain('data-testid="menu-switch-org"');
+    expect(two).toContain('data-testid="menu-switch-org"');
+    expect(two).toContain("2 organisations");
 
-    /* The edge, and the fact that it is a shape rather than a hue:
-       `--color-line` is the hairline's own colour and is already in the
-       rail. `STYLE.md` — "anything new is identified by shape, weight, or
-       position — never by a new hue." */
-    expect(two).toContain("border-line");
-    expect(two).toContain("translate(2.5px,-2.5px)");
-    expect(one).not.toContain("translate(2.5px,-2.5px)");
+    /* And the top row is unchanged by the count, in either direction. */
+    const railOne = await rail(me([ACME], ACME));
+    const railTwo = await rail(me([ACME, NORTHWIND], ACME));
+    for (const html of [railOne, railTwo]) {
+      expect(control(html)).toMatch(/^<button /);
+      expect(control(html)).not.toContain("aria-haspopup");
+    }
+    /* The stacked edge, in any spelling: it is the thing a revert brings
+       back and it would be drawn on a row that no longer switches. */
+    for (const html of [railOne, railTwo]) expect(html).not.toContain("translate(2.5px,-2.5px)");
   });
 
   /**
@@ -280,14 +354,29 @@ describe("one organisation", () => {
     expect(orgChrome(read([], null))).toEqual({ at: "unplaced" });
   });
 
-  /* The rail is otherwise untouched: eight destinations and the avatar,
+  /* The rail is otherwise untouched: every destination and the avatar,
      exactly as before. The easy mistake is a control that pushes the
-     destinations down or takes the foot's place. */
+     destinations down or takes the foot's place.
+
+     **Re-pointed, not relaxed.** Four of the six labels it named — Dashboard,
+     Machines, Organisation — stopped being rail rows when the rail went down
+     to four, so naming them would have made this a test about the redesign
+     rather than about the organisation control. It asserts the four that are
+     there, and it asserts the count, so a row quietly going missing under the
+     control still fails here. */
   it("leaves the destinations alone", async () => {
     for (const html of [await rail(me([ACME], ACME)), await rail(me([ACME, NORTHWIND], ACME))]) {
-      for (const label of ["Dashboard", "Tasks", "Artifacts", "Schedules", "Machines", "Organisation"]) {
+      for (const label of ["New", "Tasks", "Artifacts", "Schedules"]) {
         expect(html).toContain(`aria-label="${label}"`);
       }
+      /* Counted inside the rail's own element: the panel beside it draws
+         `.prow` rows too, and the organisation control borrows the row's
+         geometry, so an unscoped count would count both. */
+      /* Counted inside the rail's four-row block: the projects below it and
+         the menus at its foot draw `.prow` rows too, and the organisation
+         control borrows the row's geometry. */
+      const rows = html.slice(html.indexOf('class="flex flex-col gap-px"'));
+      expect(rows.slice(0, rows.indexOf('data-testid="rail-projects"')).match(/class="prow"/g) ?? []).toHaveLength(5);
     }
   });
 });
@@ -310,7 +399,11 @@ describe("the startup window", () => {
        letters, so drawing one from `backend.org`, which the rail is handed
        as a prop and which carries `/bootstrap`'s organisation name, would be
        the guess this state exists to refuse. */
-    expect(html).not.toContain('data-testid="org-control-name"');
+    /* **The row is drawn and carries no name**, which is the state. It used
+       to be asserted by the absence of the `sr-only` span; that span has gone
+       and its absence would have been true of every state. The row's own
+       name slot is what says it. */
+    expect(html).toContain('data-testid="nav-home"');
     expect(html).not.toContain("server-mark");
     expect(name(html)).toBe("");
   });
@@ -390,19 +483,30 @@ describe("revoked", () => {
 
 describe("what survives a switch", () => {
   /**
-   * The destination, and not the object in it. Everything you can be looking
-   * at belongs to the organisation you are leaving — `/sessions/abc` is a 404
-   * in the next one — so the switch goes to the href of the destination you
-   * are in.
+   * The place, and not the object in it. Everything you can be looking at
+   * belongs to the organisation you are leaving — `/sessions/abc` is a 404 in
+   * the next one — so the switch goes to the address of the place you are in.
+   *
+   * **The configuration panes still land on themselves**, which is what they
+   * did when each of them belonged to a rail destination and is the half of
+   * this that the rail going down to four would otherwise have taken. The
+   * Vault is the sharp case: it used to land on People, because People was
+   * what the Organisation destination opened on, and it lands on the Vault
+   * now.
    */
-  it("keeps the destination and drops the object", () => {
+  it("keeps the place and drops the object", () => {
     expect(landing("/sessions/s_1")).toBe("/");
     expect(landing("/")).toBe("/");
     expect(landing("/tasks")).toBe("/tasks");
+    expect(landing("/new")).toBe("/new");
     expect(landing("/configuration/repositories")).toBe("/configuration/repositories");
+    expect(landing("/configuration/vault")).toBe("/configuration/vault");
+    /* An address from an older build resolves the way the page resolves it,
+       rather than landing on a pane that draws nothing. */
+    expect(landing("/configuration/skills")).toBe("/configuration/plugins");
     expect(landing("/artifacts/a_1")).toBe("/artifacts");
-    /* A screen that is nobody's destination lands on the Dashboard rather
-       than on a blank rail. */
+    /* A screen that is nobody's lands on the Dashboard rather than on a
+       blank rail. */
     expect(landing("/account")).toBe("/");
   });
 
@@ -460,9 +564,30 @@ describe("another tab of this browser switched", () => {
   });
 });
 
-/** The name the rail actually drew, read back out of the markup. */
+/**
+ * The name the rail actually drew, read back out of the markup.
+ *
+ * **It read a hidden copy of the name and now reads the visible one, which is
+ * the whole of what it was always claiming to do.** `OrgRow` drew the name
+ * twice — once as the row's text and once `sr-only` under
+ * `org-control-name` — and this matched only the second. QA proved what that
+ * cost: replacing the *visible* name with a literal left all 3,226 tests
+ * green, including the one directly above whose entire subject is the rail
+ * naming the wrong organisation after a switch. The hidden span is deleted
+ * and this reads the row.
+ *
+ * Scoped to the organisation row rather than matched loosely, because `.nm`
+ * is the name slot on every row in the rail — the four destinations, the
+ * projects, the person at the foot. An unscoped match would read whichever
+ * came first and pass for the wrong reason, which is the same defect wearing
+ * different clothes.
+ */
 function name(html: string): string {
-  return html.match(/data-testid="org-control-name"[^>]*>([^<]*)</)?.[1] ?? "";
+  const at = html.indexOf('data-testid="nav-home"');
+  if (at === -1) return "";
+  const next = html.indexOf('data-testid="nav-new"', at);
+  const row = html.slice(at, next === -1 ? undefined : next);
+  return row.match(/<span class="nm[^"]*">([^<]*)</)?.[1] ?? "";
 }
 
 /** The monogram beside it. */
@@ -474,13 +599,13 @@ function mark(html: string): string {
  * The control's own opening tag.
  *
  * Whether it is a button and whether it offers to open something are facts
- * about **this** element, and the rail has eight other buttons in it — one of
- * which, the account, legitimately carries `aria-haspopup`. A whole-rail
- * assertion about that attribute is a test of the wrong element that happens
- * to pass.
+ * about **this** element, and the rail has six other buttons in it — two of
+ * which, the person's row and the gear, legitimately carry `aria-haspopup`.
+ * A whole-rail assertion about that attribute is a test of the wrong element
+ * that happens to pass.
  */
 function control(html: string): string {
-  return html.match(/<[a-z]+ data-testid="org-control"[^>]*>/)?.[0] ?? "";
+  return html.match(/<[a-z]+ data-testid="nav-home"[^>]*>/)?.[0] ?? "";
 }
 
 /* ── 6 · The popover, in each of its states ───────────────────────────── */

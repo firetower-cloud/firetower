@@ -34,12 +34,12 @@
 
 @theme {
   /* ── The native layer ──────────────────────────────────────────
-     A macOS sidebar is translucent, and `--color-panel` is not — it is
-     #111113 and the system is built on it being exactly that. So the rail
-     gets a *variant* rather than a redefinition: the same value at reduced
-     alpha, over which the window's own vibrancy shows through. The web build
-     never sees this and stays opaque. */
-  --color-panel-vibrant: rgb(17 17 19 / 0.72);
+     A macOS surface is translucent and `--color-panel` is not — it is #111113
+     and the system is built on it being exactly that — so anything that wants
+     the window's vibrancy behind it gets a *variant* rather than a
+     redefinition. `--color-panel-vibrant` was that variant and has gone with
+     its one reader: the floating preview the collapsed rail opened under the
+     pointer. The strip is the same idea and still drawn. */
   --color-strip: rgb(11 11 12 / 0.82);
 
   /* Chrome. The width is fixed by AppKit, not by taste: 78px is how much room
@@ -48,16 +48,22 @@
   --chrome-title: 40px;
   --chrome-lights: 78px;
 
-  /* The rail, and the panel beside it. 50px holds the 34px `.rbtn` with 8px
-     each side, and that 8px is the whole gap to whatever is next: the sheet
-     sits straight against the rail when the panel is collapsed, and the
-     pinned panel carries the same 8px on its own far side (`RailPanel`). It
-     was 62px around a button that had shrunk from 42 to 34, plus the sheet's
-     own 8px — 22px from the icons to the sheet. 252px is a workspace name and
-     a timestamp without either of them truncating at the widths people
-     actually use. */
-  --rail: 50px;
+  /* **The rail is the panel's width, from one declaration.** 252px is a
+     workspace name and a timestamp without either of them truncating at the
+     widths people actually use, and it is what the second panel has always
+     been.
+
+     It was 50px: enough for a 34px `.rbtn` with 8px each side, and no more,
+     which is why a destination had no label under it and the panel beside it
+     had to carry everything a name would have said. The owner asked for one
+     always-open menu instead of the pair, so the rail took the width and the
+     labels came with it.
+
+     `--panel` is still read by `RailPanel` and is removed with it; until then
+     this is a reference rather than a copy, so there is no second number to
+     update and no way for the two to drift. */
   --panel: 252px;
+  --rail: var(--panel);
 
   /* ── What covers what ──────────────────────────────────────────
      **Eight numbers, named, because there were four spellings of "a modal
@@ -193,6 +199,14 @@
   --row: 42px;         /* 40 → 42: a name and a sub-line each gained a pixel */
   --row-tight: 36px;   /* 34 → 36, which is what the panel row is drawn at */
   --control: 30px;     /* unchanged — the drawing grew the label, not the box */
+
+  /* **The faint wash a control in the rail takes, hovered or held open.** It
+     was declared inside `.rbtn`, which was fine while the rail was four
+     identical squares and nothing else. The rail is a menu now and three more
+     things take the same ground — the organisation row at the top, the person
+     row at the foot and the gear beside it — so it is a token rather than a
+     property of one class, read by all four and declared once. */
+  --rbtn-ground: rgb(255 255 255 / 0.06);
 }
 
 /* ── The native layer, in light ─────────────────────────────────────────
@@ -295,7 +309,7 @@
 }
 
 [data-theme="light"] {
-  --color-panel-vibrant: rgb(255 255 255 / 0.72);
+  --rbtn-ground: rgb(22 22 23 / 0.05);
   --color-strip: rgb(236 238 241 / 0.82);
 
   /* **R = G, like the other nine.** The drawing's palette pass moved every
@@ -457,12 +471,6 @@
     transition:
       background var(--dur-native) var(--ease-swift),
       color var(--dur-native) var(--ease-swift);
-    /* The one ground a rail button takes, hovered or current — a faint wash
-       in the ink. One value read by both rules, so the two cannot drift. */
-    --rbtn-ground: rgb(255 255 255 / 0.06);
-  }
-  [data-theme="light"] .rbtn {
-    --rbtn-ground: rgb(22 22 23 / 0.05);
   }
   /* **Hover does not apply to the destination you are already on.**
      `[data-theme="light"] .rbtn:hover` has three compound parts against
@@ -514,6 +522,134 @@
     border-radius: 99px;
     background: var(--color-text);
     box-shadow: 0 0 0 2px var(--color-ground);
+  }
+
+  /* ── The organisation row, at the top of the rail ──────────────
+     **Every class in this family is prefixed `r`.** `foot`, `who` and
+     `elsewhere` are each already worn by two or three other screens — the
+     mobile-app dialog's footer, the workbench's author column, the Home
+     page's elsewhere note — and a bare name here would have restyled all of
+     them from a stylesheet none of them reads. `get-the-mobile-app.test.tsx`
+     catches exactly that and did.
+     The mark, the organisation's name, and the Dashboard behind it. The row
+     shape `.prow` has, with the name at the heavier weight: it is the one
+     row in the rail that names where you *are* rather than where you can go,
+     so it reads as a head without being drawn as one. */
+  .rbrand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-height: var(--row-tight);
+    padding: 5px 9px;
+    border-radius: 9px;
+    color: var(--color-text);
+    text-align: left;
+    transition: background var(--dur-native) var(--ease-swift);
+  }
+  .rbrand:hover {
+    background: var(--rbtn-ground);
+  }
+  .rbrand[aria-current="true"] {
+    background: var(--color-panel);
+    color: var(--color-bone);
+  }
+  .rbrand .nm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: var(--font-weight-mid);
+    letter-spacing: -0.008em;
+    color: var(--color-bone);
+  }
+
+  /* ── The rail's foot: who you are, and the overflow ────────────
+     Two targets in one row, which is the shape a project head already uses.
+     The person's row takes the width and the gear takes a square, because
+     one of them has a name to show and the other has a glyph everybody
+     already knows. */
+  .rfoot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 6px;
+    padding-top: 7px;
+    border-top: 1px solid var(--color-line-soft);
+  }
+  .rwho {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex: 1;
+    min-width: 0;
+    min-height: var(--row-tight);
+    padding: 5px 9px;
+    border-radius: 9px;
+    transition: background var(--dur-native) var(--ease-swift);
+  }
+  .rwho:hover,
+  .rwho[aria-expanded="true"] {
+    background: var(--rbtn-ground);
+  }
+  .rwho .av {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 99px;
+    background: var(--color-raise);
+    color: var(--color-dim);
+    font-size: var(--text-micro);
+    font-weight: var(--font-weight-mid);
+  }
+  .rwho:hover .av,
+  .rwho[aria-expanded="true"] .av {
+    color: var(--color-bone);
+  }
+  /* The two marks the avatar may draw, and no third. `ProfileMenu.tsx` holds
+     the rule about what may set them; this only places them. */
+  .rwho .av .news {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+  }
+  .rwho .av .wait {
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: var(--color-ember);
+    box-shadow: 0 0 0 2px var(--color-ground);
+  }
+  .rwho .nm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--color-text);
+  }
+  .rcog {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    color: var(--color-mute);
+    transition:
+      background var(--dur-native) var(--ease-swift),
+      color var(--dur-native) var(--ease-swift);
+  }
+  .rcog:hover,
+  .rcog[aria-expanded="true"] {
+    background: var(--rbtn-ground);
+    color: var(--color-bone);
   }
 
   /* ── A section label ───────────────────────────────────────────
@@ -700,6 +836,31 @@
     background: var(--color-panel);
     color: var(--color-bone);
   }
+  /* **The two slots a row is made of.** The icon keeps its own column so the
+     names line up whether or not a row has one, and the name is the part that
+     gives way when the row is too narrow — a truncated label is readable and
+     a wrapped one changes the row's height.
+
+     They were written at each call site as utilities while the panel was the
+     only thing drawing rows. The rail, the Settings menu and the two foot
+     menus all draw them now, so the shape is said once here. */
+  .prow .ic,
+  .mrow .ic {
+    display: grid;
+    place-items: center;
+    flex: none;
+    color: var(--color-mute);
+  }
+  .prow[aria-current="true"] .ic {
+    color: var(--color-bone);
+  }
+  .prow .nm,
+  .mrow .nm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   /* A menu sits on `--color-raise` already, so its hover has to be the next
      step up rather than the same one. */
   .mrow {
@@ -708,24 +869,6 @@
   }
   .mrow:hover {
     background: var(--color-overlay);
-  }
-
-  /* The panel floating over the sheet rather than beside it: collapsed, and
-     previewing. It is the one translucent surface in the window that is not
-     the window's own vibrancy, so it is also the one that has to answer
-     `prefers-reduced-transparency` — see the foot of this file. */
-  .panel-float {
-    background: var(--color-panel-vibrant);
-    backdrop-filter: blur(28px) saturate(180%);
-    border-radius: var(--radius-sheet);
-    box-shadow: var(--shadow-float);
-    animation: panel-in 220ms var(--ease-swift);
-  }
-  @keyframes panel-in {
-    from {
-      opacity: 0;
-      transform: translateX(-14px) scale(0.985);
-    }
   }
 
   /* ── Waiting on you ────────────────────────────────────────────
@@ -2131,7 +2274,6 @@
 /* Off macOS there is no vibrancy to show through and no traffic lights to
    leave room for: the panels are solid and the title bar starts at the edge. */
 html:not([data-platform="macos"]) {
-  --color-panel-vibrant: var(--color-panel);
   --color-strip: var(--color-panel);
   --chrome-lights: 0.75rem;
 }
@@ -2152,15 +2294,13 @@ html[data-shell="browser"] {
 }
 
 /* **And what the bar used to provide, the top of the page now has to.** With
-   the title bar gone the rail's first destination and the panel's own name sat
-   hard against the edge of the viewport — in a window they never do, because
-   40px of chrome is above them. Nothing here is needed in the app, where that
-   bar still draws, so both are scoped to a tab. */
+   the title bar gone the rail's first row sat hard against the edge of the
+   viewport — in a window it never does, because 40px of chrome is above it.
+   Nothing here is needed in the app, where that bar still draws, so it is
+   scoped to a tab. `.rhead` had the same rule and went with the second
+   panel's head. */
 html[data-shell="browser"] .rail {
   padding-top: 12px;
-}
-html[data-shell="browser"] .rhead {
-  margin-top: 6px;
 }
 /* The sheet too. In a window the title bar is above it, so its top edge meets
    chrome and its rounded corner reads; in a tab it ran into the top of the
@@ -2171,14 +2311,6 @@ html[data-shell="browser"] .rhead {
 html[data-shell="browser"] .sheet {
   margin-top: --spacing(2);
 }
-/* And the panel that floats over it when the rail is hovered, whose top edge
-   would otherwise sit 8px above the sheet's. Unlayered, so it outranks the
-   `top-0` utility it is drawn with; the window keeps that, where both meet
-   the title bar. */
-html[data-shell="browser"] .panel-float {
-  top: --spacing(2);
-}
-
 /* With the walk stopped, working would be a solid square — the one shape the
    glyph never makes, and no longer one of the family. It keeps a quadrant
    away, and the glow does the work the movement was doing. */
@@ -2203,16 +2335,12 @@ html[data-shell="browser"] .panel-float {
   }
 }
 
-/* Asked for less transparency, which is a request and not a preference.
-   The floating panel is the only surface in the window that is translucent of
-   its own accord — everything else is the window's vibrancy, which AppKit
-   turns off for the same setting without being asked. */
-@media (prefers-reduced-transparency: reduce) {
-  .panel-float {
-    background: var(--color-panel);
-    backdrop-filter: none;
-  }
-}
+/* **Nothing here asks for less transparency any more**, and the absence is
+   deliberate rather than an oversight. The floating panel was the only
+   surface in the window translucent of its own accord; it was the preview a
+   collapsed rail opened under the pointer, and both have gone. Everything
+   else is the window's own vibrancy, which AppKit turns off for this setting
+   without being asked. */
 
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -3250,24 +3378,10 @@ html[data-shell="browser"] .panel-float {
     margin-top: 20px;
   }
 
-  /* ── ⌘K, and its footer ──────────────────────────────────────────
-     The one fact about this list that is not obvious is that it spans every
-     connected Firetower, so the footer says it — beside the three keys, which
-     are the other thing a palette has to teach once. */
-  .klab {
-    padding: 10px 10px 4px;
-    font-size: 0.78125rem;
-    color: var(--color-mute);
-  }
-  .kfoot {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 9px 14px;
-    border-top: 1px solid var(--color-line);
-    font-size: 0.78125rem;
-    color: var(--color-mute);
-  }
+  /* **`.klab` and `.kfoot` have gone with ⌘K.** They were the palette's group
+     heading and the footer that taught its three keys and said the list spans
+     every connected Firetower. The palette is deleted; `.keycap` is not, and
+     is still worn by the composer and the mention menu. */
 
   /* ── Getting in ──────────────────────────────────────────────────
      The first thing anybody sees. One question at a time, and never two at
@@ -6611,20 +6725,11 @@ html[data-shell="browser"] .panel-float {
     color: var(--color-dim);
   }
 
-  /* ── The workspaces panel — proposition C ──────────────────────
-     Flat and status-ordered rather than status-grouped: one hairline and a
-     word where the band turns, not a section. A grouped list reorders under
-     the pointer — the row you reached for jumps elsewhere the moment its
-     state changes — which is why the grouped proposition was not shipped.
-
-     **The switch gets a row of its own.** At 252px the header already
-     carries a name, a search and a collapse, and "Repository" is the longest
-     realistic label; a fourth thing on that line is what overlapped the
-     title. Measure at that label, not at "Status". */
-  .pswitch {
-    padding: 2px 8px 8px;
-    flex: none;
-  }
+  /* **There is no grouping switch, so there is no row for one.** `.pswitch`
+     held it apart from the panel's header, because at 252px a fourth thing on
+     that line overlapped the title. The three bandings became one and the
+     control went; `.seg2` below is still the segmented shape and is still
+     worn elsewhere. */
   .seg2 {
     display: inline-flex;
     gap: 2px;
@@ -6803,31 +6908,11 @@ html[data-shell="browser"] .panel-float {
     color: var(--color-mute);
   }
 
-  .prepo {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 14px 9px 4px;
-    font-size: 0.84375rem; /* 13.5px */
-    color: var(--color-dim);
-  }
-  .prepo > span:first-of-type {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .prepo .n {
-    margin-left: auto;
-    flex: none;
-    font-size: 0.78125rem; /* 12.5px */
-    color: var(--color-mute);
-    font-variant-numeric: tabular-nums;
-  }
-  .prepo svg {
-    flex: none;
-    color: var(--color-mute);
-  }
+  /* **`.prepo` has gone with the Repository banding.** It was the heading
+     over a run of rows sharing a repository — a name, a count and a folder
+     glyph — and the banding that drew it is given up deliberately. The
+     specification names it under *what is deliberately given up*. */
+
 
   /* The mark's column is held whether or not there is a mark in it, so a
      capped row does not shift its name left of the rows above.

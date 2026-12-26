@@ -190,9 +190,15 @@ export function Shell({
         const k = e.key.toLowerCase();
         // Paste: the browser's, and nobody else's business.
         if (k === "v") return false;
-        /* Ours — and stopped here, so the palette's ⌘K and the rest of the
-           app's shortcuts never hear them. ⌘J goes on up: it is the panel's.
-           Which of the three is ours is `terminalKey` above. */
+        /* Ours — and stopped here, so the rest of the app's shortcuts never
+           hear them. ⌘J goes on up: it is the panel's. Which of the three is
+           ours is `terminalKey` above.
+
+           **⌘K is the terminal's outright now.** It used to be shared: here
+           it cleared the buffer and everywhere else it opened the palette,
+           which is why the claim had to be stopped at this boundary. The
+           palette has gone and nothing above listens for it, so the sharing
+           is over and the clearing is unchanged. */
         const claimed = terminalKey(k, installedApp());
         /* Copy with nothing selected is not a copy. Handing it back means the
            app's own ⌘C still reaches whatever else on the page has a

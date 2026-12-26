@@ -1,7 +1,8 @@
 /**
  * The People pane: what each role actually finds on it.
  *
- * **The defect this is written against is the one ⌘8 exists to avoid.** There
+ * **The defect this is written against is the one the People pane exists to
+ * avoid.** There
  * are two ways to list people and they are not interchangeable: the colleague
  * list is any signed-in user's and carries a name and an id, and the
  * organisation's user list is administrators-only and answers a member with a
@@ -149,7 +150,7 @@ describe("what an administrator finds", () => {
 /**
  * **The trap, from the member's side.**
  *
- * A member pressing ⌘8 must find a populated, useful, read-only surface. The
+ * A member opening People must find a populated, useful, read-only surface. The
  * row is thinner — a face, a name, a handle, and *you* against themselves —
  * because the server will not tell a member a colleague's role, address or
  * switched-off state, and that is exactly the row that already shipped here.

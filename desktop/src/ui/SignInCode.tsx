@@ -202,7 +202,7 @@ export function SecondStep({
  *
  * Three things together, because the labels alone are not enough:
  *
- * - A **group with a name**, [`CODE_FIELD`] — the shape `RailPanel`'s
+ * - A **group with a name**, [`CODE_FIELD`] — the shape the rail's
  *   `.seg2` already uses for a set of controls that answer one question.
  * - Each box **says which digit it is**. Eight controls all called *edit* is
  *   the thing this avoids: there would be no way to hear where you are.

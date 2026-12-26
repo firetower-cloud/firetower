@@ -410,7 +410,14 @@ describe("the door", () => {
     /* The rail is not drawn, which the drawing's state table says as
        *absent* rather than as a styling note: with no organisation there is
        no mark to put in it. */
-    expect(html).not.toContain('data-testid="org-control"');
+    /* **Re-pointed: `org-control` has not been rendered by anything since
+       the organisation became a row.** The testid is `nav-home` now, and the
+       old string never matched `org-control-name` either — the closing quote
+       stops it — so this assertion has been true of every render for the
+       wrong reason. The rail itself is named as well as the row, because
+       *the rail is not drawn* is the claim. */
+    expect(html).not.toContain('data-testid="nav-home"');
+    expect(html).not.toContain('data-testid="nav-rail"');
 
     /* **And the line that said where the money goes is gone.**
        `You pay for it on firetower.com.` stopped being true when the control

@@ -8,10 +8,11 @@
  * `identity.ts` and `measure.ts` are ported the same way — so the rule is
  * written down rather than enforced.
  *
- * **Two deliberate differences, and they are the whole of the divergence.**
- * The desk has `switchTo`, which is a ⌘K command and there is no palette
- * here. This has the sheet's title and the row under its rule, which the
- * desk's popover does not carry — in a window the title bar already asks
+ * **One deliberate difference, and it is the whole of the divergence.** The
+ * desk used to have `switchTo` as well — one `⌘K` row per other membership —
+ * and it went when the desk's palette was removed, so neither client declares
+ * it now. What is left is the sheet's title and the row under its rule, which
+ * the desk's popover does not carry — in a window the title bar already asks
  * which Firetower and in a browser there is nothing to ask, while a phone has
  * no title bar and this sheet is the only place that question has.
  *

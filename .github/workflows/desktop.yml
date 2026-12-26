@@ -87,18 +87,34 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: depot-macos-latest
-            platform: mac
-            args: --target universal-apple-darwin --bundles app --config src-tauri/unsigned.conf.json
-            artifact: firetower-macos
-            glob: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-          - os: depot-windows-2022
-            platform: windows
-            args: --bundles nsis,msi --config src-tauri/unsigned.conf.json
-            artifact: firetower-windows
-            glob: |
-              desktop/src-tauri/target/release/bundle/nsis/*.exe
-              desktop/src-tauri/target/release/bundle/msi/*.msi
+          # **macOS and Windows are not built here any more.** Firetower ships
+          # to the browser. `desktop/` stays, because it is how the web
+          # application is wrapped — but no installer comes out of it.
+          #
+          # This removes two jobs that had already stopped producing anything.
+          # `desktop-v0.53.0` through `desktop-v0.63.0` carry no assets at all;
+          # the last tag with installers on it is `desktop-v0.52.0`, on 14
+          # December, and general access still serves 0.46.0 from 4 December.
+          # The signing legs sit behind a manual approval nobody has given for
+          # eleven releases. So no one loses an update they were getting.
+          #
+          # The macOS leg was also red, and the cause is recorded here because
+          # it is not this repository's fault and the next person should not
+          # re-diagnose it. A restored `target/release/deps` held proc-macro
+          # `.dylib`s the runner could no longer load — *mis-aligned LINKEDIT
+          # string pool* out of `dlopen`, failing `darling`, then `zerofrom`.
+          # `cargo clippy` and `cargo test` passed in the same job because they
+          # build into `target/debug`; the corruption was only in `release`,
+          # which the job never wrote and could only have restored. Bumping
+          # `prefix-key` did not clear it, which places the bad objects in the
+          # runner's own volume cache rather than in the one the action keys.
+          #
+          # Linux stays, and that matters more than it looks: `desktop/src-tauri`
+          # is **not** in the Cargo workspace (`Cargo.toml` is `members =
+          # ["crates/*"]`), so the clippy and test steps below are the only
+          # thing that lints it anywhere. Deleting the Linux leg too would
+          # leave that crate with no CI at all.
+          #
           # 22.04 and not 24.04 on purpose. glibc is forward- but not
           # backward-compatible, so the oldest distribution we build on is the
           # oldest one the `.deb` installs on — building on 24.04 would refuse
@@ -149,11 +165,23 @@ jobs:
         with:
           components: clippy
       # Both halves of the universal binary, whatever the runner came with.
-      - if: matrix.platform == 'mac'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: desktop/src-tauri
+          # **Bumped to throw away a poisoned macOS cache, and it has to stay
+          # bumpable.** A restored `target/` carried proc-macro `.dylib`s the
+          # runner could no longer load — *mis-aligned LINKEDIT string pool*
+          # out of `dlopen`, which failed `darling`, then `zerofrom` for a
+          # missing derive, then the `aarch64-apple-darwin` binary. Built
+          # under one runner image, restored under another.
+          #
+          # Re-running does not clear it: the second attempt restores the same
+          # objects and fails identically, which is how this was told apart
+          # from a flake. These runners keep their own cache, so it cannot be
+          # evicted with `gh api .../actions/caches` — the key is the only
+          # handle there is. Bump the number if the same `dlopen` error
+          # returns.
+          prefix-key: v2-rust
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm tsc --noEmit
@@ -192,15 +220,6 @@ jobs:
       - if: matrix.platform == 'linux'
         run: $GITHUB_WORKSPACE/.github/scripts/appimage-guard.sh src-tauri/target/release/bundle/appimage/*.AppImage
 
-      # Tauri's own DMG script arranges the window through Finder, which a
-      # build machine has no session for; this assembles the image instead.
-      - if: matrix.platform == 'mac'
-        shell: bash
-        run: |
-          bundle=src-tauri/target/universal-apple-darwin/release/bundle
-          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          scripts/make-dmg.sh "$bundle/macos/Firetower.app" \
-            "$bundle/dmg/Firetower_${version}_macos.dmg"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ matrix.artifact }}

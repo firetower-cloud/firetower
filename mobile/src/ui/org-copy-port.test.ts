@@ -22,7 +22,12 @@
  * Listed here, so adding a third is a decision somebody writes down rather
  * than a drift nobody sees:
  *
- * * `switchTo` is the desk's. It is a ⌘K command and the phone has no palette.
+ * * `switchTo` **was** the desk's: one `⌘K` row per other membership, which
+ *   this client had no palette to draw. The desk has no palette either now —
+ *   it was removed with the chord that opened it — so the string is declared
+ *   by neither and the desk-only list is empty. Kept as a sentence rather
+ *   than deleted, because an empty list with no explanation reads as one
+ *   nobody has filled in.
  * * `ORGANISATIONS`, `FIRETOWERS` and `connected` are the phone's. Its sheet
  *   needs a title and carries the row to the fleet, which the desk's popover
  *   does not — in a window the title bar already asks which Firetower, and in
@@ -52,8 +57,8 @@ import { describe, expect, it } from "vitest";
 const DESK = new URL("../../../desktop/src/ui/org-copy.ts", import.meta.url);
 const PHONE = new URL("../../../mobile/src/ui/org-copy.ts", import.meta.url);
 
-/** Only the desk declares these. */
-const DESK_ONLY = ["switchTo"];
+/** Only the desk declares these. Empty since `switchTo` went with ⌘K. */
+const DESK_ONLY: string[] = [];
 /** Only the phone does. */
 const PHONE_ONLY = ["ORGANISATIONS", "FIRETOWERS", "connected"];
 

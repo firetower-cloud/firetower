@@ -57,6 +57,7 @@ import { forgetConversations } from "~/api/conversation";
 import { ApiError } from "~/client/http";
 import { navigate, usePathname } from "~/shims/next-navigation";
 import { DESTINATIONS, destinationAt } from "~/ui/destinations";
+import { paneAt } from "~/ui/config/panes";
 
 /** One organisation a person belongs to, and what they are in it. */
 export type Org = Membership;
@@ -171,8 +172,25 @@ export function orgChrome(read: OrgRead): OrgChrome {
   return { at: "nothing" };
 }
 
-/** Where a switch lands: the destination you are in, at its own address. */
+/**
+ * Where a switch lands: the place you are in, at its own address.
+ *
+ * **A configuration pane is answered by name rather than by its destination.**
+ * It used to be the same lookup as everything else — the pane belonged to a
+ * rail destination and the destination had an href — and that stopped being
+ * true when the rail went down to four: the panes are the Settings page's now
+ * and no row in `DESTINATIONS` carries one. Left as it was, every pane would
+ * have landed on the Dashboard, so somebody switching organisation from People
+ * would arrive somewhere they did not ask for.
+ *
+ * Answering `paneAt` is a slightly better promise than the one it replaces:
+ * you keep the pane you were on rather than the opening pane of whatever
+ * owned it. Every pane exists in every organisation, and the two that are
+ * conditional are refused by `Configuration.tsx` into a pane that is not — so
+ * this cannot land anybody on a screen they may not see.
+ */
 export function landing(path: string): string {
+  if (path.startsWith("/configuration")) return `/configuration/${paneAt(path)}`;
   const at = destinationAt(path);
   return DESTINATIONS.find((d) => d.id === at)?.href ?? "/";
 }
@@ -276,9 +294,9 @@ export function useSeveralOrganisations(): boolean {
 /**
  * Holds the switch for everything that can start one.
  *
- * The rail's control, the palette's commands and the surface that replaces
- * the work when a membership ends are three doors to one act, and a switch
- * started at any of them has to look the same.
+ * The gear's *Switch organisation* row at the foot of the rail and the
+ * surface that replaces the work when a membership ends are two doors to one
+ * act, and a switch started at either has to look the same.
  */
 export function OrgProvider({
   backendId,
