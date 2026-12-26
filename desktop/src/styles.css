@@ -869,18 +869,40 @@
 
      Hovering either one lights the row, because a pair that highlights only
      under half of itself reads as two rows that happen to touch. */
+  /* **One pill, with the control inside it.** The pair carries the row's
+     shape — the height, the radius and the background — and the `.prow`
+     inside it goes transparent. Drawn the other way round, as two boxes side
+     by side each with its own background, the `+` read as a second button
+     bolted on and the row looked taller than the ones above it. It is one
+     place you can press in two spots, and it has to look like one.
+
+     The right padding is the row's own, moved out here, so the `+` sits
+     inside the pill's edge instead of beyond it. */
   .prowpair {
     display: flex;
     align-items: center;
-    gap: 2px;
     width: 100%;
+    min-height: 36px;
+    padding-right: 5px;
+    border-radius: 9px;
+    transition: background var(--dur-native) var(--ease-swift);
   }
   .prowpair .prow {
     min-width: 0;
     flex: 1;
+    padding-right: 5px;
   }
-  .prowpair:hover .prow {
+  /* The pair owns the background now, so the row must not paint its own on
+     top — including when it is the current destination. */
+  .prowpair .prow:hover,
+  .prowpair .prow[aria-current="true"] {
+    background: none;
+  }
+  .prowpair:hover {
     background: color-mix(in srgb, var(--color-raise) 70%, transparent);
+  }
+  .prowpair:has(.prow[aria-current="true"]) {
+    background: var(--color-panel);
   }
   /* **Quiet until pointed at, and never pointer-only.** `.r .hov` states this
      rule for a list row and states why: opacity rather than `display`, so the
