@@ -91,13 +91,21 @@ export function Onboarding({
    * it is index 0, so `hasBack` and `counted` are false and the header is the
    * mark alone. `Connect` mounts this surface for the door without having a
    * step to go back to or a session to leave.
+   *
+   * **No handler, no control.** A step that has a position to go back to can
+   * still withhold the way there, and one does: `pay`, while a payment is
+   * being recorded. `BuyOrganisation` took the chevron away for that window
+   * and said why — a browser coming back from the provider has been charged
+   * and is waiting for it to be written down, and leaving the screen mid-write
+   * is the one navigation on this flow that can lose money. Drawing a button
+   * whose handler is absent would be the same trap with a dead control on it.
    */
   onBack?: () => void;
   onSignOut?: () => void;
   /** The live step's own body. */
   children: React.ReactNode;
 }) {
-  const back = hasBack(step, own);
+  const back = hasBack(step, own) && !!onBack;
   /* **Past `where`**, which is index 2 — the card has nothing to say before
      something has been decided, and an empty card over the tower is a panel
      describing nothing. The other half of the prototype's condition, *not

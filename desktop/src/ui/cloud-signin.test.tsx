@@ -56,6 +56,7 @@ import {
   SIGN_SUB,
   TERMS,
 } from "~/ui/onboarding/onboarding-copy";
+import { CHECK_YOUR_EMAIL, RUN_ANY_CODING_AGENT, SIGN_IN_TO_FIRETOWER } from "~/ui/signin-copy";
 import type { Bootstrap } from "~/probe";
 
 const URL_ = "https://cloud.usefiretower.test";
@@ -76,6 +77,17 @@ const SELF_HOSTED: Bootstrap = {
   organization: "West Labs",
   authModes: ["password", "code+password"],
 };
+/**
+ * **A self-hosted installation that signs people in with emailed codes.**
+ *
+ * The deployment this file did not have, and the one that broke. Every
+ * self-hosted fixture here answered `password` or `code+password`, so
+ * `atTheDoor` was false for all of them and standing in for *is this the
+ * cloud* looked sound. An installation can be configured for `code` alone;
+ * then it is passwordless **and** sells nothing, and the two questions come
+ * apart.
+ */
+const SELF_HOSTED_CODE: Bootstrap = { ...SELF_HOSTED, authModes: ["code"] };
 
 /* ── The control plane, scripted ──────────────────────────────────────── */
 
@@ -536,14 +548,91 @@ describe("the frame the door is drawn in", () => {
    * would break this is somebody widening it to mean *is a browser* rather
    * than *signs in without a password*.
    */
-  it.each([["password"], ["password", "code+password"], ["code+password"]])(
-    "never draws the tower for a deployment offering %s",
+  it.each([
+    ["password"],
+    ["password", "code+password"],
+    ["code+password"],
+    /* **The three that were missing, and the first of them broke.** Every
+       mode set here lacked `code` and `google`, so `atTheDoor` was false
+       for all of them and the assertion held without ever reaching the
+       condition it is about. A self-hosted installation configured for
+       emailed codes is passwordless **and** sells nothing, and it drew the
+       tower. */
+    ["code"],
+    ["code", "google"],
+    ["google"],
+  ])("never draws the tower for a deployment offering %s", (...modes) => {
+    const boot: Bootstrap = { ...SELF_HOSTED, authModes: modes };
+    expect(onTheTower(boot, undefined)).toBe(false);
+    expect(onTheTower(boot, BACK)).toBe(false);
+  });
+
+  /**
+   * **The control on the three new rows**, without which they hold for an
+   * `onTheTower` that had stopped answering true to anybody. The same mode
+   * sets, on a deployment that sells organisations.
+   */
+  it.each([["code"], ["code", "google"], ["google"]])(
+    "still draws it on a cloud deployment offering %s",
     (...modes) => {
-      const boot: Bootstrap = { ...SELF_HOSTED, authModes: modes };
-      expect(onTheTower(boot, undefined)).toBe(false);
-      expect(onTheTower(boot, BACK)).toBe(false);
+      expect(onTheTower({ ...CLOUD, authModes: modes }, undefined)).toBe(true);
     },
   );
+
+  /**
+   * **A self-hoster's door says what it has always said.**
+   *
+   * The door's two lines moved to `onboarding-copy.ts` for the cloud and
+   * were then drawn unconditionally, so an installation using emailed codes
+   * was told its agents run *on a machine that stays awake when your laptop
+   * doesn't* — the cloud's own sentence about a product it does not have.
+   * What it said before this release, and says again, is *Run any coding
+   * agent, on your own servers*.
+   *
+   * Both halves of every pair in the same test: *the cloud line is absent*
+   * holds for a door that draws nothing, and *the self-hosted line is
+   * present* holds for one that draws both.
+   */
+  it("draws the cloud's two lines where organisations are sold", () => {
+    const html = draw({ at: "door" }, CLOUD);
+    expect(html).toContain(SIGN_HEADING);
+    expect(html).toContain(SIGN_SUB);
+    expect(html).not.toContain(SIGN_IN_TO_FIRETOWER);
+    expect(html).not.toContain(RUN_ANY_CODING_AGENT);
+  });
+
+  it("draws the self-hoster's where nothing is sold", () => {
+    const html = draw({ at: "door" }, SELF_HOSTED_CODE);
+    expect(html).toContain(SIGN_IN_TO_FIRETOWER);
+    expect(html).toContain(RUN_ANY_CODING_AGENT);
+    expect(html).not.toContain(SIGN_HEADING);
+    expect(html).not.toContain(SIGN_SUB);
+    /* The door still works — this deployment does sign people in with a
+       code, and the control for it is there. What changed is the sentence
+       over it, and nothing else. */
+    expect(html).toContain(EMAIL_ME_A_CODE);
+    /* And no tower in the markup, which is the frame's half of the same
+       mistake. */
+    expect(html).not.toContain('class="sc"');
+    expect(html).not.toContain('data-testid="onboarding"');
+  });
+
+  /** The same fork on the second screen, where the code is typed. */
+  it("says the deployment's own thing on the code screen too", () => {
+    const sent: Door = { at: "sent", email: ANA, expiresInSeconds: 600 };
+    const cloud = draw(sent, CLOUD);
+    expect(cloud).toContain(SIGN_HEADING);
+    expect(cloud).toContain(ENTER_THE_CODE);
+    expect(cloud).not.toContain(CHECK_YOUR_EMAIL);
+
+    const own = draw(sent, SELF_HOSTED_CODE);
+    expect(own).toContain(CHECK_YOUR_EMAIL);
+    expect(own).not.toContain(SIGN_HEADING);
+    expect(own).not.toContain(ENTER_THE_CODE);
+    /* The address and the expiry stay on both: they are facts about this
+       attempt rather than about the deployment. */
+    expect(own).toContain(ANA);
+  });
 
   /**
    * The panel naming which Firetower this is goes with the frame.

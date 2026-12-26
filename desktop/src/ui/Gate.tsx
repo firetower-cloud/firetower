@@ -206,12 +206,48 @@ export function Gate({
   /* **The one branch that mounts the new onboarding, and the hold in front
    * of it.** T10.
    *
-   * `beforeTheProduct` is every state that draws one of the four screens
-   * below rather than the work: in no organisation, in one nobody has paid
-   * for, in one that has not finished being set up, or back from the
-   * provider with a payment to record. It is the union of the conditions on
-   * the three branches underneath, written once so that what is held and
-   * what is replaced cannot come apart.
+   * `beforeTheProduct` is the states that draw one of the screens below
+   * rather than the work: in no organisation, in one that has not finished
+   * being set up, or back from the provider with a payment to record.
+   *
+   * ## `unpaid` is **not** one of them, and that is the one narrowing here
+   *
+   * An organisation that exists and was never paid for keeps going to
+   * `BuyOrganisation`. The specification says the flow replaces the
+   * `NoOrganisation` → `BuyOrganisation` → `Setup` chain, and this is one
+   * state of that chain it cannot take yet. Driven in a browser rather than
+   * argued: somebody who abandoned at the provider and came back got the
+   * flow at `task`, walked to `pay`, pressed **Continue to Stripe** and was
+   * refused — `POST /organizations/for-me` answers `409 Conflict, you
+   * already have an organisation`, because step 1 already wrote theirs and
+   * the flow's `answers.orgId` does not survive a reload. There is no way
+   * forward.
+   *
+   * And no way out either. `BuyOrganisation` draws
+   * `paywall-delete-organisation` for exactly this person, which is the
+   * client half of the owner's *"in the end, you can never delete your
+   * organisation"* — the only other delete control is a pane under
+   * `#/configuration`, which this gate replaces. The flow's `pay` step has
+   * no equivalent, so routing them into it would reinstate a fix that has
+   * shipped.
+   *
+   * **What it would take to move them**, when somebody wants to: `Flow`
+   * seeding `orgId` and `org` from `unpaid` so step 1 is skipped rather
+   * than refused, and `pay` carrying the delete escape. Both are `T6`'s
+   * file, neither is routing, and until they exist this is where that
+   * person is owed a screen that works. The branch below is therefore
+   * reached by `unpaid` and by nothing else.
+   *
+   * **`!unpaid` guards the whole disjunction and not just its own term**,
+   * which is the order below restored rather than a second rule. `setup`
+   * is true for an unpaid administrator: `useGate` disables the `/setup`
+   * read for them, but *disabled* only stops a refetch, and the read has
+   * already been fired on the first render — before `/auth/me` answers,
+   * nothing is memberless and nothing is unpaid yet. The answer stays in
+   * the cache. `BuyOrganisation` used to win anyway because it was the
+   * branch in front; putting this one in front of it without the guard
+   * silently reversed that. Driven, not reasoned: without it the person
+   * above reached `pay` and was refused by the server.
    *
    * **`memberless && buyingAnOrganisation` is not a term, and that is the
    * one condition below that is not reproduced.** `/organisation/pay` was
@@ -246,7 +282,7 @@ export function Gate({
    * self-hosted box, and `ReplacePassword` is the same form either way. */
   const beforeTheProduct =
     payingForAnOrganisation ||
-    ((memberless || !!unpaid || setup) && !path.startsWith("/account"));
+    (!unpaid && (memberless || setup) && !path.startsWith("/account"));
 
   if (ready && beforeTheProduct) {
     if (boot.isPending || boot.isError) return null;

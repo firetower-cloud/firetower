@@ -53,9 +53,12 @@ import { CodeBoxes } from "~/ui/SignInCode";
 import { DIGITS, digits, minutes, type Door } from "~/signin";
 import {
   ANOTHER_CODE,
+  CHECK_YOUR_EMAIL,
   CODE_SENT,
+  RUN_ANY_CODING_AGENT,
   SENDING,
   SIGN_IN,
+  SIGN_IN_TO_FIRETOWER,
   USE_A_DIFFERENT_ADDRESS,
   weSentACodeTo,
 } from "~/ui/signin-copy";
@@ -129,6 +132,7 @@ export function CloudDoor({
   onCode,
   withGoogle,
   withACode,
+  selling,
   onGoogle,
   onSend,
   onAnswer,
@@ -153,6 +157,23 @@ export function CloudDoor({
   withGoogle: boolean;
   /** Whether to draw the address field at all. */
   withACode: boolean;
+  /**
+   * **Whether this deployment is the product that is sold**, which decides
+   * the two lines above the controls and nothing else.
+   *
+   * `/bootstrap`'s `billingUrl`, resolved by the caller — `Connect`'s `Who`
+   * — so the card and the frame around it read one answer. The same seam
+   * `Gate` mounts the onboarding behind and `canSignUp` forks on.
+   *
+   * **This component had no idea which deployment it was on**, and drew the
+   * onboarding's words unconditionally. A self-hosted installation
+   * configured for emailed codes answers `code` in `authModes` and null
+   * here, so it got the cloud's own sentence — *a machine that stays awake
+   * when your laptop doesn't* — where the build before this release said
+   * *Run any coding agent, on your own servers*. Both pairs already
+   * existed; what was missing was the question.
+   */
+  selling: boolean;
   onGoogle: () => void;
   onSend: () => void;
   /**
@@ -178,9 +199,15 @@ export function CloudDoor({
             keeps *Your coding agents, always on* over both states and adds
             the instruction on the second — the question *who are you* has
             not been answered yet, so a heading announcing a new step would
-            be describing one that has not happened. */}
-        <h1 className="mt-6">{SIGN_HEADING}</h1>
-        <p>{ENTER_THE_CODE}</p>
+            be describing one that has not happened.
+
+            **On a deployment that sells nothing, both lines are the ones
+            that were here before this release.** `Check your email` over
+            the address and the expiry is what a self-hoster signing in with
+            a code has always seen, and it is still what they see. See
+            `selling`. */}
+        <h1 className="mt-6">{selling ? SIGN_HEADING : CHECK_YOUR_EMAIL}</h1>
+        {selling && <p>{ENTER_THE_CODE}</p>}
         {/* **Kept, and the prototype has nothing like it.** A mock has no
             address to name and no code that expires. Both are facts somebody
             needs: which of their addresses it went to, and that waiting too
@@ -241,8 +268,13 @@ export function CloudDoor({
 
   return (
     <>
-      <h1 className="mt-6">{SIGN_HEADING}</h1>
-      <p>{SIGN_SUB}</p>
+      {/* **The two lines the whole door turns on, and the only thing on
+          this screen that is about the deployment rather than the person.**
+          The onboarding's where organisations are sold; the pair that
+          shipped before this release where they are not. Neither is new
+          copy — this restores the second rather than writing one. */}
+      <h1 className="mt-6">{selling ? SIGN_HEADING : SIGN_IN_TO_FIRETOWER}</h1>
+      <p>{selling ? SIGN_SUB : RUN_ANY_CODING_AGENT}</p>
 
       {withGoogle && (
         <button

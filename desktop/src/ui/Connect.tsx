@@ -35,6 +35,7 @@ import {
   anotherFirstCode,
   askForACode,
   atTheDoor,
+  isTheCloud,
   AT_THE_ADDRESS,
   AT_THE_DOOR,
   canSetUpAnAccount,
@@ -479,11 +480,21 @@ function Refused({
  * Two facts, both already on the screen, and one definition so the frame and
  * the panel inside it cannot disagree.
  *
+ * **`isTheCloud`** is `/bootstrap`'s `billingUrl`, and it is the first
+ * condition because it is the only one that answers *what this deployment
+ * is*. It was not here, and `atTheDoor` alone stood in for it on the
+ * argument that *a self-hosted installation offers neither `code` nor
+ * `google`*. That is not true: a self-hosted installation can be configured
+ * for emailed codes, and one that is drew the tower and the cloud's own
+ * sentence about a machine that stays awake — the hardest standing
+ * constraint on this release, broken on a path that needs no gate to reach.
+ * The seam is the one `Gate` and `canSignUp` already fork on.
+ *
  * **`atTheDoor`** is the passwordless door — `/bootstrap` offering `code` or
- * `google`. A self-hosted installation offers neither, so it is false there
- * and the tower is never drawn on one. That is the same seam `Who` already
- * uses twice for the heading and the forgotten-password line, rather than a
- * new flag.
+ * `google`. It stays, because the tower frame is the *flow's* first step and
+ * a deployment that still asks for a password is not in the flow. It is the
+ * same seam `Who` already uses twice for the heading and the
+ * forgotten-password line.
  *
  * **No way back** means the address is fixed: the page was served by the
  * control plane it signs you in to, which is every browser signup and the
@@ -499,7 +510,7 @@ function Refused({
  * static render can ask about.
  */
 export function onTheTower(boot: Bootstrap, onBack?: () => void): boolean {
-  return atTheDoor(boot) && !onBack;
+  return isTheCloud(boot) && atTheDoor(boot) && !onBack;
 }
 
 export function Who({
@@ -856,6 +867,11 @@ export function Who({
           onCode={setCode}
           withGoogle={withGoogle}
           withACode={signsInWithACode(boot)}
+          /* **Which product this is, which the door's own two lines turn
+             on.** The same `/bootstrap` field as the frame above, passed
+             rather than re-read, so the card and what is around it cannot
+             disagree about the deployment they are on. */
+          selling={isTheCloud(boot)}
           onGoogle={goToGoogle}
           onSend={sendACode}
           onAnswer={answerTheCode}

@@ -123,8 +123,41 @@ export function Flow({
    */
   onLanded: () => void;
 }) {
-  const [step, setStep] = useState<Step>(start);
-  const [answers, setAnswers] = useState<Answers>(NOTHING);
+  /**
+   * **A browser coming back from the provider opens on `pay`, not on
+   * `task`.**
+   *
+   * The resume below is an effect, so it cannot run before the first
+   * render — and that render used to be `start`, which is step 1. Somebody
+   * who had just been charged therefore saw *What should we do first?*
+   * while their payment was being recorded behind it, and only jumped
+   * forward once the write came back. On a slow record that is the wrong
+   * screen for as long as it takes; on a failed one it is the wrong screen
+   * followed by a refusal about a step they are not on.
+   *
+   * `pay` is the step they were on when they left, it is the step the
+   * refusal belongs to, and it is the only step where `payState` means
+   * anything. `heldReturn()` is the same two-condition check the effect
+   * makes — the return address *and* a held purchase — so this cannot put
+   * somebody on `pay` who merely typed the URL.
+   */
+  const held = useRef<ReturnType<typeof heldReturn>>(undefined as never);
+  if (held.current === (undefined as never)) held.current = heldReturn();
+  const [step, setStep] = useState<Step>(() => (held.current ? "pay" : start));
+  const [answers, setAnswers] = useState<Answers>(() =>
+    held.current
+      ? {
+          ...NOTHING,
+          orgId: held.current.orgId,
+          org: held.current.name,
+          seats: held.current.seats,
+          shape: held.current.shape ?? "",
+          size: held.current.size ?? "",
+          ask: held.current.ask ?? NOTHING.ask,
+          own: held.current.own ?? NOTHING.own,
+        }
+      : NOTHING,
+  );
   const answer = (patch: Partial<Answers>) => setAnswers((a) => ({ ...a, ...patch }));
 
   const { ask, own } = answers;
@@ -207,7 +240,12 @@ export function Flow({
   const openPage = useOpenPaymentPage();
   const record = useRecordSubscription();
   const rent = useRentMachine();
-  const [payState, setPayState] = useState<PayState>("summary");
+  /* **`finishing` from the first render for a resumed return**, not from
+     the effect below. The write is already in flight by the time anything
+     is drawn — see the resume — and a screen that says *summary* for one
+     render shows a live **Continue to Stripe** over a payment already
+     made. */
+  const [payState, setPayState] = useState<PayState>(held.current ? "finishing" : "summary");
   const [whyRefused, setWhyRefused] = useState<string | null>(null);
 
   const buy = async () => {
@@ -259,17 +297,10 @@ export function Flow({
     const held = heldReturn();
     if (resumed.current || !held) return;
     resumed.current = true;
-    setAnswers((a) => ({
-      ...a,
-      orgId: held.orgId,
-      org: held.name,
-      seats: held.seats,
-      shape: held.shape ?? "",
-      size: held.size ?? a.size,
-      ask: held.ask ?? a.ask,
-      own: held.own ?? a.own,
-    }));
-    setPayState("finishing");
+    /* The answers and the step are already the held ones — they are the
+       initial state above, so the first render is the resumed screen rather
+       than step 1 corrected a tick later. What is left here is the part
+       that cannot happen during a render: recording the payment. */
     void (async () => {
       try {
         await recordAndRent({
@@ -533,7 +564,14 @@ export function Flow({
       summaries={summaries}
       facts={factsFor(step, answers, order)}
       jobLine={ask.trim() || undefined}
-      onBack={() => go(previous(step, own))}
+      /* **No way back while the payment is being recorded**, which is
+         `BuyOrganisation`'s rule kept rather than re-derived: they have been
+         charged and the write has not come back, and leaving the screen
+         mid-write is the one navigation here that can lose money. The
+         organisation is named on the step throughout — it is the value in
+         the name field, restored from the held purchase — so the screen
+         still says what it is doing. */
+      onBack={payState === "finishing" ? undefined : () => go(previous(step, own))}
       onSignOut={onSignOut}
     >
       {step === "ready" && (

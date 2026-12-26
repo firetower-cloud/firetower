@@ -1717,7 +1717,19 @@ const server = createServer(async (req, res) => {
       version: "0.34.1",
       eventsPath: "/api/v1/events",
       authModes:
-        scene === "wide-open" ? ["open"] : scene === "proxied" ? ["password", "proxy"] : ["password"],
+        scene === "wide-open"
+          ? ["open"]
+          : scene === "proxied"
+            ? ["password", "proxy"]
+            /* **A self-hosted installation that signs people in with emailed
+               codes**, which is passwordless and sells nothing — the pair
+               that put the cloud's door on a self-hoster's screen. There was
+               no scene for it, which is why nothing caught it. */
+            : scene === "self-hosted-code"
+              ? ["code"]
+              : CLOUD.includes(scene)
+                ? ["code", "google"]
+                : ["password"],
       organization: ORG.name,
       serverId: "o_1",
       /* **The one field that tells a cloud control plane from a self-hosted
