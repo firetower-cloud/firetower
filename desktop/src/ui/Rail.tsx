@@ -7,12 +7,19 @@
  * and asked for one straightforward always-open menu, closer to Claude Code,
  * with everything reachable without a second surface. This is that menu, and
  * the second panel is gone: its configuration indexes are the Settings page's,
- * its workspace tree is in here, and its `/schedules/runs` row is here too.
+ * and its workspace tree is in here.
  *
- * The organisation at the top with the Dashboard behind it, four destinations,
+ * The organisation at the top with the Dashboard behind it, five destinations,
  * the projects and their workspaces, and two menus at the foot.
- * `destinations.ts` carries the argument for which four and for the four that
+ * `destinations.ts` carries the argument for which five and for the four that
  * left.
+ *
+ * **`/schedules/runs` is not one of them, and it was.** It was a row here, one
+ * indent under Schedules, and the owner rejected it on sight: one Schedules
+ * entry in the menu, with runs inside the Schedules page. So the door is the
+ * `Faces` control on `~/ui/schedules/SchedulesPage` rather than a row in this
+ * file, and the address is unchanged — a deep link to it still resolves, and
+ * the control is where pressing it lands you.
  *
  * ## There are no number keys and no keycaps
  *
@@ -79,8 +86,9 @@
  * too. `⌘\` inside a workspace is the workbench's, collapsing the inspector,
  * and is untouched.
  */
-import { Fragment, useEffect, useState } from "react";
-import { FileClock, type LucideIcon } from "lucide-react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Plus, type LucideIcon } from "lucide-react";
+import { IconButton } from "~/components/ui";
 import { navigate, usePathname } from "~/shims/next-navigation";
 import { useFleet, waitingIn, type Backend } from "~/fleet";
 import { installedApp } from "~/installed-app";
@@ -91,6 +99,7 @@ import { OrgRow } from "~/ui/OrgSwitcher";
 import { useOrgs } from "~/ui/orgs";
 import { RailFoot } from "~/ui/ProfileMenu";
 import { SettingsHead, SettingsPanes } from "~/ui/SettingsRail";
+import { COPY } from "~/ui/projects/copy";
 import { RailProjects } from "~/ui/RailProjects";
 
 /**
@@ -253,24 +262,25 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
                       label={d.label}
                       on={d.id === here}
                       onPick={() => go(d.href)}
+                      /* **The one row that offers something as well as going
+                         somewhere.** Projects heads the tree drawn below it,
+                         and making the first one was the band's `+`; the band
+                         is gone, so the `+` is here. Quiet until the row is
+                         pointed at or holds focus — `.prowpair .hov` — because
+                         a control only a pointer can find is the second
+                         panel's mistake, and that panel was deleted for it. */
+                      after={
+                        d.id === "projects" && (
+                          <IconButton
+                            of={Plus}
+                            label={COPY.rail.create}
+                            onClick={() => go("/projects/new")}
+                            testId="nav-projects-new"
+                            className="hov"
+                          />
+                        )
+                      }
                     />
-                    {/* **Schedules' own sub-page, under the item that owns
-                        it.** `/schedules/runs` is not a configuration pane, so
-                        it is not in the Settings menu; it is one indent in,
-                        the same indent a project gives its workspaces, so one
-                        rule reads two ways. It was a row in the second panel,
-                        which is where it would have been orphaned. */}
-                    {d.id === "schedules" && (
-                      <div className="pkids" data-testid="nav-schedules-children">
-                        <RailRow
-                          id="schedules-runs"
-                          icon={FileClock}
-                          label="Runs"
-                          on={path.startsWith("/schedules/runs")}
-                          onPick={() => go("/schedules/runs")}
-                        />
-                      </div>
-                    )}
                   </Fragment>
                 ))}
               </div>
@@ -312,6 +322,12 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
  *
  * `aria-label` as well as the visible name, because the two are the same
  * string and nothing should have to infer that from the text node.
+ *
+ * **`after` is a second target on the same line**, which only Projects has: a
+ * `+` that makes one rather than going to the list of them. A button inside a
+ * button is not a thing, so the pair is a flex line with the row taking the
+ * width — the shape `.pgroup` already uses for a project head's two targets,
+ * said once more here rather than drawn a second way.
  */
 function RailRow({
   id,
@@ -319,14 +335,16 @@ function RailRow({
   label,
   on,
   onPick,
+  after,
 }: {
   id: string;
   icon: LucideIcon;
   label: string;
   on: boolean;
   onPick: () => void;
+  after?: ReactNode;
 }) {
-  return (
+  const row = (
     <button
       onClick={onPick}
       data-testid={`nav-${id}`}
@@ -340,5 +358,12 @@ function RailRow({
       </span>
       <span className="nm">{label}</span>
     </button>
+  );
+  if (!after) return row;
+  return (
+    <div className="prowpair">
+      {row}
+      {after}
+    </div>
   );
 }

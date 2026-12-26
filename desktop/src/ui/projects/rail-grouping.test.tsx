@@ -21,6 +21,7 @@
  * the wrong reason.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getMeQueryKey } from "~/api/generated/auth/auth";
@@ -165,17 +166,25 @@ beforeEach(() => {
  */
 describe("somebody who has never made a project", () => {
   /**
-   * **The tree is drawn whether or not there are projects**, which reverses
-   * what shipped and is the point of the reversal: the seam is where a first
-   * project is made, and it used to appear only once you had one. What they
-   * must not lose is their workspaces, so both halves are asserted.
+   * **Somebody with no projects still sees their workspaces**, which is what
+   * this test has always really been protecting.
+   *
+   * **Re-pointed off the seam.** It asserted `rail-projects-seam` and
+   * `panel-new-project` beside the workspaces, because the band carried the
+   * way to make a first project. The band is gone: `Projects` is a rail
+   * destination and the `+` is on that row, both of which are `Rail.tsx`'s
+   * and are asserted in `nav-reachability.test.tsx` where the rail is drawn.
+   * This component does not draw them, so asserting them here would be
+   * asserting something this render cannot produce.
+   *
+   * What stays is the half that is this component's: the workspaces are
+   * listed, under the band that names them.
    */
-  it("still sees their workspaces, under the seam that offers a first project", async () => {
+  it("still sees their workspaces, under the band that names them", async () => {
     const html = await draw({ sessions: [session()] });
     expect(html).toContain("Ledger rounding");
-    expect(html).toContain('data-testid="rail-projects-seam"');
-    expect(html).toContain('data-testid="panel-new-project"');
     expect(html).toContain('data-testid="rail-ungrouped-seam"');
+    expect(html).toContain('data-testid="rail-place-w_1"');
     /* And no group, because there is no project to group by. */
     expect(html).not.toContain("pgroup");
   });
@@ -188,11 +197,32 @@ describe("somebody who has never made a project", () => {
     expect(store.held["firetower.projectsBandingApplied"]).toBeUndefined();
   });
 
-  /** And with nothing at all, the empty state says so rather than nothing. */
-  it("says so when there is nothing in it", async () => {
+  /**
+   * **And with nothing at all, it says nothing.**
+   *
+   * **Inverted, not deleted.** This read *the empty state says so rather than
+   * nothing* and asserted `rail-empty` and the words `Nothing here.` The
+   * owner saw that state rendered and rejected it: *"when it's an empty state
+   * I don't want to show 'Projects' 'Not in a project' 'nothing here' it's
+   * shitty as fuck."* So the assertion is turned around rather than dropped
+   * — the state still has a test, and what it has to be is empty.
+   *
+   * The sentence is deleted rather than reworded, which is the principle and
+   * not a preference: a line whose only job is to say a list is empty has no
+   * job, because the empty space already says it. The way to make a first
+   * project is the `+` on the Projects row, one level up in `Rail.tsx`.
+   */
+  it("draws nothing at all when there is nothing in it", async () => {
     const html = await draw();
-    expect(html).toContain('data-testid="rail-empty"');
-    expect(html).toContain("Nothing here.");
+    expect(html).not.toContain('data-testid="rail-empty"');
+    expect(html).not.toContain("Nothing here.");
+    expect(html).not.toContain('data-testid="rail-ungrouped-seam"');
+    expect(html).not.toContain(COPY.rail.ungrouped);
+    /* The wrapper and nothing in it — so this cannot pass by the component
+       having stopped rendering altogether. */
+    expect(html).toContain('data-testid="rail-projects"');
+    expect(html).not.toContain("pband");
+    expect(html).not.toContain("pquiet");
   });
 });
 
@@ -227,26 +257,68 @@ describe("the words the rail puts on screen", () => {
     expect(html).toContain(`<span>${COPY.rail.ungrouped}</span>`);
   });
 
-  it("says Projects on the seam, and names the way to make one", async () => {
-    const html = await draw(banded);
-    expect(html).toContain(`>${COPY.page.title}</button>`);
-    expect(html).toContain(`title="${COPY.page.new}"`);
+  /**
+   * **Re-pointed to the row that replaced the seam.**
+   *
+   * It read *says Projects on the seam, and names the way to make one* and
+   * asserted the band's link and its `+` title. Both are the rail's own row
+   * now — `nav-projects` and `nav-projects-new` — and neither is drawn by
+   * this component, so the assertion moved to `nav-reachability.test.tsx`
+   * with the markup.
+   *
+   * What is left here is the words, which is what this describe is for: the
+   * `+`'s name is the rail's own key rather than the new-project form's
+   * submit button, so rewording that button cannot silently reword a tooltip
+   * in the rail. The same guard `ungrouped` has against `chip.unset`, and
+   * the one `assignment.test.tsx` records by name as having been got wrong.
+   */
+  it("gives the + its own string rather than the form's submit button", () => {
+    expect(COPY.rail.create).toBe("Create project");
+    expect(COPY.rail.create).not.toBe(COPY.page.new);
+    /* They read the same today and are separately owned. A test that only
+       compared the values would pass if one key were pointed at the other. */
+    expect(COPY.rail.create).toBe(COPY.form.create);
+    const src = readFileSync(new URL("./copy.ts", import.meta.url), "utf8");
+    expect(src).toMatch(/create: "Create project",[\s\S]*?rail: \{/);
+    expect(src).toMatch(/rail: \{[\s\S]*?create: "Create project",/);
+
+    /* **And the rail reads its own key.** Two keys holding one sentence buys
+       nothing if the control points at the wrong one — the values are equal,
+       so every rendered assertion passes either way and only the source says
+       which. This is the `rail-ungrouped-seam` defect exactly: the band read
+       `chip.unset`, rendered correctly, and would have followed the chip the
+       day somebody reworded it. */
+    const rail = readFileSync(new URL("../Rail.tsx", import.meta.url), "utf8");
+    expect(rail).toContain("COPY.rail.create");
+    expect(rail).not.toContain("COPY.form.create");
+    expect(rail).not.toContain("COPY.page.new");
   });
 });
 
 describe("once there is a project", () => {
-  /* **Re-pointed off the switch.** It asserted that a third banding was
-     offered and landed in; there is one grouping now, so what is left is the
-     seam's two controls, which is what the rest of the test always was. */
-  it("draws the seam, the way to the list and the way to make one", async () => {
+  /**
+   * **Re-pointed twice now.** It first asserted that a third banding was
+   * offered and landed in; the switch went, and what was left was the seam's
+   * two controls. The seam has gone the same way — to a rail destination and
+   * a `+` on it — so what this component draws at the top is nothing at all,
+   * and that is what is asserted.
+   *
+   * Written as an absence rather than deleted, because the band is the thing
+   * a revert would bring back: it is three lines of JSX and it looked right
+   * for a release.
+   */
+  it("draws no heading of its own above the groups", async () => {
     const html = await draw({
       store: inProjectBanding(),
       sessions: [session()],
       projects: [project()],
     });
-    expect(html).toContain('data-testid="rail-projects-seam"');
-    expect(html).toContain('data-testid="panel-projects-link"');
-    expect(html).toContain('data-testid="panel-new-project"');
+    expect(html).not.toContain('data-testid="rail-projects-seam"');
+    expect(html).not.toContain('data-testid="panel-projects-link"');
+    expect(html).not.toContain('data-testid="panel-new-project"');
+    /* The groups themselves are untouched, which is the owner's *"all the
+       projects directly in the same left rail"* and is not in question. */
+    expect(html).toContain('data-testid="rail-group-p_acme"');
   });
 
   it("draws a group per project, with the loose ones under their own seam", async () => {
@@ -352,7 +424,7 @@ describe("once there is a project", () => {
       projects: [project()],
       store,
     });
-    expect(html).toContain('data-testid="rail-projects-seam"');
+    expect(html).toContain('data-testid="rail-projects"');
     expect(html).toContain('data-testid="rail-group-p_acme"');
     /* The dead key is not read and not written. Deleting it would be a
        migration that can only fail; reading it would be the switch back. */

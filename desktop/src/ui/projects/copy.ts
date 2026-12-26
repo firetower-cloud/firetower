@@ -150,7 +150,8 @@ export const COPY = {
   },
 
   /**
-   * The rail panel's own line.
+   * The rail's own words: the band over what is in no project, and the `+` on
+   * the Projects row.
    *
    * **`ungrouped` is its own key even though it reads the same as
    * `chip.unset`.** §07 specifies `rail-ungrouped-seam` and
@@ -158,6 +159,19 @@ export const COPY = {
    * the seam was reading the chip's, so rewording the one the prototype spends
    * two paragraphs arguing about would silently reword a band in the rail.
    * `add.head` is the same sentence given its own key for the same reason.
+   *
+   * **`create` is that arrangement a third time.** The owner's screenshot of
+   * the row shows *Create project* on the `+`'s tooltip, which is the word
+   * `form.create` already holds — and `form.create` is the **submit button on
+   * the new-project form**. Pointing the rail at that key would tie a door to
+   * a form's action: reword the button to *Create* and the tooltip follows it
+   * without anybody deciding to. Two controls, two keys, the same sentence
+   * today.
+   *
+   * It is the `+`'s accessible name as well as its tooltip, because the two
+   * are the same string here. The row beside it is a different control with a
+   * different name — `Projects`, which goes to the list — so the pair never
+   * reads as one thing said twice.
    *
    * `Start something here` is not here. It was the one row an empty group
    * unfolded to, and an empty project is a plain button now rather than a
@@ -168,6 +182,7 @@ export const COPY = {
    */
   rail: {
     ungrouped: "Not in a project",
+    create: "Create project",
     /* The chevron's own name. The head carries two targets — the name opens
        the project, the chevron folds its rows — and anybody not looking at it
        has to be told which one they are on. */

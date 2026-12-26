@@ -35,10 +35,26 @@
  *
  * The doors moved: the palette carried four written-out commands while the
  * rail had shrunk and the Settings page did not exist, the indexes moved out
- * of the second panel into the rail and into the Settings menu, and the panel
- * was deleted. What never moved is the arithmetic — sixteen panes, plus
- * `/schedules/runs` — so this file was rewritten around whatever the doors
- * were and the count stayed exact.
+ * of the second panel into the rail and into the Settings menu, the panel was
+ * deleted, and `/schedules/runs` left the rail for the page that owns it.
+ * What never moved is the arithmetic — sixteen panes, plus `/schedules/runs`
+ * — so this file was rewritten around whatever the doors were and the count
+ * stayed exact.
+ *
+ * ## One door is not a row, and it is checked differently
+ *
+ * `/schedules/runs` is the exception and is the whole of it. Every other
+ * address here is reached by a row somebody presses, so *render the index at
+ * the address and find the row marked* is the proof. Runs is a face of the
+ * Schedules page now, reached by a `Segmented` on that page, and a segment
+ * marks itself with `aria-pressed` rather than `aria-current`.
+ *
+ * `renderToStaticMarkup` drops the handler either way, so for this one door
+ * the proof is assembled from four separate links — the control is drawn and
+ * marked, the address it names is `/schedules/runs`, that address renders the
+ * runs face, and this page wires the first to the second. Each link fails on
+ * its own under mutation. That is more work than a row costs, and it is what
+ * a door that is not a row costs here.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -52,6 +68,7 @@ import { getListSkillsQueryKey } from "~/api/generated/skills/skills";
 import { existsSync, readFileSync } from "node:fs";
 import type { Backend, Fleet } from "~/fleet";
 import { DESTINATIONS } from "~/ui/destinations";
+import { COPY } from "~/ui/projects/copy";
 import { PANES } from "~/ui/config/panes";
 import { mayManageBilling, mayOperateDeployment, panesFor } from "~/ui/config/organisation";
 import { FIRST, paneAt } from "~/ui/config/panes";
@@ -153,6 +170,57 @@ async function indexAt(address: string, user = ADMIN, canManageBilling = false) 
   );
 }
 
+/**
+ * The Schedules page, drawn at an address, through the router that decides
+ * which of its faces is up.
+ *
+ * **`Routes` rather than `SchedulesPage` directly.** Handing the component
+ * `runs={true}` would prove the component can draw a runs face and nothing
+ * about whether `/schedules/runs` reaches it — which is the entire question.
+ * The address goes in and the screen comes out, so a route that stopped
+ * resolving fails here.
+ */
+async function schedulesAt(address: string) {
+  stubWindow(address);
+  fleet.rows = [{ backend: HERE, sessions: [], error: null } satisfies Fleet];
+  const [{ Routes }, { OrgProvider }, { StartProvider }] = await Promise.all([
+    import("~/Routes"),
+    import("~/ui/orgs"),
+    import("~/start"),
+  ]);
+  const cache = seeded(ADMIN, false);
+  const { getListSchedulesQueryKey } = await import("~/api/generated/schedules/schedules");
+  cache.setQueryData(getListSchedulesQueryKey(), []);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={cache}>
+      <OrgProvider backendId={HERE.id} reach="live">
+        <StartProvider>
+          <Routes backend={HERE} onSwitch={() => {}} onForgot={() => {}} />
+        </StartProvider>
+      </OrgProvider>
+    </QueryClientProvider>,
+  );
+}
+
+/** One segment's opening tag, by the face it stands for. */
+function segment(html: string, face: "schedules" | "runs") {
+  const at = html.indexOf(`data-testid="schedules-faces-${face}"`);
+  expect(at, face).toBeGreaterThan(-1);
+  return html.slice(html.lastIndexOf("<button", at), html.indexOf(">", at) + 1);
+}
+
+/** What that segment says. */
+function segmentText(html: string, face: "schedules" | "runs") {
+  const at = html.indexOf(`data-testid="schedules-faces-${face}"`);
+  expect(at, face).toBeGreaterThan(-1);
+  return html.slice(html.indexOf(">", at) + 1, html.indexOf("</button>", at));
+}
+
+/** What the screen calls itself. */
+function heading(html: string) {
+  return html.slice(html.indexOf("<h1>") + 4, html.indexOf("</h1>"));
+}
+
 beforeEach(() => {
   fleet.rows = [];
 });
@@ -170,7 +238,7 @@ describe("the arithmetic", () => {
 /**
  * ## The two doors the rail gave up
  *
- * Two addresses have no row among the four: the Dashboard, whose door is the
+ * Two addresses have no row among the five: the Dashboard, whose door is the
  * organisation row at the top, and Settings, whose door is the gear at the
  * foot. Both are asserted where they are drawn — the organisation row in *the
  * organisation row, and the two foot menus* below, the gear's row with it.
@@ -318,7 +386,7 @@ describe("every pane has a row in the Settings menu, and the menu replaces the r
     expect(member).toContain("What it cost");
   });
 
-  /* **Settings replaces the rail rather than standing beside it.** The four
+  /* **Settings replaces the rail rather than standing beside it.** The five
      destinations, the organisation row and the second panel are all absent
      while a configuration address is open; the foot is the same foot. */
   it("replaces the rail, and keeps the foot", async () => {
@@ -350,25 +418,119 @@ describe("every pane has a row in the Settings menu, and the menu replaces the r
 
   /**
    * `/schedules/runs` is Schedules' own sub-page rather than a configuration
-   * pane, and it is the one address in the rewrite that is neither. It is a
-   * rail row one indent under Schedules — the same indent a project gives its
-   * workspaces, so one rule reads two ways — rather than a row in the second
-   * panel, which is where it would have been orphaned.
+   * pane, and it is the one address in the rewrite that is neither.
+   *
+   * **Its door moved from the rail into the page, and this moved with it.**
+   * It was a rail row one indent under Schedules; the owner rejected that on
+   * sight — *"je veux qu'une seule page schedule dans le menu, la page run
+   * est dans la page schedule c'est tout"* — so the rail has one Schedules
+   * entry and the door is the `Faces` control on the Schedules page.
+   *
+   * **The claim is unchanged and is the point of the file**: `/schedules/runs`
+   * is not orphaned. Only its subject moved. Deleting this test with the row
+   * would have been deleting the owner's hardest constraint along with the
+   * thing that happened to satisfy it that week.
    */
-  it("and /schedules/runs is a rail row under the destination that owns it", async () => {
+  it("has no rail row for /schedules/runs, and no child row anywhere", async () => {
     const html = await indexAt("/schedules/runs");
-    expect(html).toContain('data-testid="nav-schedules-children"');
-    expect(html).toContain('data-testid="nav-schedules-runs"');
-    expect(html).toContain('<span class="nm">Runs</span>');
-    expect(html).toMatch(/data-testid="nav-schedules-runs"[^>]*aria-current="true"/);
-    /* And it is inside the wrapper that indents it, not beside the four. */
-    const kids = html.slice(html.indexOf('data-testid="nav-schedules-children"'));
-    expect(kids.slice(0, kids.indexOf("</div>"))).toContain('data-testid="nav-schedules-runs"');
+    expect(html).not.toContain('data-testid="nav-schedules-children"');
+    expect(html).not.toContain('data-testid="nav-schedules-runs"');
+    expect(html).not.toContain('<span class="nm">Runs</span>');
+    /* One Schedules entry, and it is the one that marks itself while the runs
+       face is up — so this cannot pass by the rail having lost Schedules too. */
+    expect(html.match(/data-testid="nav-schedules"/g) ?? []).toHaveLength(1);
+    expect(html).toMatch(/data-testid="nav-schedules"[^>]*aria-current="true"/);
   });
 
-  /* Pressed from the rail row rather than inferred: the address resolves to
-     the Schedules destination, which is the row that stays marked while you
-     are on it. */
+  /**
+   * **And the door that replaced it, proved in four links.**
+   *
+   * A segment is not a row and `renderToStaticMarkup` drops its handler, so
+   * no single assertion here is the door. Each of these fails on its own if
+   * the door is broken in a different way, which is the point: control
+   * deleted, control unmarked, handler pointed somewhere else, address no
+   * longer rendering the runs face.
+   */
+  it("reaches /schedules/runs from a control on the Schedules page", async () => {
+    /* 1 · The control is drawn, on both faces, with both segments. */
+    for (const at of ["/schedules", "/schedules/runs"]) {
+      const html = await schedulesAt(at);
+      expect(html, at).toContain('data-testid="schedules-faces"');
+      expect(html, at).toContain('data-testid="schedules-faces-schedules"');
+      expect(html, at).toContain('data-testid="schedules-faces-runs"');
+    }
+
+    /* 1b · **The words, and they are each face's own heading.** A segment
+       reading `All runs` has to land on a screen headed `All runs`, or the
+       control and the page are two names for one place — and the caveat that
+       heading carries, about reading a bounded window, is attached to the
+       heading rather than to the two words on the control.
+
+       Held against the headings rather than against literals on purpose: a
+       reword that moves the control and the screen together stays legal, and
+       one that moves only the control fails. A pair of string literals here
+       would have the opposite property. */
+    const lib = await schedulesAt("/schedules");
+    const runsFace = await schedulesAt("/schedules/runs");
+    expect(segmentText(lib, "schedules")).toBe(heading(lib));
+    expect(segmentText(runsFace, "runs")).toBe(heading(runsFace));
+    /* And the two are different words, so the check above cannot pass by
+       both faces being called the same thing. */
+    expect(segmentText(lib, "schedules")).not.toBe(segmentText(lib, "runs"));
+    expect(segmentText(lib, "runs")).toBe(heading(runsFace));
+
+    /* 2 · And it marks the face you are on, which is how the control answers
+       *where am I* — the job `aria-current` does for a row. Read off the
+       segment's own tag rather than with a `testid … pressed` regex: React
+       emits the attributes in prop order, so a regex that assumed one order
+       would pass or fail on something nobody decided. */
+    expect(segment(await schedulesAt("/schedules/runs"), "runs")).toContain('aria-pressed="true"');
+    expect(segment(await schedulesAt("/schedules/runs"), "schedules")).toContain('aria-pressed="false"');
+    expect(segment(await schedulesAt("/schedules"), "schedules")).toContain('aria-pressed="true"');
+    expect(segment(await schedulesAt("/schedules"), "runs")).toContain('aria-pressed="false"');
+
+    /* 3 · The address it names. The handler cannot be fired here, so the
+       half of it that is a function is called instead — which is why it is a
+       function. `railKey` is the same arrangement two sections up. */
+    stubWindow("/");
+    const { faceAt } = await import("~/ui/schedules/SchedulesPage");
+    expect(faceAt("runs")).toBe("/schedules/runs");
+    expect(faceAt("schedules")).toBe("/schedules");
+
+    /* 4 · And that address renders the runs face rather than the library, so
+       the control lands on the screen its label promises. The deep link a QA
+       reviewer already pressed is the same address and the same screen.
+
+       By the heading, not by the words: both segment labels are drawn on
+       both faces, so `toContain("All runs")` would be true either way — an
+       assertion that cannot fail, which is the defect this branch keeps
+       producing. */
+    expect(await schedulesAt("/schedules/runs")).toContain("<h1>All runs</h1>");
+    expect(await schedulesAt("/schedules/runs")).not.toContain("<h1>Schedules</h1>");
+    expect(await schedulesAt("/schedules")).toContain("<h1>Schedules</h1>");
+    expect(await schedulesAt("/schedules")).not.toContain("<h1>All runs</h1>");
+  });
+
+  /**
+   * **The wiring between link 3 and link 4, read off the file.**
+   *
+   * `faceAt` can return the right address and the control can still be
+   * connected to nothing — the mutation this suite cannot otherwise see,
+   * because a dropped handler and a missing handler render identically.
+   * `ProfileMenu`'s anchor capture is asserted the same way and for the same
+   * reason, and `browser-chrome.test.tsx` sets the precedent: read the source
+   * when what is under test is a wiring decision rather than an output.
+   */
+  it("wires the control's handler to the address faceAt names", async () => {
+    const src = readFileSync(new URL("./schedules/SchedulesPage.tsx", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(src).toContain("onChange={(face) => navigate(faceAt(face))}");
+  });
+
+  /* The one Schedules row stays marked while the runs face is up, which is
+     what makes a single rail entry honest: you are in Schedules, and the page
+     says which of its faces. */
   it("keeps Schedules marked while its sub-page is open", async () => {
     stubWindow("/");
     const { destinationAt } = await import("~/ui/destinations");
@@ -526,9 +688,16 @@ describe("the rail, as the one menu", () => {
     }
   });
 
-  /* **Nothing reveals on hover.** The preview was a timer and a peek state in
-     the rail and a floating class on the panel; all three are gone, and the
-     class is the one a stylesheet could bring back on its own. */
+  /* **No surface reveals on hover.** The preview was a timer and a peek state
+     in the rail and a floating class on the panel; all three are gone, and
+     the class is the one a stylesheet could bring back on its own.
+
+     **The Projects row's `+` is not that**, and the difference is the whole
+     reason the panel was deleted. A surface that is not there until you point
+     at it cannot be found, tabbed to, or read aloud. The `+` is in the markup
+     and in the tab order whatever the pointer is doing; hover and focus only
+     change its opacity. *keeps the `+` in reach without a pointer* below is
+     what holds that apart from a peek coming back. */
   it("reveals nothing on hover", async () => {
     const html = await drawRail();
     expect(html).not.toContain("data-peek");
@@ -832,6 +1001,125 @@ describe("the projects, and the workspaces in them", () => {
     expect(html).toContain('data-testid="rail-projects"');
     expect(html).not.toContain("data-rail-panel");
   });
+
+  /**
+   * **Projects is a destination, and the heading over the tree is that row.**
+   *
+   * It was a `pband seam`: the word *Projects* with a rule through it and a
+   * `+` on the end. The owner read it as a label rather than a place and said
+   * so — *"I want a PAGE, a link in the rail like we have a page for
+   * schedules"* — so `/projects` has a row among the five and the band is
+   * gone.
+   *
+   * **Re-pointed from `rail-projects-seam`.** The claim did not change: the
+   * projects list page is reachable from the rail. Only what draws the door
+   * did.
+   */
+  it("has a rail row for /projects, and no band standing in for one", async () => {
+    const html = await indexAt("/projects");
+    expect(html).toContain('data-testid="nav-projects"');
+    expect(html).toMatch(/data-testid="nav-projects"[^>]*aria-current="true"/);
+    expect(html).toContain('<span class="nm">Projects</span>');
+    /* The band it replaced, in both of its spellings. */
+    expect(html).not.toContain('data-testid="rail-projects-seam"');
+    expect(html).not.toContain('data-testid="panel-projects-link"');
+  });
+
+  /* And the row stays marked on the addresses underneath it, so the `+`
+     cannot land you somewhere the rail says you are not. */
+  it("keeps Projects marked on the page its + opens", async () => {
+    expect(await indexAt("/projects/new")).toMatch(
+      /data-testid="nav-projects"[^>]*aria-current="true"/,
+    );
+  });
+
+  /**
+   * **The `+`, and the half of it that is not markup.**
+   *
+   * `renderToStaticMarkup` drops the handler, so what is proved here is that
+   * the control exists on the row, that it is a focusable button rather than
+   * something only a pointer can use, and that the stylesheet reveals it on
+   * focus as well as on hover.
+   *
+   * **That last one is the mutation this is for.** Delete `:focus-within` and
+   * `:focus-visible` from `.prowpair .hov` and the `+` is still in the tab
+   * order, still pressable with Enter, and invisible to whoever is pressing
+   * it — which is exactly the defect `styles.css` records against `.r .hov`,
+   * where three of People's four write controls sat behind one hover rule.
+   * Nothing renders differently, so only reading the rule catches it.
+   */
+  it("keeps the + in reach without a pointer", async () => {
+    const html = await indexAt("/projects");
+    expect(html).toContain('data-testid="nav-projects-new"');
+    expect(html).toContain(`aria-label="${COPY.rail.create}"`);
+    expect(html).toContain(`title="${COPY.rail.create}"`);
+
+    /* A real button, in the tab order. `tabindex="-1"`, `disabled` or
+       `aria-hidden` would each take it out of reach while leaving it on
+       screen under the pointer. */
+    const at = html.indexOf('data-testid="nav-projects-new"');
+    const tag = html.slice(html.lastIndexOf("<", at), html.indexOf(">", at) + 1);
+    expect(tag).toContain("<button");
+    expect(tag).not.toContain("tabindex");
+    expect(tag).not.toContain("aria-hidden");
+    /* The *attribute*, not the word: `IconButton` always writes a
+       `disabled:` utility into `class`, and a bare `toContain` would read
+       that as the control being switched off. */
+    expect(tag).not.toMatch(/\sdisabled[=\s>]/);
+
+    /* **And it opens `/projects/new`.** The handler is dropped here as every
+       handler is, so this is read off the file — the same arrangement the
+       Schedules door uses two sections up, and for the same reason. Without
+       it the `+` could point at `/projects`, draw identically, and every
+       assertion above would still pass. */
+    const rail = readFileSync(new URL("./Rail.tsx", import.meta.url), "utf8");
+    const from = rail.indexOf("<IconButton", rail.indexOf('testId="nav-projects-new"') - 400);
+    const control = rail.slice(from, rail.indexOf("/>", from));
+    expect(control).toContain('testId="nav-projects-new"');
+    expect(control).toContain('go("/projects/new")');
+
+    /* And the stylesheet does not withhold it from the keyboard. */
+    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+    const rule = css.slice(css.indexOf(".prowpair .hov"));
+    const reveal = rule.slice(0, rule.indexOf("opacity: 1"));
+    expect(reveal, "the + is revealed on hover").toContain(".prowpair:hover .hov");
+    expect(reveal, "and on focus arriving anywhere in the row").toContain(".prowpair:focus-within .hov");
+    expect(reveal, "and on the + itself being tabbed to").toContain(".prowpair .hov:focus-visible");
+    /* Opacity rather than `display`, which would take it out of the tab
+       order and make every assertion above pass regardless. */
+    expect(rule.slice(0, rule.indexOf("}"))).toContain("opacity: 0");
+    expect(rule.slice(0, rule.indexOf("}"))).not.toContain("display: none");
+  });
+
+  /**
+   * **Nothing stacked over nothing.**
+   *
+   * With no projects and no loose workspaces the rail drew *Projects* with a
+   * rule through it, *Not in a project* with a rule through it, and *Nothing
+   * here.* — three pieces of chrome over zero rows, two of them labelling the
+   * emptiness. The owner's words: *"it's shitty as fuck"*.
+   *
+   * What has to survive is that nothing is lost by drawing nothing: the way
+   * to make a first project is the `+` on the destination row, which is above
+   * this component and is drawn whatever is in it.
+   */
+  it("draws no band and no sentence when there is nothing in it", async () => {
+    const html = await drawTree();
+    expect(html).not.toContain('data-testid="rail-ungrouped-seam"');
+    expect(html).not.toContain('data-testid="rail-empty"');
+    expect(html).not.toContain("Nothing here.");
+    expect(html).not.toContain(COPY.rail.ungrouped);
+    /* And the door to a first one is still on screen, one level up. */
+    expect(await indexAt("/")).toContain('data-testid="nav-projects-new"');
+  });
+
+  /* The band comes back the moment it has something to head, so the test
+     above cannot be passing because the band was deleted outright. */
+  it("draws the band again as soon as something is in it", async () => {
+    const html = await drawTree({ sessions: [session({ workspaceId: "w_1", name: "Loose" })] });
+    expect(html).toContain('data-testid="rail-ungrouped-seam"');
+    expect(html).toContain(COPY.rail.ungrouped);
+  });
 });
 
 /**
@@ -844,7 +1132,7 @@ describe("the projects, and the workspaces in them", () => {
  * deleting the panel rests on.
  */
 describe("the second panel is gone, and nothing went with it", () => {
-  const SURFACES = ["/", "/new", "/tasks", "/artifacts", "/schedules", "/schedules/runs", "/sessions/w_1"];
+  const SURFACES = ["/", "/new", "/tasks", "/artifacts", "/schedules", "/schedules/runs", "/projects", "/sessions/w_1"];
 
   it("draws no panel on any surface, and no module can import one", async () => {
     for (const at of SURFACES) {
@@ -878,30 +1166,43 @@ describe("the second panel is gone, and nothing went with it", () => {
   /**
    * **Every address, from one list, pressed or opened.**
    *
-   * Sixteen panes, `/schedules/runs`, the four destinations and the
-   * Dashboard. Twenty-two addresses, which is the whole of what the rewrite
+   * Sixteen panes, `/schedules/runs`, the five destinations and the
+   * Dashboard. Twenty-three addresses, which is the whole of what the rewrite
    * had to keep reachable.
+   *
+   * **Twenty-two until the owner's two corrections**, and both changed this
+   * list rather than exempting anything from it. Projects became a
+   * destination, which adds `/projects`; `/schedules/runs` stopped being a
+   * rail row, which moves it out of the rail's half of the loop and into the
+   * page's. Nothing left the list.
    */
-  it("reaches all twenty-two addresses the rewrite touched", async () => {
+  it("reaches all twenty-three addresses the rewrite touched", async () => {
     const addresses = [
       "/",
       ...DESTINATIONS.map((d) => d.href),
       "/schedules/runs",
       ...EVERY.map((at) => `/configuration/${at}`),
     ];
-    expect(addresses).toHaveLength(22);
+    expect(addresses).toHaveLength(23);
+    expect(addresses).toContain("/projects");
 
-    /* The four destinations and `/schedules/runs` are rail rows; the
-       Dashboard is the organisation row; the sixteen are Settings rows. Each
-       is asked of the surface the rail draws at that address. */
-    for (const at of addresses) {
+    /* The five destinations are rail rows; the Dashboard is the organisation
+       row; the sixteen are Settings rows. Each is asked of the surface the
+       rail draws at that address. */
+    for (const at of addresses.filter((a) => a !== "/schedules/runs")) {
       const html = await indexAt(at, ADMIN, true);
       const id = at === "/" ? "nav-home"
-        : at === "/schedules/runs" ? "nav-schedules-runs"
         : at.startsWith("/configuration/") ? `settings-${at.slice("/configuration/".length)}`
         : `nav-${DESTINATIONS.find((d) => d.href === at)!.id}`;
       expect(html, at).toContain(`data-testid="${id}"`);
     }
+
+    /* **And the one whose door is not in the rail**, asked of the page that
+       holds it. Pulled out of the loop rather than dropped from the list: it
+       is still one of the twenty-three, and the assertion above would fail if
+       it were quietly removed from `addresses` to make the loop uniform. */
+    expect(addresses).toContain("/schedules/runs");
+    expect(await schedulesAt("/schedules/runs")).toContain('data-testid="schedules-faces-runs"');
   });
 
   /* And the two gated rows are reached by the person who has them, which is

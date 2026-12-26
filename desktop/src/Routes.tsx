@@ -37,16 +37,19 @@ export function Routes({ backend, onSwitch, onForgot }: { backend: Backend; onSw
      here and the page opens it. */
   if (path.startsWith("/artifacts")) return <ArtifactsPage open={askedFor(path, 1)} />;
   /* `/schedules`, `/schedules/runs` and `/schedules/<id>`. One screen with
-     three faces rather than three routes, because the panel beside it moves
-     between them without the destination changing. */
+     three faces rather than three routes, and the control that moves between
+     the first two is on the screen itself — `SchedulesPage`'s `Faces`. It was
+     a row in the rail, which is the thing the owner asked to be rid of: one
+     Schedules entry in the menu, and runs inside the page it belongs to. */
   if (path.startsWith("/schedules")) {
     const asked = askedFor(path, 1);
     return <SchedulesPage open={asked === "runs" ? null : asked} runs={asked === "runs"} />;
   }
-  /* **Not a rail destination.** `destinations.ts` argues the rail is full at
-     eight and leaves exactly one escape hatch unspent; this does not spend it.
-     Projects lives under Dashboard, where workspaces already list, and the
-     panel there is what links here. */
+  /* **A rail destination, as of the owner's correction.** This read *not a
+     rail destination* and argued the rail was full; `destinations.ts` carries
+     what overturned it. The row is `projects` and it lands here, so every
+     address below is one the rail points at rather than one reached only from
+     the tree beside it. */
   if (path.startsWith("/projects")) {
     /* `/projects`, `/projects/new` and `/projects/<id>`. `new` cannot be an
        id — they are minted `p_<ulid>` — so the one word is safe to spend on

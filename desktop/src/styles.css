@@ -861,6 +861,46 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* **A rail row that also offers something.** Only Projects does: it goes to
+     the list of them, and the `+` beside it makes one. A button inside a
+     button is not a thing, so the row and the glyph are two targets on one
+     flex line — the arrangement `.pgroup` already uses for a project head —
+     with the row taking the width.
+
+     Hovering either one lights the row, because a pair that highlights only
+     under half of itself reads as two rows that happen to touch. */
+  .prowpair {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+  }
+  .prowpair .prow {
+    min-width: 0;
+    flex: 1;
+  }
+  .prowpair:hover .prow {
+    background: color-mix(in srgb, var(--color-raise) 70%, transparent);
+  }
+  /* **Quiet until pointed at, and never pointer-only.** `.r .hov` states this
+     rule for a list row and states why: opacity rather than `display`, so the
+     control keeps its space and the row cannot reflow under the cursor, and
+     focus as well as hover, because a keyboard must not be told less than a
+     mouse. The second panel offered things on hover with no focus path and
+     was deleted for exactly that, so the rail does not repeat it.
+
+     `:focus-visible` on the glyph is how a tab lands on it; `:focus-within`
+     on the pair catches focus arriving anywhere inside. */
+  .prowpair .hov {
+    opacity: 0;
+    transition: opacity var(--dur-native) var(--ease-swift);
+  }
+  .prowpair:hover .hov,
+  .prowpair:focus-within .hov,
+  .prowpair .hov:focus-visible {
+    opacity: 1;
+  }
+
   /* A menu sits on `--color-raise` already, so its hover has to be the next
      step up rather than the same one. */
   .mrow {

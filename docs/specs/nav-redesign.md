@@ -52,8 +52,7 @@ Firetower ▸ [organisation]     → Dashboard, at /
   Tasks                        → /tasks
   Artifacts                    → /artifacts
   Schedules                    → /schedules
-    Runs                       → /schedules/runs
-  PROJECTS
+  Projects                 [+]  → /projects,  + → /projects/new
     [project] ▾                 grouped, folding
       [workspace]
     ─────
@@ -152,6 +151,12 @@ Named here so no reviewer mistakes any of it for an oversight:
    `schedules` stay). The file opens with 101 lines of prose arguing for the eight
    and the numbering — **that argument must be rewritten in the file**, not merely
    contradicted by the diff.
+
+   **Four became five in T7**: `projects` is a destination, and the prose
+   arguing it should not be is rewritten in `destinations.ts` and in
+   `Routes.tsx` under the same rule. A file that argues against what it does is
+   the thing this clause exists to prevent, whichever direction the argument
+   runs.
 2. **The Settings menu renders `PANES`.** Today three tables decide what a person
    sees — `PANES` (what resolves), `PANE_HOME` (which icon lights), and
    hand-written per-destination functions in `RailPanel.tsx:939–1120`. The Settings
@@ -159,12 +164,42 @@ Named here so no reviewer mistakes any of it for an oversight:
    disagree. `PANE_HOME` loses its purpose when the panel goes.
 3. **`panes.ts`'s `MOVED` map stays.** Old addresses keep redirecting.
 4. **No server change.** Nothing in `crates/` or `api/` is touched.
-5. **`/schedules/runs` sits under the Schedules rail item**, not in Settings — it
-   is Schedules' own sub-page and not a configuration pane.
+5. **`/schedules/runs` is reached from the Schedules *page*, not from the rail.**
+   It is Schedules' own sub-page and not a configuration pane, so it is not in
+   Settings either.
+
+   **This read *sits under the Schedules rail item* and shipped that way in
+   0.94.0.** The owner rejected it on sight — *"je veux qu'une seule page
+   schedule dans le menu, la page run est dans la page schedule c'est tout"* —
+   so the rail has one Schedules row and the door is a `Segmented` on the
+   Schedules page that moves between the two faces. The address is unchanged
+   and still resolves; what moved is which surface points at it.
+
+6. **Projects is a rail destination.** `/projects` has a row among the five,
+   with a `+` on it that opens `/projects/new`, revealed on hover **and on
+   keyboard focus**. The project tree stays underneath it, folding as before.
+
+   **This spec argued the opposite**, and so did `destinations.ts`: the rail
+   was full, and Projects was a band with a rule through it over the tree. The
+   owner: *"I want a PAGE, a link in the rail like we have a page for
+   schedules."* A heading that reads as a label for the list under it is not a
+   door, which is what the band turned out to be.
+
+7. **No chrome over an empty list.** With no projects and no ungrouped
+   workspaces the rail draws the Projects row and nothing beneath it: no *Not
+   in a project* band, no *Nothing here.* The owner, on the shipped build:
+   *"when it's an empty state I don't want to show 'Projects' 'Not in a
+   project' 'nothing here' it's shitty as fuck."*
+
+   The general rule, which applies past these two lines: **a sentence whose
+   only job is to say a list is empty has no job.** The empty space already
+   says it. That is why *Nothing here.* was deleted rather than reworded.
 
 ## Tickets
 
-Six, in order. Each cuts schema-to-UI for one capability. Each carries a demo line.
+Seven. The first six were the redesign and are in order; T7 is the owner's
+corrections to it, written after 0.94.0 shipped. Each cuts schema-to-UI for one
+capability. Each carries a demo line.
 
 ### T0 — Make the Settings grouping data
 
@@ -214,6 +249,9 @@ half is untouched.
 **Demo:** open the app, see four named items with icons and no keycaps; press
 `⌘1` and nothing happens; press `⌘K` and the palette opens.
 
+**Four as of T1; five as of T7**, which adds `Projects`. The keycap half of
+this ticket is untouched by that — the new row carries no number either.
+
 ### T2 — The rail is always open, at 252px
 
 Retire the 50px icon-only state. Rail takes `--panel` width. No hover-to-reveal.
@@ -252,6 +290,9 @@ Drop the `By` switch. Put Runs under Schedules.
 **Demo:** see projects with their workspaces in the rail, fold one, open a
 workspace; reach `/schedules/runs` from the Schedules item.
 
+**Superseded in part by T7.** Runs under Schedules shipped and was rejected;
+the tree in the rail stands and is not in question.
+
 ### T6 — Delete `RailPanel.tsx` and the indexes it carried
 
 The panel's 1317 lines go. **Its page indexes must already have homes** — this is
@@ -261,13 +302,41 @@ whole app.
 **Demo:** no second panel exists anywhere; all sixteen panes and
 `/schedules/runs` still reachable; `⌘\` is gone.
 
+### T7 — The owner's three corrections to the shipped rail
+
+0.94.0 went out and the owner reacted to it. Three changes, one commit, all in
+the rail and the Schedules page:
+
+1. **One Schedules row.** Delete the `/schedules/runs` child row and add the
+   door inside the Schedules page, as a `Segmented` between its two faces. The
+   address must keep resolving and must be where the control lands you.
+2. **Projects becomes a destination**, with a `+` on the row revealed on hover
+   and on keyboard focus.
+3. **Nothing drawn over nothing** in the project tree.
+
+**This is the ticket that breaks *no page interior is edited*.** It is the
+owner's rule and he has asked for the opposite here: Runs belongs inside the
+Schedules page, so the page's interior is where the control goes. Said out
+loud rather than left to look like the rule was forgotten.
+
+**Demo:** one `Schedules` row with nothing under it; press *All runs* on the
+Schedules page and land on `/schedules/runs`; open that address directly and
+land on the same screen with the same segment marked. Press `Projects` in the
+rail and land on the list; tab to the `+` and watch it appear. Sign in with no
+projects and no loose workspaces: the rail shows the Projects row and nothing
+beneath it.
+
 ## Testing strategy
 
 - **Every ticket:** the sixteen panes plus `/schedules/runs` are reachable by
   pressing rows. Mechanical, repeated, not inherited.
 - **Every ticket:** self-hosted member and cloud administrator both exercised.
   Both conditional rows exercised per the table above, Usage never conditional.
-- **No page interior changes.** A diff touching a page body is out of scope.
+- **No page interior changes.** A diff touching a page body is out of scope —
+  **through T6.** T7 breaks this deliberately and on the owner's instruction:
+  the Schedules page gains the control that replaced the rail row. It is the
+  only page interior the redesign has edited, and it is named here so the
+  exception stays visible rather than becoming the new rule.
 - **The vacuous-test register.** `installed-only.test.tsx:874` is the known case.
   Any test that still passes but no longer checks anything must be re-pointed or
   retired with a note — not left green. This repository's recurring defect is a
