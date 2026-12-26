@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.94.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.93.0...firetower-v0.94.0) (2026-12-26)
+
+
+### Features
+
+* **desktop:** one always-open rail, and Settings as its own page ([#795](https://github.com/firetower-cloud/firetower/issues/795)) ([b7311f9](https://github.com/firetower-cloud/firetower/commit/b7311f98877496c653bb2561294ebeeb0348f24b))
+
 ## [0.93.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.92.1...firetower-v0.93.0) (2026-12-23)
 
 
