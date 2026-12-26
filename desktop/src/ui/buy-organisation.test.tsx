@@ -754,8 +754,14 @@ describe("the seat ceiling", () => {
     /* Through `api/money`, which is where the grouping, the placement and
        *the symbol is never ours* already live. A second formatter is a
        second thing to be wrong. */
-    expect(source()).toContain("formatMoney({ cents, currency: \"USD\" })");
+    expect(source()).toContain("formatMoney({ cents, currency: PLAN_CURRENCY })");
     expect(source()).not.toMatch(/`\$\$\{/);
+    /* **And the currency is the shared constant, not a literal here.** The
+       onboarding's `pay` step shows the same seat price and a customer can
+       reach both surfaces, so what a seat is denominated in is one value in
+       one place. The two assertions above are what proves it still resolves
+       to dollars. */
+    expect(source()).not.toContain('currency: "USD"');
   });
 
   /** One seat to start, and the total is then the seat price. */

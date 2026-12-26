@@ -1027,6 +1027,17 @@ const server = createServer(async (req, res) => {
     );
   }
 
+  /* **A euro catalogue, for driving the currency seam.** Not a scene: the
+     product has one currency per deployment and a scene offering two would
+     be a state it does not have. This flips the general shapes only, so the
+     seat price (Stripe's, a client constant) and the machine price (the
+     supplier's) can be seen disagreeing on one screen — which is the only
+     arrangement in which either can be seen following the other. */
+  if (path === "/__eur") {
+    for (const sh of SHAPES) if (sh.kind === "general") sh.pricePerMonth.currency = "EUR";
+    return json(res, { detail: "the catalogue prices in euros" });
+  }
+
   if (path === "/__reset") {
     scene = url.searchParams.get("scene") ?? "default";
     /* The purchase walks forward, so a scene change rewinds it. */

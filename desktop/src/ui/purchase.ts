@@ -22,20 +22,27 @@ import type { ShapeCode } from "~/api/generated/model";
 export const PLAN = "team";
 
 /**
- * **What the seat price is denominated in, where nothing else says.**
+ * **What a seat is priced in**, which is the plan's currency and nobody
+ * else's.
  *
- * The seat figure is a client constant mirroring the backend's
- * `organisation_subscriptions::CURRENCY`, because `GET /v1/plans` is not
- * proxied. `BuyOrganisation`'s `money()` has that limitation written out in
- * full and this is the same one, named so there is one place to change when
- * the plan is published.
+ * Seats are priced by Stripe, in whatever currency the price object is
+ * denominated in. The figure itself is a client constant — `TEAM.centsPerSeat`
+ * — mirroring the backend's `organisation_subscriptions::CURRENCY`, because
+ * `GET /v1/plans` is not proxied, and this is that constant's other half.
+ * Named here rather than written at each formatter so the two surfaces that
+ * show a seat price cannot disagree about it: `BuyOrganisation`'s `money()`
+ * and the onboarding's `pay` step.
  *
- * **It is a fallback, not the answer.** Where there is a catalogue, the
- * currency is the catalogue's: one organisation is one subscription, the
- * machine is rented through it, and the supplier's currency is the
- * deployment's. A screen that reads this while the catalogue says otherwise
- * is a screen summing two currencies under one symbol, which is what `pay`
- * was doing.
+ * **It is not the machine's, and the machine catalogue does not know it.**
+ * Machines are priced by the supplier — a live figure plus margin, computed
+ * on read — and carry their own `currency` per shape. `pay` briefly took
+ * the seat currency from the chosen machine, which rendered a $15 seat as
+ * €15 on a euro catalogue and disagreed with the buy flow showing the same
+ * seat. That is the same shape of mistake as a hardcoded symbol: one value
+ * standing in for a different question it happened to agree with.
+ *
+ * When the plan is published, this goes and both surfaces read the server's
+ * answer. Until then it is one constant in one place.
  */
 export const PLAN_CURRENCY = "USD";
 

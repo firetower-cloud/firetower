@@ -124,44 +124,100 @@ describe("the money", () => {
   });
 
   /**
-   * **The currency is the catalogue's, on every figure on the card.**
+   * **The machine's currency is the catalogue's and the seat's is the
+   * plan's, in the same render.**
    *
-   * It was `const currency = "USD"` here, so the same machine read as €29
-   * one step back on `where` — which does use the catalogue's — and $29
-   * here, and the total added euros to dollars and put a dollar sign on the
-   * sum. Prices on this product are computed live from the supplier; the
-   * currency is the supplier's and is not a thing this card may choose.
+   * Two prices, two sources. Machines are priced by the supplier — a live
+   * figure plus margin, computed on read, and euro-denominated for the eu
+   * shapes `offeredShapes` keeps. Seats are priced by Stripe, in whatever
+   * the plan's price object says, which the machine catalogue knows
+   * nothing about.
    *
-   * Driven in euros rather than read off the source, because *reads the
-   * right field* is satisfied by a card that reads it and formats with
-   * something else. The seat figure is in the assertion deliberately: it is
-   * the one that was being mixed in.
+   * **This card got it wrong in both directions, one commit apart.** First
+   * it hardcoded `"USD"` for everything, so a euro machine read as $29
+   * here and €29 one step back on `where`. Then it took the currency from
+   * the machine for everything, so a $15 seat read as €15 and disagreed
+   * with the buy flow showing the same seat. Both are one value standing
+   * in for a different question it happened to agree with.
+   *
+   * **A mixed render is the only thing that can see either.** On a
+   * single-currency catalogue every arrangement of these passes, which is
+   * exactly how both got through. So the fixture is a EUR machine beside a
+   * USD seat, and the test fails if either is made to follow the other.
    */
-  it("prices the whole card in the catalogue's currency", () => {
+  it("prices the machine from the catalogue and the seat from the plan", () => {
     const html = draw({
       seats: 2,
       machine: "Small",
       machinePrice: { cents: 1168, currency: "EUR" },
     });
-    /* €30 of seats, €11.68 of machine, €41.68 together — and no dollar
-       anywhere, which is the half that was wrong. */
+    /* The machine, in the supplier's currency. */
     expect(html).toContain("€11.68");
-    expect(html).toContain("€41.68");
-    expect(html).toContain(copy.chargedToday("€30"));
-    expect(html).not.toContain("$");
+    /* The seat rate and the seat subtotal, in the plan's — and the figure
+       leaving the account today is seats, so it is the plan's too. */
+    expect(html).toContain(copy.aMonthEach("$15"));
+    expect(html).toContain("$30");
+    expect(html).toContain(copy.chargedToday("$30"));
+    /* Neither has followed the other: no euro seat, no dollar machine. */
+    expect(html).not.toContain("€30");
+    expect(html).not.toContain("€15");
+    expect(html).not.toContain("$11.68");
   });
 
   /**
-   * **And the fallback is the plan's own**, for the own-computer path and
-   * for a deployment with no supplier: there is no catalogue to ask and the
-   * seat constant is all there is.
+   * **And no total across the two**, because cents cannot be added across
+   * currencies and a sum under either symbol is a wrong number on the
+   * screen where money is committed.
    *
-   * The control on the case above — without it that one holds for a card
-   * that had simply started printing euros for everybody.
+   * Stripe holds one currency per subscription and the machine is billed
+   * through it, so this is a misconfiguration rather than a state the
+   * product has. The honest answer to it is the two rows, each true, and
+   * no sum — the rule this card already applies to a machine it cannot
+   * price.
    */
-  it("falls back to the plan's currency where there is no catalogue", () => {
+  it("states no monthly total it would have to invent", () => {
+    const mixed = draw({
+      seats: 2,
+      machine: "Small",
+      machinePrice: { cents: 1168, currency: "EUR" },
+    });
+    expect(mixed).not.toContain('data-testid="ob-total"');
+    expect(mixed).not.toContain("41.68");
+
+    /* **The control, and the case above is worth nothing without it.**
+       Same seats, same machine, one currency: the total is there and it is
+       the sum. */
+    const agreed = draw({ seats: 2, machine: "Small", machinePrice: usd(1168) });
+    expect(agreed).toContain('data-testid="ob-total"');
+    expect(agreed).toContain("$41.68");
+  });
+
+  /**
+   * **And the seat price is the one the buy flow shows**, which is the
+   * reason the currency is a shared constant rather than a literal in each
+   * file: a customer can reach both surfaces, and a seat that costs two
+   * different things depending on which screen they are on is the defect
+   * this is here to stop.
+   */
+  it("agrees with the buy flow about what a seat costs", async () => {
+    const { money: buyFlowMoney, __test } = await import("~/ui/BuyOrganisation");
+    const html = draw({ seats: 1, machine: "", machinePrice: null });
+    expect(html).toContain(copy.aMonthEach(buyFlowMoney(__test.TEAM.centsPerSeat)));
+    /* The control on the stripping of a shared constant down to one value:
+       both really are formatting the same number. */
+    expect(buyFlowMoney(__test.TEAM.centsPerSeat)).toBe("$15");
+  });
+
+  /**
+   * **With no machine the card is the plan's currency throughout**, which
+   * is the own-computer path and a deployment with no supplier. Without
+   * it, the euro case above holds for a card that had started printing
+   * euros for everybody.
+   */
+  it("prices the own-computer path in the plan's currency", () => {
     const html = draw({ seats: 2, machine: "", machinePrice: null });
     expect(html).toContain(copy.chargedToday("$30"));
+    expect(html).toContain('data-testid="ob-total"');
     expect(html).not.toContain("€");
   });
 });

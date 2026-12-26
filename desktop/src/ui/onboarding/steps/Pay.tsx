@@ -81,14 +81,43 @@ export function Pay({
   onGo: () => void;
 }) {
   const seatCents = seats * TEAM.centsPerSeat;
-  /* **The deployment's, read off the catalogue rather than chosen here.**
-     One organisation is one subscription and the machine is rented through
-     it, so the supplier's currency is the currency of everything on this
-     card. `PLAN_CURRENCY` is the fallback for the own-computer path and for
-     a deployment with no supplier, where there is no catalogue to ask and
-     the seat constant is all there is. */
-  const currency = machinePrice?.currency ?? PLAN_CURRENCY;
-  const seatPrice = money({ cents: seatCents, currency });
+  /**
+   * **Two prices, two sources, and they do not share a currency.**
+   *
+   * Seats are priced by Stripe, in whatever the plan's price object is
+   * denominated in — `PLAN_CURRENCY`, which `BuyOrganisation`'s `money()`
+   * also reads, because a customer can see both surfaces and they must
+   * agree about what a seat costs. Machines are priced by the supplier, a
+   * live figure plus margin computed on read, and carry their own currency
+   * per shape.
+   *
+   * This card took the seat currency from the chosen machine for one
+   * commit. On a euro catalogue that rendered a $15 seat as €15 — a wrong
+   * symbol on a figure somebody is about to pay, and a disagreement with
+   * the buy flow showing the same seat. It is the hardcoded symbol it
+   * replaced, over-corrected: one value standing in for a different
+   * question it happened to agree with.
+   */
+  const seatPrice = money({ cents: seatCents, currency: PLAN_CURRENCY });
+  /**
+   * **The monthly total, where there is one to state.**
+   *
+   * Cents cannot be added across currencies, and a sum under either symbol
+   * would be a wrong number on the screen where money is committed. Stripe
+   * holds one currency per subscription and the machine is billed through
+   * it, so a catalogue denominated differently from the plan is a
+   * misconfiguration rather than a state — and the honest answer to it is
+   * the two rows above, each true, and no sum.
+   *
+   * Omitted rather than guessed at, which is this card's existing rule: a
+   * machine it cannot price gets no row, because *a row with a name and
+   * nothing beside it raises the question it exists to answer*. Same
+   * reasoning, same card.
+   */
+  const together =
+    machinePrice && machinePrice.currency !== PLAN_CURRENCY
+      ? null
+      : money({ cents: seatCents + (machinePrice?.cents ?? 0), currency: PLAN_CURRENCY });
   const busy = state === "redirecting" || state === "finishing";
 
   return (
@@ -112,7 +141,7 @@ export function Pay({
         <div className="row" data-testid="ob-seats-row">
           <span className="tx">
             <b>{seats === 1 ? JUST_YOU : people(seats)}</b>
-            <s>{aMonthEach(money({ cents: TEAM.centsPerSeat, currency }))}</s>
+            <s>{aMonthEach(money({ cents: TEAM.centsPerSeat, currency: PLAN_CURRENCY }))}</s>
           </span>
           <span className="step">
             <button
@@ -152,12 +181,12 @@ export function Pay({
           </div>
         )}
 
-        <div className="total">
-          <span>{EACH_MONTH}</span>
-          <b data-testid="ob-total">
-            {money({ cents: seatCents + (machinePrice?.cents ?? 0), currency })}
-          </b>
-        </div>
+        {together !== null && (
+          <div className="total">
+            <span>{EACH_MONTH}</span>
+            <b data-testid="ob-total">{together}</b>
+          </div>
+        )}
       </div>
 
       {whyRefused && (

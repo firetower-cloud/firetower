@@ -133,6 +133,7 @@ import {
   heldFrom,
   heldReturn,
   leaveForTheProvider,
+  PLAN_CURRENCY,
   recordAndRent,
   type Held,
 } from "~/ui/purchase";
@@ -247,15 +248,20 @@ export const TEAM = { name: "Team", centsPerSeat: 1500, retentionDays: 180 };
  * grouping, the placement and the symbol through `Intl`, and that is also
  * where *the symbol is never ours* is written down.
  *
- * **`USD` is stated here and is the same known limitation as the price
- * above.** The catalogue is what should say which currency a plan is
- * denominated in, and `GET /v1/plans` is not proxied — the backend's
- * `organisation_subscriptions::CURRENCY` is the constant this mirrors. The
- * machine prices on the next step carry their own currency from the
- * catalogue and do not go through this.
+ * **The currency is `PLAN_CURRENCY` and is the same known limitation as the
+ * price above.** Seats are priced by Stripe and `GET /v1/plans` is not
+ * proxied, so the client mirrors the backend's
+ * `organisation_subscriptions::CURRENCY`. It was written out here as
+ * `"USD"`; it is the shared constant now, because the onboarding's `pay`
+ * step shows the same seat price and the two surfaces must agree about what
+ * it is denominated in — a customer can see both.
+ *
+ * The machine prices on the next step carry their own currency from the
+ * catalogue and do not go through this. They are the supplier's and have
+ * nothing to do with what a seat costs.
  */
 export function money(cents: number): string {
-  return formatMoney({ cents, currency: "USD" });
+  return formatMoney({ cents, currency: PLAN_CURRENCY });
 }
 
 /** Which screen the flow is on. `card` is the last, third or fourth. */
