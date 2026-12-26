@@ -52,11 +52,12 @@
  * organisation and Settings are all rows in the rail; a tab has an ×, and the
  * inspector has its own close. **Two shortcuts have no button behind them.**
  * `⌘K` clearing the terminal is one, and the door there is the one every
- * terminal has: typing `clear`. `⌘K` opening the palette is the other — it
- * was the second panel's *Find anything* glyph, and the panel has gone while
- * the owner has asked for Search to be left out of the rail for now. The
- * palette is a power user's door and is deliberately not advertised; the
- * addresses it reaches are all rows somewhere else.
+ * terminal has: typing `clear`. **There is no second one any more.** `⌘K`
+ * opening the palette was it — the palette's only pointer door was the second
+ * panel's *Find anything* glyph, and the owner's answer on being told it had
+ * become undiscoverable was to remove the palette rather than advertise it.
+ * Every address it reached is a row in the rail or in one of the two menus at
+ * its foot.
  *
  * **Not touched, because they are not what was meant.** Escape, `⏎` / `⇧⏎` and
  * `⌘⏎` in a composer, the arrow keys, `⌘C` on a selection — in-field editing

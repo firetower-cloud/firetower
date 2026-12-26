@@ -119,10 +119,10 @@ export function workbenchKey(
      this file's.
 
      **What went with it: there is no way to reach a file by typing its
-     name.** `Palette.tsx` searches workspaces and the rail's destinations,
-     not files — the drawing's own palette specimen draws a file row, which
-     the build has never done. The file tree is the only route now. Recorded
-     in `check-hook-delta.mjs` as REPORTED. */
+     name.** The palette searched workspaces and the rail's destinations, not
+     files — the drawing's own palette specimen draws a file row, which the
+     build never did — and the palette itself has since gone. The file tree is
+     the only route. Recorded in `check-hook-delta.mjs` as REPORTED. */
   if (k === "w") return { at: "close" };
   return null;
 }

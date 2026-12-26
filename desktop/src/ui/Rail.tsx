@@ -26,9 +26,25 @@
  * were a window-only affordance whose keycaps had to be withheld in a browser.
  * With no numbers there is no half-kept promise to manage. `~/installed-app`.
  *
- * What is left on the keyboard is the keys that name an act rather than a
- * position: `⌘K` opens the palette, `⌘N` starts a workspace, `⌘\` toggles the
- * panel for as long as there is one to toggle.
+ * ## And there is no palette either
+ *
+ * `⌘K` opened one. The owner's answer when told it had become undiscoverable
+ * — the second panel's *Find anything* glyph was its only pointer door, and
+ * Search is deliberately out of the rail — was the one he gave the number
+ * keys: remove it. So the chord is unbound and `Palette.tsx` is deleted.
+ *
+ * **In a browser this removes something already unreachable.** `railKey`
+ * returns null for every chord on a served page, and the glyph went with the
+ * panel in T2 — so a tab has had no way to open it since. The removal is the
+ * installed client's.
+ *
+ * Nothing it reached is lost. Every destination, the Dashboard, the projects
+ * and Settings are rows in this rail; Updates, Account, the style guide, the
+ * two switchers and *Connect a Firetower…* are rows in the two menus at its
+ * foot. QA drove each one and compared the landing address.
+ *
+ * **`⌘N` is the last chord this file claims**, and it starts a workspace —
+ * an act rather than a position, which is the only kind that survived.
  *
  * ## It is always open, and it is the panel's width
  *
@@ -73,7 +89,6 @@ import { useStart } from "~/start";
 import { DESTINATIONS, destinationAt, type Surface } from "~/ui/destinations";
 import { OrgRow } from "~/ui/OrgSwitcher";
 import { useOrgs } from "~/ui/orgs";
-import { Palette } from "~/ui/Palette";
 import { RailFoot } from "~/ui/ProfileMenu";
 import { SettingsHead, SettingsPanes } from "~/ui/SettingsRail";
 import { RailProjects } from "~/ui/RailProjects";
@@ -109,7 +124,7 @@ import { RailProjects } from "~/ui/RailProjects";
  * this would otherwise claim — which is the order `Chat.tsx` and
  * `ArtifactTab.tsx` already read it in.
  */
-export type RailKey = { at: "palette" } | { at: "new" } | null;
+export type RailKey = { at: "new" } | null;
 
 export function railKey(
   e: { key: string; ctrlKey: boolean; altKey: boolean; metaKey: boolean },
@@ -130,19 +145,18 @@ export function railKey(
      Settings door on the argument that a window-level gesture belongs to the
      window rather than to the menu listing it. Settings is a place again —
      its own page with its own sixteen-row menu — and binding a key to it
-     would be a fourth way in beside the gear, the palette and the address,
-     none of which anybody asked for. */
-  /* **Inside the terminal ⌘K clears the buffer**, which is shipped behaviour
-     and stays — the guard above has already returned by then, and `Shell.tsx`
-     stops the key reaching here at all. Everywhere else it opens the palette. */
+     would be a third way in beside the gear and the address, which nobody
+     asked for. */
   /* **`⌘\` is not the rail's any more.** It toggled the second panel, and the
-     panel has no collapsed state to toggle into — see the note at the top of
-     this file. Inside a workspace the backslash was always the workbench's,
-     collapsing the inspector, and that is unchanged: `workbenchKey` claims it
-     there and this never did. */
-  const k = e.key.toLowerCase();
-  if (k === "k") return { at: "palette" };
-  if (k === "n") return { at: "new" };
+     panel has no collapsed state to toggle into. Inside a workspace the
+     backslash was always the workbench's, collapsing the inspector, and that
+     is unchanged: `workbenchKey` claims it there and this never did. */
+  /* **`⌘K` is nobody's at the window level now.** It opened the palette, and
+     the palette has gone — see the note at the top of this file. Inside the
+     terminal it still clears the buffer, which is shipped behaviour and
+     untouched: `Shell.tsx` claims it before the key reaches here at all, and
+     the terminal guard above has already returned by then. */
+  if (e.key.toLowerCase() === "n") return { at: "new" };
   return null;
 }
 
@@ -158,36 +172,18 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
      machine-wide count. */
   const elsewhere = fleet.some((f) => f.backend.id !== backend.id && f.backend.reach === "live" && waitingIn(f.sessions) > 0);
 
-  /* ⌘K. It lived in `Palette.tsx` with nothing importing it, no key opening
-     it and nothing rendering it — so the tooltip-shaped promise of a palette
-     has been in the tree for some time without one existing. */
-  const [palette, setPalette] = useState(false);
-
   /* **Pressing a row navigates, and that is all pointing at one does now.**
      The hysteresis timer, the peek state and the floating preview have gone
      with the collapsed rail: there is nothing to reveal, so there is nothing
      for a pointer to reveal it with. */
   const go = (href: string) => navigate(href);
 
-  /* The panel's find glyph opens the same palette the key does. An event
-     rather than a prop: the panel is three components down and nothing else
-     between here and there has any business knowing about ⌘K. */
-  useEffect(() => {
-    const open = () => setPalette(true);
-    window.addEventListener("firetower:palette", open);
-    return () => window.removeEventListener("firetower:palette", open);
-  }, []);
-
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setPalette(false);
-        return;
-      }
-      /* **Escape is above the rule, deliberately.** It is not a chord and it
-         is not the window's to withhold: the palette is still openable from
-         the panel's Search glyph on a served page, and a thing you can open
-         has to be closable. Everything else is `railKey`'s. */
+      /* **Escape was handled above the rule and is not any more.** It closed
+         the palette, which is the one thing in this file that could be open.
+         Nothing here opens, so swallowing Escape would be taking a key from
+         whatever is on screen. */
       const act = railKey(e, {
         installed: installedApp(),
         inTerminal: () => !!(document.activeElement as HTMLElement | null)?.closest(".xterm"),
@@ -195,8 +191,7 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
       });
       if (!act) return;
       e.preventDefault();
-      if (act.at === "palette") setPalette((o) => !o);
-      else start();
+      start();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -293,8 +288,6 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
             it does. */}
         <RailFoot backend={backend} waitingElsewhere={elsewhere} onSwitch={onSwitch} onForgot={onForgot} />
       </nav>
-
-      <Palette open={palette} onClose={() => setPalette(false)} />
 
       {/* **The second panel, while it still has indexes to carry.** Not in a
           workspace: the sheet there is a conversation and the room belongs to

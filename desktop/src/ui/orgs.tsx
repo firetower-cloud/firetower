@@ -294,9 +294,9 @@ export function useSeveralOrganisations(): boolean {
 /**
  * Holds the switch for everything that can start one.
  *
- * The rail's control, the palette's commands and the surface that replaces
- * the work when a membership ends are three doors to one act, and a switch
- * started at any of them has to look the same.
+ * The gear's *Switch organisation* row at the foot of the rail and the
+ * surface that replaces the work when a membership ends are two doors to one
+ * act, and a switch started at either has to look the same.
  */
 export function OrgProvider({
   backendId,

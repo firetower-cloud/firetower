@@ -397,22 +397,13 @@ export function OrgRevoked({ lost, others, onSignOut }: { lost: Org; others: Org
   );
 }
 
-/** The ⌘K commands, one per organisation. No new keyboard shortcut is spent. */
-export function orgCommands(orgs: {
-  chrome: ReturnType<typeof useOrgs>["chrome"];
-  switchTo: (o: Org) => void;
-}): { id: string; label: string; kind: "command"; run: () => void }[] {
-  const chrome = orgs.chrome;
-  const list =
-    chrome.at === "here"
-      ? chrome.orgs.filter((o) => o.id !== chrome.here.id)
-      : chrome.at === "gone"
-        ? chrome.others
-        : [];
-  return list.map((o) => ({
-    id: `c:org:${o.id}`,
-    label: copy.switchTo(o.name),
-    kind: "command" as const,
-    run: () => orgs.switchTo(o),
-  }));
-}
+/**
+ * **There is no `orgCommands` any more, and nothing took its place.**
+ *
+ * It turned every other membership into a `⌘K` row — *Switch to Northwind* —
+ * on the argument that the switcher deserved a second way in without
+ * spending a keyboard shortcut on it. The palette has gone, and the first way
+ * in is a row in the gear's menu at the foot of the rail, which is where it
+ * is pressed. `copy.switchTo` went with it: it was the label on those rows
+ * and nothing else ever drew it.
+ */

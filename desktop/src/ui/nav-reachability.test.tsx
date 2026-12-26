@@ -12,11 +12,9 @@
  * room and the Vault had no index at all. **A pane is reachable when something
  * draws a row for it**, not when it appears in a table.
  *
- * So this file does not read the tables. It **presses the door** — a palette
- * command's `run()` is invoked for real against a stubbed `location`, and the
- * address it lands on is read back off the hash rather than asserted against
- * the thing that produced it — and then renders the index that address opens
- * and asks whether a row there is bound to the pane.
+ * So this file does not read the tables. It **opens each address and asks
+ * what the navigation draws there** — whether a row exists carrying that
+ * pane's own name, and whether it marks itself.
  *
  * ## What "bound to the pane" means here, exactly
  *
@@ -93,9 +91,6 @@ function stubWindow(at = "/") {
   });
 }
 
-/** Where the window is now, the way the router reads it. */
-const addressNow = () => (window.location.hash || "#/").replace(/^#/, "");
-
 const ADMIN = { id: "u_1", username: "kevin", slug: "kevin", role: "admin" };
 const MEMBER = { id: "u_2", username: "ana", slug: "ana", role: "member" };
 
@@ -158,16 +153,6 @@ async function indexAt(address: string, user = ADMIN, canManageBilling = false) 
   );
 }
 
-/** Press a row in the palette, and answer where the window went. */
-async function press(label: string): Promise<string> {
-  stubWindow("/account");
-  const { commands } = await import("~/ui/Palette");
-  const row = commands().find((c) => c.label === label);
-  expect(row, `the palette has no row called ${label}`).toBeTruthy();
-  row!.run();
-  return addressNow();
-}
-
 beforeEach(() => {
   fleet.rows = [];
 });
@@ -183,50 +168,72 @@ describe("the arithmetic", () => {
 });
 
 /**
- * ## The doors, pressed
+ * ## The two doors the rail gave up
  *
- * Two addresses have no rail row: the Dashboard, whose door is the
+ * Two addresses have no row among the four: the Dashboard, whose door is the
  * organisation row at the top, and Settings, whose door is the gear at the
- * foot. The palette carries both, because it is the second way to everything
- * and these two have exactly one first way each. Pressing is real — `run()`
- * is invoked and the address is read back off the window rather than off the
- * call.
+ * foot. Both are asserted where they are drawn — the organisation row in *the
+ * organisation row, and the two foot menus* below, the gear's row with it.
+ *
+ * **The palette was the second way to both and is gone.** While the rail had
+ * shrunk and the Settings page did not exist it carried Customize,
+ * Repositories, Machines and Organisation as written-out commands, because
+ * their panels were the only index fifteen panes had; those folded into one
+ * *Settings* row when the Settings page arrived, and that row has gone with
+ * the rest. The chord that opened it is unbound.
+ *
+ * `press()` went with it. It invoked a command's `run()` against a stubbed
+ * address bar and read the landing address back off the window, which was the
+ * closest thing to a real press this suite could do. Nothing that replaced
+ * those doors is a function that can be called — they are `onClick` handlers
+ * on rendered rows — so what is asserted now is the row, under the id the
+ * prototype gives it, at the address it marks itself on. The limit is named
+ * at the top of this file.
  */
-describe("every door the rail gave up is still a row somebody can press", () => {
-  it("the Dashboard, which is the organisation row's address", async () => {
-    expect(await press("Dashboard")).toBe("/");
+describe("the palette is gone, and nothing it reached went with it", () => {
+  it("has no module left to import", () => {
+    expect(existsSync(new URL("./Palette.tsx", import.meta.url))).toBe(false);
   });
 
-  /* **One row, and it was four for two tickets.** While the rail had shrunk
-     and the Settings page did not exist, the palette carried Customize,
-     Repositories, Machines and Organisation — the four addresses whose rail
-     icons had gone and whose panels were the only index fifteen panes had.
-     The Settings page draws that index now. */
-  it("Settings, on the first pane of its own menu", async () => {
-    expect(await press("Settings")).toBe(`/configuration/${FIRST}`);
-    expect(FIRST).toBe("repositories");
-  });
-
-  it("and the four it stood in for are gone, not left beside it", async () => {
+  /* **The chord, in both clients.** It was already dead in a browser —
+     `railKey` returns null on a served page and the pointer door went with
+     the second panel — so this is the installed client's removal, and the
+     browser half is asserted so that *already unreachable* is on the record
+     rather than assumed. */
+  it("claims no ⌘K at the window level, in either client", async () => {
     stubWindow("/");
-    const { commands } = await import("~/ui/Palette");
-    const labels = commands().map((c) => c.label);
-    for (const gone of ["Customize", "Organisation"]) expect(labels).not.toContain(gone);
-    /* Repositories and Machines are rows in the Settings menu and are not
-       commands here; the palette offers the menu rather than its rows. */
-    expect(labels.filter((l) => l === "Settings")).toHaveLength(1);
+    const { railKey } = await import("~/ui/Rail");
+    for (const installed of [true, false]) {
+      expect(
+        railKey({ key: "k", metaKey: true, ctrlKey: false, altKey: false }, { installed, inTerminal: () => false }),
+      ).toBeNull();
+    }
   });
 
-  /* **And the address it lands on is a real pane.** `/configuration/skills`
-     is the sharp case the old doors leaned on: the pane was renamed and the
-     address is kept alive by `MOVED`, so a door pointing at it would silently
-     become a door to Repositories if that redirect were dropped. */
-  it("and every old address still resolves to the pane it named", async () => {
+  /* And the one chord it still claims, so the test above cannot be passing
+     because `railKey` claims nothing at all. */
+  it("still claims ⌘N, so the absence above is a removal rather than a ruin", async () => {
+    stubWindow("/");
+    const { railKey } = await import("~/ui/Rail");
+    expect(
+      railKey({ key: "n", metaKey: true, ctrlKey: false, altKey: false }, { installed: true, inTerminal: () => false }),
+    ).toEqual({ at: "new" });
+  });
+
+  /* **Settings opens on the first row of its own menu**, which was the one
+     fact the palette's `Settings` command was carrying. The gear's row reads
+     `FIRST` rather than writing the address out; this is the half that says
+     the address resolves to a real pane rather than falling back. */
+  it("leaves Settings opening on a pane that resolves", async () => {
     stubWindow("/");
     const { paneAt } = await import("~/ui/config/panes");
+    expect(FIRST).toBe("repositories");
+    expect(paneAt(`/configuration/${FIRST}`)).toBe(FIRST);
+    /* And the addresses from older builds that the written-out doors used to
+       lean on. `/configuration/skills` is the sharp case: the pane was
+       renamed and `MOVED` is what keeps the address alive. */
     expect(paneAt("/configuration/skills")).toBe("plugins");
     expect(paneAt("/configuration/integrations")).toBe("git-hosts");
-    expect(paneAt(`/configuration/${FIRST}`)).toBe(FIRST);
   });
 });
 

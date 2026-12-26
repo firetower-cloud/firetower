@@ -50,9 +50,10 @@ describe("the rail's own shape", () => {
     expect(DESTINATIONS.map((d) => d.id)).not.toContain("updates");
   });
 
-  /* **And no Search**, which the owner asked to be left out for now: the row,
-     the view and any placeholder are absent rather than hidden. `⌘K` keeps the
-     job, from the palette. */
+  /* **And no Search**, which the owner asked to be left out for now: the
+     row, the view and any placeholder are absent rather than hidden. `⌘K`
+     kept the job from the palette for a while; the palette has gone too, so
+     there is no search anywhere and that is the owner's call twice over. */
   test("there is no Search row", () => {
     expect(DESTINATIONS.map((d) => d.id)).not.toContain("search");
     expect(DESTINATIONS.map((d) => d.label)).not.toContain("Search");

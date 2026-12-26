@@ -3378,24 +3378,10 @@ html[data-shell="browser"] .sheet {
     margin-top: 20px;
   }
 
-  /* ── ⌘K, and its footer ──────────────────────────────────────────
-     The one fact about this list that is not obvious is that it spans every
-     connected Firetower, so the footer says it — beside the three keys, which
-     are the other thing a palette has to teach once. */
-  .klab {
-    padding: 10px 10px 4px;
-    font-size: 0.78125rem;
-    color: var(--color-mute);
-  }
-  .kfoot {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 9px 14px;
-    border-top: 1px solid var(--color-line);
-    font-size: 0.78125rem;
-    color: var(--color-mute);
-  }
+  /* **`.klab` and `.kfoot` have gone with ⌘K.** They were the palette's group
+     heading and the footer that taught its three keys and said the list spans
+     every connected Firetower. The palette is deleted; `.keycap` is not, and
+     is still worn by the composer and the mention menu. */
 
   /* ── Getting in ──────────────────────────────────────────────────
      The first thing anybody sees. One question at a time, and never two at

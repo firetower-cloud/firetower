@@ -69,9 +69,9 @@ export function serverOn(real: { serverId: string }[], asked: string | null): st
  *
  * **`/connect` is an address only where connecting is possible.** A page a
  * control plane served reaches that control plane and no other, so there is no
- * second Firetower to go and find — the switcher, *Connect a Firetower…* and
- * the palette's command for it are all gone there (`~/installed-app`), and
- * this is the last door: hand-typed, the address used to draw the screen
+ * second Firetower to go and find — the switcher and *Connect a Firetower…*
+ * are both gone there (`~/installed-app`), and this is the last door:
+ * hand-typed, the address used to draw the screen
  * anyway and leave somebody able to attach a second server they would then
  * have no switcher to reach and no *Forget* to undo. It falls through to
  * `app` now, which `Routes.tsx` draws as Home — the same answer it gives every
@@ -361,9 +361,9 @@ function Window() {
           <BackendProvider id={here.id} key={here.id}>
             {/* Inside the provider, because it reads `/auth/me` through this
                 server's cache, and above everything that draws an
-                organisation: the rail's control, the palette's commands and
-                the surface that replaces the work when a membership ends are
-                three doors to one act. */}
+                organisation: the rail's row at the top, the gear's switch
+                at its foot and the surface that replaces the work when a
+                membership ends are three doors to one act. */}
             <OrgProvider backendId={here.id} reach={here.reach}>
             {/* Inside the provider, not around it: the new-workspace form
                 reads this server's repositories, so it needs the same

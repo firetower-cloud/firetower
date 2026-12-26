@@ -27,10 +27,9 @@
  *
  * **Three gates cannot be reached by a render at all** — `App`'s dock badge
  * is inside a `useEffect`, `Shell`'s key claim is inside xterm's own handler,
- * and `Rail`'s keyboard is in an effect too. Two more are drawn *and* ask the
+ * and `Rail`'s keyboard is in an effect too. One more is drawn *and* asks the
  * question somewhere a render cannot see: `Workbench` keeps its keyboard in
- * an effect, and `Palette` draws nine rows of a list whose gated entry is
- * past them. Each exports its decision as a pure function for the half that
+ * an effect. Each exports its decision as a pure function for the half that
  * is out of reach, the way `Inspector.tsx` exports `tabsFor` and `shownTab`
  * for `inspector-tabs.test.ts`. The handlers call them; they do not
  * re-implement them.
@@ -216,7 +215,6 @@ type Parts = {
   Account: typeof import("~/ui/Account").Account;
   Updates: typeof import("~/ui/Updates").Updates;
   Rail: typeof import("~/ui/Rail").Rail;
-  Palette: typeof import("~/ui/Palette").Palette;
   Resize: typeof import("~/ui/Resize").Resize;
   Workbench: typeof import("~/ui/Workbench").Workbench;
   StartProvider: typeof import("~/start").StartProvider;
@@ -245,14 +243,13 @@ async function draw(
   stubWindow(hash);
   shell.bridge.native = installed;
   fleet.rows = [{ backend: here, sessions: [], error: null } satisfies Fleet];
-  const [titlebar, menu, account, updates, rail, palette, resize, workbench, start, connect] =
+  const [titlebar, menu, account, updates, rail, resize, workbench, start, connect] =
     await Promise.all([
       import("~/ui/Titlebar"),
       import("~/ui/ProfileMenu"),
       import("~/ui/Account"),
       import("~/ui/Updates"),
       import("~/ui/Rail"),
-      import("~/ui/Palette"),
       import("~/ui/Resize"),
       import("~/ui/Workbench"),
       import("~/start"),
@@ -270,7 +267,6 @@ async function draw(
         Account: account.Account,
         Updates: updates.Updates,
         Rail: rail.Rail,
-        Palette: palette.Palette,
         Resize: resize.Resize,
         Workbench: workbench.Workbench,
         StartProvider: start.StartProvider,
@@ -364,7 +360,6 @@ const COVERED: Record<string, { how: "rendered" | "called" | "rule"; by: string;
   "src/update-shell.ts": { how: "called", by: "check, version and install, against a mocked shell API" },
   "src/update.ts": { how: "called", by: "look, then currentBuild" },
   "src/ui/Account.tsx": { how: "rendered", by: "the Forget control" },
-  "src/ui/Palette.tsx": { how: "rendered", by: "the keycaps; commands() for the Connect entry, which is past the nine drawn at rest" },
   "src/ui/ProfileMenu.tsx": { how: "rendered", by: "the avatar's ember dot, and SettingsMenu for the Firetower switcher's door" },
   /* **It was `rendered`, and the thing that was rendered has gone.** The
      destinations carried `⌘1`–`⌘8` keycaps, withheld in a browser because
@@ -535,31 +530,29 @@ describe("switching between Firetowers", () => {
     for (const html of [app, tab]) expect(html).toContain("Sign out");
   });
 
-  /* The palette is still openable in a browser — the panel's Search glyph
-     fires the same event ⌘K did — so it was the one place left that still
-     offered to go and find another Firetower.
-
-     Asked of `commands()` rather than of the rendered list, and that is not a
-     shortcut: the palette draws nine rows until somebody types and this entry
-     is the thirteenth, so a render could never have seen it either way. */
-  it("takes the palette's Connect command and leaves every address in this one", async () => {
-    const offered = await bothOf(async () => {
-      const { commands } = await import("~/ui/Palette");
-      return commands().map((c) => c.id);
-    });
-    expect(offered.app).toContain("c:connect");
-    expect(offered.tab).not.toContain("c:connect");
-    for (const list of [offered.app, offered.tab]) {
-      /* **`c:organisation` was in this list and is `c:settings` now.** The
-         Organisation destination folded into the Settings page, which the
-         palette offers as one row rather than four. Named rather than
-         dropped: what this half asserts is that nothing but Connect is
-         withheld from a browser, so the list has to be a real one. */
-      for (const id of ["c:home", "c:tasks", "c:settings", "c:new", "c:account", "c:updates"]) {
-        expect(list).toContain(id);
-      }
-    }
-  });
+  /**
+   * **Retired: the palette's Connect command.**
+   *
+   * It asked `commands()` for `c:connect` and asserted the entry present in
+   * the window and absent in a browser. The palette was the one surface left
+   * that still offered to go and find another Firetower, because it stayed
+   * openable in a tab while the second panel's Search glyph existed. Both are
+   * gone, so there is no list to ask and the assertion would have had no
+   * subject.
+   *
+   * **The claim is unchanged and is already a pair, one describe up.**
+   * `/connect`'s only door is *Connect a Firetower…* at the foot of the
+   * Firetower switcher, and the switcher itself is reached through a gear-menu
+   * row that *"is the gear menu's second page, and its door is gone in a
+   * browser"* asserts present in the window and absent in a tab. Making a
+   * second pair here would have been that one restated on a component that
+   * draws the row in both clients — a test that passes because the gate is
+   * somewhere else.
+   *
+   * The other half of what it checked — that every other address is offered
+   * in both clients — is `nav-reachability.test.tsx`'s, which presses the
+   * rows rather than reading a list of ids.
+   */
 });
 
 /* ── 2 · What only a window can do ─────────────────────────────────────── */
@@ -868,11 +861,12 @@ describe("the shortcuts, where they are drawn", () => {
    * left was the palette's door on the panel's head — and the panel has gone
    * too.
    *
-   * **The `N` chord is still bound and still advertised**, in the palette's
-   * own New row, which the test above holds in both clients. The palette's
-   * chord is advertised nowhere, which is deliberate rather than an
-   * oversight: the row that named it was the second panel's *Find anything*
-   * glyph, and the owner asked for Search to be left out of the rail for now.
+   * **The `N` chord is still bound and is advertised nowhere**, which is the
+   * state the whole rewrite ends in: the rail draws no keycaps, and the two
+   * surfaces that used to carry one — the panel's head and the palette's New
+   * row — have both gone. `railKey` claiming it in a window and nothing in a
+   * browser is the pair that matters, and the describe below holds it.
+   *
    * Asserted here so that a keycap reappearing on a surface that cannot
    * listen for one fails.
    */
@@ -920,30 +914,19 @@ describe("the shortcuts, where they are drawn", () => {
   });
 
   /**
-   * **Re-pointed with the rail, and down to one keycap.**
+   * **Retired: the palette's keycaps, which had already been down to one.**
    *
-   * It asserted `⌘1` and `⌘N`. `⌘1` is deleted, so that half would have gone
-   * on passing in the browser render while checking nothing — the window half
-   * fails, which is how it was caught. `⌘N` is the one hint the palette has
-   * left and it is the whole of what this pair is now about.
+   * It asserted `⌘1` and `⌘N` on the window render against no `⌘` at all in a
+   * browser. `⌘1` went with the number keys in T1 and the half checking it
+   * was re-pointed then; `⌘N` was the one hint the palette had left. The
+   * palette is deleted, so there is no render to put either half on and
+   * nothing would have failed if the keycaps had quietly come back.
    *
-   * *New workspace* was the label checked on the browser side and it has gone
-   * too: `/new` had no rail row, so the palette carried it as a written-out
-   * command *and* the rail carried it as nothing. It is a destination now, so
-   * there is one row with the rail's own name on it. `>New<` rather than
-   * `New`, because a bare substring would match half the menu.
+   * **The chord it advertised is still bound**, and the pair that matters
+   * moved with it: `railKey` claims `⌘N` in a window and nothing in a
+   * browser, which the describe below asserts. The one place the keycap was
+   * drawn has gone, so there is nothing left to draw it wrong.
    */
-  it("takes the one keycap out of the palette and leaves every command", async () => {
-    const { app, tab } = await both((m) => <m.Palette open onClose={() => {}} />);
-    expect(app).toContain("⌘N");
-    expect(tab).not.toContain("⌘");
-    for (const html of [app, tab]) {
-      expect(html).toContain(">New<");
-      /* The written-out doors, which are the palette's whole job for an
-         address the rail no longer carries. */
-      expect(html).toContain("Dashboard");
-    }
-  });
 });
 
 /**
@@ -983,22 +966,27 @@ describe("the shortcuts, where they are listened for", () => {
   });
 
   /**
-   * **⌘\ has left this pair, and is asserted unbound rather than dropped.**
+   * **One chord left, and the two that went are asserted unbound rather than
+   * dropped.**
    *
-   * It was the rail's toggle for the second panel's width. The panel has no
-   * collapsed state now, so a window that still swallowed the chord would be
-   * preventing a keystroke on behalf of nothing — `STYLE.md`'s fifth rule
-   * inverted, and the same defect as a keycap for a key nothing listens for.
-   * Inside a workspace the backslash is the workbench's and always was; that
-   * pair is two tests below and is untouched.
+   * `⌘\` was the rail's toggle for the second panel's width and `⌘K` opened
+   * the palette; neither surface exists. A window that still swallowed either
+   * would be preventing a keystroke on behalf of nothing — `STYLE.md`'s fifth
+   * rule inverted, and the same defect as a keycap for a key nothing listens
+   * for.
+   *
+   * Inside a workspace the backslash is the workbench's and always was, and
+   * inside the terminal `⌘K` clears the buffer; both are other handlers' and
+   * are asserted in their own pairs below.
    */
-  it("and ⌘K ⌘N with them, and ⌘\\ with neither", async () => {
+  it("and ⌘N with them, and neither ⌘K nor ⌘\\ with anyone", async () => {
     const { railKey } = await import("~/ui/Rail");
-    expect(railKey(chord("k"), where(true))).toEqual({ at: "palette" });
     expect(railKey(chord("n"), where(true))).toEqual({ at: "new" });
-    for (const k of ["k", "n"]) expect(railKey(chord(k), where(false))).toBeNull();
-    for (const installed of [true, false]) {
-      expect(railKey(chord("\\"), where(installed))).toBeNull();
+    expect(railKey(chord("n"), where(false))).toBeNull();
+    for (const gone of ["k", "\\"]) {
+      for (const installed of [true, false]) {
+        expect(railKey(chord(gone), where(installed)), gone).toBeNull();
+      }
     }
   });
 
@@ -1023,36 +1011,35 @@ describe("the shortcuts, where they are listened for", () => {
   });
 
   /**
-   * **Re-pointed from `⌘8` to `⌘K`, and this is the named case.**
+   * **Re-pointed again, `⌘K` → `⌘N`, and this is the file's named case.**
    *
-   * Three of these four assertions pressed `⌘8`, which was a bound key: each
-   * one proved that a *real* claim was refused by the guard it names. `⌘8` is
-   * not bound any more, so every one of them would have gone on passing
-   * because `railKey` returns `null` for the trivial reason — the wrong-
-   * modifier guard and the focused-terminal guard would have stopped being
-   * checked at all, silently, with the suite green.
+   * It has now been re-pointed twice for the same reason, which is why the
+   * reasoning is kept rather than replaced. It first pressed `⌘8` on three of
+   * its four assertions: each proved a *real* claim being refused by the
+   * guard it names. When the number keys went, `railKey` answered `null` for
+   * the trivial reason and the wrong-modifier and focused-terminal guards
+   * stopped being checked at all — silently, with the suite green. It was
+   * re-pointed to `⌘K`, which was then the clearest bound chord.
    *
-   * `⌘K` is the replacement because it is the key this file asserts is
-   * claimed one test above: a guard is only proved by a chord that would
-   * otherwise be taken, and `⌘K` is now the clearest one there is. A paired
-   * line shows the claim it is being refused *from*, so the refusal cannot go
-   * vacuous again without the pairing failing first.
+   * The palette has gone and `⌘K` is unbound, so the same thing would have
+   * happened a second time. **`⌘N` is the replacement and is the last chord
+   * this handler claims**, which makes this the one key left that can prove a
+   * guard at all.
+   *
+   * The paired line showing the claim being refused *from* is what caught it
+   * both times: when the chord goes dead the pairing fails first, so the
+   * refusals cannot go quietly vacuous. If `⌘N` is ever unbound, this test
+   * fails rather than thins — and at that point `railKey` claims nothing and
+   * the guards have nothing left to guard.
    */
   it("still refuses what it always refused inside the app", async () => {
     const { railKey } = await import("~/ui/Rail");
-    // The claim these three guards are refusing, so none of them can go vacuous.
-    expect(railKey(chord("k"), where(true))).toEqual({ at: "palette" });
+    // The claim these guards are refusing, so none of them can go vacuous.
+    expect(railKey(chord("n"), where(true))).toEqual({ at: "new" });
     // Not the window's modifier.
-    expect(railKey(local("k"), where(true))).toBeNull();
+    expect(railKey(local("n"), where(true))).toBeNull();
     // A focused terminal owns the keyboard.
-    expect(railKey(chord("k"), { installed: true, inTerminal: () => true, path: "/" })).toBeNull();
-    /* **The backslash line has gone from here.** It read "the workbench owns
-       the backslash inside a workspace" and proved it by asking `railKey` for
-       `⌘\` on a `/sessions` path. `⌘\` is unbound everywhere now, so it
-       would have answered null for the trivial reason and the path guard
-       would have stopped being checked — the same trap as the ⌘8 lines
-       above. The claim it stood for is the workbench's and is asserted in
-       `workbenchKey`'s own tests below. */
+    expect(railKey(chord("n"), { installed: true, inTerminal: () => true, path: "/" })).toBeNull();
     // And a chord nothing binds is nobody's.
     expect(railKey(chord("z"), where(true))).toBeNull();
   });

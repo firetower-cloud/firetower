@@ -121,8 +121,6 @@ export const NO_OTHER_ORGANISATION = "You are not in any other organisation.";
 /** The only control left on that surface. */
 export const SIGN_OUT = "Sign out";
 
-/** One per organisation, in ⌘K. No new keyboard shortcut is spent. */
-export const switchTo = (org: string) => `Switch to ${org}`;
 
 /** What the control is, for a screen reader, before it is opened. */
 export const WHICH_ORGANISATION = "Which organisation you are in";
