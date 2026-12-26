@@ -1,0 +1,652 @@
+/**
+ * The seven steps behind the sign-in, and the answers they collect.
+ *
+ * `sign` is not here. It happens before a session exists — `Connect` draws
+ * it, outside `Gate` — so the flow this component owns starts at `task`. The
+ * two halves share the surface and the scene and nothing else, which is the
+ * whole cost of the split: `Onboarding` takes a step name and `Scene` is a
+ * pure function of one.
+ *
+ * ## The state is client-side, by decision
+ *
+ * Closing the tab starts over. That was chosen because it is reversible: no
+ * migration, no half-finished rows on the server, nothing to clean up if the
+ * shape of the flow changes next week. The one exception is the Stripe round
+ * trip, which leaves this origin and comes back — `BuyOrganisation`'s `Held`
+ * blob carries the answers across, and that is not persistence, it is the
+ * same tab finishing the same purchase.
+ *
+ * ## The held ask
+ *
+ * The flow asks for the job at step 2 and cannot start it until step 7:
+ * there is no host, no agent account and no repository until then. So it is
+ * held here, spent at `ready`, and dropped if no agent was ever connected —
+ * which is one of the three lines that step has.
+ */
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useListShapes } from "~/api/generated/machines/machines";
+import {
+  getListHostsQueryKey,
+  useCreateHost,
+  useInstallWorker,
+  useProbeHost,
+} from "~/api/generated/hosts/hosts";
+import type { Compute, Diagnosis, ProviderStatus, ShapeCode } from "~/api/generated/model";
+import {
+  useCreateMyOrganisation,
+  useOpenPaymentPage,
+  useRecordSubscription,
+} from "~/api/generated/organization/organization";
+import { useRentMachine } from "~/api/generated/machines/machines";
+import { outcomeOf, sentenceOf } from "~/ui/BuyOrganisation";
+import { heldReturn, leaveForTheProvider, recordAndRent } from "~/ui/purchase";
+import {
+  catalogueState,
+  notAfterA404,
+  offeredShapes,
+  offersAMachine,
+  type CatalogueState,
+} from "~/ui/machine-catalogue";
+import { Onboarding } from "~/ui/onboarding/Onboarding";
+import { Task } from "~/ui/onboarding/steps/Task";
+import { Where } from "~/ui/onboarding/steps/Where";
+import { Computer } from "~/ui/onboarding/steps/Computer";
+import { Pay, type PayState } from "~/ui/onboarding/steps/Pay";
+import { Agent } from "~/ui/onboarding/steps/Agent";
+import { Code } from "~/ui/onboarding/steps/Code";
+import { Ready } from "~/ui/onboarding/steps/Ready";
+import { useCreateSession } from "~/api/generated/sessions/sessions";
+import { useCompleteSetup } from "~/api/generated/setup/setup";
+import { useConnect } from "~/ui/config/connect";
+import { useListRepos } from "~/api/generated/repos/repos";
+import { useListProviders } from "~/api/generated/providers/providers";
+import { useHostReadiness, useListHosts } from "~/api/generated/hosts/hosts";
+import { useSignAgentIn } from "~/api/generated/agents/agents";
+import { useCreateAccount, useUpdateAccount } from "~/api/generated/accounts/accounts";
+import { useAgents, why } from "~/data";
+import { isReady } from "~/components/HostReadiness";
+import { factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
+import { parseDestination } from "~/api/environments";
+import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
+
+/**
+ * The agents this flow offers.
+ *
+ * Two, by decision. The prototype draws a third — Kimi — and it does not
+ * ship; the specification's assumptions record it. A set rather than a
+ * filter on the picker, so the reduction is one named place rather than a
+ * condition inside a component.
+ */
+const SHIPPED = new Set(["claude-code", "codex"]);
+
+/**
+ * A stand-in host, for the render before `/providers` has answered.
+ *
+ * `useConnect` is a hook and must be called on every render, so it needs a
+ * host before there is one. Nothing is ever started against this: the step
+ * only draws a host it actually found in the list.
+ */
+const FALLBACK_HOST = {
+  id: "",
+  kind: "github",
+  label: "GitHub",
+  connected: false,
+  auth: "device" as const,
+  authModes: [],
+} as unknown as ProviderStatus;
+
+export function Flow({
+  start = "task",
+  email = "",
+  onSignOut,
+  onLanded,
+}: {
+  /**
+   * Where to open.
+   *
+   * The product never passes it — the flow starts at `task`, because `sign`
+   * is behind it and `Connect` drew that. It is here so the dev preview can
+   * open at a step without walking to it, which is the same thing
+   * `Connect`'s `Who` does with `from`.
+   */
+  start?: Step;
+  /** The account's own address, which pre-fills the billing one. */
+  email?: string;
+  onSignOut: () => void;
+  /**
+   * Out of the flow and into the product.
+   *
+   * By the time this runs the organisation is paid for, the agent is
+   * connected, the job has been started if there was one, and
+   * `complete_setup` has recorded that onboarding is finished.
+   */
+  onLanded: () => void;
+}) {
+  const [step, setStep] = useState<Step>(start);
+  const [answers, setAnswers] = useState<Answers>(NOTHING);
+  const answer = (patch: Partial<Answers>) => setAnswers((a) => ({ ...a, ...patch }));
+
+  const { ask, own } = answers;
+  const order = orderFor(own);
+  const go = (to: Step) => setStep(to);
+  const onward = () => go(next(step, own));
+
+  /**
+   * **What this deployment rents, asked once and latched.**
+   *
+   * The purchase flow latches the same answer in a ref and
+   * `BuyOrganisation` says why: a refetch, a reconnect, a window regaining
+   * focus or stock arriving mid-flow all produce a fresh answer, and none
+   * of them may change what is on the screen under somebody about to be
+   * charged. **That rule now has to hold across a step boundary** rather
+   * than inside one component, which is what this ref is — the flow outlives
+   * every step in it.
+   *
+   * Only the *shape of the step* is latched. The prices are not: they are
+   * read on every answer, because a price that went stale is a price, and
+   * the one thing this screen must never show is a figure the catalogue has
+   * stopped agreeing with.
+   */
+  const catalogue = useListShapes({ query: { retry: notAfterA404 } });
+  const state = catalogueState(catalogue);
+  const latched = useRef<CatalogueState | null>(null);
+  if (latched.current === null || latched.current === "waiting") latched.current = state;
+  const shapes = offeredShapes(catalogue.data ?? []);
+
+  /**
+   * **The cheapest size is chosen for them, once there is a catalogue.**
+   *
+   * The prototype opens on *Small* — `size: 0` — so arriving at `where`
+   * shows a price rather than a question with no answer. The catalogue is a
+   * request, so there is a render before it answers; this fills the choice
+   * in on the render it arrives, and only if nothing has been chosen.
+   *
+   * It never overrides a choice and it never fires on the own-computer
+   * path, which are the two ways an auto-selection goes wrong: changing
+   * somebody's answer under them, and answering a question they have
+   * already answered differently.
+   */
+  const first = shapes[0];
+  useEffect(() => {
+    if (!first || answers.shape || answers.own) return;
+    setAnswers((a) =>
+      a.shape || a.own ? a : { ...a, shape: first.code, size: first.displayName },
+    );
+  }, [first, answers.shape, answers.own]);
+
+  /**
+   * **Connecting a computer of their own, and handing off rather than
+   * waiting.**
+   *
+   * The product's own sequence, in `config/Machines.tsx`'s order: probe
+   * first, because a host saved before ssh has got in is a row that looks
+   * broken; then create; then start the worker install **without awaiting
+   * it**. `agent` is the next step and reads `useHostReadiness`, so the
+   * minute or two the worker takes happens on a screen that has something
+   * else on it.
+   *
+   * A probe that does not get in leaves them here with the server's own
+   * diagnosis. Nothing invents a sentence for it.
+   */
+  const cache = useQueryClient();
+  const probe = useProbeHost();
+  const create = useCreateHost();
+  const installWorker = useInstallWorker();
+  const [told, setTold] = useState<Diagnosis | null>(null);
+
+  /**
+   * **The purchase, which is `BuyOrganisation`'s four calls in its order.**
+   *
+   * `purchase.ts` holds the two that move money so that there is one copy of
+   * the order they go in. What is here is the three-state walk around them:
+   * make the organisation if there is not one, leave for the provider, and
+   * — on the way back — record what was paid for.
+   */
+  const createOrg = useCreateMyOrganisation();
+  const openPage = useOpenPaymentPage();
+  const record = useRecordSubscription();
+  const rent = useRentMachine();
+  const [payState, setPayState] = useState<PayState>("summary");
+  const [whyRefused, setWhyRefused] = useState<string | null>(null);
+
+  const buy = async () => {
+    setWhyRefused(null);
+    setPayState("redirecting");
+    try {
+      /* Step 1 writes the organisation and the membership. Only once: a
+         second press would make a second organisation. */
+      const orgId =
+        answers.orgId ||
+        (await createOrg.mutateAsync({
+          data: { name: answers.org.trim(), billingEmail: email },
+        }).then((made) => {
+          answer({ orgId: made.orgId });
+          return made.orgId;
+        }));
+      await leaveForTheProvider({
+        openPage: (args) => openPage.mutateAsync(args),
+        orgId,
+        name: answers.org.trim(),
+        seats: answers.seats,
+        shape: (answers.shape || null) as ShapeCode | null,
+        /* The two answers that have to survive the round trip. `heldFrom`
+           tolerates both being absent, which is every purchase not made
+           through this flow. */
+        carry: { ask: answers.ask, own: answers.own },
+      });
+    } catch (e) {
+      setPayState(outcomeOf(e));
+      setWhyRefused(sentenceOf(e));
+    }
+  };
+
+  /**
+   * **Coming back from the provider, which is the only part of this flow
+   * that leaves the origin.**
+   *
+   * Everything answered before `pay` rode across in the held blob. Landing
+   * on the return address means the card was charged, so this records it
+   * before anything else happens — once, because a second attempt would be a
+   * second attempt at recording a payment already being recorded.
+   */
+  const resumed = useRef(false);
+  useEffect(() => {
+    const held = heldReturn();
+    if (resumed.current || !held) return;
+    resumed.current = true;
+    setAnswers((a) => ({
+      ...a,
+      orgId: held.orgId,
+      org: held.name,
+      seats: held.seats,
+      shape: held.shape ?? "",
+      ask: held.ask ?? a.ask,
+      own: held.own ?? a.own,
+    }));
+    setPayState("finishing");
+    void (async () => {
+      try {
+        await recordAndRent({
+          record: (args) => record.mutateAsync(args),
+          rent: (args) => rent.mutateAsync(args),
+          orgId: held.orgId,
+          seats: held.seats,
+          shape: held.shape ?? null,
+        });
+      } catch (e) {
+        setPayState(outcomeOf(e));
+        setWhyRefused(sentenceOf(e));
+        setStep("pay");
+        return;
+      }
+      setPayState("summary");
+      setStep(held.own ? "computer" : "agent");
+    })();
+    // Once, on arrival. See above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /**
+   * **Signing in to an agent, and the one honest wait in this flow.**
+   *
+   * `ConnectAccount`'s sequence, reduced to one decision: make the named
+   * account, then attach the credential, then make it the default. Which
+   * half of the step draws is `agent.signsInWithACode` — the server's
+   * answer — and never a comparison against a name.
+   *
+   * **Kimi is dropped.** The prototype's third option does not ship.
+   */
+  const allAgents = useAgents();
+  const agents = allAgents.data.filter(
+    (a) => a.enabled && a.supported && SHIPPED.has(a.kind as string),
+  );
+  const chosenAgent = agents.find((a) => a.kind === answers.agentKind);
+  const createAccount = useCreateAccount();
+  const updateAccount = useUpdateAccount();
+  const signIn = useSignAgentIn();
+  const [token, setToken] = useState("");
+  const [agentTrouble, setAgentTrouble] = useState<string | null>(null);
+
+  /**
+   * **Whether the machine a device code needs has answered.**
+   *
+   * The prototype arms a six-second timer; this is the readiness report for
+   * the host the flow actually made. On the own-computer path it is where
+   * `computer`'s hand-off lands — the worker is still installing while
+   * somebody reads this step — and on the rented path it is the machine the
+   * purchase asked for.
+   *
+   * A host that is not ours yet means not ready, which is the honest
+   * answer and is also what the step says.
+   */
+  const hosts = useListHosts({ query: { enabled: step === "agent", refetchInterval: 4000 } });
+  const theHost = answers.hostId || hosts.data?.[0]?.id || "";
+  const readiness = useHostReadiness(
+    theHost,
+    chosenAgent ? { agent: chosenAgent.kind } : undefined,
+    { query: { enabled: step === "agent" && !!theHost && !!chosenAgent, retry: false } },
+  );
+  /* **`isReady` rather than a rule of our own.** `components/HostReadiness`
+     already decides what *ready* means — every required check available,
+     and at least one check, so an empty report is not ready — and a second
+     answer here would be free to disagree with the panel the rest of the
+     product draws. */
+  const machineReady = isReady(readiness.data);
+
+  const connectTheAgent = async () => {
+    if (!chosenAgent) return;
+    setAgentTrouble(null);
+    try {
+      const row = await createAccount.mutateAsync({
+        data: {
+          kind: chosenAgent.kind,
+          name: chosenAgent.label,
+          mode: "Subscription" as never,
+          secret: chosenAgent.signsInWithACode ? null : token.trim(),
+        },
+      });
+      await updateAccount.mutateAsync({ id: row.id, data: { isDefault: true } });
+      answer({ agent: chosenAgent.label, accountId: row.id });
+      go(next("agent", own));
+    } catch (e) {
+      setAgentTrouble(why(e));
+    }
+  };
+
+  /* A device code is asked for once the machine can run the agent, which is
+     what makes *your sign-in code appears here as soon as the machine is
+     ready* a statement rather than a countdown. */
+  const [deviceCode, setDeviceCode] = useState<{
+    userCode: string;
+    verificationUri: string;
+  } | null>(null);
+  const asked = useRef("");
+  useEffect(() => {
+    if (!chosenAgent?.signsInWithACode || !machineReady || deviceCode) return;
+    if (asked.current === chosenAgent.kind) return;
+    asked.current = chosenAgent.kind;
+    void (async () => {
+      try {
+        const row = await createAccount.mutateAsync({
+          data: {
+            kind: chosenAgent.kind,
+            name: chosenAgent.label,
+            mode: "Subscription" as never,
+            secret: null,
+          },
+        });
+        answer({ accountId: row.id });
+        const out = await signIn.mutateAsync({
+          kind: chosenAgent.kind,
+          data: { accountId: row.id },
+        });
+        setDeviceCode({ userCode: out.userCode, verificationUri: out.verificationUri });
+      } catch (e) {
+        setAgentTrouble(why(e));
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chosenAgent?.kind, machineReady]);
+
+  /**
+   * **The git hosts, and the one hook that connects any of them.**
+   *
+   * `useConnect` returns a node rather than a component precisely so it can
+   * be dropped into a screen that draws its own rows, which is what `code`
+   * is. Both ways in come across unchanged: a device code takes over the
+   * screen and a pasted token stays inline.
+   *
+   * It wants a host, so the hook is called for whichever one is being
+   * connected — GitHub where nothing has been pressed yet, because that is
+   * the primary and the hook has to be called unconditionally.
+   */
+  const providers = useListProviders({ query: { enabled: step === "code" } });
+  const gitHosts = providers.data ?? [];
+  const [connectingKind, setConnectingKind] = useState("github");
+  const gitHost =
+    gitHosts.find((h) => h.kind === connectingKind) ?? gitHosts[0] ?? FALLBACK_HOST;
+  const connect = useConnect(gitHost);
+  const repos = useListRepos({
+    query: { enabled: step === "code" && gitHosts.some((h) => h.connected) },
+  });
+
+  /**
+   * **Finishing, which is the only step that spends anything.**
+   *
+   * Two things happen here and nowhere else.
+   *
+   * **The held job is spent.** It was asked for at step 2 and could not be
+   * started until now — there was no host, no agent account and no
+   * repository. If an agent was connected and something was typed, this is
+   * the session that *Your agent has started on its first job* is
+   * promising. If no agent was connected the job is dropped, and `ready`'s
+   * first line is what says so.
+   *
+   * **`complete_setup` is called.** This is the fix for a defect the
+   * specification traced: `Setup.tsx` is the only thing in the product that
+   * calls it, and a cloud customer reached that screen on the way back from
+   * Stripe — *"{their own organisation} is set up"* over **Open Firetower**,
+   * the self-hoster's finishing screen, shown to somebody who had just paid
+   * for a subscription. Once this has run, `useGate().setup` is false and
+   * `Gate` never draws it for a cloud customer again. `Setup.tsx` is not
+   * edited and keeps working for self-hosters, for whom it is the right
+   * screen and the only one.
+   *
+   * **A session that fails does not strand them.** The organisation exists
+   * and is paid for; the agent and the repository are connected. Refusing
+   * to let somebody into a working product because one workspace would not
+   * start would be the worst trade on this screen. The refusal is shown and
+   * the way in stays open.
+   */
+  const createSession = useCreateSession();
+  const completeSetup = useCompleteSetup();
+  const [finishing, setFinishing] = useState(false);
+  const [readyTrouble, setReadyTrouble] = useState<string | null>(null);
+
+  const open = async () => {
+    setFinishing(true);
+    setReadyTrouble(null);
+    const job = answers.ask.trim();
+    if (job && answers.agentKind && answers.accountId) {
+      try {
+        await createSession.mutateAsync({
+          data: {
+            /* The job, as the workspace is called. 80 is what
+               `StartComposer` cuts to. */
+            name: job.slice(0, 80),
+            prompt: job,
+            agent: answers.agentKind as never,
+            accountId: answers.accountId,
+            hostId: answers.hostId || undefined,
+            repos: answers.repoId ? [{ repoId: answers.repoId as never }] : [],
+          },
+        });
+      } catch (e) {
+        setReadyTrouble(why(e));
+      }
+    }
+    /* **After the session, and whether or not it started.** What this marks
+       is that onboarding is finished, which it is either way — and leaving
+       it unmarked is what puts the self-hoster's finishing screen in front
+       of a cloud customer on their next load. */
+    try {
+      await completeSetup.mutateAsync();
+    } catch {
+      /* The server refuses this without an organisation, and there is one
+         by now. A refusal here is not worth a screen: the worst of it is
+         `Setup` drawing once more, which `Gate` handles. */
+    }
+    setFinishing(false);
+    onLanded();
+  };
+
+  const connectTheirComputer = async () => {
+    setTold(null);
+    const typed = parseDestination(answers.address);
+    if (!typed.host) return;
+    const body = {
+      compute: {
+        type: "Server",
+        host: typed.host,
+        user: typed.user,
+        key: { type: "Managed" },
+      } as Compute,
+    };
+    try {
+      const reached = await probe.mutateAsync({ data: body });
+      if (!reached.reached) return setTold(reached.diagnosis ?? null);
+      const host = await create.mutateAsync({ data: body });
+      await cache.invalidateQueries({ queryKey: getListHostsQueryKey() });
+      answer({ hostId: host.id });
+      /* **Started, not awaited.** `WorkerMissing` is the ordinary state of
+         a machine nobody has connected before, and installing takes about a
+         minute. Blocking here is the two-minute wall this step exists to
+         avoid. A failure is not dropped: `agent`'s readiness report is what
+         reads it, on the screen where waiting is not the only thing. */
+      if (reached.diagnosis?.cause === "WorkerMissing") {
+        void installWorker.mutateAsync({ id: host.id }).catch(() => {});
+      }
+      go(next("computer", true));
+    } catch (e) {
+      setTold({ summary: (e as Error).message } as Diagnosis);
+    }
+  };
+
+  /* Both derivations are `answers.ts`'s, which has no React in it so the
+     tables can be asserted whole. All this adds is where each row goes back
+     to. */
+  const summaries = saidSoFar(step, answers, order).map((said) => ({
+    ...said,
+    onChange: () => go(said.step),
+  }));
+
+  return (
+    <Onboarding
+      step={step}
+      own={own}
+      summaries={summaries}
+      facts={factsFor(step, answers, order)}
+      jobLine={ask.trim() || undefined}
+      onBack={() => go(previous(step, own))}
+      onSignOut={onSignOut}
+    >
+      {step === "ready" && (
+        <Ready
+          agent={answers.agent}
+          ask={answers.ask}
+          busy={finishing}
+          trouble={readyTrouble}
+          onOpen={() => void open()}
+        />
+      )}
+
+      {step === "code" && (
+        <Code
+          hosts={gitHosts}
+          repos={repos.data ?? []}
+          chosen={answers.repo}
+          onConnect={(host) => {
+            setConnectingKind(host.kind);
+            /* The hook is bound to `theHost`, which this render has just
+               changed — so the start is deferred by one render rather than
+               firing against the host that was selected a moment ago. */
+            setTimeout(() => connect.start(), 0);
+          }}
+          onChoose={(repo) => answer({ repo: repo.slug, repoId: repo.id, noCode: false })}
+          onUse={() => go(next("code", own))}
+          onNoCode={() => {
+            answer({ repo: "", repoId: "", noCode: true });
+            go(next("code", own));
+          }}
+          connecting={connect.node}
+        />
+      )}
+
+      {step === "agent" && (
+        <Agent
+          agents={agents}
+          chosen={answers.agentKind}
+          onChoose={(kind) => {
+            setAgentTrouble(null);
+            setDeviceCode(null);
+            asked.current = "";
+            answer({ agentKind: kind });
+          }}
+          token={token}
+          onToken={setToken}
+          code={deviceCode}
+          machineReady={machineReady}
+          busy={createAccount.isPending || updateAccount.isPending}
+          trouble={agentTrouble}
+          onConnect={() => void connectTheAgent()}
+          onLater={() => {
+            answer({ agent: "", accountId: "" });
+            go(next("agent", own));
+          }}
+        />
+      )}
+
+      {step === "pay" && (
+        <Pay
+          org={answers.org}
+          onOrg={(v) => answer({ org: v })}
+          seats={answers.seats}
+          onSeats={(n) => answer({ seats: n })}
+          machine={answers.size}
+          machineCents={shapes.find((s) => s.code === answers.shape)?.pricePerMonth.cents ?? null}
+          state={payState}
+          whyRefused={whyRefused}
+          onGo={() => void buy()}
+        />
+      )}
+
+      {step === "computer" && (
+        <Computer
+          address={answers.address}
+          onAddress={(v) => {
+            setTold(null);
+            answer({ address: v });
+          }}
+          onConnect={() => void connectTheirComputer()}
+          stage={probe.isPending ? "probing" : create.isPending ? "saving" : "idle"}
+          told={told}
+        />
+      )}
+
+      {step === "where" && (
+        <Where
+          shapes={shapes}
+          offersAMachine={offersAMachine(latched.current ?? state)}
+          own={own}
+          size={answers.shape}
+          onCloud={() => answer({ own: false })}
+          onOwn={() => answer({ own: true, size: "", shape: "" })}
+          onSize={(code) =>
+            answer({
+              own: false,
+              shape: code,
+              /* The name is taken from the catalogue at the moment of
+                 choosing rather than looked up again later: the row they
+                 pressed is the row they saw. */
+              size: shapes.find((s) => s.code === code)?.displayName ?? "",
+            })
+          }
+          onContinue={() => go(next("where", own))}
+        />
+      )}
+
+      {step === "task" && (
+        <Task
+          ask={ask}
+          onAsk={(v) => answer({ ask: v })}
+          onContinue={onward}
+          onLater={() => {
+            answer({ ask: "" });
+            go(next("task", own));
+          }}
+        />
+      )}
+    </Onboarding>
+  );
+}

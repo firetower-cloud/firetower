@@ -26,6 +26,15 @@ import { useConfirm } from "~/ui/Confirm";
 
 const StylePage = import.meta.env.DEV ? lazy(() => import("~/ui/StylePage").then((m) => ({ default: m.StylePage }))) : () => null;
 
+/* The onboarding surface, for developing it before the steps that fill it
+   exist. A dev build's own screen, on `StylePage`'s terms and for its
+   reason — and the **only** import of `ui/onboarding/` outside that
+   directory until `Gate` takes its branch. `onboarding/separation.test.ts`
+   holds that count, because the flow's whole defence against the
+   `deploymentMode()` trap is that nothing new reads a deployment flag: it is
+   mounted in one place, from one condition, and this entry is not it. */
+const OnboardingPreview = import.meta.env.DEV ? lazy(() => import("~/ui/onboarding/OnboardingPreview").then((m) => ({ default: m.OnboardingPreview }))) : () => null;
+
 /**
  * Which Firetower this client is for, asked once.
  *
@@ -248,6 +257,10 @@ function Window() {
   /* The style guide is for developing the app: it is not in a production build. */
   const style = import.meta.env.DEV && path.startsWith("/style");
 
+  /* The onboarding surface on its own, same terms. It is not how anybody
+     reaches the real flow — that is `Gate`'s one branch, off `/bootstrap`. */
+  const onboardingPreview = import.meta.env.DEV && path.startsWith("/onboarding-preview");
+
   /* **Resolved during the render that needs it, not by an effect afterwards.**
      A choice naming a server this Mac no longer has — or no choice yet,
      which is every sign-in, because the row is announced before `onDone`
@@ -308,6 +321,10 @@ function Window() {
         {style ? (
           <Suspense fallback={null}>
             <StylePage />
+          </Suspense>
+        ) : onboardingPreview ? (
+          <Suspense fallback={null}>
+            <OnboardingPreview />
           </Suspense>
         ) : body === "connect" ? (
           /* **`at` only on the first run, and only in a browser.** A page

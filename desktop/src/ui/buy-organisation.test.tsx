@@ -184,6 +184,15 @@ async function at(
 }
 
 const SOURCE = readFileSync(new URL("./BuyOrganisation.tsx", import.meta.url), "utf8");
+/**
+ * The two calls that move money now live in `purchase.ts`.
+ *
+ * The onboarding's `pay` step makes the same two in the same order, and two
+ * copies of that order would be two chances to get it wrong — so the
+ * sequence moved to a module both import and the source pins below moved
+ * with it. They are pinning the same lines; only the file changed.
+ */
+const PURCHASE = readFileSync(new URL("./purchase.ts", import.meta.url), "utf8");
 
 /* ── 1 · Step 1, which is where the flow starts ──────────────────────── */
 
@@ -1560,10 +1569,92 @@ describe("the held purchase", () => {
       ),
     ).toEqual({ orgId: "o_acme", name: "Acme", seats: 3, shape: "standard-4x16" });
 
-    const code = source();
-    expect(code).toContain(
-      "JSON.stringify({ orgId: org.orgId, name: org.name, seats, shape } satisfies Held)",
+    /* **The write site, pinned on the source.** There is one place the blob
+       is written and this is the only check that it writes what the reader
+       expects — the reader is a pure function and would go on passing over a
+       hand-off that stopped including the shape.
+
+       Re-pointed when the onboarding added `...carry`: the four keys are
+       still named here, so dropping one is still red, and `carry` is what
+       the step below is about. */
+    const code = bare(PURCHASE);
+    expect(code).toContain("JSON.stringify({ orgId, name, seats, shape, ...carry } satisfies Held)");
+    /* **Written before the browser leaves**, which is the half that cannot
+       be driven here: anything after `assign` may never run. */
+    expect(code.indexOf("sessionStorage.setItem")).toBeLessThan(
+      code.indexOf("window.location.assign"),
     );
+  });
+
+  /**
+   * **The two keys the onboarding added, and the blob that predates them.**
+   *
+   * The job somebody asked for at step 2 and whether they chose their own
+   * computer are answered before `pay` and spent after it, so they have to
+   * cross the provider. The tolerance is `shape`'s and for `shape`'s reason:
+   * somebody mid-purchase when this deploys comes back without either, and
+   * absent has to mean *no job asked for* and *a Firetower machine* rather
+   * than a broken screen over a payment already taken.
+   */
+  it("carries the held job and the own-computer choice, and reads a blob with neither", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    expect(
+      __test.heldFrom(
+        JSON.stringify({
+          orgId: "o_acme",
+          name: "Acme",
+          seats: 3,
+          shape: "standard-4x16",
+          ask: "Find and fix a failing test",
+          own: true,
+        }),
+      ),
+    ).toEqual({
+      orgId: "o_acme",
+      name: "Acme",
+      seats: 3,
+      shape: "standard-4x16",
+      ask: "Find and fix a failing test",
+      own: true,
+    });
+
+    /* The blob written before either existed. Both absent, nothing refused. */
+    const older = __test.heldFrom(JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }));
+    expect(older?.ask).toBeUndefined();
+    expect(older?.own).toBeUndefined();
+    expect(older?.orgId).toBe("o_acme");
+  });
+
+  /**
+   * **A wrong type is dropped to absent, not carried and not refused.**
+   *
+   * Both of these are spent rather than displayed: `ask` becomes the first
+   * message of a real session, and `own` decides how many steps the flow
+   * has. `JSON.parse` answers `any`, so a number where a string belongs
+   * would be rendered into a session and the string `"false"` — which is
+   * truthy — would put somebody on the eight-step path having chosen the
+   * seven-step one.
+   *
+   * Neither is worth refusing a paid-for purchase over, which is what the
+   * last two cases hold: the purchase still reads, with the bad key gone.
+   */
+  it("drops a held job or choice of the wrong type without losing the purchase", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    const base = { orgId: "o_acme", name: "Acme", seats: 3 };
+
+    const badAsk = __test.heldFrom(JSON.stringify({ ...base, ask: 7 }));
+    expect(badAsk?.ask).toBeUndefined();
+    expect(badAsk?.orgId).toBe("o_acme");
+
+    const badOwn = __test.heldFrom(JSON.stringify({ ...base, own: "false" }));
+    expect(badOwn?.own).toBeUndefined();
+    expect(badOwn?.orgId).toBe("o_acme");
+
+    /* The control: the right types do survive, so the two above are about
+       the type and not about the keys being dropped wholesale. */
+    const good = __test.heldFrom(JSON.stringify({ ...base, ask: "a job", own: false }));
+    expect(good?.ask).toBe("a job");
+    expect(good?.own).toBe(false);
   });
 
   /**
@@ -1602,17 +1693,21 @@ describe("the held purchase", () => {
    * for a machine that was never made.
    */
   it("rents after it records, and does not fail the purchase if it cannot", () => {
-    const code = source();
-    const recorded = code.indexOf("record.mutateAsync");
-    const rented = code.indexOf("rent.mutateAsync");
+    const code = bare(PURCHASE);
+    const recorded = code.indexOf("await record(");
+    const rented = code.indexOf("rent({ data: { shape } })");
     expect(recorded).toBeGreaterThan(-1);
     expect(rented).toBeGreaterThan(recorded);
-    expect(code).toContain(
-      "await rent.mutateAsync({ data: { shape: forShape } }).catch(() => undefined);",
-    );
+    expect(code).toContain("if (shape) await rent({ data: { shape } }).catch(() => undefined);");
+    /* And the blob is cleared only once the subscription is recorded, so a
+       failure leaves the purchase finishable rather than lost. */
+    expect(code.indexOf("sessionStorage.removeItem")).toBeGreaterThan(recorded);
     /* And the two refusals that *are* about the payment are still decided in
-       one place, which the suite above holds to one `=== 402`. */
-    expect([...code.matchAll(/setPay\(outcomeOf\(/g)]).toHaveLength(2);
+       one place, which the suite above holds to one `=== 402`. **Still this
+       component's**: `purchase.ts` throws, and which of the five payment
+       states a throw becomes is the screen's decision rather than the
+       sequence's. */
+    expect([...source().matchAll(/setPay\(outcomeOf\(/g)]).toHaveLength(2);
   });
 });
 
@@ -1624,7 +1719,12 @@ describe("the held purchase", () => {
  * otherwise answer a question about what the component *does*.
  */
 function source(): string {
-  return SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  return bare(SOURCE);
+}
+
+/** Any module's source with its prose taken out, for the same reason. */
+function bare(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
 

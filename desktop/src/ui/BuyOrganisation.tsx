@@ -121,6 +121,30 @@ import {
   useRentMachine,
 } from "~/api/generated/machines/machines";
 import type { Shape, ShapeCode } from "~/api/generated/model";
+/* **The two calls that move money, and the order they go in.** Shared with
+   the onboarding's `pay` step — see `purchase.ts`, which is where they went
+   and why two copies of that order would be two chances to get it wrong.
+   `Held`, `heldFrom` and `heldReturn` went with them: the blob is written on
+   one side of a navigation and read on the other, and one definition of it
+   is the whole guarantee. */
+import {
+  HELD,
+  PLAN,
+  heldFrom,
+  heldReturn,
+  leaveForTheProvider,
+  recordAndRent,
+  type Held,
+} from "~/ui/purchase";
+/* **Three questions about the catalogue, asked from two places now.** The
+   onboarding's `where` step asks them a step earlier than this flow does —
+   see `machine-catalogue.ts`, which is where they went and why. */
+import {
+  anythingOfferable,
+  notAfterA404,
+  offeredShapes,
+  rentsMachines,
+} from "~/ui/machine-catalogue";
 import {
   cheapest,
   money as formatMoney,
@@ -167,10 +191,10 @@ import { useDeleteOrganisation } from "~/ui/config/use-delete-organisation";
  * formatter below stopped being one — 500 seats is $7,500 and wants its
  * separator.
  */
-const MAX_SEATS = 500;
+export const MAX_SEATS = 500;
 
 /** The only plan sold here today. */
-const PLAN = "team";
+
 
 /**
  * What a seat costs, and how long analytics data is kept, as the catalogue
@@ -209,49 +233,8 @@ const PLAN = "team";
  * Rendered through `copy.keptFor` rather than written as *6 months*, so a
  * catalogue that moves re-words its own card.
  */
-const TEAM = { name: "Team", centsPerSeat: 1500, retentionDays: 180 };
+export const TEAM = { name: "Team", centsPerSeat: 1500, retentionDays: 180 };
 
-/**
- * The sizes step 3 offers, in the order it offers them.
- *
- * **One kind.** `LINUX_FOR` and `MAC_FOR` belong to the kind card the create
- * sheet draws first, and onboarding draws no kind card: Apple hardware is a
- * different production line carrying `READY_IN_HOURS`, at about eight times
- * the price, and it is not a first-ninety-seconds decision.
- *
- * **And one term.** `A_FULL_MONTH` is the one string that tells a price you
- * cannot stop from a price you can, and this step has no slot for it — the
- * approved drawing has a single line under the rows and it is
- * `CHARGED_ONCE_READY`. Firetower Cloud's catalogue is prorated throughout,
- * so this removes nothing today; the day it carries a monthly shape, that
- * shape is rented from the full sheet with its term beside it rather than
- * offered here without one.
- *
- * **And out of stock is not drawn at all.** The owner's instruction, and it
- * reverses the approved artifact, which refused exactly this and gave a
- * reason that is a property of the field rather than a preference: `inStock`
- * under-reports — a size reported unavailable has been created successfully
- * and the machine booted — so a screen that hides a row on the strength of
- * it is hiding a machine that works. Every hidden row is a possible sale the
- * customer is never shown, nothing logs that it was removed, and a lease
- * that waits is `awaiting_stock`, which is not a failure and charges nothing
- * while it waits. The reversal is drawn the owner's way and written down
- * here so the next reader meets a decision rather than an oversight.
- *
- * The middle option, offered and not taken, is one word either way: `.sort`
- * on `inStock` instead of `.filter`, which keeps every sale while putting
- * the doubtful rows where nobody lands first.
- *
- * **It is what decides whether the step exists.** Nothing offerable means no
- * step 3, which is why this returns the list the step would draw rather than
- * a list something else then filters.
- *
- * `filter` only, so the catalogue's own array is never reordered under the
- * query cache that holds it.
- */
-export function offeredShapes(shapes: Shape[]): Shape[] {
-  return shapes.filter((s) => s.kind === "general" && s.term === "prorated" && s.inStock);
-}
 
 /**
  * Integer money, formatted. Nothing here multiplies a float by a seat count.
@@ -281,64 +264,7 @@ type Step = "organisation" | "seats" | "machines" | "card";
 /** What the last step is doing, which the artifact names as its states. */
 type Pay = "summary" | "redirecting" | "finishing" | "down" | "declined";
 
-/**
- * Whether this deployment rents machines at all, read off the catalogue's
- * own refusal.
- *
- * **404 and nothing else.** `api::router_for` mounts the rented-machine
- * routes only where the installation has a supplier, so on one without, the
- * route is not there and the request never reaches a handler. Production is
- * in exactly that state today: `GET /api/v1/machines/shapes` answers
- * `404 NotFound` while `/api/v1/organizations/for-me` answers 401, which is
- * the pair that tells *not mounted* from *mounted and refusing me*.
- *
- * **Every other refusal means not proven absent**, and that is the half
- * worth writing down. A 500, a timeout, a dropped connection and a
- * `Forbidden` are all deployments that do rent machines and could not say so
- * this second; reading any of them as *no supplier* would make the shape of
- * the flow depend on a flaky request, so somebody retrying a purchase would
- * be offered three steps and then four. The step stays, and an answer that
- * never arrives is drawn the way an empty catalogue is.
- */
-export function rentsMachines(catalogueError: unknown): boolean {
-  return statusOf(catalogueError) !== 404;
-}
 
-/**
- * How a settled catalogue answers *is there anything to rent*.
- *
- * **Three cases, two outcomes, and a third answer that is not an outcome.**
- *
- * * No supplier — the routes are not mounted, the question 404s, and there
- *   is nothing to rent anywhere on this deployment.
- * * A catalogue that answered — the step exists if [`offeredShapes`] left
- *   anything in it. An empty list and a list emptied by hiding out-of-stock
- *   rows are the same answer, which is the owner's change.
- * * A catalogue that could not answer — **not proven absent**. A 500, a
- *   timeout and a dropped connection are deployments that do rent machines
- *   and could not say so this second; dropping the step on one would make
- *   the shape of the flow depend on a flaky request.
- * * Anything still in flight is `null`, which is *not yet known* and is a
- *   third answer rather than a falsy fourth.
- *
- * **A refused probe is in flight, not an error.** `may_rent` wants an
- * administrator of an organisation and somebody walking this flow is in
- * none until step 1 finishes, so a 403 before then is the question not
- * having been put yet by somebody entitled to ask it. Reading it as *not
- * proven absent* would latch four steps at mount on every signup, and a
- * catalogue that then came back empty would leave a step 3 with no rows on
- * it. That is why the probe's refusal leaves this `null` and the ask after
- * step 1 is what settles it — the one case that cannot be a source-read.
- */
-export function anythingOfferable(
-  rents: boolean,
-  answer: { settled: "success" | "error" | "pending"; error?: unknown; offered: number },
-): boolean | null {
-  if (!rents) return false;
-  if (answer.settled === "success") return answer.offered > 0;
-  if (answer.settled === "error") return rentsMachines(answer.error);
-  return null;
-}
 
 /**
  * How many rules the indicator draws, and which one each step lights.
@@ -379,9 +305,6 @@ export function stepsOf(offerable: boolean | null): {
  * and asking again doubles how long the indicator spends drawing a step
  * that does not exist.
  */
-const notAfterA404 = (count: number, error: unknown) =>
-  statusOf(error) !== 404 && count < 1;
-
 /**
  * Where you are, and the way back, as one row at the top of the card.
  *
@@ -644,11 +567,24 @@ export function BuyOrganisation({
   onLeave,
   /** Finished: there is an organisation and it is paid for. */
   onDone,
+  /**
+   * Anything the onboarding needs back on the other side of the provider.
+   *
+   * The job somebody asked for at step 2, and whether they chose a computer
+   * of their own. Both are the onboarding's state and neither means anything
+   * to a purchase — this component does not read them, it only puts them in
+   * the blob it already writes and `heldFrom` hands them back.
+   *
+   * Absent everywhere this flow is reached on its own, which is every
+   * self-hosted path and the unpaid-administrator one.
+   */
+  carry,
 }: {
   email: string;
   unpaid?: { orgId: string; name: string } | null;
   onLeave: () => void;
   onDone: () => void;
+  carry?: { ask?: string; own?: boolean };
 }) {
   /**
    * **Read before the first render, not in an effect.**
@@ -872,36 +808,27 @@ export function BuyOrganisation({
 
   async function finish(orgId: string, forSeats: number, forShape: ShapeCode | null) {
     try {
-      await record.mutateAsync({ orgId, data: { plan: PLAN, seats: forSeats } });
+      await recordAndRent({
+        record: (args) => record.mutateAsync(args),
+        rent: (args) => rent.mutateAsync(args),
+        orgId,
+        seats: forSeats,
+        shape: forShape,
+      });
     } catch (e) {
-      // **Declined and unreachable are two different sentences**, and giving
-      // somebody the wrong one costs: a decline is permanent and wants a
-      // different card, an outage is temporary and wants the same button
-      // again. The status is what tells them apart — the server answers 402
-      // for one and 502 for the other.
-      //
-      // And a refusal carries its own words, which is the third case: the
-      // server answers 400 with Firetower Cloud's sentence, written for a
-      // customer to read. `sentenceOf` is what keeps it.
+      /* **Declined and unreachable are two different sentences**, and giving
+         somebody the wrong one costs: a decline is permanent and wants a
+         different card, an outage is temporary and wants the same button
+         again. The status is what tells them apart — the server answers 402
+         for one and 502 for the other.
+
+         And a refusal carries its own words, which is the third case: the
+         server answers 400 with Firetower Cloud's sentence, written for a
+         customer to read. `sentenceOf` is what keeps it. */
       setWhyRefused(sentenceOf(e));
       setPay(outcomeOf(e));
       return;
     }
-    /* **The machine is asked for after the subscription exists**, which is
-       the artifact's order: a lease opened before it would belong to an
-       organisation that may never be paid for.
-
-       **And a lease that fails does not fail the purchase.** The
-       subscription is recorded and the card has been charged; nothing is
-       charged for a machine that was never made, the step it was chosen on
-       was optional, and `Configuration → Machines` is where one is rented
-       with every control this step left out. Turning that into a refusal on
-       this screen would tell somebody their payment went wrong when it did
-       not. */
-    if (forShape) {
-      await rent.mutateAsync({ data: { shape: forShape } }).catch(() => undefined);
-    }
-    window.sessionStorage.removeItem(HELD);
     onDone();
   }
 
@@ -955,17 +882,14 @@ export function BuyOrganisation({
     if (!org) return;
     setPay("redirecting");
     try {
-      const page = await openPage.mutateAsync({
+      await leaveForTheProvider({
+        openPage: (args) => openPage.mutateAsync(args),
         orgId: org.orgId,
-        data: { plan: PLAN, seats },
+        name: org.name,
+        seats,
+        shape,
+        carry,
       });
-      // **Held before leaving, not after.** The browser is about to leave this
-      // origin; anything written after `assign` may never run.
-      window.sessionStorage.setItem(
-        HELD,
-        JSON.stringify({ orgId: org.orgId, name: org.name, seats, shape } satisfies Held),
-      );
-      window.location.assign(page.url);
     } catch (e) {
       setPay(outcomeOf(e));
       setWhyRefused(sentenceOf(e));
@@ -1446,51 +1370,6 @@ export function BuyOrganisation({
  * failure would strand a payment that has already been taken. Absent is
  * *none chosen*, which is what it was.
  */
-type Held = { orgId: string; name: string; seats: number; shape?: ShapeCode | null };
-const HELD = "firetower.buying-an-organisation";
-
-/**
- * The purchase this browser left with, if it has just come back from paying.
- *
- * Two conditions and **both are required**. The address says a payment
- * succeeded; the held purchase says which one, and is the only thing that
- * survives the browser leaving this origin. Either alone is somebody who
- * arrived another way, and finishing a purchase for them would record a
- * payment that may not exist.
- */
-function heldReturn(): Held | null {
-  if (typeof window === "undefined") return null;
-  if (!window.location.hash.startsWith("#/organisation/paid")) return null;
-  return heldFrom(window.sessionStorage?.getItem(HELD) ?? null);
-}
-
-/**
- * The held purchase, read from what `sessionStorage` has.
- *
- * **A value written by an older build still reads.** Somebody mid-purchase
- * when a build deploys left with `{ orgId, name, seats }` and comes back to
- * a reader that also knows about machines; `shape` is absent, which is
- * *none chosen* and is exactly what it was. Refusing it would strand a
- * payment that has already been taken, on the one screen where that is the
- * most expensive thing this product can do.
- *
- * A value that cannot be parsed at all is a different thing and is still
- * refused: it is not a purchase to finish, and the summary step is where
- * they land with nothing charged twice.
- */
-export function heldFrom(raw: string | null): Held | null {
-  if (!raw) return null;
-  try {
-    const held = JSON.parse(raw) as Held;
-    /* The three the hand-off has always written. Anything missing one of
-       them is not a purchase this build left with. */
-    if (typeof held?.orgId !== "string" || typeof held?.seats !== "number") return null;
-    return held;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The shape of an address, checked here only so the refusal arrives without a
  * round trip.
@@ -1581,7 +1460,7 @@ const OUR_OWN_SENTENCE = ["SupplierUnavailable", "Internal"];
  * sentence for those, which is why it stays as the fallback rather than being
  * replaced.
  */
-function sentenceOf(error: unknown): string {
+export function sentenceOf(error: unknown): string {
   const code = codeOf(error);
   if (!code || OUR_OWN_SENTENCE.includes(code)) return copy.PROVIDER_SILENT;
   return messageOf(error) ?? copy.PROVIDER_SILENT;
@@ -1617,6 +1496,8 @@ function messageOf(error: unknown): string | undefined {
  * One named export instead of several, so what a test may see is a list in
  * this file rather than whatever happens to be exported.
  */
+export { heldFrom };
+
 export const __test = {
   /* The machine step's row, so that what it draws can be asserted on the
      markup it draws rather than on the source that draws it. `ShapeRow` is

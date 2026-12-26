@@ -1,0 +1,183 @@
+/**
+ * The purchase, as the two steps that move money.
+ *
+ * Extracted from `BuyOrganisation.tsx` when the onboarding's `pay` step
+ * started making the same two calls in the same order. **Both import it and
+ * neither owns it**, which is the point: the sequence that opens a payment
+ * page and the sequence that records the subscription afterwards are the
+ * only code in this product where getting the order wrong charges somebody
+ * and loses the result. Two copies of that would be two chances.
+ *
+ * Nothing here holds state or renders anything. The mutations are passed in,
+ * so each caller keeps its own React Query hooks and its own screens, and
+ * this is the order they are called in and what is done with the answers.
+ *
+ * The reasoning on every line below is `BuyOrganisation.tsx`'s, written when
+ * these were found by driving a real payment in a browser, and reproduced
+ * unchanged.
+ */
+import type { ShapeCode } from "~/api/generated/model";
+
+/** The plan every organisation is bought on. One today. */
+export const PLAN = "team";
+
+/**
+ * What a browser carries across the provider and back.
+ *
+ * Four keys the purchase has always had, and two the onboarding added. The
+ * two are optional for the same reason `shape` is: a build that returns
+ * holding a blob written before they existed must come back to a finished
+ * organisation rather than a broken screen. See [`heldFrom`].
+ */
+export type Held = {
+  orgId: string;
+  name: string;
+  seats: number;
+  shape?: ShapeCode | null;
+  /**
+   * The job somebody asked for at step 2 of the onboarding, held because
+   * nothing can start it until the last step.
+   *
+   * It leaves this origin in `sessionStorage` and comes back, which is the
+   * only part of the flow that is not simply client-side state. Progress is
+   * client-side by decision; this is not persistence, it is the same tab
+   * finishing the same purchase.
+   */
+  ask?: string;
+  /** Whether a computer of their own was chosen, which is what makes the flow eight steps. */
+  own?: boolean;
+};
+export const HELD = "firetower.buying-an-organisation";
+
+/**
+ * The purchase this browser left with, if it has just come back from paying.
+ *
+ * Two conditions and **both are required**. The address says a payment
+ * succeeded; the held purchase says which one, and is the only thing that
+ * survives the browser leaving this origin. Either alone is somebody who
+ * arrived another way, and finishing a purchase for them would record a
+ * payment that may not exist.
+ */
+export function heldReturn(): Held | null {
+  if (typeof window === "undefined") return null;
+  if (!window.location.hash.startsWith("#/organisation/paid")) return null;
+  return heldFrom(window.sessionStorage?.getItem(HELD) ?? null);
+}
+
+/**
+ * The held purchase, read from what `sessionStorage` has.
+ *
+ * **A value written by an older build still reads.** Somebody mid-purchase
+ * when a build deploys left with `{ orgId, name, seats }` and comes back to
+ * a reader that also knows about machines; `shape` is absent, which is
+ * *none chosen* and is exactly what it was. Refusing it would strand a
+ * payment that has already been taken, on the one screen where that is the
+ * most expensive thing this product can do.
+ *
+ * A value that cannot be parsed at all is a different thing and is still
+ * refused: it is not a purchase to finish, and the summary step is where
+ * they land with nothing charged twice.
+ */
+export function heldFrom(raw: string | null): Held | null {
+  if (!raw) return null;
+  try {
+    const held = JSON.parse(raw) as Held;
+    /* The three the hand-off has always written. Anything missing one of
+       them is not a purchase this build left with. */
+    if (typeof held?.orgId !== "string" || typeof held?.seats !== "number") return null;
+    /* **The onboarding's two, narrowed rather than trusted.** They are
+       optional, so absent is a state — a blob from a build before the
+       onboarding, or a purchase that did not come through it. Absent means
+       *no job was asked for* and *a Firetower machine*, which is what both
+       meant before they existed.
+
+       Narrowed because `JSON.parse` answers `any` and these two are
+       *spent*: `ask` becomes the first message of a real session and `own`
+       decides how many steps the flow has. A number where a string belongs
+       would be rendered into a session; `"false"` is truthy and would put
+       somebody on the wrong path. Neither is worth refusing a paid-for
+       purchase over, so the wrong type is dropped to absent rather than
+       failing the parse. */
+    return {
+      ...held,
+      ask: typeof held.ask === "string" ? held.ask : undefined,
+      own: typeof held.own === "boolean" ? held.own : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+
+/**
+ * Leave for the provider's page, holding everything needed to come back.
+ *
+ * **Held before leaving, not after.** The browser is about to leave this
+ * origin; anything written after `assign` may never run.
+ *
+ * Returns nothing on success because there is no *after* — the page is gone.
+ * A refusal is thrown, and the caller's own five payment states are what
+ * read it.
+ */
+export async function leaveForTheProvider({
+  openPage,
+  orgId,
+  name,
+  seats,
+  shape,
+  carry,
+}: {
+  openPage: (args: { orgId: string; data: { plan: string; seats: number } }) => Promise<{ url: string }>;
+  orgId: string;
+  name: string;
+  seats: number;
+  shape: ShapeCode | null;
+  /** Anything the onboarding needs back on the other side. */
+  carry?: { ask?: string; own?: boolean };
+}): Promise<void> {
+  const page = await openPage({ orgId, data: { plan: PLAN, seats } });
+  window.sessionStorage.setItem(
+    HELD,
+    JSON.stringify({ orgId, name, seats, shape, ...carry } satisfies Held),
+  );
+  window.location.assign(page.url);
+}
+
+/**
+ * Record the subscription, then ask for the machine.
+ *
+ * **In that order, which is the approved artifact's.** A lease opened before
+ * the subscription exists would belong to an organisation that may never be
+ * paid for.
+ *
+ * **And a lease that fails does not fail the purchase.** The subscription is
+ * recorded and the card has been charged; nothing is charged for a machine
+ * that was never made, the step it was chosen on was optional, and
+ * `Configuration → Machines` is where one is rented with every control that
+ * step left out. Turning that into a refusal would tell somebody their
+ * payment went wrong when it did not.
+ *
+ * The held blob is cleared only once the subscription is recorded, so a
+ * second visit does not try to finish somebody else's purchase — and a
+ * failure leaves it in place, because the purchase is not finished.
+ *
+ * A refusal from `record` is thrown. Declined and unreachable are different
+ * sentences and the caller's `outcomeOf` is what tells them apart.
+ */
+export async function recordAndRent({
+  record,
+  rent,
+  orgId,
+  seats,
+  shape,
+}: {
+  record: (args: { orgId: string; data: { plan: string; seats: number } }) => Promise<unknown>;
+  rent: (args: { data: { shape: ShapeCode } }) => Promise<unknown>;
+  orgId: string;
+  seats: number;
+  shape: ShapeCode | null;
+}): Promise<void> {
+  await record({ orgId, data: { plan: PLAN, seats } });
+  if (shape) await rent({ data: { shape } }).catch(() => undefined);
+  window.sessionStorage.removeItem(HELD);
+}

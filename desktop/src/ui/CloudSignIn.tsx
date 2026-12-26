@@ -24,35 +24,71 @@
  * installation that is not the cloud — which is the regression the whole
  * release is shaped around avoiding. Nothing routes to it from here.
  *
- * ## The words are the prototype's
+ * ## The words are the prototype's, and they now come from two modules
  *
- * Every string is a constant in `ui/signin-copy.ts` and every one of them
- * was settled before this was built. `cloud-signin.test.tsx` compares the
- * markup against those constants, so the page cannot drift from the design
+ * This is the onboarding's first step, so its own seven words —
+ * the heading, the sub-head, the code button, the rule between the two ways
+ * in, the two legal link labels and the code screen's instruction — are
+ * `ui/onboarding/onboarding-copy.ts`'s. Everything the prototype had no way
+ * to draw stays in `ui/signin-copy.ts`: the resend control, and the line
+ * naming the address a code went to and how long it lasts.
+ *
+ * The import below says why the seven moved rather than being edited where
+ * they were. `cloud-signin.test.tsx` compares the markup against whichever
+ * module holds each one, so the page still cannot drift from the design
  * without a red suite.
+ *
+ * ## It is also drawn in two frames
+ *
+ * `Connect` mounts it inside the onboarding surface — the tower at night,
+ * beam sweeping — wherever the address is fixed, which is every browser
+ * served by a control plane and therefore every cloud signup. In the
+ * installed app, where somebody picked which Firetower to sign in to, it
+ * keeps the `.first` card, because the panel naming that Firetower and the
+ * way back out of it still have to be on the screen. Neither frame changes a
+ * prop or a state of this component.
  */
 import { Loader2 } from "lucide-react";
 import { CodeBoxes } from "~/ui/SignInCode";
 import { DIGITS, digits, minutes, type Door } from "~/signin";
 import {
   ANOTHER_CODE,
-  BY_CONTINUING,
-  CHECK_YOUR_EMAIL,
   CODE_SENT,
-  CONTINUE_WITH_GOOGLE,
-  EMAIL_FIELD,
-  EMAIL_PLACEHOLDER,
-  OR,
-  PRIVACY_POLICY,
-  RUN_ANY_CODING_AGENT,
-  SEND_A_CODE,
   SENDING,
   SIGN_IN,
-  SIGN_IN_TO_FIRETOWER,
-  TERMS,
   USE_A_DIFFERENT_ADDRESS,
   weSentACodeTo,
 } from "~/ui/signin-copy";
+/* **The door's own seven words come from the onboarding's copy module, not
+   from `signin-copy.ts`.** They are the first step of the flow, and
+   `onboarding-copy.ts` is where that flow's strings live.
+
+   It is also the only way to take them without rewording three screens that
+   are nothing to do with this. `SIGN_IN_TO_FIRETOWER`, `RUN_ANY_CODING_AGENT`,
+   `SEND_A_CODE`, `CHECK_YOUR_EMAIL`, `OR`, `TERMS` and `PRIVACY_POLICY` are
+   drawn by `FirstSignIn.tsx` and `SignInCode.tsx` as well — the self-hosted
+   invitation door and the code step — and every one of them is held
+   character-for-character against `mobile/src/ui/signin-copy.ts` by
+   `signin-copy-port.test.ts`. Editing them in place would reword the
+   self-hoster's screens and the phone's, which is the regression this
+   release is shaped around avoiding.
+
+   What stays from `signin-copy.ts` is everything the prototype had no way to
+   draw: the resend control, and `weSentACodeTo`, which names the address the
+   code went to and how long it lasts. */
+import {
+  BY_CONTINUING,
+  CONTINUE_WITH_GOOGLE,
+  EMAIL_FIELD,
+  EMAIL_PLACEHOLDER,
+  EMAIL_ME_A_CODE,
+  ENTER_THE_CODE,
+  OR,
+  PRIVACY_POLICY,
+  SIGN_HEADING,
+  SIGN_SUB,
+  TERMS,
+} from "~/ui/onboarding/onboarding-copy";
 
 /**
  * Google's mark, as their brand guidelines require it: the four-colour G,
@@ -138,8 +174,20 @@ export function CloudDoor({
     const ready = digits(code).length === DIGITS;
     return (
       <>
-        <h1 className="mt-6">{CHECK_YOUR_EMAIL}</h1>
-        <p>{weSentACodeTo(door.email, minutes(door.expiresInSeconds))}</p>
+        {/* **The heading does not change when the code does.** The prototype
+            keeps *Your coding agents, always on* over both states and adds
+            the instruction on the second — the question *who are you* has
+            not been answered yet, so a heading announcing a new step would
+            be describing one that has not happened. */}
+        <h1 className="mt-6">{SIGN_HEADING}</h1>
+        <p>{ENTER_THE_CODE}</p>
+        {/* **Kept, and the prototype has nothing like it.** A mock has no
+            address to name and no code that expires. Both are facts somebody
+            needs: which of their addresses it went to, and that waiting too
+            long means asking for another. */}
+        <p className="alt" data-testid="code-sent-to">
+          {weSentACodeTo(door.email, minutes(door.expiresInSeconds))}
+        </p>
 
         {/* Remounted when the attempt moves on, which is what puts the
             cursor back — `SignInCode`'s note has the whole of it. The key
@@ -193,8 +241,8 @@ export function CloudDoor({
 
   return (
     <>
-      <h1 className="mt-6">{SIGN_IN_TO_FIRETOWER}</h1>
-      <p>{RUN_ANY_CODING_AGENT}</p>
+      <h1 className="mt-6">{SIGN_HEADING}</h1>
+      <p>{SIGN_SUB}</p>
 
       {withGoogle && (
         <button
@@ -242,7 +290,7 @@ export function CloudDoor({
             {busy || sending ? (
               <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
             ) : (
-              SEND_A_CODE
+              EMAIL_ME_A_CODE
             )}
           </button>
         </>
