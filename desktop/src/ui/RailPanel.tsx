@@ -65,6 +65,7 @@ import { useAllRuns, useListSchedules } from "~/api/generated/schedules/schedule
 import type { Schedule } from "~/api/generated/model";
 import { useMe } from "~/api/generated/auth/auth";
 import { deploymentMode, panesFor } from "~/ui/config/organisation";
+import { groupOf } from "~/ui/config/panes";
 import { elapsed, minutesSince, needsYou } from "~/api/view";
 import { childrenElsewhere, doing, flat, group, isChild, placeBeat, rowLabel, type Repositories, type Workspace } from "~/api/workspaces";
 import { useDirectories, useHosts, useRepos, useSessions, useSkills } from "~/data";
@@ -1021,40 +1022,32 @@ function Organisation({ path }: { path: string }) {
   };
   const panes = panesFor(deploymentMode(), me.data?.user, me.data);
 
+  /* **The headings come from `PANES` and are not written here.** There were
+     four of them hand-placed by pane name — *What you pay* over billing,
+     *Credentials* over the vault — which made the grouping two facts in two
+     files: reordering the index moved the rows and left the headings behind
+     them. `groupOf` is the one answer, and a heading is drawn where the
+     group turns rather than where a name was anticipated. */
+  let last: string | null = null;
+
   return (
     <>
-      {panes.map((p) => (
-        <Fragment key={p.at}>
-          {/* The one pane that is about what happened rather than about who
-              may do what. The sketch's own label, and it is a label rather
-              than a divider because *what it cost* is a different question
-              from *who can reach what* and not a quieter version of it. */}
-          {/* **The pair of *What it cost* below it.** One is money
-              standing, the other is tokens already spent, and neither label
-              covers both — which is why they are two groups rather than one
-              with a wider name. */}
-          {p.at === "billing" && <Label>What you pay</Label>}
-          {p.at === "usage" && <Label>What it cost</Label>}
-          {/* **The Vault's own label, which is the one `PANES` gave it.** It
-              needs one rather than sitting bare under *What it cost*, where it
-              would read as a third thing the organisation spent. `Credentials`
-              rather than Settings' old `Secrets`: the pane is already titled
-              Vault and the word under it should say what kind of thing a vault
-              holds, not repeat the page. */}
-          {p.at === "vault" && <Label>Credentials</Label>}
-          {/* A sentence over the one that is not about people, because that is
-              what the group was called while it lived in Settings and it is
-              the only thing on this panel that is about the installation
-              rather than about who is in it. */}
-          {p.at === "server" && <Label>This deployment</Label>}
-          <Row
-            label={p.label}
-            icon={glyph[p.at] ?? UserRound}
-            on={pane(path) === p.at}
-            to={`/configuration/${p.at}`}
-          />
-        </Fragment>
-      ))}
+      {panes.map((p) => {
+        const group = groupOf(p.at);
+        const turn = group !== last;
+        last = group;
+        return (
+          <Fragment key={p.at}>
+            {turn && group && <Label>{group}</Label>}
+            <Row
+              label={p.label}
+              icon={glyph[p.at] ?? UserRound}
+              on={pane(path) === p.at}
+              to={`/configuration/${p.at}`}
+            />
+          </Fragment>
+        );
+      })}
     </>
   );
 }
