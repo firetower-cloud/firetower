@@ -16,6 +16,7 @@
  */
 import { navigate, useSearchParams } from "~/shims/next-navigation";
 import { Onboarding, type Fact, type Summary } from "~/ui/onboarding/Onboarding";
+import { Flow } from "~/ui/onboarding/Flow";
 import { ORDER_OWN, at, orderFor, previous, type Step } from "~/ui/onboarding/steps";
 import {
   A_FIRETOWER_MACHINE,
@@ -33,11 +34,18 @@ const ASK = "Find and fix a failing test";
 
 export function OnboardingPreview() {
   const params = useSearchParams();
+  /* **`?live=1` mounts the real flow**, which is the thing worth looking at
+     once a step has landed. Without it this file draws the chrome at any
+     step with stand-in answers, which is what it is for before they have. */
   const asked = params.get("step") ?? "sign";
   const step = (STEPS.has(asked) ? asked : "sign") as Step;
   const own = params.get("own") === "1";
   const go = (s: Step) => navigate(`/onboarding-preview?step=${s}${own ? "&own=1" : ""}`);
   const i = at(step, own);
+
+  if (params.get("live") === "1") {
+    return <Flow start={step === "sign" ? "task" : step} onSignOut={() => go("sign")} />;
+  }
 
   /* The answered steps, as the real flow will build them: a row per step
      already behind you, carrying **what they said** and the way back to

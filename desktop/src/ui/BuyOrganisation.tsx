@@ -644,11 +644,24 @@ export function BuyOrganisation({
   onLeave,
   /** Finished: there is an organisation and it is paid for. */
   onDone,
+  /**
+   * Anything the onboarding needs back on the other side of the provider.
+   *
+   * The job somebody asked for at step 2, and whether they chose a computer
+   * of their own. Both are the onboarding's state and neither means anything
+   * to a purchase — this component does not read them, it only puts them in
+   * the blob it already writes and `heldFrom` hands them back.
+   *
+   * Absent everywhere this flow is reached on its own, which is every
+   * self-hosted path and the unpaid-administrator one.
+   */
+  carry,
 }: {
   email: string;
   unpaid?: { orgId: string; name: string } | null;
   onLeave: () => void;
   onDone: () => void;
+  carry?: { ask?: string; own?: boolean };
 }) {
   /**
    * **Read before the first render, not in an effect.**
@@ -963,7 +976,18 @@ export function BuyOrganisation({
       // origin; anything written after `assign` may never run.
       window.sessionStorage.setItem(
         HELD,
-        JSON.stringify({ orgId: org.orgId, name: org.name, seats, shape } satisfies Held),
+        JSON.stringify({
+          orgId: org.orgId,
+          name: org.name,
+          seats,
+          shape,
+          /* **Whatever the onboarding handed down, carried across.** Spread
+             rather than two named keys, so this call site does not have to
+             change again when a third thing has to survive the round trip —
+             and absent when this flow is reached on its own, which is every
+             self-hosted path and the unpaid-administrator one. */
+          ...carry,
+        } satisfies Held),
       );
       window.location.assign(page.url);
     } catch (e) {
@@ -1446,7 +1470,32 @@ export function BuyOrganisation({
  * failure would strand a payment that has already been taken. Absent is
  * *none chosen*, which is what it was.
  */
-type Held = { orgId: string; name: string; seats: number; shape?: ShapeCode | null };
+/**
+ * What a browser carries across the provider and back.
+ *
+ * Four keys the purchase has always had, and two the onboarding added. The
+ * two are optional for the same reason `shape` is: a build that returns
+ * holding a blob written before they existed must come back to a finished
+ * organisation rather than a broken screen. See [`heldFrom`].
+ */
+type Held = {
+  orgId: string;
+  name: string;
+  seats: number;
+  shape?: ShapeCode | null;
+  /**
+   * The job somebody asked for at step 2 of the onboarding, held because
+   * nothing can start it until the last step.
+   *
+   * It leaves this origin in `sessionStorage` and comes back, which is the
+   * only part of the flow that is not simply client-side state. Progress is
+   * client-side by decision; this is not persistence, it is the same tab
+   * finishing the same purchase.
+   */
+  ask?: string;
+  /** Whether a computer of their own was chosen, which is what makes the flow eight steps. */
+  own?: boolean;
+};
 const HELD = "firetower.buying-an-organisation";
 
 /**
@@ -1485,7 +1534,24 @@ export function heldFrom(raw: string | null): Held | null {
     /* The three the hand-off has always written. Anything missing one of
        them is not a purchase this build left with. */
     if (typeof held?.orgId !== "string" || typeof held?.seats !== "number") return null;
-    return held;
+    /* **The onboarding's two, narrowed rather than trusted.** They are
+       optional, so absent is a state — a blob from a build before the
+       onboarding, or a purchase that did not come through it. Absent means
+       *no job was asked for* and *a Firetower machine*, which is what both
+       meant before they existed.
+
+       Narrowed because `JSON.parse` answers `any` and these two are
+       *spent*: `ask` becomes the first message of a real session and `own`
+       decides how many steps the flow has. A number where a string belongs
+       would be rendered into a session; `"false"` is truthy and would put
+       somebody on the wrong path. Neither is worth refusing a paid-for
+       purchase over, so the wrong type is dropped to absent rather than
+       failing the parse. */
+    return {
+      ...held,
+      ask: typeof held.ask === "string" ? held.ask : undefined,
+      own: typeof held.own === "boolean" ? held.own : undefined,
+    };
   } catch {
     return null;
   }

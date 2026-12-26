@@ -1560,10 +1560,92 @@ describe("the held purchase", () => {
       ),
     ).toEqual({ orgId: "o_acme", name: "Acme", seats: 3, shape: "standard-4x16" });
 
+    /* **The write site, pinned on the source.** There is one place the blob
+       is written and this is the only check that it writes what the reader
+       expects — the reader is a pure function and would go on passing over a
+       hand-off that stopped including the shape.
+
+       Re-pointed when the onboarding added `...carry`: the four keys are
+       still named here, so dropping one is still red, and `carry` is what
+       the step below is about. */
     const code = source();
-    expect(code).toContain(
-      "JSON.stringify({ orgId: org.orgId, name: org.name, seats, shape } satisfies Held)",
-    );
+    expect(code).toContain("orgId: org.orgId,");
+    expect(code).toContain("name: org.name,");
+    expect(code).toContain("seats,");
+    expect(code).toContain("shape,");
+    expect(code).toContain("...carry,");
+    expect(code).toContain("} satisfies Held),");
+  });
+
+  /**
+   * **The two keys the onboarding added, and the blob that predates them.**
+   *
+   * The job somebody asked for at step 2 and whether they chose their own
+   * computer are answered before `pay` and spent after it, so they have to
+   * cross the provider. The tolerance is `shape`'s and for `shape`'s reason:
+   * somebody mid-purchase when this deploys comes back without either, and
+   * absent has to mean *no job asked for* and *a Firetower machine* rather
+   * than a broken screen over a payment already taken.
+   */
+  it("carries the held job and the own-computer choice, and reads a blob with neither", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    expect(
+      __test.heldFrom(
+        JSON.stringify({
+          orgId: "o_acme",
+          name: "Acme",
+          seats: 3,
+          shape: "standard-4x16",
+          ask: "Find and fix a failing test",
+          own: true,
+        }),
+      ),
+    ).toEqual({
+      orgId: "o_acme",
+      name: "Acme",
+      seats: 3,
+      shape: "standard-4x16",
+      ask: "Find and fix a failing test",
+      own: true,
+    });
+
+    /* The blob written before either existed. Both absent, nothing refused. */
+    const older = __test.heldFrom(JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }));
+    expect(older?.ask).toBeUndefined();
+    expect(older?.own).toBeUndefined();
+    expect(older?.orgId).toBe("o_acme");
+  });
+
+  /**
+   * **A wrong type is dropped to absent, not carried and not refused.**
+   *
+   * Both of these are spent rather than displayed: `ask` becomes the first
+   * message of a real session, and `own` decides how many steps the flow
+   * has. `JSON.parse` answers `any`, so a number where a string belongs
+   * would be rendered into a session and the string `"false"` — which is
+   * truthy — would put somebody on the eight-step path having chosen the
+   * seven-step one.
+   *
+   * Neither is worth refusing a paid-for purchase over, which is what the
+   * last two cases hold: the purchase still reads, with the bad key gone.
+   */
+  it("drops a held job or choice of the wrong type without losing the purchase", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    const base = { orgId: "o_acme", name: "Acme", seats: 3 };
+
+    const badAsk = __test.heldFrom(JSON.stringify({ ...base, ask: 7 }));
+    expect(badAsk?.ask).toBeUndefined();
+    expect(badAsk?.orgId).toBe("o_acme");
+
+    const badOwn = __test.heldFrom(JSON.stringify({ ...base, own: "false" }));
+    expect(badOwn?.own).toBeUndefined();
+    expect(badOwn?.orgId).toBe("o_acme");
+
+    /* The control: the right types do survive, so the two above are about
+       the type and not about the keys being dropped wholesale. */
+    const good = __test.heldFrom(JSON.stringify({ ...base, ask: "a job", own: false }));
+    expect(good?.ask).toBe("a job");
+    expect(good?.own).toBe(false);
   });
 
   /**

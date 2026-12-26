@@ -62,8 +62,12 @@ export type Summary = {
  * `wait` is the only thing on this flow that is genuinely waiting on a
  * machine somewhere else, and it is drawn as three dots in place of the
  * tick rather than as a second row.
+ *
+ * Declared in `answers.ts`, which is what builds them, and re-exported here
+ * because this is what draws them.
  */
-export type Fact = { text: string; ok: boolean; wait?: boolean };
+export type { Fact } from "~/ui/onboarding/answers";
+import type { Fact } from "~/ui/onboarding/answers";
 
 export function Onboarding({
   step,

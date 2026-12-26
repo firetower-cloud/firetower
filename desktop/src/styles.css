@@ -3928,6 +3928,104 @@ html[data-shell="browser"] .sheet {
   .ob-sum .ch:hover {
     color: var(--color-bone);
   }
+  /* ── The controls each step is built from ────────────────────────
+     One set, shared by all eight, so a step that invents its own spacing is
+     visibly doing so. The proportions are the prototype's: a 50px control
+     height throughout, 14px corners on anything you type into and a full
+     round on anything you press.
+
+     `.btn` exists and is 33px — the app's own button, sized for toolbars and
+     dialogs. These are the first screen on a laptop somebody has just
+     bought, and the prototype draws them nearly half as tall again. */
+  .ob-step .go {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 50px;
+    padding: 0 18px;
+    border-radius: 25px;
+    background: var(--color-bone);
+    color: var(--color-panel);
+    font-size: 1rem;
+    font-weight: 500;
+  }
+  .ob-step .go:hover {
+    opacity: 0.88;
+  }
+  .ob-step .go[disabled] {
+    opacity: 0.5;
+  }
+  /* The second answer on a step that has one: *I'll decide later*, *Do this
+     later*, *No code for this one*. Quiet, centred, full width, and never a
+     button that looks like the first one. */
+  .ob-step .alt {
+    width: 100%;
+    min-height: 44px;
+    text-align: center;
+    font-size: 0.9375rem;
+    color: var(--color-dim);
+  }
+  .ob-step .alt:hover {
+    color: var(--color-bone);
+  }
+  /* Anything you type into. */
+  .ob-step .fld {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 50px;
+    padding: 0 16px;
+    border-radius: 14px;
+    background: var(--color-raise);
+    font-size: 1rem;
+    color: var(--color-bone);
+    transition: box-shadow var(--dur-native) var(--ease-swift);
+  }
+  .ob-step textarea.fld {
+    padding: 15px 16px;
+    resize: none;
+    line-height: 1.5;
+    font-size: 1.0625rem;
+  }
+  .ob-step .fld:focus,
+  .ob-step .fld:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1.5px var(--color-bone);
+  }
+  .ob-step .fld::placeholder {
+    color: var(--color-mute);
+  }
+  /* The three suggestions under the first job. Pills, wrapping, and each one
+     fills the field rather than starting the job. */
+  .ob-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .ob-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 38px;
+    padding: 0 15px;
+    border-radius: 19px;
+    background: var(--color-panel);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    font-size: 0.875rem;
+    color: var(--color-bone);
+  }
+  .ob-chip:hover {
+    background: var(--color-raise);
+  }
+  /* A step's controls, stacked with the gap the prototype gives them —
+     tighter than the step's own 26px, because the second is an answer to the
+     first rather than a new thing. */
+  .ob-ends {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
   /* ── The scene column ────────────────────────────────────────────
      The sky is painted on this element rather than on the SVG, so the
      corners stay rounded while the picture bleeds to the edges under
