@@ -861,6 +861,46 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* **A rail row that also offers something.** Only Projects does: it goes to
+     the list of them, and the `+` beside it makes one. A button inside a
+     button is not a thing, so the row and the glyph are two targets on one
+     flex line — the arrangement `.pgroup` already uses for a project head —
+     with the row taking the width.
+
+     Hovering either one lights the row, because a pair that highlights only
+     under half of itself reads as two rows that happen to touch. */
+  .prowpair {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+  }
+  .prowpair .prow {
+    min-width: 0;
+    flex: 1;
+  }
+  .prowpair:hover .prow {
+    background: color-mix(in srgb, var(--color-raise) 70%, transparent);
+  }
+  /* **Quiet until pointed at, and never pointer-only.** `.r .hov` states this
+     rule for a list row and states why: opacity rather than `display`, so the
+     control keeps its space and the row cannot reflow under the cursor, and
+     focus as well as hover, because a keyboard must not be told less than a
+     mouse. The second panel offered things on hover with no focus path and
+     was deleted for exactly that, so the rail does not repeat it.
+
+     `:focus-visible` on the glyph is how a tab lands on it; `:focus-within`
+     on the pair catches focus arriving anywhere inside. */
+  .prowpair .hov {
+    opacity: 0;
+    transition: opacity var(--dur-native) var(--ease-swift);
+  }
+  .prowpair:hover .hov,
+  .prowpair:focus-within .hov,
+  .prowpair .hov:focus-visible {
+    opacity: 1;
+  }
+
   /* A menu sits on `--color-raise` already, so its hover has to be the next
      step up rather than the same one. */
   .mrow {
@@ -6802,14 +6842,6 @@ html[data-shell="browser"] .sheet {
   .pband.seam {
     padding-top: 15px;
   }
-  .pband.seam .lk {
-    flex: none;
-    color: var(--color-mute);
-    transition: color var(--dur-native) var(--ease-swift);
-  }
-  .pband.seam .lk:hover {
-    color: var(--color-bone);
-  }
   .pband.seam .gly {
     display: grid;
     place-items: center;
@@ -6900,13 +6932,10 @@ html[data-shell="browser"] .sheet {
     border-left: 1px solid var(--color-line-soft);
   }
 
-  /* Nothing loose, said quietly. Not a `Blank` — this is one region of
-     a panel being empty, not the panel. */
-  .pquiet {
-    padding: 4px 9px 2px;
-    font-size: var(--text-meta);
-    color: var(--color-mute);
-  }
+  /* **`.pquiet` has gone with the sentence it styled.** It was *Nothing
+     here.* under an empty project list — a line whose only job was to say a
+     list was empty, which the empty space already said. The rail now draws
+     the Projects row and nothing beneath it. */
 
   /* **`.prepo` has gone with the Repository banding.** It was the heading
      over a run of rows sharing a repository — a name, a count and a folder

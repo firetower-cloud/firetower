@@ -1,7 +1,7 @@
 /**
- * The four places the rail takes you.
+ * The five places the rail takes you.
  *
- * ## Four, because the rail is one list now
+ * ## Five, because the rail is one list now
  *
  * This was eight icons in a 50px column, each with a number key, and a second
  * 252px panel beside it carrying everything the icons could not say. The owner
@@ -10,10 +10,26 @@
  * now has to answer is not *is this a place* but **does this earn a row in the
  * one menu there is**.
  *
- * Four do. `New` is the composer, `Tasks` is what came in, `Artifacts` is what
- * was made, `Schedules` is what runs without being asked. They are the things
- * you go to during a day's work, and each is a page rather than an index of
- * pages.
+ * Five do. `New` is the composer, `Tasks` is what came in, `Artifacts` is what
+ * was made, `Schedules` is what runs without being asked, `Projects` is what
+ * the work is filed under. They are the things you go to during a day's work,
+ * and each is a page rather than an index of pages.
+ *
+ * **Projects was the fifth and was argued against here.** This file read
+ * *four*, and the reasoning was that the rail is full and `/projects` is
+ * reached from the tree in the rail and from the composer's selector, so a row
+ * would be a second door to a place that already had one. The owner has
+ * overruled it in as many words — *"I want a PAGE, a link in the rail like we
+ * have a page for schedules"* — and he is describing something the argument
+ * got wrong rather than something it traded away. The heading over the project
+ * tree was a band with a rule through it: it read as a label for the list
+ * underneath, not as a place, and the page behind it went unfound. A
+ * destination says *this is somewhere you go*, which is what `ProjectsPage` is.
+ *
+ * The count was never what the argument turned on. Five rows is not the
+ * problem seven icons in a 50px column were, and the question each entry
+ * answers is the one above: Projects is a place, it has a page, and now it has
+ * the row that says so.
  *
  * Four do not, and they left by two different doors:
  *
@@ -32,7 +48,9 @@
  * The previous arrangement's own notes called seven near the limit and
  * nominated a merge — Repositories and Machines into one — as the remedy. That
  * escape hatch is spent differently and more cheaply here: both are rows in a
- * menu that can hold sixteen without the count being the problem.
+ * menu that can hold sixteen without the count being the problem. Which is
+ * also why Projects arriving as a fifth row costs nothing: the pressure was on
+ * a column of unlabelled icons, and there is no such column.
  *
  * ## There are no number keys, and that is the decision rather than a casualty
  *
@@ -43,7 +61,7 @@
  * pushed two destinations down, then Organisation was appended at `⌘8`
  * specifically to avoid paying it a third time.
  *
- * Going from eight destinations to four is exactly the remap that argument was
+ * Going from eight destinations to five is exactly the remap that argument was
  * written to prevent. **Deleting the numbers settles it instead of incurring
  * it.** Nothing in the rail advertises a key, so nothing has a key to learn,
  * and the hazard cannot come back a release later: there is no field to put a
@@ -66,13 +84,13 @@
  * generated client is the contract's spelling; the two meet at the import and
  * nowhere else, which is cheaper than either side pretending.
  */
-import { type LucideIcon, Clock, ListTodo, Plus, Shapes } from "lucide-react";
+import { type LucideIcon, Clock, Layers, ListTodo, Plus, Shapes } from "lucide-react";
 
-/** The rail's four, by id. */
-export type DestinationId = "new" | "tasks" | "artifacts" | "schedules";
+/** The rail's five, by id. */
+export type DestinationId = "new" | "tasks" | "artifacts" | "schedules" | "projects";
 
 /**
- * What surface a path is in — the four above, and the Dashboard.
+ * What surface a path is in — the five above, and the Dashboard.
  *
  * **It held four more while there was a second panel.** That panel was a
  * per-destination surface and was the only index fifteen configuration panes
@@ -92,12 +110,19 @@ export type Destination = {
 };
 
 /**
- * The four, in the order the rail draws them.
+ * The five, in the order the rail draws them.
  *
  * Order is a reading order rather than a keyboard's: start something, then what
- * arrived, then what was made, then what runs on its own. Nothing downstream
- * depends on the positions, so moving one costs a reader a moment and nobody
- * anything else — which is the whole of what deleting the numbers bought.
+ * arrived, then what was made, then what runs on its own, then where it is all
+ * filed. Nothing downstream depends on the positions, so moving one costs a
+ * reader a moment and nobody anything else — which is the whole of what
+ * deleting the numbers bought.
+ *
+ * **Projects is last, and that one position is load-bearing.** The project
+ * groups and their workspaces are drawn immediately beneath the rail's rows,
+ * so Projects sitting last puts the destination directly above the tree it
+ * heads. Anywhere else and the row that offers `+` stands apart from the list
+ * it adds to.
  */
 export const DESTINATIONS: Destination[] = [
   { id: "new", label: "New", icon: Plus, href: "/new" },
@@ -108,6 +133,11 @@ export const DESTINATIONS: Destination[] = [
   { id: "tasks", label: "Tasks", icon: ListTodo, href: "/tasks" },
   { id: "artifacts", label: "Artifacts", icon: Shapes, href: "/artifacts" },
   { id: "schedules", label: "Schedules", icon: Clock, href: "/schedules" },
+  /* **`Layers` is the project glyph everywhere else** — the list page, a
+     project's own page, the composer's chip, a group's head in the rail. A
+     destination drawing a different one would be the same thing wearing two
+     marks. */
+  { id: "projects", label: "Projects", icon: Layers, href: "/projects" },
 ];
 
 /**
@@ -115,7 +145,7 @@ export const DESTINATIONS: Destination[] = [
  *
  * A workspace keeps the Dashboard's — you are still in Dashboard when you are
  * reading one — and so does `/`, which is the organisation row at the top of
- * the rail rather than a row among the four. `null` is for the screens that are
+ * the rail rather than a row among the five. `null` is for the screens that are
  * nobody's: the account, the style page, the connect and setup screens, and
  * Updates — and for every `/configuration` address, which the Settings menu
  * indexes rather than the rail. Nothing as current is the honest answer in

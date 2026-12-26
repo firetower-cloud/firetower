@@ -3,11 +3,29 @@ import { PANES, paneAt } from "~/ui/config/panes";
 import { DESTINATIONS, destinationAt } from "./destinations";
 
 describe("the rail's own shape", () => {
-  /* Four, and nothing under them. Dashboard folded up into the organisation
-     row at the top; Customize, Repositories, Machines and Organisation folded
-     down into the Settings page. `destinations.ts` argues both. */
-  test("four destinations", () => {
-    expect(DESTINATIONS).toHaveLength(4);
+  /* **Five, and nothing under them.** Dashboard folded up into the
+     organisation row at the top; Customize, Repositories, Machines and
+     Organisation folded down into the Settings page. `destinations.ts` argues
+     both, and argues the fifth: Projects was a band with a rule through it
+     over the tree in the rail, and the owner asked for the page it was
+     standing in front of.
+
+     **Re-pointed from `toHaveLength(4)`, not relaxed.** An exact count is
+     what stops a destination being added without the argument being had, so
+     it stays exact. */
+  test("five destinations", () => {
+    expect(DESTINATIONS).toHaveLength(5);
+  });
+
+  /* **And nothing under any of them.** `/schedules/runs` was a child row one
+     indent under Schedules and the owner rejected it: one Schedules entry in
+     the menu, runs inside the Schedules page. The rail is a flat list of
+     five, and a second row appearing beneath one of them is the thing that
+     was removed. `nav-reachability.test.tsx` holds the other half — that the
+     address is still reachable, from the page. */
+  test("the rail is flat, and no destination carries a child row", () => {
+    expect(DESTINATIONS.map((d) => d.href)).not.toContain("/schedules/runs");
+    expect(DESTINATIONS.filter((d) => d.href.split("/").length > 2)).toEqual([]);
   });
 
   /**
@@ -20,7 +38,13 @@ describe("the rail's own shape", () => {
    * deliberate rather than a merge artefact.
    *
    * Start something, then what arrived, then what was made, then what runs on
-   * its own.
+   * its own, then where it is all filed.
+   *
+   * **Projects last is the one position that is load-bearing**, and it is
+   * asserted as a position rather than only as a member: the project groups
+   * are drawn immediately beneath the rail's rows, so the row carrying `+`
+   * has to be the one they hang off. Moved anywhere else, the control that
+   * adds to the list stands apart from it.
    */
   test("the rail is in the order it is drawn", () => {
     expect(DESTINATIONS.map((d) => [d.id, d.label, d.href])).toEqual([
@@ -28,7 +52,9 @@ describe("the rail's own shape", () => {
       ["tasks", "Tasks", "/tasks"],
       ["artifacts", "Artifacts", "/artifacts"],
       ["schedules", "Schedules", "/schedules"],
+      ["projects", "Projects", "/projects"],
     ]);
+    expect(DESTINATIONS.at(-1)?.id).toBe("projects");
   });
 
   /**
@@ -62,7 +88,9 @@ describe("the rail's own shape", () => {
   /* **The four that left are not in here by another name.** Each of them has
      a home in this change — Dashboard the organisation row, the rest the
      Settings menu — and the way this list goes wrong is one of them being put
-     back as a fifth row rather than wired to its new home. */
+     back as a row rather than wired to its new home. Projects arriving is not
+     that: it is a page of its own rather than an index of panes, which is the
+     test every entry here has to pass. */
   test("the four that left are gone, not renamed", () => {
     for (const id of ["home", "customize", "repos", "machines", "organisation"]) {
       expect(DESTINATIONS.map((d) => d.id)).not.toContain(id);
@@ -124,11 +152,22 @@ describe("the index, and what resolves", () => {
 });
 
 describe("which surface a path is in", () => {
-  test("the rail's four, from their own addresses", () => {
+  test("the rail's five, from their own addresses", () => {
     expect(destinationAt("/new")).toBe("new");
     expect(destinationAt("/tasks")).toBe("tasks");
     expect(destinationAt("/artifacts")).toBe("artifacts");
     expect(destinationAt("/schedules")).toBe("schedules");
+    expect(destinationAt("/projects")).toBe("projects");
+  });
+
+  /* **And every projects route, the way every schedules route is Schedules
+     below.** `/projects/new` is the address the row's `+` opens, so a `+`
+     that lit no row — or lit `new`, whose href is `/new` — would be a control
+     that takes you somewhere the rail says you are not. */
+  test("every projects route is the Projects destination", () => {
+    expect(destinationAt("/projects")).toBe("projects");
+    expect(destinationAt("/projects/new")).toBe("projects");
+    expect(destinationAt("/projects/p_acme")).toBe("projects");
   });
 
   /* **`/new` is its own destination now and used to be the Dashboard's.** It
@@ -139,8 +178,11 @@ describe("which surface a path is in", () => {
     expect(destinationAt("/new")).not.toBe("home");
   });
 
-  /* And every schedules route, including one schedule opened and the runs
-     page — the rail stays lit on Schedules while any of its routes is open. */
+  /* **And every schedules route, including the runs page — which now matters
+     more rather than less.** `/schedules/runs` had a rail row of its own and
+     has not; the one Schedules row is what stays lit while the runs face is
+     up, so this is the assertion that the row and the page agree about where
+     you are. It was true before the change and has to stay true after it. */
   test("every schedules route is the Schedules destination", () => {
     expect(destinationAt("/schedules")).toBe("schedules");
     expect(destinationAt("/schedules/sch_1")).toBe("schedules");

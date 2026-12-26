@@ -366,17 +366,24 @@ describe("one organisation", () => {
      control still fails here. */
   it("leaves the destinations alone", async () => {
     for (const html of [await rail(me([ACME], ACME)), await rail(me([ACME, NORTHWIND], ACME))]) {
-      for (const label of ["New", "Tasks", "Artifacts", "Schedules"]) {
+      for (const label of ["New", "Tasks", "Artifacts", "Schedules", "Projects"]) {
         expect(html).toContain(`aria-label="${label}"`);
       }
-      /* Counted inside the rail's own element: the panel beside it draws
-         `.prow` rows too, and the organisation control borrows the row's
-         geometry, so an unscoped count would count both. */
-      /* Counted inside the rail's four-row block: the projects below it and
-         the menus at its foot draw `.prow` rows too, and the organisation
-         control borrows the row's geometry. */
+      /* Counted inside the rail's row block: the projects below it and the
+         menus at its foot draw `.prow` rows too, and the organisation control
+         borrows the row's geometry, so an unscoped count would count all of
+         them.
+
+         **Five, and it was five for a different reason.** It used to be four
+         destinations plus the `/schedules/runs` child row; it is five
+         destinations and no child row. The number did not move, so the labels
+         above are what tell the two apart — `Projects` is asserted by name,
+         and `Runs` by its absence, or this count would go on passing through
+         a swap of one row for another. */
       const rows = html.slice(html.indexOf('class="flex flex-col gap-px"'));
-      expect(rows.slice(0, rows.indexOf('data-testid="rail-projects"')).match(/class="prow"/g) ?? []).toHaveLength(5);
+      const block = rows.slice(0, rows.indexOf('data-testid="rail-projects"'));
+      expect(block.match(/class="prow"/g) ?? []).toHaveLength(5);
+      expect(block).not.toContain('aria-label="Runs"');
     }
   });
 });
@@ -577,7 +584,7 @@ describe("another tab of this browser switched", () => {
  * and this reads the row.
  *
  * Scoped to the organisation row rather than matched loosely, because `.nm`
- * is the name slot on every row in the rail — the four destinations, the
+ * is the name slot on every row in the rail — the five destinations, the
  * projects, the person at the foot. An unscoped match would read whichever
  * came first and pass for the wrong reason, which is the same defect wearing
  * different clothes.

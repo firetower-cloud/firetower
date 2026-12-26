@@ -18,7 +18,7 @@
 import { useMemo, useState } from "react";
 import { ArrowLeft, Clock, MoreHorizontal, Play, Plus } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Icon, IconButton } from "~/components/ui";
+import { Icon, IconButton, Segmented } from "~/components/ui";
 import { Section } from "~/ui/config/bits";
 import { ContextMenu, useMenu, type MenuItem } from "~/ui/ContextMenu";
 import { useConfirm } from "~/ui/Confirm";
@@ -40,6 +40,58 @@ import { ScheduleDetail } from "./ScheduleDetail";
 import { Review } from "./Review";
 import { RunMark, nextRun, ran, runLine, took } from "./view";
 import { offWord, pauseTag, stoppedByFiretower } from "./words";
+
+/**
+ * The two faces of this screen, and the door between them.
+ *
+ * **It was a row in the rail and the owner rejected it on sight**: one
+ * Schedules entry in the menu, with runs inside the Schedules page. So the
+ * only `/schedules/runs` door in the app is here, on the screen that owns it.
+ *
+ * **It changes the address rather than a flag.** `/schedules/runs` is in
+ * people's history and in links the app has handed out, so it has to keep
+ * resolving — and it has to be where this control lands you, or the deep link
+ * and the control would be two different screens wearing one name. `Routes`
+ * reads the address and hands this page `runs`; nothing here holds which face
+ * is up.
+ *
+ * `faceAt` is a function rather than a literal in the handler because
+ * `renderToStaticMarkup` drops handlers: it is the one half of this door a
+ * test can call. `nav-reachability.test.tsx` calls it, checks the control is
+ * drawn and marked, checks the address it names resolves to the runs face,
+ * and reads the wiring between them out of this file — four links, because a
+ * door nothing can prove is open is the defect this change exists to undo.
+ */
+const FACES = [
+  ["schedules", "Schedules"],
+  ["runs", "All runs"],
+] as const;
+
+type Face = (typeof FACES)[number][0];
+
+/** Where each face lives. */
+export function faceAt(face: Face): string {
+  return face === "runs" ? "/schedules/runs" : "/schedules";
+}
+
+/**
+ * **The words are the two headings, unchanged.** A segment reading `All runs`
+ * lands on a section headed `All runs`; anything else would be two names for
+ * one screen. The caveat that heading carries — it is the newest, not every
+ * one — stays on the section's own note, where somebody reading the list can
+ * see it, rather than being crammed into a control two words wide.
+ */
+function Faces({ on }: { on: Face }) {
+  return (
+    <Segmented
+      testId="schedules-faces"
+      label="Schedules or runs"
+      value={on}
+      options={FACES}
+      onChange={(face) => navigate(faceAt(face))}
+    />
+  );
+}
 
 export function SchedulesPage({ open, runs }: { open?: string | null; runs?: boolean }) {
   const library = useListSchedules();
@@ -93,10 +145,13 @@ function Library({
         title="Schedules"
         note="Run an agent on a schedule. Each run starts a new workspace and follows the prompt you set."
         action={
-          <button className="btn primary" onClick={() => onNew(null)}>
-            <Icon of={Plus} size={16} />
-            New schedule
-          </button>
+          <>
+            <Faces on="schedules" />
+            <button className="btn primary" onClick={() => onNew(null)}>
+              <Icon of={Plus} size={16} />
+              New schedule
+            </button>
+          </>
         }
         settling={library.isPending}
         error={library.error ? "That did not load." : null}
@@ -353,6 +408,10 @@ function AllRuns() {
         // schedules needs a tie-break, because two of them can fire at the
         // same instant, and that wants `(fire_at, id)` and an index to match.
         note="The newest runs from every schedule."
+        /* In the head rather than among the filters, because `Section` drops
+           its controls while a list is settling and keeps its action. A door
+           out of a screen has to be pressable before the screen has loaded. */
+        action={<Faces on="runs" />}
         settling={feed.isPending}
       >
         {bands

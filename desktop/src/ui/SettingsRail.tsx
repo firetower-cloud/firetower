@@ -28,7 +28,7 @@
  * ## It replaces the rail rather than sitting beside it
  *
  * The owner asked for one menu, not two. So while a `/configuration` address
- * is open the rail's four destinations and the workspace tree are not drawn —
+ * is open the rail's five destinations and the workspace tree are not drawn —
  * the way back is the one control at the top of this, and the organisation's
  * own row is what it goes back to. The foot is the same foot: who you are and
  * the gear, in the same place, so the two surfaces differ in their middle and

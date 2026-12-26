@@ -245,8 +245,11 @@ describe("the title bar, in a browser", () => {
  * the panel's head carried both directions of a pin, because the title bar
  * that held the other half draws nothing at all in a browser. It became *the
  * second panel, in both clients* when the collapse was removed. The panel
- * itself is gone now: its configuration indexes are the Settings page's, its
- * workspace tree is in the rail, and `/schedules/runs` is a rail row.
+ * itself is gone now: its configuration indexes are the Settings page's and
+ * its workspace tree is in the rail. `/schedules/runs` was a rail row when
+ * this was written and is not one any more — it is a face of the Schedules
+ * page, reached by a control on that page, which `nav-reachability.test.tsx`
+ * proves. Nothing about the sentence below depends on which it is.
  *
  * **What this file exists for survives the removal.** A browser must not be
  * shown one surface fewer than the window — the risk is the same shape

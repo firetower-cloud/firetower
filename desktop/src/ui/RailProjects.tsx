@@ -24,7 +24,7 @@
  * otherwise belongs in the thing the row opens.
  */
 import { Fragment, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Layers, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, Layers } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "~/components/ui";
 import { BeatMark } from "~/components/BeatMark";
@@ -102,12 +102,17 @@ const worstFirst = (every: Workspace[]) => (a: Workspace, b: Workspace) =>
    else. */
 
 /**
- * The tree: a seam, a group per project, then whatever is in no project.
+ * The tree: a group per project, then whatever is in no project.
  *
- * **It is drawn whether or not there are projects.** Somebody with none sees
- * the seam, their workspaces under *Not in a project*, and the way to make a
- * first one — which is what the composer's selector was the only door to
- * before.
+ * **The heading over it is a rail destination and not part of this.**
+ * `Projects` is a row in `Rail.tsx`, drawn immediately above these, and it
+ * carries the `+` that makes the first one. What is left here is the list.
+ *
+ * **With nothing in it, it draws nothing.** No band, no sentence about
+ * emptiness, no placeholder — the destination row above is the whole of what
+ * somebody with no projects and no loose workspaces sees, and it is the way
+ * to make one. Every heading in here is conditional on having rows under it,
+ * which is one rule rather than three special cases.
  */
 export function RailProjects({ stale }: { stale: boolean }) {
   const path = usePathname();
@@ -161,26 +166,14 @@ export function RailProjects({ stale }: { stale: boolean }) {
 
   return (
     <div data-testid="rail-projects" className={stale ? "stale" : ""}>
-      {/* The way to the list page, and the second way to make one. One quiet
-          line that is also a door — the composer's selector is where a first
-          project is discovered, and this is where the ones you have are
-          navigated. */}
-      <div className="pband seam" data-testid="rail-projects-seam">
-        <button onClick={() => navigate("/projects")} className="lk" data-testid="panel-projects-link">
-          {COPY.page.title}
-        </button>
-        <i />
-        <button
-          onClick={() => navigate("/projects/new")}
-          aria-label={COPY.page.new}
-          title={COPY.page.new}
-          className="gly"
-          data-testid="panel-new-project"
-        >
-          <Icon of={Plus} size={14} />
-        </button>
-      </div>
-
+      {/* **The seam is gone, and both of its controls are the rail's own
+          row.** It was a `pband seam` — the word *Projects* with a rule
+          through it and an always-lit `+` — and it read as a label over the
+          list rather than as a place, which is the thing the owner rejected:
+          *"I want a PAGE, a link in the rail like we have a page for
+          schedules"*. `Projects` is a destination in `destinations.ts` now and
+          `Rail.tsx` draws it, with the `+` on the row. Nothing is lost and
+          there is one fewer heading. */}
       {loading && <p className="px-2.5 py-1 text-ui text-mute">Loading…</p>}
       {/* **Never brick.** Brick means something failed, and a Firetower behind
           a VPN that is off has not failed — it is not there, which the memo
@@ -204,16 +197,25 @@ export function RailProjects({ stale }: { stale: boolean }) {
         />
       ))}
 
-      <div className="pband seam" data-testid="rail-ungrouped-seam">
-        <span>{COPY.rail.ungrouped}</span>
-        <i />
-      </div>
-      {loose.length > 0 ? (
-        <Places places={loose} every={every} path={path} />
-      ) : (
-        <p className="pquiet" data-testid="rail-empty">
-          Nothing here.
-        </p>
+      {/* **A heading only when there is something under it, and no sentence
+          when there is not.** This drew the band unconditionally and then
+          `Nothing here.` beneath it, so somebody with nothing got three
+          pieces of chrome stacked over zero rows, two of them labelling the
+          emptiness. The owner's words: *"when it's an empty state I don't
+          want to show 'Projects' 'Not in a project' 'nothing here'"*.
+
+          The sentence is deleted rather than reworded. A line whose only job
+          is to say a list is empty has no job — the empty space already says
+          it — and the way to make a first project is the `+` on the Projects
+          row above, which is drawn whatever is down here. */}
+      {loose.length > 0 && (
+        <>
+          <div className="pband seam" data-testid="rail-ungrouped-seam">
+            <span>{COPY.rail.ungrouped}</span>
+            <i />
+          </div>
+          <Places places={loose} every={every} path={path} />
+        </>
       )}
 
       {sharedLoose.length > 0 && (
