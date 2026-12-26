@@ -369,8 +369,11 @@ describe("one organisation", () => {
       /* Counted inside the rail's own element: the panel beside it draws
          `.prow` rows too, and the organisation control borrows the row's
          geometry, so an unscoped count would count both. */
-      const rail = html.slice(html.indexOf('data-testid="nav-rail"'), html.indexOf("</nav>"));
-      expect(rail.match(/class="prow"/g) ?? []).toHaveLength(4);
+      /* Counted inside the rail's four-row block: the projects below it and
+         the menus at its foot draw `.prow` rows too, and the organisation
+         control borrows the row's geometry. */
+      const rows = html.slice(html.indexOf('class="flex flex-col gap-px"'));
+      expect(rows.slice(0, rows.indexOf('data-testid="rail-projects"')).match(/class="prow"/g) ?? []).toHaveLength(5);
     }
   });
 });

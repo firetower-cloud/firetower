@@ -339,14 +339,31 @@ describe("every pane has a row in the Settings menu, and the menu replaces the r
     expect(EVERY.filter((at) => !GLYPH[at])).toEqual([]);
   });
 
-  /* `/schedules/runs` is Schedules' own sub-page rather than a configuration
-     pane, and it is the one address in the rewrite that is neither. The door
-     is the Schedules rail row; the row for it is in the index that row
-     opens. */
-  it("and /schedules/runs is a row under the destination that owns it", async () => {
+  /**
+   * `/schedules/runs` is Schedules' own sub-page rather than a configuration
+   * pane, and it is the one address in the rewrite that is neither. It is a
+   * rail row one indent under Schedules — the same indent a project gives its
+   * workspaces, so one rule reads two ways — rather than a row in the second
+   * panel, which is where it would have been orphaned.
+   */
+  it("and /schedules/runs is a rail row under the destination that owns it", async () => {
     const html = await indexAt("/schedules/runs");
-    expect(html).toContain("All runs");
-    expect(html).toMatch(/aria-current="true"/);
+    expect(html).toContain('data-testid="nav-schedules-children"');
+    expect(html).toContain('data-testid="nav-schedules-runs"');
+    expect(html).toContain('<span class="nm">Runs</span>');
+    expect(html).toMatch(/data-testid="nav-schedules-runs"[^>]*aria-current="true"/);
+    /* And it is inside the wrapper that indents it, not beside the four. */
+    const kids = html.slice(html.indexOf('data-testid="nav-schedules-children"'));
+    expect(kids.slice(0, kids.indexOf("</div>"))).toContain('data-testid="nav-schedules-runs"');
+  });
+
+  /* Pressed from the rail row rather than inferred: the address resolves to
+     the Schedules destination, which is the row that stays marked while you
+     are on it. */
+  it("keeps Schedules marked while its sub-page is open", async () => {
+    stubWindow("/");
+    const { destinationAt } = await import("~/ui/destinations");
+    expect(destinationAt("/schedules/runs")).toBe("schedules");
   });
 });
 
@@ -670,5 +687,108 @@ describe("the organisation row, and the two foot menus", () => {
     expect(html).toContain('data-testid="nav-account"');
     expect(html).toContain('data-testid="nav-settings-button"');
     expect(html).toContain('aria-label="Settings"');
+  });
+});
+
+/**
+ * ## The projects, in the rail
+ *
+ * The workspace tree was half of the second panel and is the rail's now.
+ * Grouping is by project and only by project; the Status and Repository
+ * bandings are given up deliberately, which the specification names under
+ * *what is deliberately given up* and which the Dashboard is the answer to.
+ */
+describe("the projects, and the workspaces in them", () => {
+  const session = (over: Record<string, unknown> = {}) =>
+    ({
+      id: "s_1",
+      owner: "u_1",
+      path: "u/kevin/ledger",
+      mayWrite: true,
+      maySpeak: true,
+      number: 1,
+      name: "Ledger rounding",
+      title: "Ledger rounding",
+      prompt: "do it",
+      agent: "ClaudeCode",
+      size: "Medium",
+      share: "Equal",
+      status: "Working",
+      steps: [],
+      hostId: "h_1",
+      workspaceId: "w_1",
+      createdAt: "2026-11-20T00:00:00Z",
+      updatedAt: "2026-11-20T00:00:00Z",
+      ...over,
+    }) as never;
+
+  const project = (over: Record<string, unknown> = {}) =>
+    ({
+      id: "p_acme",
+      path: "u/kevin/acme",
+      name: "Acme",
+      workspaces: 1,
+      mayWrite: true,
+      createdAt: "2026-11-01T00:00:00Z",
+      updatedAt: "2026-11-01T00:00:00Z",
+      ...over,
+    }) as never;
+
+  async function drawTree({ sessions = [], projects = [] }: { sessions?: never[]; projects?: never[] } = {}) {
+    stubWindow("/");
+    const cache = seeded(ADMIN, false);
+    cache.setQueryData(getListSessionsQueryKey(undefined), sessions);
+    cache.setQueryData(getListProjectsQueryKey(), projects);
+    const [{ RailProjects }, start] = await Promise.all([import("~/ui/RailProjects"), import("~/start")]);
+    return renderToStaticMarkup(
+      <QueryClientProvider client={cache}>
+        <start.StartProvider>
+          <RailProjects stale={false} />
+        </start.StartProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("draws a group per project, with its workspaces under it", async () => {
+    const html = await drawTree({
+      sessions: [session({ id: "s_in", workspaceId: "w_in", name: "In it", projectId: "p_acme" })],
+      projects: [project()],
+    });
+    expect(html).toContain('data-testid="rail-group-p_acme"');
+    expect(html).toContain('data-testid="rail-group-p_acme-open"');
+    expect(html).toContain('data-testid="rail-group-p_acme-fold"');
+    expect(html).toContain('data-testid="rail-group-p_acme-rows"');
+    expect(html).toContain('data-testid="rail-place-w_in"');
+    expect(html).toContain("In it");
+  });
+
+  /* A workspace in no project is still drawn, under its own seam — which is
+     the half somebody with no projects at all depends on entirely. */
+  it("draws what is in no project under its own seam", async () => {
+    const html = await drawTree({ sessions: [session({ workspaceId: "w_1", name: "Loose" })] });
+    expect(html).toContain('data-testid="rail-ungrouped-seam"');
+    expect(html).toContain("Not in a project");
+    expect(html).toContain('data-testid="rail-place-w_1"');
+  });
+
+  /* **And the switch is gone, not hidden.** Three mutually exclusive
+     groupings became one; a control that reappeared would be the capability
+     coming back without the argument being had again. */
+  it("offers no grouping switch", async () => {
+    const html = await drawTree({
+      sessions: [session({ projectId: "p_acme" })],
+      projects: [project()],
+    });
+    for (const id of ["rail-by-project", "rail-by-status", "rail-by-repo", "rail-switch"]) {
+      expect(html, id).not.toContain(id);
+    }
+  });
+
+  /* It is in the rail rather than in a panel beside it, which is the whole
+     of the hoist. */
+  it("is in the rail, and the Dashboard has no panel beside it", async () => {
+    const html = await indexAt("/");
+    expect(html).toContain('data-testid="rail-projects"');
+    expect(html).not.toContain("data-rail-panel");
   });
 });

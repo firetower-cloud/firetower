@@ -66,8 +66,8 @@
  * its indexes, and `⌘\` inside a workspace is the workbench's and is
  * untouched.
  */
-import { useEffect, useState } from "react";
-import type { LucideIcon } from "lucide-react";
+import { Fragment, useEffect, useState } from "react";
+import { FileClock, type LucideIcon } from "lucide-react";
 import { navigate, usePathname } from "~/shims/next-navigation";
 import { useFleet, waitingIn, type Backend } from "~/fleet";
 import { installedApp } from "~/installed-app";
@@ -79,6 +79,7 @@ import { useOrgs } from "~/ui/orgs";
 import { Palette } from "~/ui/Palette";
 import { RailFoot } from "~/ui/ProfileMenu";
 import { SettingsHead, SettingsPanes } from "~/ui/SettingsRail";
+import { RailProjects } from "~/ui/RailProjects";
 import { RailPanel } from "~/ui/RailPanel";
 
 /**
@@ -205,6 +206,9 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  /* `home` is the Dashboard, the composer and a workspace, and none of the
+     three has a panel. `new` answers `new`, which has none either — the rail
+     above is what either address is read through now. */
   const showing = here ?? "home";
   /* **No panel once the membership behind this organisation has gone.** Its
      reads are refused too, and a list of the organisation you have been
@@ -248,18 +252,43 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
           {settings ? (
             <SettingsPanes path={path} />
           ) : (
-            <div className="flex flex-col gap-px">
-              {DESTINATIONS.map((d) => (
-                <RailRow
-                  key={d.id}
-                  id={d.id}
-                  icon={d.icon}
-                  label={d.label}
-                  on={d.id === here}
-                  onPick={() => go(d.href)}
-                />
-              ))}
-            </div>
+            <>
+              <div className="flex flex-col gap-px">
+                {DESTINATIONS.map((d) => (
+                  <Fragment key={d.id}>
+                    <RailRow
+                      id={d.id}
+                      icon={d.icon}
+                      label={d.label}
+                      on={d.id === here}
+                      onPick={() => go(d.href)}
+                    />
+                    {/* **Schedules' own sub-page, under the item that owns
+                        it.** `/schedules/runs` is not a configuration pane, so
+                        it is not in the Settings menu; it is one indent in,
+                        the same indent a project gives its workspaces, so one
+                        rule reads two ways. It was a row in the second panel,
+                        which is where it would have been orphaned. */}
+                    {d.id === "schedules" && (
+                      <div className="pkids" data-testid="nav-schedules-children">
+                        <RailRow
+                          id="schedules-runs"
+                          icon={FileClock}
+                          label="Runs"
+                          on={path.startsWith("/schedules/runs")}
+                          onPick={() => go("/schedules/runs")}
+                        />
+                      </div>
+                    )}
+                  </Fragment>
+                ))}
+              </div>
+
+              {/* The projects, and the workspaces in them. Half of what the
+                  second panel was; `~/ui/RailProjects` carries the argument
+                  for the grouping that was given up with it. */}
+              {!revoked && <RailProjects stale={backend.reach === "unreachable"} />}
+            </>
           )}
         </div>
 
@@ -278,7 +307,12 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
           organisation has gone — its reads are refused too, and a list of the
           organisation you were removed from, beside the surface saying so, is
           the defect wearing the fix's clothes. */}
-      {!settings && !path.startsWith("/sessions") && !revoked && (
+      {/* **What is left of the second panel.** Tasks, Artifacts and Schedules
+          still have indexes in it; the Dashboard's went into the rail above
+          and the configuration panes went into the Settings menu, so neither
+          `/` nor a `/configuration` address draws one. It goes entirely with
+          those three. */}
+      {!settings && showing !== "home" && showing !== "new" && !path.startsWith("/sessions") && !revoked && (
         <RailPanel at={showing} stale={backend.reach === "unreachable"} />
       )}
     </>
@@ -314,10 +348,10 @@ function RailRow({
   return (
     <button
       onClick={onPick}
+      data-testid={`nav-${id}`}
       aria-current={on ? true : undefined}
       aria-label={label}
       title={label}
-      data-testid={`nav-${id}`}
       className="prow"
     >
       <span className="ic">

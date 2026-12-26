@@ -1,11 +1,18 @@
 /**
- * The rail panel, grouped by project.
+ * The projects in the rail, and the workspaces in them.
  *
- * **The first test is the hardest criterion in the ticket and the easiest to
- * fail by accident**: somebody with no projects must see the panel exactly as
- * it is today. No seam, no group, no empty state, and a switch with *two*
- * options — Project absent rather than inert, because an option that cannot
- * do anything is the same defect in a smaller shape.
+ * **It was the second panel's, and the switch it was one of three bandings
+ * of has gone.** Project, Status and Repository were three mutually exclusive
+ * groupings; the navigation redesign keeps the first and gives up the other
+ * two deliberately — `~/ui/RailProjects` carries that argument, and the
+ * Dashboard is what answers *what is waiting on me across everything* now.
+ *
+ * So the tests about the switch, about the one-time migration into Project
+ * banding and about somebody *not* in it are retired here rather than
+ * relaxed: there is one grouping and everybody is in it. What is kept is
+ * every assertion about the tree itself — the seam, the groups, the fold, the
+ * rollup mark, the subtraction that stops a row being drawn twice — because
+ * none of those was ever about the switch.
  *
  * `renderToStaticMarkup` with a seeded cache, as the rest of `ui/` does: no
  * jsdom, no testing-library, no network. `localStorage` is a real object here
@@ -125,14 +132,11 @@ async function draw({
   cache.setQueryData(getListProjectsQueryKey(), projects);
   cache.setQueryData(getListReposQueryKey(), []);
 
-  const [panel, start] = await Promise.all([import("~/ui/RailPanel"), import("~/start")]);
+  const [{ RailProjects }, start] = await Promise.all([import("~/ui/RailProjects"), import("~/start")]);
   return renderToStaticMarkup(
     <QueryClientProvider client={cache}>
       <start.StartProvider>
-        <panel.RailPanel
-          at="home"
-          stale={false}
-        />
+        <RailProjects stale={false} />
       </start.StartProvider>
     </QueryClientProvider>,
   );
@@ -142,37 +146,53 @@ beforeEach(() => {
   fleet.rows = [];
 });
 
+/**
+ * **Retired: everything about somebody *not* in Project banding.**
+ *
+ * Three tests stood here — the panel drawn exactly as it shipped, a switch
+ * with two options and no Project, and nothing migrated out from under
+ * somebody who had never made one. Their subject was the switch, and the
+ * switch is given up: there is one grouping and everybody is in it, so the
+ * state they described cannot be reached.
+ *
+ * `firetower.workspaces-by` and `firetower.projectsBandingApplied` are left
+ * in whatever storage they are in. Nothing reads them, and a migration that
+ * deletes a key to tidy up is a migration that can only fail.
+ *
+ * What the first of them was really protecting — *somebody with no projects
+ * still sees their workspaces* — is not given up with it, and is asserted
+ * below under its own name.
+ */
 describe("somebody who has never made a project", () => {
   /**
-   * **The constraint the whole feature is built around.** A user who never
-   * creates a project sees what they see today — so this asserts the absence
-   * of every piece of new chrome at once, rather than one of them.
+   * **The tree is drawn whether or not there are projects**, which reverses
+   * what shipped and is the point of the reversal: the seam is where a first
+   * project is made, and it used to appear only once you had one. What they
+   * must not lose is their workspaces, so both halves are asserted.
    */
-  it("sees the panel exactly as it ships", async () => {
+  it("still sees their workspaces, under the seam that offers a first project", async () => {
     const html = await draw({ sessions: [session()] });
-    expect(html).not.toContain("rail-projects-seam");
-    expect(html).not.toContain("rail-ungrouped-seam");
-    expect(html).not.toContain("pgroup");
-    expect(html).not.toContain("pkids");
-    expect(html).not.toContain("Not in a project");
-    // The workspace is still there, drawn the way it always was.
     expect(html).toContain("Ledger rounding");
+    expect(html).toContain('data-testid="rail-projects-seam"');
+    expect(html).toContain('data-testid="panel-new-project"');
+    expect(html).toContain('data-testid="rail-ungrouped-seam"');
+    /* And no group, because there is no project to group by. */
+    expect(html).not.toContain("pgroup");
   });
 
-  /** Absent, not inert. A third option that does nothing is the same defect. */
-  it("gets a switch with two options and no Project", async () => {
-    const html = await draw({ sessions: [session()] });
-    expect(html).toContain('data-testid="rail-by-status"');
-    expect(html).toContain('data-testid="rail-by-repo"');
-    expect(html).not.toContain('data-testid="rail-by-project"');
-  });
-
-  /** And nothing is written to their preferences on the way past. */
+  /** Nothing is written to their preferences on the way past. */
   it("has nothing migrated out from under them", async () => {
     const store = storage({ "firetower.workspaces-by": "repo" });
     await draw({ sessions: [session()], store });
     expect(store.held["firetower.workspaces-by"]).toBe("repo");
     expect(store.held["firetower.projectsBandingApplied"]).toBeUndefined();
+  });
+
+  /** And with nothing at all, the empty state says so rather than nothing. */
+  it("says so when there is nothing in it", async () => {
+    const html = await draw();
+    expect(html).toContain('data-testid="rail-empty"');
+    expect(html).toContain("Nothing here.");
   });
 });
 
@@ -215,13 +235,15 @@ describe("the words the rail puts on screen", () => {
 });
 
 describe("once there is a project", () => {
-  it("offers the third banding and lands in it", async () => {
+  /* **Re-pointed off the switch.** It asserted that a third banding was
+     offered and landed in; there is one grouping now, so what is left is the
+     seam's two controls, which is what the rest of the test always was. */
+  it("draws the seam, the way to the list and the way to make one", async () => {
     const html = await draw({
       store: inProjectBanding(),
       sessions: [session()],
       projects: [project()],
     });
-    expect(html).toContain('data-testid="rail-by-project"');
     expect(html).toContain('data-testid="rail-projects-seam"');
     expect(html).toContain('data-testid="panel-projects-link"');
     expect(html).toContain('data-testid="panel-new-project"');
@@ -284,7 +306,7 @@ describe("once there is a project", () => {
     expect(html).toContain("Theirs loose");
     /* Drawn once, not once per band. By the row's own id rather than its
        name, which a row prints twice — once as text and once as a title. */
-    expect(html.split('data-testid="ws-row-w_there"').length - 1).toBe(1);
+    expect(html.split('data-testid="rail-place-w_there"').length - 1).toBe(1);
   });
 
   /**
@@ -305,100 +327,52 @@ describe("once there is a project", () => {
   });
 
   /**
-   * **R9 — the two are never nested.** Choosing Status or Repository draws
-   * flat bands and no project groups at all, which is byte for byte what the
-   * panel does today. Cutting the switch instead would be a capability
-   * regression arriving as a side effect of making a folder.
+   * **Retired: *draws no project groups in Status or Repository*.**
+   *
+   * It read the stored banding, rendered twice and asserted that neither
+   * drew a seam or a group — byte for byte what the panel did before
+   * projects existed. There is no Status and no Repository to choose, so
+   * both renders would now draw the tree and the assertion would be false
+   * rather than vacuous. The capability it guarded is given up deliberately
+   * and is named in the specification under *what is deliberately given up*.
+   *
+   * **Retired: *falls back when the last project goes*.** It asserted that
+   * somebody stored in Project banding with no projects left fell back to
+   * Status without the stored choice being forgotten. There is nothing to
+   * fall back to; what that person sees is the seam and their workspaces
+   * under *Not in a project*, which the first describe asserts.
    */
-  it("draws no project groups in Status or Repository", async () => {
-    for (const by of ["status", "repo"]) {
-      const store = storage({
-        "firetower.workspaces-by": by,
-        // Already migrated, so the choice below is a real one.
-        "firetower.projectsBandingApplied": "1",
-      });
-      const html = await draw({
-        sessions: [session({ projectId: "p_acme" })],
-        projects: [project()],
-        store,
-      });
-      expect(html, by).not.toContain("rail-projects-seam");
-      expect(html, by).not.toContain('data-testid="rail-group-p_acme"');
-      expect(html, by).not.toContain("rail-ungrouped-seam");
-      // And the third option is still offered, because they have a project.
-      expect(html, by).toContain('data-testid="rail-by-project"');
-    }
-  });
-
-  /**
-   * Somebody who was in Project banding and then removed their last project
-   * has a stored value with nothing behind it. The panel falls back rather
-   * than drawing a mode with nothing in it — and the stored choice is left
-   * alone, so making one again restores it.
-   */
-  it("falls back when the last project goes, without forgetting the choice", async () => {
+  it("draws the tree whatever is in storage, and leaves the stored choice alone", async () => {
     const store = storage({
-      "firetower.workspaces-by": "project",
+      "firetower.workspaces-by": "repo",
       "firetower.projectsBandingApplied": "1",
     });
-    const html = await draw({ sessions: [session()], projects: [], store });
-    expect(html).not.toContain("rail-projects-seam");
-    expect(html).not.toContain('data-testid="rail-by-project"');
-    expect(store.held["firetower.workspaces-by"]).toBe("project");
+    const html = await draw({
+      sessions: [session({ projectId: "p_acme" })],
+      projects: [project()],
+      store,
+    });
+    expect(html).toContain('data-testid="rail-projects-seam"');
+    expect(html).toContain('data-testid="rail-group-p_acme"');
+    /* The dead key is not read and not written. Deleting it would be a
+       migration that can only fail; reading it would be the switch back. */
+    expect(store.held["firetower.workspaces-by"]).toBe("repo");
   });
 });
 
 /**
- * R13 — the migration fires on the first render with a project, not on app
- * load. A key bump would reset somebody who still has no projects, who would
- * then make their first one and see nothing change: the exact failure this
- * exists to prevent.
+ * **Retired: the one-time move to Project banding.**
+ *
+ * Four tests and `moveToProjectBanding` with them. They decided *when* to move
+ * somebody from Status to Project — on the first render with a project rather
+ * than on app load, once, with the mark landing in the same step as the move —
+ * and every one of them was about a transition between two bandings.
+ *
+ * There is one grouping. Nobody is moved into it because nobody is outside
+ * it, so the function has no decision left to make and the tests have no
+ * state to tell apart. `firetower.projectsBandingApplied` is left wherever it
+ * is: nothing reads it.
  */
-describe("the one-time move to Project banding", () => {
-  /** With a real `localStorage` behind it, because what it decides is memory. */
-  async function asked(projects: number, seed: Record<string, string> = {}) {
-    const store = storage(seed);
-    stubWindow(store);
-    const { moveToProjectBanding } = await import("~/ui/RailPanel");
-    return { moved: moveToProjectBanding(projects), store };
-  }
-
-  it("moves somebody the first time they have a project", async () => {
-    const { moved, store } = await asked(1, { "firetower.workspaces-by": "status" });
-    expect(moved).toBe("project");
-    expect(store.held["firetower.projectsBandingApplied"]).toBe("1");
-  });
-
-  /**
-   * **The trigger is the project, not the app starting.** A key bump fires on
-   * load, when the person may still have no projects: they would be reset,
-   * then make their first project and still see nothing change, which is the
-   * failure this exists to prevent.
-   */
-  it("leaves somebody with no projects exactly as they were", async () => {
-    const { moved, store } = await asked(0, { "firetower.workspaces-by": "repo" });
-    expect(moved).toBeNull();
-    expect(store.held["firetower.workspaces-by"]).toBe("repo");
-    expect(store.held["firetower.projectsBandingApplied"]).toBeUndefined();
-  });
-
-  it("fires once, so any choice made afterwards sticks", async () => {
-    const first = await asked(1);
-    expect(first.moved).toBe("project");
-
-    const { moved } = await asked(1, { "firetower.projectsBandingApplied": "1" });
-    expect(moved).toBeNull();
-  });
-
-  /** And the mark lands in the same step as the move, never a render later. */
-  it("marks it done at the moment it decides to move", async () => {
-    const store = storage();
-    stubWindow(store);
-    const { moveToProjectBanding } = await import("~/ui/RailPanel");
-    expect(moveToProjectBanding(2)).toBe("project");
-    expect(moveToProjectBanding(2)).toBeNull();
-  });
-});
 
 /**
  * R3 — collapsing must never hide an agent waiting on you.
@@ -408,12 +382,7 @@ describe("the one-time move to Project banding", () => {
  * group holding nothing urgent wears no mark at all.
  */
 describe("a collapsed group", () => {
-  const shut = () =>
-    storage({
-      "firetower.workspaces-by": "project",
-      "firetower.projectsBandingApplied": "1",
-      "firetower.projects-collapsed": JSON.stringify({ p_acme: true }),
-    });
+  const shut = () => storage({ "firetower.projects-collapsed": JSON.stringify({ p_acme: true }) });
 
   it("hides its rows and survives a reload", async () => {
     const html = await draw({

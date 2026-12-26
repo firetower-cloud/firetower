@@ -188,11 +188,18 @@ function cache() {
   return c;
 }
 
-/** Enough of a window for the navigation shim and the preferences. */
-function stubWindow() {
+/**
+ * Enough of a window for the navigation shim and the preferences.
+ *
+ * `hash` because the rail now draws a different thing at different addresses:
+ * the Dashboard has no second panel and a `/configuration` address replaces
+ * the rail with the Settings menu, so a render that wants one of those has to
+ * say which address it is at.
+ */
+function stubWindow(hash = "#/") {
   vi.stubGlobal("window", {
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-    location: { hash: "#/", search: "", origin: "https://acme.example", protocol: "https:" },
+    location: { hash, search: "", origin: "https://acme.example", protocol: "https:" },
     history: { pushState: () => {}, replaceState: () => {}, back: () => {}, forward: () => {} },
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -229,12 +236,13 @@ async function draw(
   {
     platform = "MacIntel",
     here = HERE,
+    hash = "#/",
     seed,
-  }: { platform?: string; here?: Backend; seed?: (c: QueryClient) => void } = {},
+  }: { platform?: string; here?: Backend; hash?: string; seed?: (c: QueryClient) => void } = {},
 ): Promise<string> {
   vi.resetModules();
   vi.stubGlobal("navigator", { platform });
-  stubWindow();
+  stubWindow(hash);
   shell.bridge.native = installed;
   fleet.rows = [{ backend: here, sessions: [], error: null } satisfies Fleet];
   const [titlebar, menu, account, updates, rail, palette, resize, workbench, start, connect] =
@@ -319,12 +327,15 @@ const gear = (elsewhere = false) =>
       onClose={() => {}}
     />
   ));
-const rail = () =>
-  both((m) => (
-    <m.StartProvider>
-      <m.Rail backend={HERE} onSwitch={() => {}} onForgot={() => {}} />
-    </m.StartProvider>
-  ));
+const rail = (hash = "#/") =>
+  both(
+    (m) => (
+      <m.StartProvider>
+        <m.Rail backend={HERE} onSwitch={() => {}} onForgot={() => {}} />
+      </m.StartProvider>
+    ),
+    { hash },
+  );
 
 beforeEach(() => {
   shell.bridge.native = true;
@@ -849,25 +860,33 @@ describe("the shortcuts, where they are drawn", () => {
   });
 
   /**
-   * **Re-pointed: ⌘\ and the control it named are both gone from the panel.**
+   * **Re-pointed twice, and down to one key and one control.**
    *
-   * It checked three keycaps and three controls. `Hide this panel` was the
-   * collapse, which has no state to toggle into any more, and `⌘\` was its
-   * chord — so one third of each half would have been asserting over
-   * something that is not drawn in either client. The two that remain are
-   * real controls with real keys, and the pair still says what it always
-   * said.
+   * It checked three keycaps and three controls. *Hide this panel* and the
+   * backslash went when the panel stopped being collapsible. *New workspace*
+   * and the `N` chord went with the Dashboard's panel itself: the list of
+   * workspaces it headed is in the rail now, and the row was the same
+   * address as the rail's own **New**, so keeping it would have been one door
+   * drawn twice.
+   *
+   * What is left is the palette's door on the panel's head, and that pair is
+   * the whole of this test. The `N` chord is still bound and still
+   * advertised, in the palette's own New row, which the test above holds.
+   *
+   * Asked at `/artifacts`, because the Dashboard has no panel to put a keycap
+   * on.
    */
-  it("takes ⌘N and ⌘K off the panel and leaves the row and the glyph", async () => {
-    const { app, tab } = await rail();
-    for (const k of ["⌘N", "⌘K"]) expect(app).toContain(k);
-    for (const k of ["⌘N", "⌘K"]) expect(tab).not.toContain(k);
+  it("takes the palette's keycap off the panel's head and leaves the glyph", async () => {
+    const { app, tab } = await rail("#/artifacts");
+    expect(app).toContain("⌘K");
+    expect(tab).not.toContain("⌘K");
     for (const html of [app, tab]) {
-      expect(html).toContain("New workspace");
       expect(html).toContain("Find anything");
       /* The collapse, in either direction, in either client. */
       expect(html).not.toContain("Hide this panel");
       expect(html).not.toContain("Keep this panel open");
+      /* And the row that was the rail's New by another name. */
+      expect(html).not.toContain("New workspace");
     }
   });
 
@@ -1125,7 +1144,11 @@ describe("what must not change", () => {
     );
     for (const html of [app, tab]) {
       expect(html).toContain("stale");
-      expect(html).toContain("Workspaces");
+      /* **The rows, which are the rail's now.** This read *Workspaces* — the
+         head of the panel the list used to sit in — and that head has gone
+         with the panel. The claim is about the rows staying on screen when a
+         Firetower is dark, so it is asked of the tree that holds them. */
+      expect(html).toContain('data-testid="rail-projects"');
       expect(html).not.toContain("brick");
     }
   });
@@ -1149,7 +1172,7 @@ describe("what must not change", () => {
           <m.Rail backend={HERE} onSwitch={() => {}} onForgot={() => {}} />
         </m.StartProvider>
       ),
-      { platform: "Win32" },
+      { platform: "Win32", hash: "#/artifacts" },
     );
     expect(app).toContain("Ctrl+K");
     expect(tab).not.toContain("Ctrl+");

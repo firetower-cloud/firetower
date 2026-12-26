@@ -269,12 +269,29 @@ describe("the second panel, in both clients", () => {
     </m.StartProvider>
   );
 
-  /** On an ordinary screen, with nothing pointed at and nothing pressed. */
-  it("is drawn at rest on the dashboard, in a window and in a tab", async () => {
-    const { app, tab } = await both(railIn);
+  /**
+   * On an ordinary screen, with nothing pointed at and nothing pressed.
+   *
+   * **The Dashboard has no panel any more** — its list of workspaces is in
+   * the rail — so the surface this file is about is checked where it still
+   * is. What the pair protects is unchanged: a browser must not be shown one
+   * surface fewer than the window.
+   */
+  it("is drawn at rest on a destination that has one, in a window and in a tab", async () => {
+    const { app, tab } = await both(railIn, { hash: "#/artifacts" });
     for (const html of [app, tab]) {
       expect(html).toContain("data-rail-panel");
-      expect(html).toContain("Workspaces");
+      expect(html).toContain("Artifacts");
+    }
+  });
+
+  /* And the Dashboard draws none, in either client: a panel there would be
+     the workspace tree in the rail, drawn twice. */
+  it("draws none on the Dashboard, in either client", async () => {
+    const { app, tab } = await both(railIn);
+    for (const html of [app, tab]) {
+      expect(html).not.toContain("data-rail-panel");
+      expect(html).toContain('data-testid="rail-projects"');
     }
   });
 
@@ -286,7 +303,7 @@ describe("the second panel, in both clients", () => {
    * show it again is the one-way door this change removed.
    */
   it("offers no way to collapse it, in either client", async () => {
-    const { app, tab } = await both(railIn);
+    const { app, tab } = await both(railIn, { hash: "#/artifacts" });
     for (const html of [app, tab]) {
       expect(html).not.toContain("Hide this panel");
       expect(html).not.toContain("Keep this panel open");
@@ -302,7 +319,7 @@ describe("the second panel, in both clients", () => {
      keycap beside it is the half a browser does not get, which
      `installed-only.test.tsx` holds. */
   it("keeps the palette's door on the head in both", async () => {
-    const { app, tab } = await both(railIn);
+    const { app, tab } = await both(railIn, { hash: "#/artifacts" });
     for (const html of [app, tab]) expect(html).toContain("Find anything");
   });
 
