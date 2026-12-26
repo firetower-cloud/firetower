@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.43.0...mobile-v0.44.0) (2026-12-26)
+
+
+### Features
+
+* **desktop:** one always-open rail, and Settings as its own page ([#795](https://github.com/firetower-cloud/firetower/issues/795)) ([b7311f9](https://github.com/firetower-cloud/firetower/commit/b7311f98877496c653bb2561294ebeeb0348f24b))
+
 ## [0.43.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.42.1...mobile-v0.43.0) (2026-12-23)
 
 
