@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.64.2](https://github.com/firetower-cloud/firetower/compare/desktop-v0.64.1...desktop-v0.64.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **desktop:** the + belongs inside the Projects row, not beside it ([#799](https://github.com/firetower-cloud/firetower/issues/799)) ([c76efbf](https://github.com/firetower-cloud/firetower/commit/c76efbf581cd5253325426fc14711ed7a585225b))
+
 ## [0.64.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.64.0...desktop-v0.64.1) (2026-12-26)
 
 

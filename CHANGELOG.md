@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.94.2](https://github.com/firetower-cloud/firetower/compare/firetower-v0.94.1...firetower-v0.94.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **desktop:** the + belongs inside the Projects row, not beside it ([#799](https://github.com/firetower-cloud/firetower/issues/799)) ([c76efbf](https://github.com/firetower-cloud/firetower/commit/c76efbf581cd5253325426fc14711ed7a585225b))
+* **release:** a web-app change must produce a version to deploy ([#801](https://github.com/firetower-cloud/firetower/issues/801)) ([863852e](https://github.com/firetower-cloud/firetower/commit/863852eae5321ebe83d6f7c5a247f983070bd63f))
+
 ## [0.94.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.94.0...firetower-v0.94.1) (2026-12-26)
 
 
