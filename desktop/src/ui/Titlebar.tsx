@@ -97,7 +97,16 @@ function Bar({ serverId, onSwitch }: { serverId: string | null; onSwitch: (id: s
       ) : (
         <button
           data-testid="firetower-control"
-          onClick={(e) => setAnchor((held) => (held ? null : e.currentTarget))}
+          onClick={(e) => {
+            /* Read before the updater, not inside it. `main.tsx` has
+               `StrictMode` ungated, which re-invokes a functional updater
+               during render — by which point React has nulled
+               `currentTarget`, so the anchor stores null and the menu never
+               mounts. Production opened on the first press; a dev build
+               needed two. Same defect as `ProfileMenu`'s two controls. */
+            const at = e.currentTarget;
+            setAnchor((held) => (held ? null : at));
+          }}
           aria-haspopup="menu"
           aria-expanded={!!anchor}
           title={SWITCH_FIRETOWER}

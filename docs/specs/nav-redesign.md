@@ -176,8 +176,22 @@ Skip it and T1 and T4 must ship together or the product has two indexes.
 Give `PANES` whatever it needs to be rendered directly as the approved grouping,
 and render it. Nothing visible changes.
 
-**Demo:** open `/configuration/repositories`, see the same panes in the same
-groups as before this ticket.
+**Demo:** open `/configuration/repositories`, see every pane that resolved
+before this ticket still resolving, under the approved headings.
+
+**Correction, recorded after the fact.** T0's commit message says "nothing
+visible changes" and an earlier draft of this demo line said "the same groups as
+before". **Both are false and QA caught it.** On `main` there was no single
+grouping — four per-destination panels in `RailPanel.tsx`, and most panes carried
+no heading at all. Only five configuration headings were ever on screen:
+`What you pay`, `What it cost`, `Credentials`, `This deployment` and
+`Where work comes from`. Of the seven that ship, **two survived verbatim**
+(`What you pay`, `What it cost`), **three old names collapsed into two**
+(`Credentials` and `This deployment` → `Advanced`; `Where work comes from` →
+`Work`), and **three are new over panes that previously had no heading**
+(`Your setup`, `Make it yours`, `Organisation`) — with `machines` moving in from
+its own destination. The end state is the owner's approved table; the claim that
+nothing visible changed was wrong.
 
 ### T1 — The rail: four items, no keycaps, no Search
 
