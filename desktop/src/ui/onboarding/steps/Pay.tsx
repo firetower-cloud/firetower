@@ -26,13 +26,15 @@
  */
 import { Loader2, Minus, Plus } from "lucide-react";
 import { money } from "~/api/money";
+import { PLAN_CURRENCY } from "~/ui/purchase";
+import type { Money } from "~/api/generated/model";
 import { MAX_SEATS, TEAM } from "~/ui/BuyOrganisation";
 import {
   ADD_A_PERSON,
   CHARGED_ONCE_READY,
   CONTINUE_TO_STRIPE,
   EACH_MONTH,
-  FIFTEEN_EACH,
+  aMonthEach,
   JUST_YOU,
   NAME_YOUR_FIRETOWER,
   ONE_PERSON_FEWER,
@@ -51,7 +53,7 @@ export function Pay({
   seats,
   onSeats,
   machine,
-  machineCents,
+  machinePrice,
   state,
   whyRefused,
   onGo,
@@ -62,15 +64,30 @@ export function Pay({
   onSeats: (n: number) => void;
   /** The chosen machine's display name, or empty on the own-computer path. */
   machine: string;
-  /** Its monthly price in cents, where the catalogue could be read. */
-  machineCents: number | null;
+  /**
+   * The chosen machine's monthly price **as the catalogue published it**,
+   * or null where there is no machine or no catalogue to read.
+   *
+   * **The whole `Money`, not its cents.** It was `machineCents: number` and
+   * this card chose `"USD"` for everything, so a catalogue pricing in euros
+   * drew the same machine as €29 on `where` and $29 here — and summed
+   * euros and dollars into one total under a dollar sign. A figure on the
+   * screen where money is committed is the last thing that may be invented.
+   */
+  machinePrice: Money | null;
   state: PayState;
   /** Whatever the server said about a refusal. Its words, never ours. */
   whyRefused: string | null;
   onGo: () => void;
 }) {
   const seatCents = seats * TEAM.centsPerSeat;
-  const currency = "USD";
+  /* **The deployment's, read off the catalogue rather than chosen here.**
+     One organisation is one subscription and the machine is rented through
+     it, so the supplier's currency is the currency of everything on this
+     card. `PLAN_CURRENCY` is the fallback for the own-computer path and for
+     a deployment with no supplier, where there is no catalogue to ask and
+     the seat constant is all there is. */
+  const currency = machinePrice?.currency ?? PLAN_CURRENCY;
   const seatPrice = money({ cents: seatCents, currency });
   const busy = state === "redirecting" || state === "finishing";
 
@@ -95,7 +112,7 @@ export function Pay({
         <div className="row" data-testid="ob-seats-row">
           <span className="tx">
             <b>{seats === 1 ? JUST_YOU : people(seats)}</b>
-            <s>{FIFTEEN_EACH}</s>
+            <s>{aMonthEach(money({ cents: TEAM.centsPerSeat, currency }))}</s>
           </span>
           <span className="step">
             <button
@@ -123,14 +140,14 @@ export function Pay({
         {/* **No machine, no row**, and no row where the catalogue could not
             be read: a line with a name and no figure beside it raises the
             question it exists to answer. */}
-        {machine && machineCents !== null && (
+        {machine && machinePrice !== null && (
           <div className="row" data-testid="ob-machine-row">
             <span className="tx">
               <b>{machineChosen(machine)}</b>
               <s>{CHARGED_ONCE_READY}</s>
             </span>
             <span className="amt" data-testid="ob-machine-price">
-              {money({ cents: machineCents, currency })}
+              {money(machinePrice)}
             </span>
           </div>
         )}
@@ -138,7 +155,7 @@ export function Pay({
         <div className="total">
           <span>{EACH_MONTH}</span>
           <b data-testid="ob-total">
-            {money({ cents: seatCents + (machineCents ?? 0), currency })}
+            {money({ cents: seatCents + (machinePrice?.cents ?? 0), currency })}
           </b>
         </div>
       </div>

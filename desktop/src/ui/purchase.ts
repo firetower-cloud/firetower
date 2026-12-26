@@ -22,6 +22,24 @@ import type { ShapeCode } from "~/api/generated/model";
 export const PLAN = "team";
 
 /**
+ * **What the seat price is denominated in, where nothing else says.**
+ *
+ * The seat figure is a client constant mirroring the backend's
+ * `organisation_subscriptions::CURRENCY`, because `GET /v1/plans` is not
+ * proxied. `BuyOrganisation`'s `money()` has that limitation written out in
+ * full and this is the same one, named so there is one place to change when
+ * the plan is published.
+ *
+ * **It is a fallback, not the answer.** Where there is a catalogue, the
+ * currency is the catalogue's: one organisation is one subscription, the
+ * machine is rented through it, and the supplier's currency is the
+ * deployment's. A screen that reads this while the catalogue says otherwise
+ * is a screen summing two currencies under one symbol, which is what `pay`
+ * was doing.
+ */
+export const PLAN_CURRENCY = "USD";
+
+/**
  * What a browser carries across the provider and back.
  *
  * Four keys the purchase has always had, and two the onboarding added. The
@@ -158,8 +176,18 @@ export async function leaveForTheProvider({
   name: string;
   seats: number;
   shape: ShapeCode | null;
-  /** Anything the onboarding needs back on the other side. */
-  carry?: { ask?: string; own?: boolean; size?: string };
+  /**
+   * Everything answered before `pay` that has to come back.
+   *
+   * **The property is required; its keys are not.** A caller with nothing
+   * to carry says so — `BuyOrganisation` passes `{}`, because its four
+   * steps ask nothing the far side needs — and a caller that *does* have
+   * answers cannot forget them by deleting one line. Deleting `carry` from
+   * the onboarding's hand-off was a mutation that left the whole suite
+   * green; it is a type error now, which is the only kind of check that
+   * runs before the code does.
+   */
+  carry: { ask?: string; own?: boolean; size?: string };
 }): Promise<void> {
   const page = await openPage({ orgId, data: { plan: PLAN, seats } });
   window.sessionStorage.setItem(

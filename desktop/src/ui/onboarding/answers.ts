@@ -132,6 +132,28 @@ export function saidSoFar(step: Step, a: Answers, order: readonly Step[]): Said[
   return rows;
 }
 
+/**
+ * **What has to survive the provider**, which is everything answered before
+ * `pay` that the far side still needs.
+ *
+ * Here rather than inline at the hand-off, and the reason is the mutation
+ * that found it: deleting the whole `carry` argument from the flow's call
+ * left the entire suite green, because nothing in it ever executed that
+ * line. `answers.ts` has no React in it, so this can be asserted directly
+ * and round-tripped through the real writer and the real reader — see
+ * `answers.test.ts`.
+ *
+ * Three keys and no more. `orgId`, `name` and `seats` are the purchase's
+ * own and `leaveForTheProvider` already takes them; what is here is the
+ * onboarding's: the job somebody asked for at step 2, whether they chose a
+ * computer of their own, and the machine's display name. Each is read on
+ * the far side by something a person can see — the facts card, the step
+ * count, the `where` summary row.
+ */
+export function carried(a: Answers): { ask: string; own: boolean; size: string } {
+  return { ask: a.ask, own: a.own, size: a.size };
+}
+
 /** One line on the facts card. */
 export type Fact = { text: string; ok: boolean; wait?: boolean };
 

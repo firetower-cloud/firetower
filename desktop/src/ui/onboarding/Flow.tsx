@@ -66,7 +66,7 @@ import { useSignAgentIn } from "~/api/generated/agents/agents";
 import { useCreateAccount, useUpdateAccount } from "~/api/generated/accounts/accounts";
 import { useAgents, why } from "~/data";
 import { isReady } from "~/components/HostReadiness";
-import { factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
+import { carried, factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
 import { parseDestination } from "~/api/environments";
 import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
 
@@ -275,7 +275,7 @@ export function Flow({
            these a person reads. See `Held.size`: without it the facts card
            on the far side says *" machine, starting"* about a machine they
            have just paid for. */
-        carry: { ask: answers.ask, own: answers.own, size: answers.size },
+        carry: carried(answers),
       });
     } catch (e) {
       setPayState(outcomeOf(e));
@@ -637,7 +637,12 @@ export function Flow({
           seats={answers.seats}
           onSeats={(n) => answer({ seats: n })}
           machine={answers.size}
-          machineCents={shapes.find((s) => s.code === answers.shape)?.pricePerMonth.cents ?? null}
+          /* **The catalogue's own price object, currency and all.** It was
+             `.cents`, and the card then chose `"USD"` — so a euro-priced
+             machine read as dollars here and as euros one step back. Prices
+             are computed live from the supplier; the currency is the
+             supplier's. */
+          machinePrice={shapes.find((s) => s.code === answers.shape)?.pricePerMonth ?? null}
           state={payState}
           whyRefused={whyRefused}
           onGo={() => void buy()}

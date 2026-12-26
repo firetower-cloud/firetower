@@ -1783,7 +1783,18 @@ const server = createServer(async (req, res) => {
     /* The catalogue. Two currencies on purpose: the provider prices this
        account in USD and every figure in the scoping documents was written
        with a euro sign, so a fixture in one currency would let a hard-coded
-       symbol through the whole harness. */
+       symbol through the whole harness.
+
+       **It does not reach the onboarding, and that is worth knowing before
+       trusting it.** Every euro row here is `kind: "apple"` and
+       `term: "monthly"`, and `offeredShapes` keeps only general prorated
+       rows — so the flow's `where` and `pay` steps see a single-currency
+       catalogue and a hard-coded symbol goes straight through. It did:
+       `pay` chose `"USD"` for every figure on the card. What catches that
+       is `onboarding/pay.test.tsx`, which drives the card in euros
+       directly. Adding a euro row to the general set is not the fix — a
+       catalogue of mixed currencies is not a state the product has, and
+       `where` would draw two symbols in one list. */
     /* **Absent, not empty, when there is no supplier.** `api::router_for`
        does not mount this route at all without one, so the honest fixture is
        a path that is not there — which is also the assertion that the app

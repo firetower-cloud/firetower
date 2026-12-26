@@ -6,8 +6,9 @@
  * a fact that stopped appearing at all. A single `expect(rows).toHaveLength(2)`
  * at one step is true of a great many wrong implementations.
  */
-import { describe, expect, it } from "vitest";
-import { factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
+import { describe, expect, it, vi } from "vitest";
+import { carried, factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
+import { HELD, heldFrom, leaveForTheProvider } from "~/ui/purchase";
 import { ORDER_CLOUD, ORDER_OWN, orderFor, type Step } from "~/ui/onboarding/steps";
 import * as copy from "~/ui/onboarding/onboarding-copy";
 
@@ -206,5 +207,116 @@ describe("the facts card", () => {
   it("leaves the agent off where none was connected", () => {
     expect(factsAt("ready", { ...EVERYTHING, agent: "" }).join()).not.toContain("Claude");
     expect(factsAt("ready").join()).toContain("Claude Code");
+  });
+});
+
+/**
+ * **The answers that have to survive the provider, through the real writer
+ * and the real reader.**
+ *
+ * This is the one part of the flow that is not client-side state: the
+ * browser leaves this origin and comes back with nothing. `sessionStorage`
+ * carries three answers across, and every one of them is read on the far
+ * side by something a person can see — the job on the facts card, the step
+ * count, the `where` summary row and the machine's name on it.
+ *
+ * **Written because deleting the whole `carry` argument from the hand-off
+ * left the suite at 3477 passing, unchanged.** `heldFrom` was tested
+ * thoroughly and `leaveForTheProvider` was not tested at all, so the reader
+ * was proved against blobs nothing in the product had written. These drive
+ * the two together: `carried` builds it, the real `leaveForTheProvider`
+ * serialises it into the real key, and the real `heldFrom` reads it back.
+ *
+ * `window` is stubbed rather than mocked away, because what is under test
+ * includes *which key it is written under* and *that it is written before
+ * the page is told to leave* — both of which a fake store would let through.
+ */
+describe("what crosses the payment provider", () => {
+  const stubWindow = () => {
+    const store = new Map<string, string>();
+    const order: string[] = [];
+    vi.stubGlobal("window", {
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          order.push("held");
+          store.set(k, v);
+        },
+        removeItem: (k: string) => void store.delete(k),
+      },
+      location: {
+        hash: "#/organisation/pay",
+        assign: () => void order.push("left"),
+      },
+    });
+    return { store, order };
+  };
+
+  const leave = async (a: Answers) => {
+    const { store, order } = stubWindow();
+    await leaveForTheProvider({
+      openPage: async () => ({ url: "https://provider.test/checkout" }),
+      orgId: "o_acme",
+      name: a.org,
+      seats: a.seats,
+      shape: null,
+      carry: carried(a),
+    });
+    return { raw: store.get(HELD) ?? null, order };
+  };
+
+  it("carries the job, the own-computer choice and the machine's name", async () => {
+    const { raw } = await leave(EVERYTHING);
+    const back = heldFrom(raw);
+    expect(back).not.toBeNull();
+    expect(back).toMatchObject({
+      ask: "Find and fix a failing test",
+      own: false,
+      size: "Small",
+    });
+  });
+
+  /**
+   * **Both values of `own`**, because it decides how many steps the flow
+   * has and `false` is the falsy one a dropped key is indistinguishable
+   * from. The pair is the test: an implementation that carried nothing
+   * would answer `undefined` to both, which `heldFrom` reads as *a
+   * Firetower machine* — silently putting somebody who chose their own
+   * computer back on the rented path with a step they never saw.
+   */
+  it("tells a computer of your own from a Firetower machine", async () => {
+    const own = heldFrom((await leave({ ...EVERYTHING, own: true, size: "" })).raw);
+    const rented = heldFrom((await leave({ ...EVERYTHING, own: false })).raw);
+    expect(own?.own).toBe(true);
+    expect(rented?.own).toBe(false);
+  });
+
+  /** An empty answer is still an answer, and must not come back as absent. */
+  it("carries an empty job as an empty job", async () => {
+    const back = heldFrom((await leave({ ...EVERYTHING, ask: "" })).raw);
+    expect(back?.ask).toBe("");
+  });
+
+  /**
+   * **Held before the page is told to leave.** The browser is about to go;
+   * anything written after `assign` may never run, and what is lost is the
+   * only copy of these answers.
+   */
+  it("writes the purchase down before it leaves", async () => {
+    const { order } = await leave(EVERYTHING);
+    expect(order).toEqual(["held", "left"]);
+  });
+
+  /**
+   * The control on all four: `carried` reads the answers it claims to, and
+   * nothing else. Without it every assertion above is satisfied by a
+   * `heldFrom` that happened to echo whatever it was handed.
+   */
+  it("carries these three answers and no others", () => {
+    expect(carried(EVERYTHING)).toEqual({
+      ask: "Find and fix a failing test",
+      own: false,
+      size: "Small",
+    });
   });
 });

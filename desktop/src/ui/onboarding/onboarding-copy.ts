@@ -131,7 +131,22 @@ export const NAME_YOUR_FIRETOWER = "Name your Firetower";
 /** One seat reads as a person rather than as a number. */
 export const JUST_YOU = "Just you";
 export const people = (n: number) => `${n} people`;
-export const FIFTEEN_EACH = "$15 a month each";
+/**
+ * The per-seat rate on the seats row.
+ *
+ * **The figure is passed in rather than written here**, which is
+ * `BuyOrganisation`'s `eachSeat` and its reason: `api/money` places the
+ * symbol and groups the digits through `Intl`, and *the symbol is never
+ * ours*. It was `"$15 a month each"` — a hardcoded amount **and** a
+ * hardcoded symbol on the one card where money is committed, so a
+ * deployment whose catalogue prices in euros read `$15 a month each` above
+ * a `€41.68` total.
+ *
+ * On a deployment priced in dollars this still renders the prototype's
+ * string character for character, which is what the copy contract asks of
+ * it.
+ */
+export const aMonthEach = (price: string) => `${price} a month each`;
 export const CHARGED_ONCE_READY = "Charged once it is ready";
 export const EACH_MONTH = "Each month";
 export const CONTINUE_TO_STRIPE = "Continue to Stripe";

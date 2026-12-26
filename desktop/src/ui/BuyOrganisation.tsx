@@ -888,7 +888,10 @@ export function BuyOrganisation({
         name: org.name,
         seats,
         shape,
-        carry,
+        /* Nothing: these four steps ask nothing the far side needs. The
+           property is required so that a caller which *does* have answers
+           cannot drop them by deleting a line — see `Held`. */
+        carry: carry ?? {},
       });
     } catch (e) {
       setPay(outcomeOf(e));

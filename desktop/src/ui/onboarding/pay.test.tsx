@@ -14,6 +14,9 @@ import { Pay } from "~/ui/onboarding/steps/Pay";
 import { MAX_SEATS } from "~/ui/BuyOrganisation";
 import * as copy from "~/ui/onboarding/onboarding-copy";
 
+/** A catalogue price in the currency the committed wire fixture uses. */
+const usd = (cents: number) => ({ cents, currency: "USD" });
+
 const draw = (on: Partial<Parameters<typeof Pay>[0]> = {}) =>
   renderToStaticMarkup(
     <Pay
@@ -22,7 +25,7 @@ const draw = (on: Partial<Parameters<typeof Pay>[0]> = {}) =>
       seats={1}
       onSeats={() => {}}
       machine=""
-      machineCents={null}
+      machinePrice={null}
       state="summary"
       whyRefused={null}
       onGo={() => {}}
@@ -36,7 +39,10 @@ describe("the card", () => {
     expect(html).toContain(copy.PAY_HEADING);
     expect(html).toContain(copy.NAME_YOUR_FIRETOWER);
     expect(html).toContain(copy.JUST_YOU);
-    expect(html).toContain(copy.FIFTEEN_EACH);
+    /* The prototype's line, character for character, on a deployment
+       priced in dollars — the figure is formatted rather than written, so
+       it follows the catalogue's currency. */
+    expect(html).toContain(copy.aMonthEach("$15"));
     expect(html).toContain(copy.EACH_MONTH);
     expect(html).toContain(copy.CONTINUE_TO_STRIPE);
   });
@@ -75,7 +81,7 @@ describe("the money", () => {
    * reason the second line exists.
    */
   it("separates what is charged today from what is charged each month", () => {
-    const html = draw({ seats: 2, machine: "Small", machineCents: 1168 });
+    const html = draw({ seats: 2, machine: "Small", machinePrice: usd(1168) });
     expect(html).toContain(copy.chargedToday("$30"));
     expect(html).toContain(copy.CHARGED_ONCE_READY);
     /* $30 of seats plus $11.68 of machine. */
@@ -102,10 +108,10 @@ describe("the money", () => {
    * server prices it.
    */
   it("leaves out a machine row it cannot price", () => {
-    const html = draw({ machine: "Small", machineCents: null });
+    const html = draw({ machine: "Small", machinePrice: null });
     expect(html).not.toContain('data-testid="ob-machine-row"');
     /* The control: with a price, the row is there. */
-    expect(draw({ machine: "Small", machineCents: 1168 })).toContain(
+    expect(draw({ machine: "Small", machinePrice: usd(1168) })).toContain(
       'data-testid="ob-machine-row"',
     );
   });
@@ -115,6 +121,48 @@ describe("the money", () => {
     const src = readPay();
     expect(src).toContain('from "~/api/money"');
     expect(src).not.toMatch(/["'`]\$/);
+  });
+
+  /**
+   * **The currency is the catalogue's, on every figure on the card.**
+   *
+   * It was `const currency = "USD"` here, so the same machine read as €29
+   * one step back on `where` — which does use the catalogue's — and $29
+   * here, and the total added euros to dollars and put a dollar sign on the
+   * sum. Prices on this product are computed live from the supplier; the
+   * currency is the supplier's and is not a thing this card may choose.
+   *
+   * Driven in euros rather than read off the source, because *reads the
+   * right field* is satisfied by a card that reads it and formats with
+   * something else. The seat figure is in the assertion deliberately: it is
+   * the one that was being mixed in.
+   */
+  it("prices the whole card in the catalogue's currency", () => {
+    const html = draw({
+      seats: 2,
+      machine: "Small",
+      machinePrice: { cents: 1168, currency: "EUR" },
+    });
+    /* €30 of seats, €11.68 of machine, €41.68 together — and no dollar
+       anywhere, which is the half that was wrong. */
+    expect(html).toContain("€11.68");
+    expect(html).toContain("€41.68");
+    expect(html).toContain(copy.chargedToday("€30"));
+    expect(html).not.toContain("$");
+  });
+
+  /**
+   * **And the fallback is the plan's own**, for the own-computer path and
+   * for a deployment with no supplier: there is no catalogue to ask and the
+   * seat constant is all there is.
+   *
+   * The control on the case above — without it that one holds for a card
+   * that had simply started printing euros for everybody.
+   */
+  it("falls back to the plan's currency where there is no catalogue", () => {
+    const html = draw({ seats: 2, machine: "", machinePrice: null });
+    expect(html).toContain(copy.chargedToday("$30"));
+    expect(html).not.toContain("€");
   });
 });
 
