@@ -42,7 +42,7 @@
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const SRC = fileURLToPath(new URL("../../", import.meta.url));
@@ -123,30 +123,56 @@ describe("the onboarding never reads a deployment flag", () => {
 
 describe("the onboarding is mounted in one place", () => {
   /**
-   * The expected import sites, named with their reason.
+   * **Mounting the surface and reading its words are different things.**
    *
-   * `App.tsx` is the dev-only preview — `import.meta.env.DEV`, lazy, not in a
-   * production bundle. `Gate.tsx` is the real one and arrives with T10: one
-   * branch, behind `boot.data?.billingUrl`, with `boot.isPending ||
-   * boot.isError` holding in front of it.
+   * The rule worth enforcing is that the flow is *drawn* from one condition,
+   * because that condition is the deployment question and two of them is two
+   * answers. Importing a string is not drawing anything, and `CloudSignIn`
+   * has to import seven of them — the door is the flow's first step and its
+   * words are the flow's words.
    *
-   * **A new name appearing in this list is the review.** Adding one is
-   * cheap; it just has to be deliberate, with a sentence saying why a second
-   * surface may mount a flow whose whole safety property is that it is
-   * mounted from one condition.
+   * So the two are counted separately. The mount list is the one that keeps
+   * the trap shut.
    */
-  const EXPECTED = ["App.tsx"];
+  const MOUNTS = ["App.tsx", "ui/Connect.tsx"];
+  const READERS = ["ui/CloudSignIn.tsx", "ui/cloud-signin.test.tsx"];
 
-  it("is imported only from the sites named here", () => {
-    const sites = everythingElse(SRC)
-      /* Both spellings: a static `from "~/ui/onboarding/…"` and the lazy
-         `import("~/ui/onboarding/…")` the dev preview uses. Matching only
-         the first is how this check passed over the one import that
-         existed. */
-      .filter(({ text }) => /(?:from|import\()\s*["'][^"']*ui\/onboarding\//.test(text))
-      .map((f) => f.path)
+  /** Files importing anything under `ui/onboarding/`, by path. */
+  const importers = everythingElse(SRC)
+    .filter(({ text }) => /(?:from|import\()\s*["'][^"']*ui\/onboarding\//.test(text))
+    .map((f) => f.path.split(sep).join("/"))
+    .sort();
+
+  /**
+   * The surface itself, drawn from exactly two places.
+   *
+   * `App.tsx` is the dev-only preview — `import.meta.env.DEV`, lazy, not in
+   * a production bundle. `Connect.tsx` is the door's frame: the first step
+   * happens before a session exists, so it cannot be `Gate`'s. `Gate.tsx` is
+   * the third and arrives with T10, behind `boot.data?.billingUrl` with
+   * `boot.isPending || boot.isError` holding in front of it.
+   *
+   * **A new name here is the review.** Adding one is cheap; it has to come
+   * with a sentence saying why a second surface may draw a flow whose whole
+   * safety property is that it is drawn from one condition.
+   */
+  it("draws the surface only from the sites named here", () => {
+    const drawn = everythingElse(SRC)
+      .filter(({ text }) => /(?:from|import\()\s*["'][^"']*ui\/onboarding\/Onboarding/.test(text))
+      .map((f) => f.path.split(sep).join("/"))
       .sort();
-    expect(sites).toEqual(EXPECTED);
+    expect(drawn).toEqual([...MOUNTS].sort());
+  });
+
+  /** And everything else that reaches into the directory is named too. */
+  it("is read from the sites named here and nowhere else", () => {
+    expect(importers).toEqual([...MOUNTS, ...READERS].sort());
+  });
+
+  /* The control: a filter that matched nothing would make both lists empty
+     and both assertions a comparison of two empty arrays. */
+  it("found the importers it is asserting about", () => {
+    expect(importers.length).toBeGreaterThanOrEqual(4);
   });
 
   it("is not reachable from Routes.tsx", () => {

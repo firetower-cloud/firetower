@@ -82,8 +82,14 @@ export function Onboarding({
   facts?: Fact[];
   /** The facts card's heading: the job that was asked for, or that there is none yet. */
   jobLine?: string;
-  onBack: () => void;
-  onSignOut: () => void;
+  /**
+   * Back, and signing out. **Both optional, because `sign` draws neither** —
+   * it is index 0, so `hasBack` and `counted` are false and the header is the
+   * mark alone. `Connect` mounts this surface for the door without having a
+   * step to go back to or a session to leave.
+   */
+  onBack?: () => void;
+  onSignOut?: () => void;
   /** The live step's own body. */
   children: React.ReactNode;
 }) {

@@ -463,9 +463,18 @@ export const weSentACodeTo = (email: string, minutes: number) =>
 
 /* The heading over the code and the button that asks for one are
    [`CHECK_YOUR_EMAIL`] and [`SEND_A_CODE`] above, reused rather than
-   restated. The prototype's words for both are already this file's words
-   for them, and two constants holding one string is how one of them comes
-   to be reworded alone. */
+   restated. Two constants holding one string is how one of them comes to be
+   reworded alone.
+
+   **They are no longer what the cloud door draws.** The new onboarding gives
+   its first step seven words of its own, in
+   `ui/onboarding/onboarding-copy.ts`, and `CloudSignIn.tsx` takes them from
+   there. These stay exactly as they are because three other screens draw
+   them — `FirstSignIn.tsx`, `SignInCode.tsx` and the phone's `connect.tsx` —
+   and none of those is the onboarding. `signin-copy-port.test.ts` holds this
+   file and the phone's together, so editing one of these in place would have
+   reworded a self-hoster's invitation screen and a phone screen to change a
+   cloud heading. */
 
 /** Answer it. Not *Confirm this address*, which is `code+password`'s word
     for a step that is not the last one: this one signs you in. */

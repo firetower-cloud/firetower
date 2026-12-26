@@ -23,6 +23,7 @@ import { holdTemporary } from "~/ui/NewPassword";
 import { SecondStep } from "~/ui/SignInCode";
 import { FirstStep } from "~/ui/FirstSignIn";
 import { CloudDoor } from "~/ui/CloudSignIn";
+import { Onboarding } from "~/ui/onboarding/Onboarding";
 import { FIRST_TIME_HERE } from "~/ui/signin-copy";
 import { installedApp } from "~/installed-app";
 import {
@@ -135,6 +136,61 @@ export function Connect({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [at]);
 
+  const who = stage.at === "who" ? (
+      <Who
+        url={stage.url}
+        boot={stage.boot}
+        onBack={back}
+        /* **A temporary password signs in like any other.** The session
+           is kept and the app's `Gate` asks for a password of their own
+           before anything else — handed the one just typed, so it is not
+           asked for twice. It used to keep nothing and point at the old
+           administration site to do the replacing. */
+        onLocked={(password) => holdTemporary(firetowerId(stage.boot, stage.url, servers()), password)}
+        onIn={(token, user) => {
+          /* **Which Firetower this is, and it is no longer an
+             organisation id.** `firetowerId` prefers `/bootstrap`'s
+             `installationId`; `serverId`, which this used to read, is the
+             installation's organisation and answers a different question
+             the moment one has two. The registry field keeps its name
+             because the rows on disk do. */
+          const serverId = firetowerId(stage.boot, stage.url, servers());
+          remember({
+            url: stage.url,
+            serverId,
+            org: stage.boot.organization ?? stage.url.replace(/^https?:\/\//, ""),
+            user,
+            token,
+            addedAt: new Date().toISOString(),
+          });
+          setStage({ at: "joining" });
+          onDone(serverId);
+        }}
+      />
+  ) : null;
+
+  /* **The door, on the tower.** The onboarding's first step is this screen,
+     so where the flow exists it is drawn on the flow's surface: the finished
+     tower at night with the beam sweeping, which is what `sign` means in
+     `scene.ts`. Nothing about the door changes — same component, same props,
+     same states — only what is around it.
+
+     It is returned before the card rather than nested inside it: the card is
+     420px on a sheet with its own padding, and the surface is two full-height
+     columns. One cannot contain the other. */
+  if (stage.at === "who" && onTheTower(stage.boot, back)) {
+    return (
+      /* `own` is required rather than defaulted, so a step cannot forget it
+         and quietly draw the seven-step counter on the eight-step path.
+         Here it is false by construction: nothing has been chosen yet, and
+         `sign` is index 0 of both orders, so neither the counter nor the
+         chevron is drawn whatever it says. */
+      <Onboarding step="sign" own={false}>
+        {who}
+      </Onboarding>
+    );
+  }
+
   return (
     /* On the sheet, with the window's own corners. It was centred on the bare
        desk, so the first thing anybody sees was the one screen in the product
@@ -221,38 +277,7 @@ export function Connect({
           />
         )}
 
-        {stage.at === "who" && (
-          <Who
-            url={stage.url}
-            boot={stage.boot}
-            onBack={back}
-            /* **A temporary password signs in like any other.** The session
-               is kept and the app's `Gate` asks for a password of their own
-               before anything else — handed the one just typed, so it is not
-               asked for twice. It used to keep nothing and point at the old
-               administration site to do the replacing. */
-            onLocked={(password) => holdTemporary(firetowerId(stage.boot, stage.url, servers()), password)}
-            onIn={(token, user) => {
-              /* **Which Firetower this is, and it is no longer an
-                 organisation id.** `firetowerId` prefers `/bootstrap`'s
-                 `installationId`; `serverId`, which this used to read, is the
-                 installation's organisation and answers a different question
-                 the moment one has two. The registry field keeps its name
-                 because the rows on disk do. */
-              const serverId = firetowerId(stage.boot, stage.url, servers());
-              remember({
-                url: stage.url,
-                serverId,
-                org: stage.boot.organization ?? stage.url.replace(/^https?:\/\//, ""),
-                user,
-                token,
-                addedAt: new Date().toISOString(),
-              });
-              setStage({ at: "joining" });
-              onDone(serverId);
-            }}
-          />
-        )}
+        {stage.at === "who" && who}
       </div>
     </div>
   );
@@ -447,6 +472,36 @@ function Refused({
  * way to ask it here is to mount this card. `from` is what lets a test mount
  * it at a door the real sequencer returned. See `sign-in-code.test.tsx`.
  */
+/**
+ * Whether the door is drawn on the onboarding surface rather than in the
+ * card.
+ *
+ * Two facts, both already on the screen, and one definition so the frame and
+ * the panel inside it cannot disagree.
+ *
+ * **`atTheDoor`** is the passwordless door — `/bootstrap` offering `code` or
+ * `google`. A self-hosted installation offers neither, so it is false there
+ * and the tower is never drawn on one. That is the same seam `Who` already
+ * uses twice for the heading and the forgotten-password line, rather than a
+ * new flag.
+ *
+ * **No way back** means the address is fixed: the page was served by the
+ * control plane it signs you in to, which is every browser signup and the
+ * only place this flow exists. Where somebody *picked* a Firetower in the
+ * installed app, the card stays — the panel naming which one, and the × out
+ * of it, are the whole reason that frame has a header, and the prototype had
+ * no concept of a second Firetower to drop them for.
+ *
+ * Exported so `cloud-signin.test.tsx` can assert all four combinations of
+ * the two facts as a table. The self-hosted half of that table is the
+ * hardest standing constraint on this release, and a branch inside a
+ * component that needs a resolved network read to reach is not a thing a
+ * static render can ask about.
+ */
+export function onTheTower(boot: Bootstrap, onBack?: () => void): boolean {
+  return atTheDoor(boot) && !onBack;
+}
+
 export function Who({
   url,
   boot,
@@ -755,7 +810,16 @@ export function Who({
           lock over the organisation's name — a signal colour on a screen where
           nothing has gone right or wrong yet. This is the drawing's: the mark
           the rail will use, the name, the address and the version, and a way
-          back out of it. */}
+          back out of it.
+
+          **Not on the tower**, which is the one frame where it would be
+          describing a choice nobody made. `onTheTower` is only true where the
+          address is fixed — the page was served by the Firetower it signs you
+          in to — so there is no second one this could be telling you apart
+          from and no × that could lead anywhere. Everywhere else it stays,
+          including the installed app signing in to a cloud deployment, where
+          somebody did pick and does need both. */}
+      {!onTheTower(boot, onBack) && (
       <div className="found">
         {/* **A server's mark, not a person's.** `.face` is `Avatar`'s class
             and `Avatar` draws a *monogram* — one letter for a one-word name,
@@ -775,6 +839,7 @@ export function Who({
         </span>
         {onBack && <IconButton of={X} onClick={onBack} label="Use a different address" />}
       </div>
+      )}
 
       {/* **The heading belongs to the step, not to the card.** Past the
           password the question has been answered, and leaving *Who are you
