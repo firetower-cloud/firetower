@@ -234,6 +234,37 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: worker-${{ matrix.target }}
+
+      # **The host artifact directory is built, never reused.**
+      #
+      # A `--target` build splits its output in two: the cross artifacts go to
+      # `target/<triple>/release`, and the *host* ones — the proc-macro
+      # `.dylib`s rustc has to `dlopen` to expand a macro — go to
+      # `target/release/deps`. The second half is what failed every macOS leg
+      # from firetower-v0.94.0 on:
+      #
+      #   error: .../target/release/deps/libsqlx_macros-770e63f365438c84.dylib:
+      #   dlopen(...): (mis-aligned LINKEDIT string pool, fileOffset=0x009D0474)
+      #   error: could not compile `sqlx` (lib) due to 2 previous errors
+      #
+      # and `libdarling_macro` before it, so the fault is the directory rather
+      # than one crate.
+      #
+      # **Nothing in CI writes that directory.** `cargo test` and `cargo
+      # clippy` build into `target/debug`; this job builds into
+      # `target/<triple>/release`. A `.dylib` nobody wrote and rustc reads can
+      # only have been restored, and bumping `rust-cache`'s `prefix-key` did
+      # not clear it — which places the bad objects on the runner's own volume
+      # rather than in the cache the action keys, where no key we choose can
+      # evict them. Removing the directory is the one move that does not
+      # depend on which of the two put them there.
+      #
+      # The expensive half of the cache is untouched: the registry, and
+      # `target/<triple>/release`, which is the whole dependency graph. What
+      # this rebuilds is the proc macros.
+      - name: no host proc-macro artifacts from an earlier run
+        run: rm -rf target/release
+
       - name: build
         run: cargo build --release -p ft-cli --no-default-features --bin firetower-worker --target ${{ matrix.target }}
       - name: the binary agrees with the tag
@@ -252,13 +283,56 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
-  # Everything the installer reads, on the release, in one step — so a
-  # release either has the whole set or none of it.
+  # Everything the installer reads, on the release: every worker tarball that
+  # built, the script that downloads them, and a checksum file covering
+  # exactly what is there.
+  #
+  # ## A shape that built is published even when a sibling did not
+  #
+  # This job used to need the whole matrix. `needs: [please, worker]` with no
+  # condition means *every* leg succeeded, so one platform failing published
+  # nothing for any platform — and since `image` needs this job, the release
+  # then had no control-plane image either.
+  #
+  # Measured, 2026-12-26 to 2026-12-27. The two macOS legs failed on the
+  # restored proc-macro dylib the `worker` job now deletes; both Linux legs
+  # built and uploaded their tarball as a run artifact. firetower-v0.94.0
+  # through v0.95.2 were cut with **zero assets**, and v0.93.0 is the last
+  # release that has any. `cloud.usefiretower.com` runs 0.95.2 and
+  # `install.rs` pins the control plane's own version, so every "Install the
+  # worker" in the product fetched
+  # `.../download/firetower-v0.95.2/firetower-worker-linux-x86_64.tar.gz`
+  # and got a 404. Four days where no customer could put a worker on a Linux
+  # machine, because a Mac did not compile.
+  #
+  # The two directions are not symmetric, which is the whole argument.
+  # Publishing nothing breaks every platform, including the ones that work.
+  # Publishing three of four breaks the one that did not build, which was
+  # broken anyway — and that one now gets a `die` from `worker.sh` naming the
+  # asset the release does not have, instead of a control plane that cannot
+  # install onto anything.
+  #
+  # `latest-json.mjs` makes the opposite choice for the desktop and is right
+  # to. That file is a *pointer*: an incomplete manifest silently stops
+  # offering updates to a platform and nothing fails. These are assets, and a
+  # missing one 404s in front of somebody.
+  #
+  # `worker-complete` below is what stops an incomplete set being a quiet
+  # success.
   worker-release:
     needs: [please, worker]
+    # `!cancelled()` rather than `success()`: a failed leg must not take the
+    # tarballs its siblings built off the release. A cancelled run still
+    # publishes nothing, because half an upload from a run somebody stopped
+    # is not a release.
+    if: ${{ !cancelled() && needs.please.outputs.released == 'true' }}
     runs-on: depot-ubuntu-22.04
     permissions:
       contents: write
+    outputs:
+      # The shapes this release has no worker for, space separated, empty when
+      # it has all four.
+      missing: ${{ steps.publish.outputs.missing }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -268,15 +342,55 @@ jobs:
           pattern: firetower-worker-*
           path: dist
           merge-multiple: true
-      - env:
+      - id: publish
+        env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.please.outputs.tag }}
+          # Every shape a machine can be, in the matrix's own names and the
+          # script's. One list, checked against what is on disk, so "did they
+          # all build" is answered by counting files rather than by trusting
+          # a job's conclusion.
+          SHAPES: darwin-arm64 darwin-x86_64 linux-x86_64 linux-arm64
         run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          # shellcheck disable=SC2086 # the list is deliberately word-split
+          total=$(set -- $SHAPES; echo $#)
+          built=0
+          missing=""
+          for shape in $SHAPES; do
+            if [ -f "dist/firetower-worker-$shape.tar.gz" ]; then
+              built=$((built + 1))
+            else
+              missing="$missing $shape"
+            fi
+          done
+          missing="${missing# }"
+
+          # Nothing at all. There is no partial publish to make, and a release
+          # carrying `worker.sh` and no tarball for it to fetch is worse than
+          # one carrying neither. Failing here skips `image` and withholds the
+          # channel pin, which is what should happen when a release has no
+          # worker in it.
+          if [ "$built" -eq 0 ]; then
+            echo "::error title=This release has no worker::No worker built for any platform, so $TAG gets none. Read the worker matrix above for which legs failed."
+            exit 1
+          fi
+
           cp install/worker.sh install/install.sh dist/
           cd dist
           sha256sum firetower-worker-*.tar.gz worker.sh install.sh > SHA256SUMS
           ls -la
           gh release upload "$TAG" firetower-worker-*.tar.gz worker.sh install.sh SHA256SUMS --clobber
+
+          # A warning and not an error, because this job did its job: what
+          # built is published. `worker-complete` raises the error, so one
+          # fault puts one failure on the run.
+          if [ -n "$missing" ]; then
+            echo "::warning title=Not every worker is on this release::$TAG has a worker for $built of $total platforms. Missing:$missing. Those machines are refused by name on install; every other platform works. worker-complete fails this run for it."
+          fi
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
 
       # The whole chain, before anybody is told the release exists: the
       # published script, the tarball it names, the checksum, and the binary
@@ -296,7 +410,13 @@ jobs:
       # command uses (`--version X.Y.Z`) and the one every worker upgrade runs.
       # The unpinned one-liner is exercised by `promote.yml`, where the release
       # it resolves to is written.
+      #
+      # Skipped, and only skipped, when this runner's own shape is one of the
+      # ones that did not build: a 404 here would then be the matrix failure
+      # reported a second time under a name that points at the wrong thing.
+      # `worker-complete` is what reports it, once.
       - name: the published installer installs the published worker
+        if: ${{ !contains(steps.publish.outputs.missing, 'linux-x86_64') }}
         env:
           TAG: ${{ needs.please.outputs.tag }}
           VERSION: ${{ needs.please.outputs.version }}
@@ -316,3 +436,41 @@ jobs:
           curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh" \
             | sh -s -- --yes --deps-only --skip-docker
           firetower --version
+
+  # **The run goes red when the set is incomplete, and nothing downstream
+  # waits on it.**
+  #
+  # Two questions, and they have different answers, which is why this is a
+  # job of its own rather than a last step of the one above.
+  #
+  #   * *Can a machine install a worker from this release?* — `worker-release`.
+  #     Yes, for every shape that built, and `image` should proceed on that.
+  #   * *Did every shape build?* — this. A no has to be visible, and a job
+  #     that uploaded three of four and exited 0 is exactly the quiet success
+  #     that let four releases ship with no worker at all.
+  #
+  # Put it in `worker-release` and the failure skips `image` again, which is
+  # the behaviour being fixed. Leave it out and the only trace of a missing
+  # platform is an annotation nobody opens the run to read.
+  worker-complete:
+    needs: [please, worker-release]
+    if: ${{ !cancelled() && needs.please.outputs.released == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TAG: ${{ needs.please.outputs.tag }}
+          RESULT: ${{ needs.worker-release.result }}
+          MISSING: ${{ needs.worker-release.outputs.missing }}
+        run: |
+          set -euo pipefail
+          # Already red, and reported there with the reason. Saying it again
+          # here would put a second failure on the run for one fault.
+          if [ "$RESULT" != "success" ]; then
+            echo "worker-release did not succeed ($RESULT); it has the reason."
+            exit 0
+          fi
+          if [ -n "$MISSING" ]; then
+            echo "::error title=Not every worker is on this release::$TAG has no worker for:$MISSING. Those machines are refused by name on install. Every other platform installs normally, and the control-plane image published."
+            exit 1
+          fi
+          echo "$TAG has a worker for every platform."

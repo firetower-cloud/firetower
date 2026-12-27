@@ -216,9 +216,11 @@ else
     if [ -n "$VERSION" ]; then
         base="$RELEASES/download/firetower-v$VERSION"
         which="$VERSION"
+        release="firetower-v$VERSION"
     else
         base="$RELEASES/download/worker-latest"
         which="general access"
+        release="worker-latest"
     fi
     # `${ARCH}`, braced, because the ellipsis is multibyte and follows the
     # variable with nothing in between. A shell whose locale it does not
@@ -227,8 +229,38 @@ else
     # ellipsis as part of the name, and `set -u` then kills the install with
     # `ARCH?: unbound variable`. Found while testing the rolling release.
     say "Fetching firetower-worker ($which) for $OS ${ARCH}…"
-    if ! curl -fsSL --retry 3 -o "$TMP/$ASSET" "$base/$ASSET"; then
-        die "could not fetch $base/$ASSET — is there a release for this version, and is this machine online?"
+
+    # **The status code, not just curl's exit code**, because the two ways
+    # this fails have different answers and the person reading the failure
+    # cannot tell them apart from a URL.
+    #
+    #   404  the release exists and has no worker for this shape. Nothing
+    #        about the machine is wrong and nothing done on it will help.
+    #   else the machine could not get to the release.
+    #
+    # This message is what the control plane shows when somebody presses
+    # "Install the worker": `install.rs` runs this script over ssh and the
+    # `die` below is the whole of what the product can say about it. It used
+    # to be one line asking *is there a release for this version, and is this
+    # machine online?* — a question, put to the one person who cannot answer
+    # it. firetower-v0.94.0 to v0.95.2 were cut with no worker assets at all
+    # (see `release.yml`'s `worker-release`), so for four days every install
+    # on every platform ended in that question.
+    #
+    # `-f` is dropped because it hides the status; the body of an error
+    # response lands in the file instead, which is why it is removed before
+    # the `die`.
+    rc=0
+    code="$(curl -sSL --retry 3 -o "$TMP/$ASSET" -w '%{http_code}' "$base/$ASSET" 2>"$TMP/curl.err")" || rc=$?
+    if [ "$code" = 404 ]; then
+        rm -f "$TMP/$ASSET"
+        die "$release published no $ASSET. Nothing on this machine needs fixing. Pass --version with a release that has one."
+    fi
+    if [ "$rc" -ne 0 ] || [ "$code" != 200 ]; then
+        rm -f "$TMP/$ASSET"
+        said="$(tr '\n' ' ' < "$TMP/curl.err" 2>/dev/null | sed 's/  */ /g; s/^ *//; s/ *$//')"
+        [ -n "$said" ] || said="HTTP $code"
+        die "could not download $ASSET from $base ($said). Check that this machine can reach it."
     fi
     if curl -fsSL --retry 3 -o "$TMP/SHA256SUMS" "$base/SHA256SUMS" 2>/dev/null; then
         expected="$(grep " $ASSET\$" "$TMP/SHA256SUMS" | cut -d' ' -f1 || true)"
