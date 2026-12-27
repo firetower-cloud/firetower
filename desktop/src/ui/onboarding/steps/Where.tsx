@@ -36,7 +36,7 @@
  */
 import { Check } from "lucide-react";
 import type { Shape } from "~/api/generated/model";
-import { money } from "~/api/money";
+import { money, rate } from "~/api/money";
 import { gb } from "~/ui/config/CreateCloudMachine";
 import {
   A_FIRETOWER_MACHINE,
@@ -49,6 +49,7 @@ import {
   WHERE_HEADING,
   WHERE_SUB,
   aMonth,
+  anHour,
 } from "~/ui/onboarding/onboarding-copy";
 
 /**
@@ -116,7 +117,13 @@ export function Where({
                   {/* **No figure where there is no price**, rather than a
                       placeholder. See the header: this step runs before
                       there is an organisation to read the catalogue as. */}
-                  {chosen && <span data-testid="ob-cloud-price">{aMonth(money(chosen.pricePerMonth))}</span>}
+                  {chosen?.pricePerHour ? (
+                    <span data-testid="ob-cloud-price">{anHour(rate(chosen.pricePerHour))}</span>
+                  ) : (
+                    chosen && (
+                      <span data-testid="ob-cloud-price">{aMonth(money(chosen.pricePerMonth))}</span>
+                    )
+                  )}
                 </b>
                 <s>{WE_SET_IT_UP}</s>
               </span>
