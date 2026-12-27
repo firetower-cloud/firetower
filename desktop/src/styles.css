@@ -3770,10 +3770,20 @@ html[data-shell="browser"] .sheet {
      means the chrome follows the theme instead of being a light island in a
      dark app, and it is the same thing `.first` above does. The *scene* is
      not themed and should not be: see `Scene.tsx`. */
+  /* **Width, and it shipped without one.** `height: 100%` has a parent to
+     resolve against; width had nothing, so in a row-flex parent this
+     shrink-to-fit to its content and both halves collapsed — the question
+     column broke to one word a line and the scene became a strip. `flex: 1`
+     fills a flex parent, `width: 100%` fills a block one, and `min-width: 0`
+     stops the card's own width becoming a floor the pane cannot go under,
+     which is the reason `.ob-side` carries it too. */
   .ob {
     height: 100%;
+    width: 100%;
+    flex: 1 1 auto;
     display: flex;
     min-height: 0;
+    min-width: 0;
   }
   /* The question column. `min-width: 0` for `.first`'s reason — a flex item
      keeps its min-content floor otherwise, and the card's 440px becomes a
