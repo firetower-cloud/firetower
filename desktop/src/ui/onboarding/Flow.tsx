@@ -77,6 +77,7 @@ import { useAgents, why } from "~/data";
 import { isReady } from "~/components/HostReadiness";
 import { carried, factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
 import { finish } from "~/ui/onboarding/finish";
+import { connectAgent } from "~/ui/onboarding/connect-agent";
 import { connectComputer } from "~/ui/onboarding/connect-computer";
 import { workerDidNotInstall } from "~/ui/onboarding/onboarding-copy";
 import { parseDestination } from "~/api/environments";
@@ -418,22 +419,29 @@ export function Flow({
     if (!chosenAgent) return;
     setAgentTrouble(null);
     try {
-      const row = await createAccount.mutateAsync({
-        data: {
-          kind: chosenAgent.kind,
-          name: chosenAgent.label,
-          mode: "Subscription" as never,
-          secret: chosenAgent.signsInWithACode ? null : token.trim(),
-        },
+      /* **One account, and `connect-agent.ts` is where that is kept.**
+         This created a second on the device-code path — `secret: null`,
+         never signed in — and made it the default and the id the first
+         session runs under. The sequence is a module so the count can be
+         executed by a test rather than read off this file, which is
+         `finish.ts`'s reason and the second time it has been the right
+         one. */
+      const id = await connectAgent({
+        agent: chosenAgent,
+        /* The account the effect below made and signed in, where it did. */
+        signedInAccountId: answers.accountId,
+        token,
+        createAccount: (args) => createAccount.mutateAsync(args as never),
+        updateAccount: (args) => updateAccount.mutateAsync(args as never),
       });
-      await updateAccount.mutateAsync({ id: row.id, data: { isDefault: true } });
+      if (!id) return;
       /* **The kind as well as the label**, because the default above is a
          derivation and `finish` reads the answer. Connecting the agent the
          step opened on, without ever pressing the segment, left
          `agentKind` empty — and `finish` starts no session without one, so
          the job somebody typed at step 2 would have been dropped on the
          floor by the one path that is now the common one. */
-      answer({ agent: chosenAgent.label, agentKind: chosenAgent.kind, accountId: row.id });
+      answer({ agent: chosenAgent.label, agentKind: chosenAgent.kind, accountId: id });
       go(next("agent", own));
     } catch (e) {
       setAgentTrouble(why(e));

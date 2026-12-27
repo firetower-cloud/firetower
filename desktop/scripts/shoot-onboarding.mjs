@@ -19,13 +19,19 @@
  *      `agent` step has to open with an agent already chosen and both marks
  *      drawn; this checks the *first paint*, because the defect it replaces
  *      was an effect correcting the screen a tick later.
- *   2. The other agent, its device code, and **Connect**.
+ *   2. The other agent, its device code, and **Connect** — watching every
+ *      write to `/agent-accounts`, because this path used to make two: one
+ *      that got the credential and one that got made the default.
  *   3. `code` on a fresh signup: connect GitHub, and the repositories the
  *      account can see.
- *   4. A host with no repositories, and one that refuses — the two
+ *   4. What the first session is actually started with — the agent, the
+ *      account, the job typed at step 2 and the repository.
+ *   5. A host with no repositories, and one that refuses — the two
  *      outcomes that used to draw as the same empty box. The third, still
  *      asking, is a race to catch in a browser and is pinned in
  *      `repositories.test.ts` and `code.test.tsx` instead.
+ *   6. The other half of the agent step: a pasted token, where an account
+ *      *should* be created.
  *
  * `channel: "chrome"` for `shoot.mjs`'s reason: it drives the Chrome
  * already on the machine, so `playwright-core` is the whole dependency.
@@ -58,6 +64,23 @@ const browser = await chromium.launch({ channel: "chrome" });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
 const page = await ctx.newPage();
 page.on("pageerror", (e) => fail(`page threw: ${String(e).slice(0, 200)}`));
+
+/* Every write that decides which agent account the first session runs
+   under, from before anything is driven — the first of them happens
+   inside an effect, so a listener attached later misses exactly the one
+   that matters. */
+const made = [];
+const signedIn = [];
+const defaulted = [];
+const started = [];
+page.on("request", (r) => {
+  const u = r.url();
+  const body = () => { try { return JSON.parse(r.postData() ?? "{}"); } catch { return {}; } };
+  if (r.method() === "POST" && u.endsWith("/agent-accounts")) made.push(body());
+  if (r.method() === "POST" && /\/agents\/[^/]+\/login$/.test(u)) signedIn.push(body());
+  if (r.method() === "PUT" && u.includes("/agent-accounts/")) defaulted.push(u.split("/agent-accounts/")[1]);
+  if (r.method() === "POST" && u.endsWith("/api/v1/sessions")) started.push(body());
+});
 
 let bad = 0;
 const ok = (yes, what) => {
@@ -126,6 +149,21 @@ await page.getByTestId("ob-connect").click();
 await page.waitForTimeout(1500);
 ok((await look())?.step === "code", "Connect moves on to the code step");
 
+/* **One account on this path, and the default is the one that was signed
+   in.** It made two: the device-code effect created one and signed it in,
+   then **Connect** created a second with `secret: null` and made *that*
+   the default and the id the session starts under. A customer who
+   approved their Codex code in a browser reached *Your Firetower is up*
+   on an account holding no credential, with the one holding theirs
+   orphaned beside it. */
+ok(made.length === 1, `one account is made on the Codex path (${made.length})`);
+ok(signedIn.length === 1, `and signed in once (${signedIn.length})`);
+const credentialled = signedIn[0]?.accountId;
+ok(
+  defaulted.length === 1 && defaulted[0] === credentialled,
+  `the account made default is the one the code was issued against (${defaulted.join() || "none"} vs ${credentialled})`,
+);
+
 /* ── 3 · Connecting GitHub, on an account that has imported nothing ───── */
 
 console.log("\nconnecting GitHub on a fresh signup");
@@ -150,7 +188,22 @@ const held = await (await page.request.get(`${API}/api/v1/repos`)).json();
 ok(held.length === 1, `the repository was imported, so a session has an id (${held.length})`);
 await shot("5-ready");
 
-/* ── 4 · The two outcomes that are not a list ─────────────────────────── */
+/* ── 4 · What the first session is actually started with ─────────────── */
+
+console.log("\nopening it, which spends everything the flow collected");
+await page.getByTestId("ob-open").click();
+await page.waitForTimeout(2000);
+ok(started.length === 1, `one session is started (${started.length})`);
+const job = started[0] ?? {};
+ok(
+  job.accountId === credentialled,
+  `it runs under the account that holds the credential (${job.accountId} vs ${credentialled})`,
+);
+ok(job.agent === "Codex", `under the agent that was connected (${job.agent})`);
+ok(job.prompt === "Find and fix a failing test", `on the job typed at step 2 (${job.prompt})`);
+ok(job.repos?.[0]?.repoId === held[0]?.id, `with the repository that was chosen (${job.repos?.[0]?.repoId})`);
+
+/* ── 5 · The two outcomes that are not a list ─────────────────────────── */
 
 for (const [s, want, says] of [
   ["no-remote-repos", "ob-no-repos", "a host with none says so"],
@@ -170,6 +223,67 @@ for (const [s, want, says] of [
   ok(!seen?.ids.includes("ob-continue"), "and draws no Use this one it could not use");
   await shot(`6-${s}`);
 }
+
+/* ── 6 · The other half of the agent step ─────────────────────────────
+   Codex above is the device-code path. This is the one that pastes a
+   token, and it is where an account *should* be created — so that
+   "Connect makes no second account" is about the path that already has
+   one rather than about a step that stopped creating accounts at all. */
+
+console.log("\npasting a token instead, without ever pressing an agent");
+made.length = 0;
+defaulted.length = 0;
+started.length = 0;
+await scene("cloud");
+/* **`#/organisation/paid` again and not the preview.** The job typed at
+   step 2 rides across the provider in the held blob, so only this route
+   has one — and *the job is still started* is the assertion this pass
+   exists for. The preview opens the flow with no answers, where no
+   session is correct and the check would pass saying nothing.
+   `addInitScript` re-seeds the blob on every document, so a reload puts
+   the purchase back. */
+await page.goto(`${WEB}/#/organisation/paid`);
+await page.reload({ waitUntil: "networkidle" });
+await page.waitForTimeout(2500);
+
+ok((await look())?.pressed.join() === "ob-agent-ClaudeCode", "it opens on the token agent");
+await page.getByTestId("ob-token").fill("sk-ant-pasted-by-hand");
+await page.waitForTimeout(200);
+await page.getByTestId("ob-connect").click();
+await page.waitForTimeout(1500);
+
+ok(made.length === 1, `one account is made on the token path (${made.length})`);
+ok(
+  made[0]?.secret === "sk-ant-pasted-by-hand",
+  `carrying the token that was pasted (${made[0]?.secret})`,
+);
+ok(defaulted.length === 1, `and exactly one is made default (${defaulted.length})`);
+ok((await look())?.step === "code", "and it moves on");
+await shot("7-agent-token-path");
+
+/* **Nothing was pressed in the picker on this pass, and that is the
+   point.** Connecting the agent the step *opened* on is the ordinary path
+   now that one is chosen by default — and `connectTheAgent` is the only
+   thing that records the kind for it, because `onChoose` never ran. With
+   the kind unrecorded `finish` starts no session at all, so the job typed
+   at step 2 is dropped silently by the commonest route through the flow.
+   Walking to the end is what catches that; stopping at `code` does not. */
+await page.getByTestId("ob-no-code").click();
+await page.waitForTimeout(800);
+ok((await look())?.step === "ready", "on to the end without choosing a repository");
+await page.getByTestId("ob-open").click();
+await page.waitForTimeout(2000);
+
+ok(started.length === 1, `the job typed at step 2 is still started (${started.length})`);
+ok(
+  started[0]?.agent === "ClaudeCode",
+  `under the agent the step opened on, never pressed (${started[0]?.agent})`,
+);
+ok(
+  started[0]?.accountId === defaulted[0],
+  `and under the account the token went on (${started[0]?.accountId} vs ${defaulted[0]})`,
+);
+ok(started[0]?.repos?.length === 0, "with no repository, which is what was answered");
 
 console.log(`\n${bad === 0 ? "all good" : `${bad} failed`} — screenshots in ${OUT}`);
 await browser.close();

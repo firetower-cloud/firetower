@@ -1171,6 +1171,27 @@ const server = createServer(async (req, res) => {
     return json(res, { code: "ActionFailed", message: "the control plane refused: upstream timed out" }, 500);
   }
 
+  /* **Starting the first session**, which is the last thing the onboarding
+     does and the only place `answers.accountId` is spent. It fell through
+     to `path in routes` as well, so a write came back as the dashboard's
+     *list* and `finish` could not tell a started session from a refused
+     one. It answers with the row it made, as the server does. */
+  if (req.method === "POST" && path === "/api/v1/sessions") {
+    const body = await read(req);
+    return json(res, {
+      id: `w_new`,
+      workspaceId: "wm_new",
+      number: 999,
+      name: body.name,
+      title: body.name,
+      status: "Working",
+      agent: body.agent,
+      accountId: body.accountId ?? null,
+      repos: body.repos ?? [],
+      createdAt: new Date().toISOString(),
+    });
+  }
+
   /* ── Connecting an agent account, which the route table was answering ──
      `POST /agent-accounts` and `PUT /agent-accounts/{id}` both fell through
      to `path in routes`, and that lookup has no method in it — so creating
