@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.65.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.65.0...desktop-v0.65.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **desktop:** the onboarding had no width, so it drew 315px wide ([#804](https://github.com/firetower-cloud/firetower/issues/804)) ([227049a](https://github.com/firetower-cloud/firetower/commit/227049a84b27cd21ce9bf17f602225cc004adddd))
+
 ## [0.65.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.64.2...desktop-v0.65.0) (2026-12-27)
 
 
