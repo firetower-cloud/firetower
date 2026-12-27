@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.95.3](https://github.com/firetower-cloud/firetower/compare/firetower-v0.95.2...firetower-v0.95.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **desktop:** a worker install that fails in the onboarding now says so ([#808](https://github.com/firetower-cloud/firetower/issues/808)) ([f0bbdc7](https://github.com/firetower-cloud/firetower/commit/f0bbdc78e56347a96dfe00ca2e1ae0a620916bb4))
+
 ## [0.95.2](https://github.com/firetower-cloud/firetower/compare/firetower-v0.95.1...firetower-v0.95.2) (2026-12-27)
 
 

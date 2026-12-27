@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.65.3](https://github.com/firetower-cloud/firetower/compare/desktop-v0.65.2...desktop-v0.65.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **desktop:** a worker install that fails in the onboarding now says so ([#808](https://github.com/firetower-cloud/firetower/issues/808)) ([f0bbdc7](https://github.com/firetower-cloud/firetower/commit/f0bbdc78e56347a96dfe00ca2e1ae0a620916bb4))
+
 ## [0.65.2](https://github.com/firetower-cloud/firetower/compare/desktop-v0.65.1...desktop-v0.65.2) (2026-12-27)
 
 
