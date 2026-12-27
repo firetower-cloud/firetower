@@ -150,7 +150,7 @@ describe("the prices", () => {
        assertions about a constant somewhere. */
     const dearer = renderToStaticMarkup(
       <Where
-        shapes={[shape("small-2x4", "Small", 9999, 2, 4096)]}
+        shapes={[shape("small-2x4", "Small", 9999, 99_000, 2, 4096)]}
         offersAMachine
         own={false}
         size="small-2x4"
