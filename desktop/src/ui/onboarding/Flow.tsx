@@ -32,7 +32,13 @@ import {
   useInstallWorker,
   useProbeHost,
 } from "~/api/generated/hosts/hosts";
-import type { Compute, Diagnosis, ProviderStatus, ShapeCode } from "~/api/generated/model";
+import type {
+  Agent as AgentKind,
+  Compute,
+  Diagnosis,
+  ProviderStatus,
+  ShapeCode,
+} from "~/api/generated/model";
 import {
   useCreateMyOrganisation,
   useOpenPaymentPage,
@@ -78,8 +84,17 @@ import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
  * ship; the specification's assumptions record it. A set rather than a
  * filter on the picker, so the reduction is one named place rather than a
  * condition inside a component.
+ *
+ * **Typed `Set<Agent>`, and it shipped untyped holding the wrong strings.**
+ * It held `"claude-code"` and `"codex"`; the wire sends `ClaudeCode` and
+ * `Codex`. Every agent was filtered out and the step drew a heading, a
+ * sentence and an empty control — the only thing to press was *Do this
+ * later*. The call site read `SHIPPED.has(a.kind as string)`, and that cast
+ * is what let it through: it threw away the one type that knew the answer.
+ * Typed, `tsc` rejects a member that is not an `Agent`, which is a stronger
+ * guard than any test of this list could be.
  */
-const SHIPPED = new Set(["claude-code", "codex"]);
+const SHIPPED: ReadonlySet<AgentKind> = new Set<AgentKind>(["ClaudeCode", "Codex"]);
 
 /**
  * A stand-in host, for the render before `/providers` has answered.
@@ -357,7 +372,7 @@ export function Flow({
    */
   const allAgents = useAgents();
   const agents = allAgents.data.filter(
-    (a) => a.enabled && a.supported && SHIPPED.has(a.kind as string),
+    (a) => a.enabled && a.supported && SHIPPED.has(a.kind),
   );
   const chosenAgent = agents.find((a) => a.kind === answers.agentKind);
   const createAccount = useCreateAccount();

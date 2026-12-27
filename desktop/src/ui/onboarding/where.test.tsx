@@ -16,7 +16,22 @@ import { catalogueState, offeredShapes, offersAMachine } from "~/ui/machine-cata
 import type { Shape } from "~/api/generated/model";
 import * as copy from "~/ui/onboarding/onboarding-copy";
 
-const shape = (code: string, name: string, cents: number, cpus: number, mb: number): Shape =>
+/**
+ * **The hourly rate is a parameter, and it was a constant.** Every shape
+ * carried `16_000` micros, so a reader that took the chosen row's rate from
+ * the wrong shape — or from a constant — passed. It is not the month over
+ * 730 either: the catalogue reads both from its supplier because a month is
+ * sold more cheaply than 730 hours of the same machine, and deriving one
+ * from the other here would let that assumption pass too.
+ */
+const shape = (
+  code: string,
+  name: string,
+  cents: number,
+  micros: number,
+  cpus: number,
+  mb: number,
+): Shape =>
   ({
     code,
     displayName: name,
@@ -29,16 +44,16 @@ const shape = (code: string, name: string, cents: number, cpus: number, mb: numb
     region: "eu",
     regionLabel: null,
     architecture: "arm64",
-    pricePerHour: { micros: 16_000, currency: "USD" },
+    pricePerHour: { micros, currency: "USD" },
     pricePerMonth: { cents, currency: "USD" },
   }) as unknown as Shape;
 
 /** Four sizes, priced the way the catalogue prices them: computed on read. */
 const SHAPES = [
-  shape("small-2x4", "Small", 1168, 2, 4096),
-  shape("standard-4x8", "Standard", 2482, 4, 8192),
-  shape("large-8x16", "Large", 5110, 8, 16384),
-  shape("xl-16x32", "Extra large", 22630, 16, 32768),
+  shape("small-2x4", "Small", 1168, 16_000, 2, 4096),
+  shape("standard-4x8", "Standard", 2482, 34_000, 4, 8192),
+  shape("large-8x16", "Large", 5110, 70_000, 8, 16384),
+  shape("xl-16x32", "Extra large", 22630, 310_000, 16, 32768),
 ];
 
 const draw = (on: Partial<Parameters<typeof Where>[0]> = {}) =>
@@ -112,15 +127,30 @@ describe("the prices", () => {
     expect(html).toContain("$11.68");
     expect(html).toContain("$24.82");
     expect(html).toContain("$226.30");
-    /* The chosen one's price is on the card above, as *a month*. */
-    expect(html).toContain(copy.aMonth("$11.68"));
+    /* **The chosen one's row carries the hour, and the tiles the month.**
+       Both said `$11.68` before, so the row was repeating the tile and one
+       of the two was saying nothing. The hour is also what is actually
+       charged — `money.ts` says every machine is metered by it — so the row
+       where a choice has been made is where it belongs. */
+    expect(html).toContain(copy.anHour("$0.016"));
+    expect(html).not.toContain(copy.aMonth("$11.68"));
+
+    /* **A second size, because one cannot fail.** Drawn with only the Small
+       selected, a row that ignored the choice and printed a constant read
+       the same as one that followed it — the first version of this did
+       exactly that and passed a mutation to a literal `16_000`. Two sizes
+       with different rates is what makes the assertion about *the chosen
+       shape* rather than about a number. */
+    const big = draw({ size: "xl-16x32" });
+    expect(big).toContain(copy.anHour("$0.31"));
+    expect(big).not.toContain(copy.anHour("$0.016"));
 
     /* **The control that makes the three figures above mean something**:
        a different catalogue prints different figures. Without it they are
        assertions about a constant somewhere. */
     const dearer = renderToStaticMarkup(
       <Where
-        shapes={[shape("small-2x4", "Small", 9999, 2, 4096)]}
+        shapes={[shape("small-2x4", "Small", 9999, 99_000, 2, 4096)]}
         offersAMachine
         own={false}
         size="small-2x4"

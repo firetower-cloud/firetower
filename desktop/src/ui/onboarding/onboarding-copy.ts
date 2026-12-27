@@ -118,6 +118,29 @@ export const A_FIRETOWER_MACHINE = "A Firetower machine";
  * it was drawn. `api/money.ts` formats it, and the symbol is never ours.
  */
 export const aMonth = (price: string) => `${price} a month`;
+
+/**
+ * The rate on the chosen machine's row.
+ *
+ * **The hour, because the hour is what is charged.** `money.ts` is explicit
+ * that every machine is billed by the hour against a Stripe meter and that
+ * the catalogue's monthly figure is a cap rather than a commitment —
+ * releasing stops the charge. A month on its own reads as a month bought.
+ *
+ * It sits here rather than on the size tiles because the tiles are a
+ * comparison and the months compare better: `$11.68 / $24.82 / $51.10 /
+ * $226.30` has a spread a person can read at four across, where
+ * `$0.0149 / $0.0340 / $0.0700 / $0.3100` does not. And the head is where a
+ * choice has been made, which is where what you are actually charged for is
+ * worth saying.
+ *
+ * **It also stopped the head repeating the tile.** Both said `$11.68`, so
+ * one of the two was saying nothing.
+ *
+ * `an hour`, not `/h`, because this surface says `a month each` two steps
+ * later and a screen should not change register halfway down.
+ */
+export const anHour = (price: string) => `${price} an hour`;
 export const WE_SET_IT_UP = "We set it up and keep it running.";
 export const MY_OWN_COMPUTER = "My own computer";
 export const FREE = "Free";
