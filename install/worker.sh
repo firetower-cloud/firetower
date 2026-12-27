@@ -230,13 +230,13 @@ else
     # `ARCH?: unbound variable`. Found while testing the rolling release.
     say "Fetching firetower-worker ($which) for $OS ${ARCH}…"
 
-    # **The status code, not just curl's exit code**, because the two ways
-    # this fails have different answers and the person reading the failure
-    # cannot tell them apart from a URL.
+    # **Two failures with two different answers**, told apart so that the
+    # person reading one is not asked to work out which it was:
     #
-    #   404  the release exists and has no worker for this shape. Nothing
-    #        about the machine is wrong and nothing done on it will help.
-    #   else the machine could not get to the release.
+    #   the release has no worker for this shape — nothing about the machine
+    #   is wrong and nothing done on it will help;
+    #
+    #   the machine could not get to the release.
     #
     # This message is what the control plane shows when somebody presses
     # "Install the worker": `install.rs` runs this script over ssh and the
@@ -247,19 +247,27 @@ else
     # (see `release.yml`'s `worker-release`), so for four days every install
     # on every platform ended in that question.
     #
-    # `-f` is dropped because it hides the status; the body of an error
-    # response lands in the file instead, which is why it is removed before
-    # the `die`.
+    # **`rc` decides, and `code` only describes.** `%{http_code}` is `000` for
+    # every scheme that has no status line, so a `file://` fetch that worked
+    # perfectly reports `000` — and a first version of this read the code
+    # alone and called that unreachable, which reddened five subtests of
+    # `promote-shape.test.mjs`. Its harness serves the rolling release over
+    # `file://`, which is the one place the whole published chain is run. So:
+    # did curl manage the transfer, and only then, what did the server say
+    # about it.
+    #
+    # `-f` is what makes `rc` answer the first question on its own: without
+    # it curl exits 0 on a 404, having written the error page into the file.
+    # With it, a 404 is a non-zero exit and `-w` still reports the code.
     rc=0
-    code="$(curl -sSL --retry 3 -o "$TMP/$ASSET" -w '%{http_code}' "$base/$ASSET" 2>"$TMP/curl.err")" || rc=$?
-    if [ "$code" = 404 ]; then
+    code="$(curl -fsSL --retry 3 -o "$TMP/$ASSET" -w '%{http_code}' "$base/$ASSET" 2>"$TMP/curl.err")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
         rm -f "$TMP/$ASSET"
-        die "$release published no $ASSET. Nothing on this machine needs fixing. Pass --version with a release that has one."
-    fi
-    if [ "$rc" -ne 0 ] || [ "$code" != 200 ]; then
-        rm -f "$TMP/$ASSET"
+        if [ "$code" = 404 ]; then
+            die "$release published no $ASSET. Nothing on this machine needs fixing. Pass --version with a release that has one."
+        fi
         said="$(tr '\n' ' ' < "$TMP/curl.err" 2>/dev/null | sed 's/  */ /g; s/^ *//; s/ *$//')"
-        [ -n "$said" ] || said="HTTP $code"
+        [ -n "$said" ] || said="curl exited $rc"
         die "could not download $ASSET from $base ($said). Check that this machine can reach it."
     fi
     if curl -fsSL --retry 3 -o "$TMP/SHA256SUMS" "$base/SHA256SUMS" 2>/dev/null; then
