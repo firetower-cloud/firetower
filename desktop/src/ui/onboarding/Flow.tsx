@@ -34,7 +34,6 @@ import {
 } from "~/api/generated/hosts/hosts";
 import type {
   Agent as AgentKind,
-  Compute,
   Diagnosis,
   ProviderStatus,
   ShapeCode,
@@ -74,6 +73,8 @@ import { useAgents, why } from "~/data";
 import { isReady } from "~/components/HostReadiness";
 import { carried, factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
 import { finish } from "~/ui/onboarding/finish";
+import { connectComputer } from "~/ui/onboarding/connect-computer";
+import { workerDidNotInstall } from "~/ui/onboarding/onboarding-copy";
 import { parseDestination } from "~/api/environments";
 import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
 
@@ -264,6 +265,17 @@ export function Flow({
   const create = useCreateHost();
   const installWorker = useInstallWorker();
   const [told, setTold] = useState<Diagnosis | null>(null);
+  /**
+   * A worker install that was started on `computer` and failed.
+   *
+   * Held here rather than read off `installWorker.error`, because the thing
+   * that reads it is a step away and React Query keeps a mutation's error on
+   * the hook instance that ran it. That is the whole of the old defect: the
+   * comment said the readiness report would read it, and
+   * `components/HostReadiness` has its own `useInstallWorker()` which never
+   * ran anything, so there was nothing on it to read.
+   */
+  const [workerTrouble, setWorkerTrouble] = useState<string | null>(null);
 
   /**
    * **The purchase, which is `BuyOrganisation`'s four calls in its order.**
@@ -533,36 +545,30 @@ export function Flow({
     onLanded();
   };
 
+  /* The sequence is `connect-computer.ts`'s, so that it can be executed by a
+     test rather than read off this file's source — `finish.ts`'s reason, and
+     the same one that caught a no-op `open()`. What is here is the React
+     state around it. */
   const connectTheirComputer = async () => {
-    setTold(null);
     const typed = parseDestination(answers.address);
     if (!typed.host) return;
-    const body = {
-      compute: {
-        type: "Server",
-        host: typed.host,
-        user: typed.user,
-        key: { type: "Managed" },
-      } as Compute,
-    };
-    try {
-      const reached = await probe.mutateAsync({ data: body });
-      if (!reached.reached) return setTold(reached.diagnosis ?? null);
-      const host = await create.mutateAsync({ data: body });
-      await cache.invalidateQueries({ queryKey: getListHostsQueryKey() });
-      answer({ hostId: host.id });
-      /* **Started, not awaited.** `WorkerMissing` is the ordinary state of
-         a machine nobody has connected before, and installing takes about a
-         minute. Blocking here is the two-minute wall this step exists to
-         avoid. A failure is not dropped: `agent`'s readiness report is what
-         reads it, on the screen where waiting is not the only thing. */
-      if (reached.diagnosis?.cause === "WorkerMissing") {
-        void installWorker.mutateAsync({ id: host.id }).catch(() => {});
-      }
-      go(next("computer", true));
-    } catch (e) {
-      setTold({ summary: (e as Error).message } as Diagnosis);
-    }
+    setWorkerTrouble(null);
+    await connectComputer({
+      host: typed.host,
+      user: typed.user,
+      probe: (args) => probe.mutateAsync(args as never),
+      create: (args) => create.mutateAsync(args as never),
+      installWorker: (args) => installWorker.mutateAsync(args),
+      invalidateHosts: () => cache.invalidateQueries({ queryKey: getListHostsQueryKey() }),
+      onHost: (hostId) => answer({ hostId }),
+      onTold: setTold,
+      /* **Where a failed worker install surfaces.** It is started here and
+         read a step later: `agent` is the screen the hand-off lands on, and
+         the one where somebody is otherwise watching a sign-in code that is
+         never going to arrive. */
+      onWorkerTrouble: (e) => setWorkerTrouble(workerDidNotInstall(answers.address, why(e))),
+      onForward: () => go(next("computer", true)),
+    });
   };
 
   /* Both derivations are `answers.ts`'s, which has no React in it so the
@@ -637,7 +643,11 @@ export function Flow({
           code={deviceCode}
           machineReady={machineReady}
           busy={createAccount.isPending || updateAccount.isPending}
-          trouble={agentTrouble}
+          /* **Both, and the agent's first.** They are different failures of
+             different things and neither clears the other: choosing another
+             agent clears `agentTrouble`, and must not clear the fact that
+             the machine has no worker on it. */
+          trouble={agentTrouble ?? workerTrouble}
           onConnect={() => void connectTheAgent()}
           onLater={() => {
             answer({ agent: "", accountId: "" });

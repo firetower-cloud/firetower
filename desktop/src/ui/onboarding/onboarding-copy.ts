@@ -213,6 +213,25 @@ export const REACHING_IT = "Reaching it…";
 /** And while the machine is being saved. */
 export const ADDING_IT = "Adding…";
 
+/* ── computer: a worker install that failed, which the prototype has no
+   state for ───────────────────────────────────────────────────────────────
+   The drawing hands off and the flow goes on, so the only screen left to say
+   this on is `agent` — the step the hand-off lands on, which already has a
+   line for whatever the server said. **Written here**, not taken from the
+   prototype, because the prototype does not draw a failed install.
+
+   Two facts and the server's own sentence. The second fact is why it is two:
+   without a worker that machine cannot run an agent, which is what makes the
+   *Your sign-in code appears here as soon as the machine is ready* above it
+   stop being a promise and start being an explanation. */
+
+/**
+ * @param address What they typed on the step before.
+ * @param said The server's own words. Not rewritten here.
+ */
+export const workerDidNotInstall = (address: string, said: string) =>
+  `The worker didn't install on ${address}, so that machine can't run an agent yet. ${said}`;
+
 /* ── agent ───────────────────────────────────────────────────────────── */
 
 export const AGENT_HEADING = "Sign in to your agent";
