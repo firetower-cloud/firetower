@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.65.2](https://github.com/firetower-cloud/firetower/compare/desktop-v0.65.1...desktop-v0.65.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **desktop:** the agent step offered nothing, because the filter held the wrong strings ([#806](https://github.com/firetower-cloud/firetower/issues/806)) ([413779d](https://github.com/firetower-cloud/firetower/commit/413779d3537e03c369e40edc0b3deb4f28509ef8))
+
 ## [0.65.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.65.0...desktop-v0.65.1) (2026-12-27)
 
 
