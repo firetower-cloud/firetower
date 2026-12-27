@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.95.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.94.2...firetower-v0.95.0) (2026-12-27)
+
+
+### Features
+
+* **desktop:** the new cloud onboarding ([#802](https://github.com/firetower-cloud/firetower/issues/802)) ([af3cae0](https://github.com/firetower-cloud/firetower/commit/af3cae0762e1d14b9d472ecc7647dff25c5f7ce3))
+
 ## [0.94.2](https://github.com/firetower-cloud/firetower/compare/firetower-v0.94.1...firetower-v0.94.2) (2026-12-26)
 
 

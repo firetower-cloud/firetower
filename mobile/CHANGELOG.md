@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.45.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.44.0...mobile-v0.45.0) (2026-12-27)
+
+
+### Features
+
+* **desktop:** the new cloud onboarding ([#802](https://github.com/firetower-cloud/firetower/issues/802)) ([af3cae0](https://github.com/firetower-cloud/firetower/commit/af3cae0762e1d14b9d472ecc7647dff25c5f7ce3))
+
 ## [0.44.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.43.0...mobile-v0.44.0) (2026-12-26)
 
 
