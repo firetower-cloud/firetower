@@ -85,6 +85,11 @@ const PHONE_FLOW = new URL("../../../mobile/src/api/signin.ts", import.meta.url)
 const DESK_DOOR = new URL("../../../desktop/src/ui/Connect.tsx", import.meta.url);
 const PHONE_DOOR = new URL("../../../mobile/app/connect.tsx", import.meta.url);
 const DESK_STYLES = new URL("../../../desktop/src/styles.css", import.meta.url);
+/** Where the cloud door's own seven words live. The phone has no counterpart. */
+const DESK_ONBOARDING_COPY = new URL(
+  "../../../desktop/src/ui/onboarding/onboarding-copy.ts",
+  import.meta.url,
+);
 const SERVER_COPY = new URL("../../../crates/ft-server/src/auth/copy.rs", import.meta.url);
 const SERVER_CHALLENGE = new URL("../../../crates/ft-server/src/auth/challenge.rs", import.meta.url);
 const SERVER_AUTH = new URL("../../../crates/ft-server/src/api/auth.rs", import.meta.url);
@@ -462,11 +467,129 @@ describe("the copy the door is left with", () => {
     });
   }
 
+  /**
+   * **The pair the self-hosted door draws, named rather than left to the
+   * general equality above.**
+   *
+   * They stopped being drawn and nobody noticed. The cloud door's two
+   * lines moved to `onboarding-copy.ts` and were then drawn on every
+   * deployment, so an installation signing people in with emailed codes was
+   * told its agents run on *a machine that stays awake when your laptop
+   * doesn't* — the cloud's sentence about a product it has not got, in
+   * place of *on your own servers*.
+   *
+   * The equality above would still have passed with both of these orphaned,
+   * because the phone kept drawing them and the desk simply stopped. So
+   * they are named here, and what makes the name mean something is
+   * `cloud-signin.test.tsx`, which asserts the desk draws exactly these two
+   * where `billingUrl` is null.
+   */
+  it("is the self-hosted door's two lines, unchanged", () => {
+    for (const [name, copy] of [["the desk", desk], ["the phone", phone]] as const) {
+      expect(copy.get("SIGN_IN_TO_FIRETOWER"), `${name} has reworded the heading`).toBe(
+        "Sign in to Firetower",
+      );
+      expect(copy.get("RUN_ANY_CODING_AGENT"), `${name} has reworded the line under it`).toBe(
+        "Run any coding agent, on your own servers",
+      );
+    }
+  });
+
   /* The control on the five above: a `strings` that stopped matching would
      make every `has` false and every `get` undefined. */
   it("read the modules", () => {
     expect(desk.get("SET_UP_YOUR_ACCOUNT")).toBe("Set up your account");
     expect(phone.get("SEND_A_CODE")).toBe("Send a code");
+  });
+});
+
+/**
+ * **The cloud door's own words are the desk's alone, and that separation is
+ * what protects the phone.**
+ *
+ * The seven the onboarding took — the heading, the line under it, the code
+ * button, the rule between the two ways in, the two legal labels and the
+ * code screen's instruction — are declared in `onboarding-copy.ts` rather
+ * than edited into `signin-copy.ts`, because the names they would have
+ * replaced are drawn by `FirstSignIn.tsx` and `SignInCode.tsx` as well and
+ * are held character-for-character against the phone two blocks up.
+ * Rewording them in place would have reworded a self-hoster's invitation
+ * screen and the phone's door.
+ *
+ * **Nothing enforced that until now.** The reasoning was a comment. What
+ * makes it a rule is below: no name may be declared in both modules, so a
+ * later edit to the cloud's copy cannot reach the ported set at all. It is
+ * the structural version of the regression this release already shipped
+ * once.
+ */
+describe("the cloud door's words and the ported ones are two sets", () => {
+  const ported = strings(read(DESK_COPY));
+  const cloud = strings(read(DESK_ONBOARDING_COPY));
+
+  it("read both modules", () => {
+    expect(ported.size).toBeGreaterThan(15);
+    expect(cloud.size).toBeGreaterThan(15);
+    expect(cloud.get("SIGN_HEADING")).toBe("Your coding agents, always on");
+  });
+
+  /**
+   * **Every name declared in both, with what each one says.**
+   *
+   * They are not disjoint and must not be: four of these are §7's *places
+   * the brief's prose and the prototype disagree*, where the prototype wins
+   * for the cloud door and the existing word stays everywhere else — `OR`
+   * against `or`, `Terms` against `terms`, `Privacy Policy` against
+   * `privacy policy`, and a `NO_CODE_NEEDED` that is a whole different
+   * sentence. The other six are the same string twice, which is harmless
+   * and still worth knowing about.
+   *
+   * **The hazard is that they look like one constant.** Editing
+   * `signin-copy.ts`'s `OR` to lower case, believing it is the door's,
+   * rewords the self-hosted invitation screen and the phone — which is this
+   * release's shipped regression in miniature. So the pairs are written
+   * out: changing either side is a red test that names which surface each
+   * value feeds, rather than a diff nobody connects to the other module.
+   */
+  it("names what is declared twice, and what each copy says", () => {
+    const both = [...cloud.keys()]
+      .filter((n) => ported.has(n))
+      .sort()
+      .map((n) => [n, ported.get(n), cloud.get(n)]);
+    expect(both).toEqual([
+      ["BY_CONTINUING", "By continuing you agree to the", "By continuing you agree to the"],
+      ["CODE_FIELD", "Sign-in code", "Sign-in code"],
+      ["CONTINUE_WITH_GOOGLE", "Continue with Google", "Continue with Google"],
+      ["EMAIL_FIELD", "Email address", "Email address"],
+      ["EMAIL_PLACEHOLDER", "you@company.com", "you@company.com"],
+      [
+        "NO_CODE_NEEDED",
+        "This Firetower signs in with a password. There is no code.",
+        "No code needed",
+      ],
+      ["OR", "OR", "or"],
+      ["PRIVACY_POLICY", "Privacy Policy", "privacy policy"],
+      ["TERMS", "Terms", "terms"],
+      ["USE_A_DIFFERENT_ADDRESS", "Use a different address", "Use a different address"],
+    ]);
+  });
+
+  /**
+   * And the seven the door actually draws are all on the cloud side, so a
+   * later rewording lands where it is meant to. Named because *share no
+   * name* is also satisfied by an empty module.
+   */
+  it("holds the door's seven on the cloud side", () => {
+    for (const name of [
+      "SIGN_HEADING",
+      "SIGN_SUB",
+      "EMAIL_ME_A_CODE",
+      "OR",
+      "TERMS",
+      "PRIVACY_POLICY",
+      "ENTER_THE_CODE",
+    ]) {
+      expect(cloud.has(name), `${name} is not the onboarding's`).toBe(true);
+    }
   });
 });
 

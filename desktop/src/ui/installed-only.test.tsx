@@ -671,7 +671,10 @@ describe("signing in with Google", () => {
   it("draws the address field in both, so the app is not left with nothing", async () => {
     const { app, tab } = await door(["code", "google"]);
     for (const half of [app, tab]) {
-      expect(half).toContain("Sign in to Firetower");
+      /* The cloud door's heading, which the new onboarding took: it is the
+         flow's first step, so the words are the flow's. Still the thing
+         being asserted — that both halves draw the cloud page at all. */
+      expect(half).toContain("Your coding agents, always on");
       expect(half).toContain("you@company.com");
     }
   });
@@ -693,7 +696,7 @@ describe("signing in with Google", () => {
     for (const half of [app, tab]) {
       expect(half).toContain("Who are you here?");
       expect(half).not.toContain("Continue with Google");
-      expect(half).not.toContain("Sign in to Firetower");
+      expect(half).not.toContain("Your coding agents, always on");
     }
   });
 });

@@ -26,6 +26,15 @@ import { useConfirm } from "~/ui/Confirm";
 
 const StylePage = import.meta.env.DEV ? lazy(() => import("~/ui/StylePage").then((m) => ({ default: m.StylePage }))) : () => null;
 
+/* The onboarding surface, for developing it before the steps that fill it
+   exist. A dev build's own screen, on `StylePage`'s terms and for its
+   reason — and the **only** import of `ui/onboarding/` outside that
+   directory until `Gate` takes its branch. `onboarding/separation.test.ts`
+   holds that count, because the flow's whole defence against the
+   `deploymentMode()` trap is that nothing new reads a deployment flag: it is
+   mounted in one place, from one condition, and this entry is not it. */
+const OnboardingPreview = import.meta.env.DEV ? lazy(() => import("~/ui/onboarding/OnboardingPreview").then((m) => ({ default: m.OnboardingPreview }))) : () => null;
+
 /**
  * Which Firetower this client is for, asked once.
  *
@@ -248,6 +257,10 @@ function Window() {
   /* The style guide is for developing the app: it is not in a production build. */
   const style = import.meta.env.DEV && path.startsWith("/style");
 
+  /* The onboarding surface on its own, same terms. It is not how anybody
+     reaches the real flow — that is `Gate`'s one branch, off `/bootstrap`. */
+  const onboardingPreview = import.meta.env.DEV && path.startsWith("/onboarding-preview");
+
   /* **Resolved during the render that needs it, not by an effect afterwards.**
      A choice naming a server this Mac no longer has — or no choice yet,
      which is every sign-in, because the row is announced before `onDone`
@@ -369,6 +382,31 @@ function Window() {
                 reads this server's repositories, so it needs the same
                 QueryClient as the screen that opened it. */}
             <StartProvider>
+              {/* **The onboarding preview, inside the providers and not above
+                  them.** It was mounted beside `StylePage`, in the branch
+                  that runs before a server is chosen — and `BackendProvider`
+                  is the only `QueryClientProvider` in this app, so
+                  `?live=1`, the only route to the real flow, threw *No
+                  QueryClient set* and drew the error boundary. Every step
+                  behind the sign-in therefore had never run.
+
+                  `StylePage` can live up there because it reads nothing.
+                  This cannot: the flow is eight screens of requests against
+                  a signed-in server, so it needs the same client, the same
+                  backend id and the same session as the gate it stands
+                  beside. The cost is that it now wants a Firetower chosen,
+                  which is true of anything that can ask one a question.
+
+                  Still `import.meta.env.DEV`, still lazy, still not in a
+                  production bundle, and still not how anybody reaches the
+                  flow for real — that is `Gate`'s one branch, below, off
+                  `/bootstrap`. */}
+              {onboardingPreview ? (
+                <Suspense fallback={null}>
+                  <OnboardingPreview />
+                </Suspense>
+              ) : (
+              <>
               {/* **The gate replaces the body**, rail and all. A password that
                   must be replaced and a server mid-setup are both doors, not
                   destinations: drawing a rail of six places beside them offers
@@ -431,6 +469,8 @@ function Window() {
                 </div>
               </Boundary>
               </Gate>
+              </>
+              )}
             </StartProvider>
             </OrgProvider>
           </BackendProvider>

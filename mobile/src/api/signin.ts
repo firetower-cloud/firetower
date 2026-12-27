@@ -326,6 +326,30 @@ export function atTheDoor(boot: Pick<Bootstrap, "authModes">): boolean {
 }
 
 /**
+ * Whether this deployment is the product that is **sold**, which is a
+ * different question from how you sign in to it.
+ *
+ * `billingUrl` is the one signal, read off `/bootstrap` and never guessed
+ * at — the same seam `canSignUp` above forks on and the same one `Gate`
+ * mounts the onboarding behind. `deploymentMode()` is hardcoded
+ * `"self-hosted"` and answers every deployment wrongly.
+ *
+ * **It exists because `atTheDoor` was used for it and they are not the
+ * same.** A deployment offering `code` or `google` is one where a password
+ * form is the wrong thing to draw; that is a fact about *how* somebody gets
+ * in. Whether the screen may say *Your coding agents, always on* over a
+ * tower is a fact about *what this is*. A self-hosted installation
+ * configured for emailed codes answers yes to the first and no to the
+ * second, and reading the first for the second put cloud marketing — *a
+ * machine that stays awake when your laptop doesn't* — on a self-hoster's
+ * own door, where the build before this release said *on your own
+ * servers*.
+ */
+export function isTheCloud(boot: Pick<Bootstrap, "billingUrl">): boolean {
+  return !!boot.billingUrl;
+}
+
+/**
  * Whether the door has moved past the one page.
  *
  * [`pastThePassword`]'s counterpart for the passwordless door, and asked for

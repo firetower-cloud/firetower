@@ -97,6 +97,7 @@ import { usePathname } from "~/shims/next-navigation";
 import { NoOrganisation } from "~/ui/NoOrganisation";
 import { BuyOrganisation } from "~/ui/BuyOrganisation";
 import { Setup } from "~/ui/Setup";
+import { Flow } from "~/ui/onboarding/Flow";
 import { ReplacePassword } from "~/ui/ReplacePassword";
 import { navigate } from "~/shims/next-navigation";
 import type { Backend } from "~/fleet";
@@ -202,6 +203,148 @@ export function Gate({
    * win is the one that records the payment. `BuyOrganisation` resolves
    * that itself — a held return beats everything — and passing `unpaid`
    * alongside is harmless. */
+  /* **The one branch that mounts the new onboarding, and the hold in front
+   * of it.** T10.
+   *
+   * `beforeTheProduct` is the states that draw one of the screens below
+   * rather than the work: in no organisation, in one that has not finished
+   * being set up, or back from the provider with a payment to record.
+   *
+   * ## `unpaid` is **not** one of them, and that is the one narrowing here
+   *
+   * An organisation that exists and was never paid for keeps going to
+   * `BuyOrganisation`. The specification says the flow replaces the
+   * `NoOrganisation` → `BuyOrganisation` → `Setup` chain, and this is one
+   * state of that chain it cannot take yet. Driven in a browser rather than
+   * argued: somebody who abandoned at the provider and came back got the
+   * flow at `task`, walked to `pay`, pressed **Continue to Stripe** and was
+   * refused — `POST /organizations/for-me` answers `409 Conflict, you
+   * already have an organisation`, because step 1 already wrote theirs and
+   * the flow's `answers.orgId` does not survive a reload. There is no way
+   * forward.
+   *
+   * And no way out either. `BuyOrganisation` draws
+   * `paywall-delete-organisation` for exactly this person, which is the
+   * client half of the owner's *"in the end, you can never delete your
+   * organisation"* — the only other delete control is a pane under
+   * `#/configuration`, which this gate replaces. The flow's `pay` step has
+   * no equivalent, so routing them into it would reinstate a fix that has
+   * shipped.
+   *
+   * **What it would take to move them**, when somebody wants to: `Flow`
+   * seeding `orgId` and `org` from `unpaid` so step 1 is skipped rather
+   * than refused, and `pay` carrying the delete escape. Both are `T6`'s
+   * file, neither is routing, and until they exist this is where that
+   * person is owed a screen that works. The branch below is therefore
+   * reached by `unpaid` and by nothing else.
+   *
+   * **`!unpaid` guards the whole disjunction and not just its own term**,
+   * which is the order below restored rather than a second rule. `setup`
+   * is true for an unpaid administrator: `useGate` disables the `/setup`
+   * read for them, but *disabled* only stops a refetch, and the read has
+   * already been fired on the first render — before `/auth/me` answers,
+   * nothing is memberless and nothing is unpaid yet. The answer stays in
+   * the cache. `BuyOrganisation` used to win anyway because it was the
+   * branch in front; putting this one in front of it without the guard
+   * silently reversed that. Driven, not reasoned: without it the person
+   * above reached `pay` and was refused by the server.
+   *
+   * **`memberless && buyingAnOrganisation` is not a term, and that is the
+   * one condition below that is not reproduced.** `/organisation/pay` was
+   * the door one step through, and the door and the step were two surfaces;
+   * the onboarding is one, reached from the state rather than from an
+   * address, and `memberless` already covers everybody who used to press
+   * that control. The address keeps working — it is `memberless` at a path
+   * nothing branches on — and `NoOrganisation` still routes to it for a
+   * self-hoster, for whom nothing about this changed.
+   *
+   * **`/organisation/paid` is a term**, for the reason the branch below
+   * gives in full: somebody coming back from the provider has paid and is
+   * not recorded yet, and the screen that records it has to be the one that
+   * wins. `Flow` resumes a held return itself — `heldReturn()`, then
+   * `recordAndRent` — so the rule survives whole rather than being
+   * re-derived.
+   *
+   * **And the hold is in front of all four screens now, not only the
+   * door.** `boot.data` is undefined while the read is pending *and* while
+   * it has failed, and neither is *this deployment sells nothing*; the door
+   * has held for both since `9caa6d4f`'s second half, and the wizard did
+   * not. Letting the wizard through on an unanswered read is a cloud
+   * customer getting the self-hoster's finishing screen for a frame and
+   * then the tower — this work's defect arriving as a flash instead of as a
+   * screen. What it costs a self-hoster is a blink on a `/bootstrap` that is
+   * unauthenticated, cheap, served by the same process and already retried
+   * four times with backoff. `onboarding/self-hosted-gate.test.tsx` records
+   * both halves of that trade.
+   *
+   * It is **behind** `locked`: a password the server will not accept any
+   * work under is replaced before anything else, on cloud as on a
+   * self-hosted box, and `ReplacePassword` is the same form either way. */
+  const beforeTheProduct =
+    payingForAnOrganisation ||
+    ((memberless || !!unpaid || setup) && !path.startsWith("/account"));
+
+  if (ready && beforeTheProduct && (boot.isPending || boot.isError)) return null;
+
+  /**
+   * **The flow is for somebody who has no organisation.** That is the whole
+   * condition, and it is the question the branch is actually asking.
+   *
+   * It was `memberless || setup`, with exclusions bolted on for the states
+   * that turned out to be wrong. `setup` is the server's answer to *has
+   * this organisation finished onboarding*, which is a different question
+   * that mostly agreed — and the fourth time on this branch that one value
+   * stood in for another it happened to agree with.
+   *
+   * **What it cost.** `useGate().setup` is not role-scoped, so a plain
+   * **member** of a cloud organisation with `completed: false` was mounted
+   * at `task` and walked to `pay`, where they were asked to buy an
+   * organisation they already belong to —
+   * `api::selling::register_my_organisation` refuses a single `member`
+   * membership outright. No way forward and no way out. And it is not a
+   * corner: §6 established that an existing cloud organisation only ever
+   * got `completed` written by somebody pressing **Open Firetower**, so
+   * every organisation whose owner closed that tab has `completed: false`
+   * and every colleague in it would have hit this on their first sign-in
+   * after the release.
+   *
+   * The same is true of an administrator who has paid and not finished —
+   * `for-me` would heal their organisation rather than refuse it, and then
+   * send them to the provider for a **second** subscription on an
+   * organisation that already has one.
+   *
+   * So: no organisation. `memberless` is both of `orgChrome`'s
+   * zero-membership states, and the server agrees about what it admits —
+   * `[] => None` is the create branch, and every membership-holding shape
+   * but one is `ALREADY_IN_AN_ORGANISATION`.
+   *
+   * `/organisation/paid` is the second term, and it is the one person with
+   * a membership who belongs here: step 1 of the flow wrote it a moment ago
+   * and the held purchase proves it. See below.
+   */
+  if (
+    ready &&
+    boot.data?.billingUrl &&
+    (payingForAnOrganisation || (memberless && !path.startsWith("/account")))
+  ) {
+    {
+      return (
+        <Flow
+          email={email}
+          onSignOut={onForgot}
+          /* **A reload, as `onDone` below is and for its reason.** The
+             organisation, the subscription, the agent account and
+             `setup.completed` are all written by the time this runs, and
+             what is stale is this client's idea of every one of them.
+             Navigating would re-enter `Gate` against a `/setup` that still
+             says *not finished*, which is this branch again — the flow
+             drawn over a flow that is done. */
+          onLanded={() => window.location.assign("/")}
+        />
+      );
+    }
+  }
+
   if (
     ready &&
     boot.data?.billingUrl &&
@@ -292,6 +435,31 @@ export function Gate({
      membership gone, one of two deleted, or a reload that can no longer
      name what went — because `complete_setup` refuses in all four and this
      screen does not render the refusal. `useGate` has the argument. */
-  if (ready && setup && !path.startsWith("/account")) return <Setup onDone={() => navigate("/")} />;
+  /**
+   * **And not where this deployment sells organisations**, which is the
+   * other half of T10 and the end of §6.
+   *
+   * *"{their own organisation} is set up"* over **Open Firetower** is the
+   * self-hoster's finishing screen, and a cloud customer reached it on the
+   * way back from Stripe. `ready` calling `complete_setup` removes it for
+   * anybody who finishes the flow; this removes it for everybody else —
+   * the colleague invited into an organisation whose owner never pressed
+   * that button, and the administrator who closed the tab. Both have an
+   * organisation, both are owed the product, and neither has anything to
+   * set up.
+   *
+   * It is the branch rather than the value, because the value is right: the
+   * server really is saying *this organisation has not been onboarded*.
+   * What is wrong is that the sentence it draws is written for somebody who
+   * has just named a server. There is exactly one finishing screen on each
+   * deployment now — `ready` on the cloud, this one everywhere else.
+   *
+   * `boot.data?.billingUrl` is read behind the hold above, which covers
+   * `setup` as one of its terms: a pending read is undefined here too, and
+   * drawing this on one would be the same flash from the other side.
+   */
+  if (ready && setup && !boot.data?.billingUrl && !path.startsWith("/account")) {
+    return <Setup onDone={() => navigate("/")} />;
+  }
   return <>{children}</>;
 }

@@ -119,6 +119,17 @@ function cache(
   orgs: (typeof ACME)[] = [],
   catalogue: Catalogue = "unasked",
   mustSubscribe = false,
+  /**
+   * Whether onboarding has been finished.
+   *
+   * **False everywhere by default, and that is the bait.** Every case in
+   * this file is about a screen that must not be the setup wizard, so the
+   * cache seeds the answer that used to draw it. T10 makes the wizard
+   * unreachable on a deployment that sells organisations, which means the
+   * fall-through is the onboarding — so there has to be a way to say
+   * *finished* as well, or nothing here can show the product.
+   */
+  completed = false,
 ) {
   const c = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false, retryOnMount: false } },
@@ -142,7 +153,7 @@ function cache(
     needsOrganization: false,
     needsGithub: false,
     publicUrl: "https://ft.westlabs.test",
-    completed: false,
+    completed,
     organization: { id: "o_west", name: WESTLABS },
   });
   c.setQueryData(getBootstrapQueryKey(), {
@@ -164,6 +175,7 @@ async function at(
     orgs = [] as (typeof ACME)[],
     catalogue = "unasked" as Catalogue,
     mustSubscribe = false,
+    completed = false,
   } = {},
 ) {
   vi.resetModules();
@@ -173,7 +185,7 @@ async function at(
     import("~/ui/orgs"),
   ]);
   return renderToStaticMarkup(
-    <QueryClientProvider client={cache(billingUrl, orgs, catalogue, mustSubscribe)}>
+    <QueryClientProvider client={cache(billingUrl, orgs, catalogue, mustSubscribe, completed)}>
       <OrgProvider backendId={BACKEND.id} reach="live">
         <Gate backend={BACKEND} onForgot={() => {}}>
           <main data-testid="the-work">the work</main>
@@ -184,43 +196,84 @@ async function at(
 }
 
 const SOURCE = readFileSync(new URL("./BuyOrganisation.tsx", import.meta.url), "utf8");
+/**
+ * The two calls that move money now live in `purchase.ts`.
+ *
+ * The onboarding's `pay` step makes the same two in the same order, and two
+ * copies of that order would be two chances to get it wrong — so the
+ * sequence moved to a module both import and the source pins below moved
+ * with it. They are pinning the same lines; only the file changed.
+ */
+const PURCHASE = readFileSync(new URL("./purchase.ts", import.meta.url), "utf8");
 
 /* ── 1 · Step 1, which is where the flow starts ──────────────────────── */
 
+/**
+ * **A first-time purchase does not come here any more.** T10.
+ *
+ * `/organisation/pay` was the no-organisation door one step through, and
+ * `Gate` drew this component at it. A memberless session on a deployment
+ * that sells organisations now reaches the onboarding instead, from the
+ * state rather than from an address — so the three cases that were here
+ * are about a screen that person no longer sees.
+ *
+ * **They are re-pointed rather than deleted**, because each was about a
+ * claim that still has an owner:
+ *
+ * - *is what the control routes to* → the onboarding is what the address
+ *   now reaches, and neither the door nor the work is drawn beside it.
+ * - *cannot continue with no name* → **retired**. The flow's `pay` step
+ *   holds its own button until the Firetower is named, and
+ *   `onboarding/pay.test.tsx`'s *holds the button until the Firetower is
+ *   named* is that assertion against the screen that now has it.
+ * - *offers the account's own address to bill* → **retired, and the
+ *   behaviour with it.** The approved prototype's `pay` card is a name, a
+ *   seat stepper, the receipt rows and **Continue to Stripe**; there is no
+ *   billing-address field on it. The address is still sent — it is the
+ *   account's own, which is where the field was pre-filled from — and the
+ *   assertion below is that it still reaches `createMyOrganisation`.
+ *   Nobody is billed at an address nobody chose; what went is the chance
+ *   to change it, which is the prototype's decision and not this ticket's.
+ *
+ * This component is still live and still tested: `unpaid` reaches it, and
+ * section 6 below is that person.
+ */
 describe("the first step", () => {
-  it("is what the control routes to", async () => {
+  it("is not where a first purchase goes now", async () => {
     const html = await at("#/organisation/pay");
-    expect(html).toContain('data-testid="org-step"');
-    expect(html).toContain('data-step="1"');
-    expect(html).toContain(`>${copy.YOUR_ORGANISATION}<`);
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).not.toContain('data-testid="org-step"');
+    expect(html).not.toContain(`>${copy.YOUR_ORGANISATION}<`);
     for (const id of ["org-name", "org-billing-email", "org-create"]) {
-      expect(html, `${id} is missing`).toContain(`data-testid="${id}"`);
+      expect(html, `${id} is still drawn`).not.toContain(`data-testid="${id}"`);
     }
-    /* The door is gone: this is the same guard one step through, not a
-       screen beside it. */
+    /* The door is gone too: the flow replaces both, which is the whole of
+       the chain T10 collapses. */
     expect(html).not.toContain('data-testid="org-unplaced"');
     expect(html).not.toContain('data-testid="the-work"');
   });
 
   /**
-   * **The billing address is pre-filled with the account's own**, which is
-   * the artifact's: *it is pre-filled with the account's own address and may
-   * be changed*.
+   * **The account's own address is still what the organisation is billed
+   * at**, which is the half of the retired case that is about money rather
+   * than about a field.
    *
-   * Asserted as the value of the field rather than as a prop, because a
-   * component handed the right address and drawing it nowhere is the failure
-   * this is about.
+   * Read off `Flow.tsx` with the comments stripped, because there is no DOM
+   * here to press **Continue to Stripe** with: what has to be true is that
+   * the address handed to `createMyOrganisation` is `email`, and `Gate`
+   * passes `useGate().email` — the address on the account.
    */
-  it("offers the account's own address to bill", async () => {
-    const html = await at("#/organisation/pay");
-    expect(html).toMatch(/data-testid="org-billing-email"[\s\S]*?value="ana@acme\.com"/);
-  });
-
-  /** Nothing can be created until there is a name. */
-  it("cannot continue with no name", async () => {
-    const html = await at("#/organisation/pay");
-    expect(html).toMatch(/data-testid="org-create"[^>]*disabled/);
-    expect(html).toContain('data-state="empty"');
+  it("still bills the account's own address", () => {
+    const flow = readFileSync(new URL("./onboarding/Flow.tsx", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(flow).toContain("billingEmail: email");
+    const gate = readFileSync(new URL("./Gate.tsx", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(gate).toMatch(/<Flow[\s\S]*?email=\{email\}/);
+    /* The control on the stripping: the prose really does carry these. */
+    expect(gate).not.toContain("hardest rule in the brief");
   });
 });
 
@@ -273,8 +326,16 @@ describe("the return from the payment page", () => {
     const html = await at("#/organisation/paid", {
       held: JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }),
     });
-    expect(html).toContain('data-testid="org-step"');
+    /* **The flow is the screen that records it now.** `Gate` keeps
+       `/organisation/paid` as a term of its own — somebody back from the
+       provider has paid and is not recorded yet, and the screen that
+       records it has to win whatever else is true of them — and `Flow`
+       resumes the held return itself. What must not happen is unchanged
+       and is the whole of this case: not the door, and not the wizard. */
+    expect(html).toContain('data-testid="onboarding"');
     expect(html).not.toContain('data-testid="org-unplaced"');
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain('data-testid="the-work"');
   });
 
   /**
@@ -288,21 +349,47 @@ describe("the return from the payment page", () => {
    */
   it("needs a held purchase to resume", async () => {
     const html = await at("#/organisation/paid", { held: null });
-    expect(html).toContain('data-step="1"');
-    expect(html).not.toContain(copy.settingUp("Acme"));
+    /* **The flow opens where it always opens.** `heldReturn()` wants the
+       return address *and* a held purchase, so somebody who arrived at the
+       address another way starts at `task` rather than on a payment step —
+       and nothing is recorded for them, which is the point. */
+    expect(html).toContain('data-step="task"');
+    expect(html).not.toContain('data-step="pay"');
   });
 
-  /** While it is recording, the heading names the organisation. */
+  /**
+   * **And with one, it opens on the step they left from.**
+   *
+   * The control on the case above, and a behaviour of its own: the resume
+   * is an effect, so the first render used to be `task` — somebody who had
+   * just been charged saw *What should we do first?* while their payment
+   * was being recorded behind it. `Flow` reads the held purchase during the
+   * render that mounts it, so the first frame is the step the refusal would
+   * belong to.
+   */
+  it("opens on the step it left from when there is one", async () => {
+    const html = await at("#/organisation/paid", {
+      held: JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }),
+    });
+    expect(html).toContain('data-step="pay"');
+  });
+
+  /**
+   * **While it is recording, the screen names the organisation.**
+   *
+   * It was a heading — `settingUp("Acme")` — over this component's own
+   * spinner. On the flow it is the name field, filled from the held
+   * purchase on the render that mounts it, which is the same fact in the
+   * place the step already had for it. A screen recording a payment for an
+   * organisation it cannot name is the thing neither may be.
+   */
   it("names the organisation while it records the payment", async () => {
     const html = await at("#/organisation/paid", {
       held: JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3, shape: "standard-4x16" }),
     });
-    expect(html).toContain(copy.settingUp("Acme"));
-    expect(html).toContain('data-state="finishing"');
-    /* **No money line while it is in flight.** The amount is about to be
-       confirmed by the provider's own invoice, and showing *charged today*
-       beside a spinner says it has already happened. */
-    expect(html).not.toContain('data-testid="pay-today"');
+    expect(html).toMatch(/data-testid="ob-org"[^>]*value="Acme"/);
+    /* And the seats they bought, not the one the step opens on. */
+    expect(html).toContain("3 people");
   });
 });
 
@@ -332,9 +419,14 @@ describe("somebody who already has the organisation they paid for", () => {
       orgs: [ACME],
       held: JSON.stringify({ orgId: ACME.id, name: ACME.name, seats: 3 }),
     });
-    expect(html).toContain('data-testid="org-step"');
-    expect(html).toContain(copy.settingUp(ACME.name));
+    /* The screen is the flow's `pay` step now; the claim is the one that
+       cost the whole purchase, and it is unchanged. Being *placed* must
+       not take the recording screen away from the person it exists for. */
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).toContain('data-step="pay"');
+    expect(html).toContain(`value="${ACME.name}"`);
     expect(html).not.toContain("Name this Firetower");
+    expect(html).not.toContain("is set up");
     expect(html).not.toContain('data-testid="the-work"');
   });
 
@@ -430,13 +522,20 @@ describe("a step 2 somebody was sent back to", () => {
    * The control on the test above: a build that removed the chevron by
    * removing the header would pass that one and fail this.
    */
-  it("still draws the indicator", async () => {
+  it("still says where in the flow this is", async () => {
     const html = await at("#/organisation/paid", {
       held: JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }),
       catalogue: "shapes",
     });
-    expect(html).toContain('class="steps mb-0 flex-1"');
-    expect(html).toContain('<i data-on="true"');
+    /* **The counter, where this was the rule indicator.** T6: *CardHeader's
+       rule indicator gives way to the onboarding header's counter*. The
+       claim is the one this case was written for — the control on the test
+       above it, because a build that removed the chevron by removing the
+       header would pass that one and fail this. `pay` is step 3 of 5 on
+       the rented path, which is the path a held purchase with no `own` key
+       came back on. */
+    expect(html).toContain('data-testid="ob-count"');
+    expect(html).toContain(">3 of 5<");
   });
 
   /**
@@ -448,8 +547,25 @@ describe("a step 2 somebody was sent back to", () => {
     const html = await at("#/organisation/paid", {
       held: JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }),
     });
-    expect(html).toContain('data-state="finishing"');
+    /* **The rule survived the move, and it had to be put back to.** `pay`
+       has a position to go back to — it is step 3 — so `hasBack` is true
+       there and the chevron would have drawn. The money has moved and the
+       flow is no longer somebody's to walk, so `Flow` withholds the
+       handler while a payment is being recorded and `Onboarding` draws no
+       control without one. */
+    expect(html).not.toContain('data-testid="ob-back"');
     expect(html).not.toContain('data-testid="org-back"');
+  });
+
+  /**
+   * **The control**, and without it the case above holds for a surface
+   * that had stopped drawing a chevron at all. The same step, reached by
+   * walking rather than by coming back from the provider.
+   */
+  it("has one on the same step when no payment is in flight", async () => {
+    const html = await at("#/organisation/pay");
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).toContain('data-testid="ob-back"');
   });
 });
 
@@ -638,8 +754,14 @@ describe("the seat ceiling", () => {
     /* Through `api/money`, which is where the grouping, the placement and
        *the symbol is never ours* already live. A second formatter is a
        second thing to be wrong. */
-    expect(source()).toContain("formatMoney({ cents, currency: \"USD\" })");
+    expect(source()).toContain("formatMoney({ cents, currency: PLAN_CURRENCY })");
     expect(source()).not.toMatch(/`\$\$\{/);
+    /* **And the currency is the shared constant, not a literal here.** The
+       onboarding's `pay` step shows the same seat price and a customer can
+       reach both surfaces, so what a seat is denominated in is one value in
+       one place. The two assertions above are what proves it still resolves
+       to dollars. */
+    expect(source()).not.toContain('currency: "USD"');
   });
 
   /** One seat to start, and the total is then the seat price. */
@@ -954,10 +1076,33 @@ describe("the ids the approved artifact declares", () => {
 
 /* ── 6b · How many steps there are, and when that is decided ─────────── */
 
+/**
+ * **The indicator, reached by the one route that still draws it.** T10.
+ *
+ * These drove `Gate` at `/organisation/pay` with no memberships, which is
+ * the first-time purchase — and that person reaches the onboarding now, so
+ * every case here rendered the flow and found no indicator at all.
+ *
+ * **The claim is the component's and the component is still live**, so they
+ * are re-seeded rather than retired: an organisation that exists and was
+ * never paid for keeps coming here, because the flow cannot finish one
+ * (`POST /organizations/for-me` refuses a second) and has nowhere to put
+ * the delete escape that person is owed. `Gate`'s T10 note has that in
+ * full.
+ *
+ * What moves with the seeding is the step they open on. `unpaid ? "seats"`
+ * is where the paywall's route opens — step 1 is done, which is what made
+ * it unpaid — so the indicator reads *Step 2 of n* rather than *Step 1 of
+ * n*. The number after *of* is what every one of these is about and it is
+ * unchanged.
+ */
 describe("the step count", () => {
+  /** The one route that still reaches this component. See above. */
+  const UNPAID = { orgs: [ACME], mustSubscribe: true };
+
   /** How many rules the indicator drew, and what it called itself. */
   const rules = (html: string) => [...html.matchAll(/<i data-on=/g)].length;
-  const says = (html: string) => html.match(/aria-label="(Step 1 of \d)"/)?.[1];
+  const says = (html: string) => html.match(/aria-label="(Step \d of \d)"/)?.[1];
 
   /**
    * **No supplier: three steps, and machines are never mentioned.**
@@ -973,15 +1118,22 @@ describe("the step count", () => {
    * A step that was never offered needs no explanation.
    */
   it("draws three steps and never mentions machines", async () => {
-    const html = await at("#/organisation/pay", { catalogue: "no-supplier" });
-    expect(says(html)).toBe("Step 1 of 3");
+    const html = await at("#/organisation/pay", { ...UNPAID, catalogue: "no-supplier" });
+    expect(says(html)).toBe("Step 2 of 3");
     expect(rules(html), "the indicator drew a rule for a step that does not exist").toBe(3);
-    expect(html).not.toContain(copy.MACHINES);
+    /* **The step's own heading, not the bare word.** The seats step this
+       now opens on draws a *Machines you own* row on the receipt, which is
+       a different thing and a true one — so the assertion names the
+       heading as an element's whole text, the way every other heading in
+       this file is asserted. The step is what must not exist. */
+    expect(html).not.toContain(`>${copy.MACHINES}<`);
     expect(html).not.toContain(copy.AGENTS_RUN_ON);
     expect(html).not.toContain(machines.NOTHING_TO_RENT);
-    /* And the flow still works: this is the ordinary first step. */
-    expect(html).toContain('data-step="1"');
-    expect(html).toContain(`>${copy.YOUR_ORGANISATION}<`);
+    /* And the flow still works: this is the step the paywall's route opens
+       on, with step 1 behind it — which is what made the organisation
+       unpaid in the first place. */
+    expect(html).toContain('data-step="2"');
+    expect(html).toContain('data-state="resumed"');
   });
 
   /**
@@ -1000,8 +1152,8 @@ describe("the step count", () => {
    * was never something a customer could do.
    */
   it("draws three where the catalogue is merely empty", async () => {
-    const html = await at("#/organisation/pay", { catalogue: "empty" });
-    expect(says(html)).toBe("Step 1 of 3");
+    const html = await at("#/organisation/pay", { ...UNPAID, catalogue: "empty" });
+    expect(says(html)).toBe("Step 2 of 3");
     expect(rules(html)).toBe(3);
     expect(html).not.toContain(machines.NOTHING_TO_RENT);
   });
@@ -1012,15 +1164,15 @@ describe("the step count", () => {
    * one decision rather than two.
    */
   it("draws three where every shape is out of stock", async () => {
-    const html = await at("#/organisation/pay", { catalogue: "all-out-of-stock" });
-    expect(says(html)).toBe("Step 1 of 3");
+    const html = await at("#/organisation/pay", { ...UNPAID, catalogue: "all-out-of-stock" });
+    expect(says(html)).toBe("Step 2 of 3");
     expect(rules(html)).toBe(3);
   });
 
   /** And four where it has something to offer, which is the happy case. */
   it("draws four where there are shapes", async () => {
-    const html = await at("#/organisation/pay", { catalogue: "shapes" });
-    expect(says(html)).toBe("Step 1 of 4");
+    const html = await at("#/organisation/pay", { ...UNPAID, catalogue: "shapes" });
+    expect(says(html)).toBe("Step 2 of 4");
     expect(rules(html)).toBe(4);
   });
 
@@ -1069,7 +1221,7 @@ describe("the step count", () => {
    * render half of the rule above and the ordinary path through this flow.
    */
   it("draws no rules while the question has only been refused", async () => {
-    const html = await at("#/organisation/pay", { catalogue: "down" });
+    const html = await at("#/organisation/pay", { ...UNPAID, catalogue: "down" });
     expect(rules(html), "the indicator guessed on a refusal").toBe(0);
     expect(says(html)).toBeUndefined();
   });
@@ -1086,7 +1238,7 @@ describe("the step count", () => {
    * the rule whether the count is known or not, and 304px without it.
    */
   it("draws no rules at all until it knows, rather than guessing", async () => {
-    const html = await at("#/organisation/pay", { catalogue: "unasked" });
+    const html = await at("#/organisation/pay", { ...UNPAID, catalogue: "unasked" });
     expect(rules(html), "the indicator guessed a number it did not have").toBe(0);
     expect(says(html), "a count was announced before it was known").toBeUndefined();
     /* The row is still there, so the space it will occupy is already held. */
@@ -1560,10 +1712,92 @@ describe("the held purchase", () => {
       ),
     ).toEqual({ orgId: "o_acme", name: "Acme", seats: 3, shape: "standard-4x16" });
 
-    const code = source();
-    expect(code).toContain(
-      "JSON.stringify({ orgId: org.orgId, name: org.name, seats, shape } satisfies Held)",
+    /* **The write site, pinned on the source.** There is one place the blob
+       is written and this is the only check that it writes what the reader
+       expects — the reader is a pure function and would go on passing over a
+       hand-off that stopped including the shape.
+
+       Re-pointed when the onboarding added `...carry`: the four keys are
+       still named here, so dropping one is still red, and `carry` is what
+       the step below is about. */
+    const code = bare(PURCHASE);
+    expect(code).toContain("JSON.stringify({ orgId, name, seats, shape, ...carry } satisfies Held)");
+    /* **Written before the browser leaves**, which is the half that cannot
+       be driven here: anything after `assign` may never run. */
+    expect(code.indexOf("sessionStorage.setItem")).toBeLessThan(
+      code.indexOf("window.location.assign"),
     );
+  });
+
+  /**
+   * **The two keys the onboarding added, and the blob that predates them.**
+   *
+   * The job somebody asked for at step 2 and whether they chose their own
+   * computer are answered before `pay` and spent after it, so they have to
+   * cross the provider. The tolerance is `shape`'s and for `shape`'s reason:
+   * somebody mid-purchase when this deploys comes back without either, and
+   * absent has to mean *no job asked for* and *a Firetower machine* rather
+   * than a broken screen over a payment already taken.
+   */
+  it("carries the held job and the own-computer choice, and reads a blob with neither", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    expect(
+      __test.heldFrom(
+        JSON.stringify({
+          orgId: "o_acme",
+          name: "Acme",
+          seats: 3,
+          shape: "standard-4x16",
+          ask: "Find and fix a failing test",
+          own: true,
+        }),
+      ),
+    ).toEqual({
+      orgId: "o_acme",
+      name: "Acme",
+      seats: 3,
+      shape: "standard-4x16",
+      ask: "Find and fix a failing test",
+      own: true,
+    });
+
+    /* The blob written before either existed. Both absent, nothing refused. */
+    const older = __test.heldFrom(JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }));
+    expect(older?.ask).toBeUndefined();
+    expect(older?.own).toBeUndefined();
+    expect(older?.orgId).toBe("o_acme");
+  });
+
+  /**
+   * **A wrong type is dropped to absent, not carried and not refused.**
+   *
+   * Both of these are spent rather than displayed: `ask` becomes the first
+   * message of a real session, and `own` decides how many steps the flow
+   * has. `JSON.parse` answers `any`, so a number where a string belongs
+   * would be rendered into a session and the string `"false"` — which is
+   * truthy — would put somebody on the eight-step path having chosen the
+   * seven-step one.
+   *
+   * Neither is worth refusing a paid-for purchase over, which is what the
+   * last two cases hold: the purchase still reads, with the bad key gone.
+   */
+  it("drops a held job or choice of the wrong type without losing the purchase", async () => {
+    const { __test } = await import("~/ui/BuyOrganisation");
+    const base = { orgId: "o_acme", name: "Acme", seats: 3 };
+
+    const badAsk = __test.heldFrom(JSON.stringify({ ...base, ask: 7 }));
+    expect(badAsk?.ask).toBeUndefined();
+    expect(badAsk?.orgId).toBe("o_acme");
+
+    const badOwn = __test.heldFrom(JSON.stringify({ ...base, own: "false" }));
+    expect(badOwn?.own).toBeUndefined();
+    expect(badOwn?.orgId).toBe("o_acme");
+
+    /* The control: the right types do survive, so the two above are about
+       the type and not about the keys being dropped wholesale. */
+    const good = __test.heldFrom(JSON.stringify({ ...base, ask: "a job", own: false }));
+    expect(good?.ask).toBe("a job");
+    expect(good?.own).toBe(false);
   });
 
   /**
@@ -1602,17 +1836,21 @@ describe("the held purchase", () => {
    * for a machine that was never made.
    */
   it("rents after it records, and does not fail the purchase if it cannot", () => {
-    const code = source();
-    const recorded = code.indexOf("record.mutateAsync");
-    const rented = code.indexOf("rent.mutateAsync");
+    const code = bare(PURCHASE);
+    const recorded = code.indexOf("await record(");
+    const rented = code.indexOf("rent({ data: { shape } })");
     expect(recorded).toBeGreaterThan(-1);
     expect(rented).toBeGreaterThan(recorded);
-    expect(code).toContain(
-      "await rent.mutateAsync({ data: { shape: forShape } }).catch(() => undefined);",
-    );
+    expect(code).toContain("if (shape) await rent({ data: { shape } }).catch(() => undefined);");
+    /* And the blob is cleared only once the subscription is recorded, so a
+       failure leaves the purchase finishable rather than lost. */
+    expect(code.indexOf("sessionStorage.removeItem")).toBeGreaterThan(recorded);
     /* And the two refusals that *are* about the payment are still decided in
-       one place, which the suite above holds to one `=== 402`. */
-    expect([...code.matchAll(/setPay\(outcomeOf\(/g)]).toHaveLength(2);
+       one place, which the suite above holds to one `=== 402`. **Still this
+       component's**: `purchase.ts` throws, and which of the five payment
+       states a throw becomes is the screen's decision rather than the
+       sequence's. */
+    expect([...source().matchAll(/setPay\(outcomeOf\(/g)]).toHaveLength(2);
   });
 });
 
@@ -1624,7 +1862,12 @@ describe("the held purchase", () => {
  * otherwise answer a question about what the component *does*.
  */
 function source(): string {
-  return SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  return bare(SOURCE);
+}
+
+/** Any module's source with its prose taken out, for the same reason. */
+function bare(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
 
@@ -1646,8 +1889,20 @@ function source(): string {
  */
 describe("an organisation that was never paid for", () => {
   const MEMBER = { id: "o_acme", name: "Acme Probe", role: "member" };
-  /** What `Gate` draws when this gate does not fire, in this cache. */
-  const ORDINARY = `${WESTLABS} is set up`;
+  /**
+   * **What `Gate` draws when this gate does not fire, in this cache.**
+   *
+   * It was the setup wizard — `${WESTLABS} is set up` — because this cache
+   * seeds `/setup` as `completed: false` with the installation named, and
+   * T10 makes that screen unreachable on a deployment that sells
+   * organisations. What is left is **the product**: somebody who already
+   * has an organisation does not need one, so neither the buy flow nor the
+   * onboarding is theirs, and the honest answer is to let them in.
+   *
+   * The assertion each case makes is the one it always made — *not the buy
+   * flow*; this is only what *instead* turned out to be.
+   */
+  const ORDINARY = 'data-testid="the-work"';
 
   /**
    * **Step 2, not step 1 and not step 4.**
@@ -1734,10 +1989,13 @@ describe("an organisation that was never paid for", () => {
   it("does not route a member who cannot pay into the payment flow", async () => {
     const html = await at("#/", { orgs: [MEMBER], mustSubscribe: true });
     expect(html).not.toContain('data-testid="org-step"');
-    /* What they get instead is the ordinary chain, which this cache seeds
-       as `completed: false` — so the screen below this gate is the setup
-       wizard. What matters is that the flow they cannot finish is not
-       drawn; which screen is next is the rest of `Gate`'s business. */
+    /* **And neither is the onboarding**, which is the half this case
+       gained. A member cannot buy an organisation they are already in —
+       `api::selling::register_my_organisation` refuses a single `member`
+       membership — so routing them into the flow would be the same dead
+       end wearing a different screen. They get the product, refused
+       request by request, which is the honest state. */
+    expect(html).not.toContain('data-testid="onboarding"');
     expect(html).toContain(ORDINARY);
   });
 
@@ -1751,10 +2009,66 @@ describe("an organisation that was never paid for", () => {
    * `billingUrl` draws the product. The two mechanisms are the same pair
    * `Gate`'s header already describes.
    */
+  /**
+   * **A colleague is let into the product, not walked into a purchase.**
+   *
+   * Seam B, and the one state the narrowing above did not cover.
+   * `useGate().setup` is not role-scoped: a plain member of a cloud
+   * organisation whose `/setup` says `completed: false` was mounted at
+   * `task` and walked to `pay`, to buy an organisation they are already
+   * in. `api::selling::register_my_organisation` refuses a single `member`
+   * membership outright — no way forward, and the flow has no way out.
+   *
+   * **And it is the day-one state, not a corner.** §6 established that
+   * `setup.completed` is only ever written by somebody pressing **Open
+   * Firetower**, so every cloud organisation whose owner closed that tab
+   * answers `completed: false` to every member of it. Every colleague in
+   * one would have met this on their first sign-in after the release.
+   *
+   * Both halves here: not the flow, and not the self-hoster's finishing
+   * screen either — which is what the same seeding used to produce.
+   */
+  it("lets a colleague in an organisation somebody else bought reach the product", async () => {
+    const html = await at("#/", { orgs: [MEMBER] });
+    expect(html).toContain('data-testid="the-work"');
+    expect(html).not.toContain('data-testid="onboarding"');
+    expect(html).not.toContain('data-testid="org-step"');
+    expect(html).not.toContain("is set up");
+  });
+
+  /**
+   * **And an administrator who has paid and not finished**, which is the
+   * same shape from the other side: `for-me` would *heal* their
+   * organisation rather than refuse it, and then send them to the provider
+   * for a second subscription on one that already has one.
+   */
+  it("lets an administrator who already paid reach the product", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: false });
+    expect(html).toContain('data-testid="the-work"');
+    expect(html).not.toContain('data-testid="onboarding"');
+    expect(html).not.toContain("is set up");
+  });
+
+  /**
+   * **The control on both.** The one person who does need an organisation
+   * still gets the flow — otherwise the two above hold for a `Gate` that
+   * had stopped mounting it at all.
+   */
+  it("still sends somebody with no organisation into the flow", async () => {
+    const html = await at("#/");
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).not.toContain('data-testid="the-work"');
+  });
+
   it("is never drawn on a deployment that sells nothing", async () => {
     const html = await at("#/", { orgs: [ACME], mustSubscribe: true, billingUrl: null });
     expect(html).not.toContain('data-testid="org-step"');
-    expect(html).toContain(ORDINARY);
+    /* **And not the onboarding either**, which is the half T10 added to
+       this claim. A self-hoster gets the chain they have always had: this
+       cache seeds `completed: false` with the installation named, so the
+       screen below the gate is the wizard, exactly as before. */
+    expect(html).not.toContain('data-testid="onboarding"');
+    expect(html).toContain(`${WESTLABS} is set up`);
   });
 
   /**
@@ -1768,6 +2082,20 @@ describe("an organisation that was never paid for", () => {
     const html = await at("#/", { orgs: [ACME], mustSubscribe: false });
     expect(html).not.toContain('data-testid="org-step"');
     expect(html).toContain(ORDINARY);
+    /* **And not the wizard either**, which is what this seeding used to
+       produce and is §6's defect: *"{their own organisation} is set up"*
+       over **Open Firetower**, drawn at somebody who has nothing to set
+       up. It is unreachable on a deployment that sells organisations now,
+       whether or not they ever finish the flow. */
+    expect(html).not.toContain("is set up");
+    expect(html).not.toContain('data-testid="onboarding"');
+    /* The same with onboarding genuinely finished, which is the other end
+       of §6 and the half this cache could not show while it seeded
+       `completed: false` for every case. */
+    const done = await at("#/", { orgs: [ACME], mustSubscribe: false, completed: true });
+    expect(done).toContain('data-testid="the-work"');
+    expect(done).not.toContain('data-testid="onboarding"');
+    expect(done).not.toContain("is set up");
   });
 });
 
@@ -1852,9 +2180,19 @@ describe("deleting the organisation from the paywall", () => {
       mustSubscribe: true,
       held,
     });
-    /* The control that records the payment is what this screen is for. */
-    expect(html).toContain('data-testid="org-step"');
+    /* **The screen that records it is the flow's now**, because `Gate`
+       keeps `/organisation/paid` as a term of its own and `Flow` resumes
+       the held return — so a payment is recorded in one place whichever
+       flow made it. The claim is unchanged and is about destruction: a
+       delete control on a screen recording a charge somebody has this
+       minute made would destroy the organisation they just paid for, and
+       `/organisation/paid` is a URL that can be reloaded or landed on
+       twice. The flow has no such control anywhere, which is stronger than
+       not drawing it here. */
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).toContain('data-step="pay"');
     expect(html).not.toContain('data-testid="paywall-delete-organisation"');
+    expect(html).not.toContain(`Delete ${ACME.name}`);
   });
 
   /**
@@ -1867,7 +2205,10 @@ describe("deleting the organisation from the paywall", () => {
    */
   it("is not drawn where there is no organisation yet", async () => {
     const html = await at("#/organisation/pay");
-    expect(html).toContain('data-step="1"');
+    /* Somebody with no organisation reaches the onboarding now, at its
+       first step. A delete control there would be a destructive button
+       with no object, which is what this case has always been about. */
+    expect(html).toContain('data-step="task"');
     expect(html).not.toContain('data-testid="paywall-delete-organisation"');
   });
 

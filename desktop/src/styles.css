@@ -3756,6 +3756,922 @@ html[data-shell="browser"] .sheet {
     }
   }
 
+
+  /* ── The onboarding, and the tower beside it ─────────────────────
+     Two columns: the question on the left, the scene on the right. One
+     surface rather than a wizard — the answered steps collapse into rows
+     above the live one and stay changeable, so nothing is ever a page you
+     have left behind.
+
+     The colours are tokens, which is the one place this departs from the
+     prototype's own stylesheet. It hard-codes the light palette — #161617,
+     #55555c, #f3f3f6 — and those are what `--color-bone`, `--color-dim` and
+     `--color-raise` already resolve to in this theme. Taking the tokens
+     means the chrome follows the theme instead of being a light island in a
+     dark app, and it is the same thing `.first` above does. The *scene* is
+     not themed and should not be: see `Scene.tsx`. */
+  .ob {
+    height: 100%;
+    display: flex;
+    min-height: 0;
+  }
+  /* The question column. `min-width: 0` for `.first`'s reason — a flex item
+     keeps its min-content floor otherwise, and the card's 440px becomes a
+     width the pane can never go under. */
+  .ob-side {
+    flex: 1 1 50%;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    order: 1;
+  }
+  .ob-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 22px clamp(20px, 3vw, 36px);
+    min-height: 40px;
+  }
+  .ob-head .mk {
+    display: flex;
+    flex: none;
+    color: var(--color-bone);
+  }
+  .ob-head .nm {
+    flex: 1;
+    font-size: 1.0625rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--color-bone);
+  }
+  .ob-head .n {
+    font-size: 0.90625rem;
+    color: var(--color-dim);
+  }
+  /* The round controls either side of the header: Back on the left, Sign out
+     on the right. 40px because it is the smallest comfortable target, and
+     the negative margin pulls the ink back to the column's own edge while
+     leaving the target where it is. */
+  .ob-head .bk {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    margin-left: -10px;
+    border-radius: 50%;
+    color: var(--color-bone);
+  }
+  .ob-head .out {
+    min-height: 40px;
+    padding: 0 12px;
+    margin-right: -12px;
+    border-radius: 20px;
+    font-size: 0.90625rem;
+    color: var(--color-dim);
+  }
+  .ob-head .bk:hover,
+  .ob-head .out:hover {
+    background: var(--color-raise);
+  }
+  .ob-body {
+    flex: 1 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px clamp(20px, 4vw, 48px) 56px;
+  }
+  .ob-card {
+    width: 100%;
+    max-width: 440px;
+  }
+  /* Each step's own contents. The gap is the step's rhythm and every step
+     uses it, so a step that sets its own spacing is drifting. */
+  .ob-step {
+    display: flex;
+    flex-direction: column;
+    gap: 26px;
+  }
+  .ob-step h1 {
+    font-size: clamp(1.875rem, 3.4vw, 2.625rem);
+    font-weight: var(--font-weight-mid);
+    letter-spacing: -0.035em;
+    line-height: 1.08;
+    text-wrap: balance;
+    color: var(--color-bone);
+  }
+  .ob-step h1 + p {
+    margin-top: 12px;
+  }
+  .ob-step p {
+    font-size: 1.0625rem;
+    line-height: 1.5;
+    color: var(--color-dim);
+    text-wrap: pretty;
+  }
+  /* ── The answered steps ──────────────────────────────────────────
+     A row per answered step: a tick, what they said, and the way back to
+     saying it differently. The owner's shape, from the setup markup — a
+     filled row rather than a ruled one, so the answered steps read as
+     settled rather than as a list still being written.
+
+     The literal palette in that drawing is #f6f6f9 on #00582b with #55555c
+     on the link; those are `--color-raise`, `--color-sage` and
+     `--color-dim` in this theme, so the tokens are what is written here. */
+  .ob-sums {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 22px;
+  }
+  .ob-sum {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 16px;
+    border-radius: 14px;
+    background: var(--color-raise);
+  }
+  .ob-sum > i {
+    display: flex;
+    flex: none;
+    color: var(--color-sage);
+  }
+  /* **`min-width: 0` and the ellipsis together.** A flex item keeps its
+     min-content floor, so a long answer — and the answer is whatever they
+     typed — pushes `Change` off the right of the row rather than
+     truncating. The floor is what the owner's drawing sets; the ellipsis is
+     what makes the truncation legible rather than a hard clip. */
+  .ob-sum > span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.9375rem;
+    color: var(--color-bone);
+  }
+  /* Underlined rather than coloured: it is the one interactive thing on a
+     row of plain text, and the underline says so without putting a second
+     accent colour on the screen. */
+  .ob-sum .ch {
+    flex: none;
+    min-height: 32px;
+    padding: 0 6px;
+    font-size: 0.875rem;
+    color: var(--color-dim);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .ob-sum .ch:hover {
+    color: var(--color-bone);
+  }
+  /* ── The controls each step is built from ────────────────────────
+     One set, shared by all eight, so a step that invents its own spacing is
+     visibly doing so. The proportions are the prototype's: a 50px control
+     height throughout, 14px corners on anything you type into and a full
+     round on anything you press.
+
+     `.btn` exists and is 33px — the app's own button, sized for toolbars and
+     dialogs. These are the first screen on a laptop somebody has just
+     bought, and the prototype draws them nearly half as tall again. */
+  .ob-step .go {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 50px;
+    padding: 0 18px;
+    border-radius: 25px;
+    background: var(--color-bone);
+    color: var(--color-panel);
+    font-size: 1rem;
+    font-weight: 500;
+  }
+  .ob-step .go:hover {
+    opacity: 0.88;
+  }
+  .ob-step .go[disabled] {
+    opacity: 0.5;
+  }
+  /* The second answer on a step that has one: *I'll decide later*, *Do this
+     later*, *No code for this one*. Quiet, centred, full width, and never a
+     button that looks like the first one. */
+  .ob-step .alt {
+    width: 100%;
+    min-height: 44px;
+    text-align: center;
+    font-size: 0.9375rem;
+    color: var(--color-dim);
+  }
+  .ob-step .alt:hover {
+    color: var(--color-bone);
+  }
+  /* Anything you type into. */
+  .ob-step .fld {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 50px;
+    padding: 0 16px;
+    border-radius: 14px;
+    background: var(--color-raise);
+    font-size: 1rem;
+    color: var(--color-bone);
+    transition: box-shadow var(--dur-native) var(--ease-swift);
+  }
+  .ob-step textarea.fld {
+    padding: 15px 16px;
+    resize: none;
+    line-height: 1.5;
+    font-size: 1.0625rem;
+  }
+  .ob-step .fld:focus,
+  .ob-step .fld:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1.5px var(--color-bone);
+  }
+  .ob-step .fld::placeholder {
+    color: var(--color-mute);
+  }
+  /* The three suggestions under the first job. Pills, wrapping, and each one
+     fills the field rather than starting the job. */
+  .ob-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .ob-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 38px;
+    padding: 0 15px;
+    border-radius: 19px;
+    background: var(--color-panel);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    font-size: 0.875rem;
+    color: var(--color-bone);
+  }
+  .ob-chip:hover {
+    background: var(--color-raise);
+  }
+  /* A step's controls, stacked with the gap the prototype gives them —
+     tighter than the step's own 26px, because the second is an answer to the
+     first rather than a new thing. */
+  .ob-ends {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  /* ── Picking one of two, with what it costs ──────────────────────
+     The `where` step: two cards, the chosen one ringed, and under the
+     Firetower machine a grid of sizes. The ring is 2px on the chosen card
+     and a hairline on the other, which is the prototype's way of saying
+     *this one* without a second colour. */
+  .ob-picks {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ob-pick {
+    border-radius: 18px;
+    background: var(--color-panel);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .ob-pick[data-on="true"] {
+    box-shadow: inset 0 0 0 2px var(--color-bone);
+  }
+  .ob-pick .hd {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    width: 100%;
+    padding: 18px;
+    text-align: left;
+  }
+  /* The tick, filled when chosen and an empty ring when not. */
+  .ob-pick .dot {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1.5px var(--color-mute);
+    color: transparent;
+  }
+  .ob-pick[data-on="true"] .dot {
+    background: var(--color-bone);
+    box-shadow: inset 0 0 0 1.5px var(--color-bone);
+    color: var(--color-panel);
+  }
+  .ob-pick .tx {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  /* The name and what it costs, on one line with the price hard right. */
+  .ob-pick .tx b {
+    display: flex;
+    gap: 10px;
+    justify-content: space-between;
+    font-size: 1.0625rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
+  .ob-pick .tx b > span:last-child {
+    white-space: nowrap;
+  }
+  .ob-pick .tx s {
+    text-decoration: none;
+    font-size: 0.9375rem;
+    line-height: 1.45;
+    color: var(--color-dim);
+  }
+  /* Two columns of sizes, inside the card they belong to. */
+  .ob-sizes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 0 18px 18px;
+  }
+  .ob-size {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 11px 13px;
+    border-radius: 12px;
+    text-align: left;
+    background: var(--color-panel);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .ob-size:hover {
+    background: var(--color-raise);
+  }
+  .ob-size[data-on="true"] {
+    background: var(--color-raise);
+    box-shadow: inset 0 0 0 1.5px var(--color-bone);
+  }
+  .ob-size b {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
+  /* The figure beside the name is not emphasis: it is the second half of
+     the row, and bolding it would make four prices the loudest thing on a
+     screen whose question is *where*, not *how much*. */
+  .ob-size b > span:last-child {
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  .ob-size s {
+    text-decoration: none;
+    font-size: 0.84375rem;
+    color: var(--color-dim);
+  }
+
+  /* ── The key to install, and what the server said ────────────────
+     `computer` is the one step with a prerequisite the person has to go and
+     do somewhere else, so the key is a panel rather than a line: it has to
+     be found, read and copied in full. */
+  .ob-step .fld.mono {
+    font-family: var(--font-mono);
+    font-size: 0.9375rem;
+  }
+  .ob-key {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 16px;
+    border-radius: 14px;
+    background: var(--color-raise);
+  }
+  .ob-key b {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.9375rem;
+    font-weight: 400;
+    color: var(--color-dim);
+  }
+  .ob-key s,
+  .ob-key .row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-decoration: none;
+    font-size: 0.84375rem;
+    color: var(--color-mute);
+  }
+  /* The key itself scrolls rather than wrapping: it is one token, and a
+     wrapped one cannot be read back to check it against the machine. */
+  .ob-key code {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--color-panel);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--color-dim);
+  }
+  /* **A brick rule, not a brick box** — `.first .bad`'s reason: a refusal
+     that fills a panel with colour reads as the app having broken rather
+     than the address being wrong, and the address being wrong is the common
+     case. */
+  .ob-told {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 13px 15px;
+    border-radius: 12px;
+    background: var(--color-raise);
+    border-left: 2px solid var(--color-brick);
+  }
+  .ob-told b {
+    font-size: 0.96875rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
+  .ob-told code {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--color-brick);
+  }
+  .ob-told s {
+    text-decoration: none;
+    font-size: 0.875rem;
+    color: var(--color-dim);
+  }
+
+  /* ── The receipt ─────────────────────────────────────────────────
+     `pay`, as one card: a name, a seat row with its stepper, the machine if
+     one was chosen, and the monthly total under a rule. Rows rather than
+     prose, because what somebody is checking here is a number against a
+     number. */
+  .ob-label {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 0.9375rem;
+    color: var(--color-dim);
+  }
+  .ob-receipt {
+    display: flex;
+    flex-direction: column;
+  }
+  .ob-receipt .row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 64px;
+    border-bottom: 1px solid var(--color-line);
+  }
+  .ob-receipt .tx {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .ob-receipt .tx b {
+    font-size: 1rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
+  .ob-receipt .tx s {
+    text-decoration: none;
+    font-size: 0.875rem;
+    color: var(--color-dim);
+  }
+  .ob-receipt .step {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: 22px;
+    background: var(--color-raise);
+  }
+  .ob-receipt .step button {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    color: var(--color-bone);
+  }
+  .ob-receipt .step button:hover {
+    background: var(--color-line);
+  }
+  .ob-receipt .step button:disabled {
+    color: var(--color-mute);
+  }
+  /* **Tabular, and a fixed width.** Two figures in a column that is being
+     compared, and proportional digits make them disagree about where the
+     decimal point is. */
+  .ob-receipt .amt {
+    width: 74px;
+    text-align: right;
+    font-size: 1rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-bone);
+  }
+  .ob-receipt .total {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding-top: 18px;
+  }
+  .ob-receipt .total span {
+    font-size: 1rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
+  .ob-receipt .total b {
+    font-size: 1.625rem;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-bone);
+  }
+  /* What leaves the account today, under the button that does it. */
+  .ob-today {
+    margin-top: 8px;
+    text-align: center;
+    font-size: 0.90625rem;
+    color: var(--color-dim);
+  }
+
+  /* `agent`'s picker is `components/ui/Segmented`, which brings its own
+     `.seg` rules. The step only widens it to the card. */
+  .ob-step .seg {
+    width: 100%;
+  }
+  .ob-step .seg button {
+    flex: 1;
+    min-height: 44px;
+  }
+  /* The numbered half of `agent`: run this, then paste that. */
+  .ob-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .ob-steps li {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    font-size: 1rem;
+    color: var(--color-bone);
+  }
+  /* The command, on the ink surface, with the copy control inside it. */
+  .ob-steps .cmd {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 50px;
+    padding: 0 6px 0 16px;
+    border-radius: 14px;
+    background: var(--color-bone);
+    color: var(--color-panel);
+  }
+  .ob-steps .cmd code {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 0.9375rem;
+  }
+  .ob-steps .cmd button {
+    flex: none;
+    min-height: 38px;
+    padding: 0 14px;
+    border-radius: 10px;
+    background: var(--color-text);
+    color: var(--color-panel);
+    font-size: 0.875rem;
+  }
+  /* Waiting on a machine somewhere else, which is the one honest wait in
+     this flow. */
+  .ob-wait {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 34px 22px;
+    border-radius: 18px;
+    background: var(--color-raise);
+    text-align: center;
+    font-size: 1rem;
+    color: var(--color-bone);
+  }
+  /* The device code, which is read off the screen and typed somewhere else,
+     so it is the largest thing on the step. */
+  .ob-code {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 22px;
+    border-radius: 18px;
+    background: var(--color-raise);
+  }
+  .ob-code s {
+    text-decoration: none;
+    font-size: 0.9375rem;
+    color: var(--color-dim);
+  }
+  .ob-code b {
+    font-family: var(--font-mono);
+    font-size: 1.875rem;
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    color: var(--color-bone);
+  }
+
+  /* ── The repository list, and the two quieter hosts ──────────────
+     `code`. GitLab and Gitea sit side by side under GitHub, which is the
+     primary: three equal buttons would be a question with three answers
+     when almost everybody wants the first. */
+  .ob-alt-host {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 50px;
+    padding: 0 15px;
+    border-radius: 25px;
+    background: var(--color-panel);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    font-size: 1rem;
+    color: var(--color-bone);
+  }
+  .ob-alt-host:hover {
+    background: var(--color-raise);
+  }
+  .ob-repos {
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+    border-radius: 18px;
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .ob-repos button {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
+    min-height: 48px;
+    padding: 0 10px;
+    border-radius: 9px;
+    text-align: left;
+    font-size: 0.96875rem;
+    color: var(--color-bone);
+  }
+  .ob-repos button:hover {
+    background: var(--color-raise);
+  }
+  .ob-repos button[data-on="true"] {
+    background: var(--color-raise);
+  }
+  /* A repository name is the one thing on this list and it can be long. */
+  .ob-repos button > span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ── The scene column ────────────────────────────────────────────
+     The sky is painted on this element rather than on the SVG, so the
+     corners stay rounded while the picture bleeds to the edges under
+     `overflow: hidden`. It transitions on the same 1.4s the shapes do, or
+     the frame would change colour before the picture did. */
+  .ob-scene {
+    flex: 1 1 50%;
+    position: relative;
+    order: 2;
+    margin: 8px 8px 8px 0;
+    border-radius: 22px;
+    overflow: hidden;
+    transition: background 1.4s ease;
+  }
+  /* The facts card, over the bottom-left of the scene: what has been decided
+     so far, as the tower gains the parts that stand for it. */
+  .ob-facts {
+    position: absolute;
+    left: 28px;
+    bottom: 28px;
+    width: min(340px, calc(100% - 56px));
+    box-sizing: border-box;
+    padding: 18px 20px;
+    border-radius: 18px;
+    background: var(--color-panel);
+    box-shadow: var(--shadow-float);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .ob-facts b {
+    font-size: 1rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--color-bone);
+  }
+  .ob-facts .f {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.90625rem;
+    color: var(--color-text);
+  }
+  .ob-facts .f > i {
+    display: flex;
+    justify-content: center;
+    flex: none;
+    width: 18px;
+    color: var(--color-sage);
+  }
+  .ob-facts .f > span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Three dots, for the one thing on this flow that is genuinely waiting on
+     a machine somewhere else. */
+  .wk {
+    display: inline-flex;
+    gap: 2.5px;
+    flex: none;
+  }
+  .wk i {
+    width: 3.5px;
+    height: 3.5px;
+    border-radius: 50%;
+    background: var(--color-mute);
+    animation: wk 1.2s infinite;
+  }
+  .wk i:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+  .wk i:nth-child(3) {
+    animation-delay: 0.4s;
+  }
+  @keyframes wk {
+    50% {
+      opacity: 0.25;
+    }
+  }
+  /* ── The same two columns, stacked ───────────────────────────────
+     860px is where the prototype breaks. The scene becomes a 170px band
+     above the question, cropped to its top — `translateY(-17.5%)` is what
+     puts the cabin in the band rather than the lake.
+
+     **The facts card goes rather than shrinking.** At this width it would
+     cover most of a 170px band, which is the whole picture. The prototype
+     decides this in JavaScript off `matchMedia`; here it is the media query
+     that already exists, which means it is also right on a server render,
+     where there is no `matchMedia` to ask. */
+  @media (max-width: 860px) {
+    .ob {
+      flex-direction: column;
+    }
+    .ob-scene {
+      flex: 0 0 170px;
+      order: 0;
+      margin: 8px 8px 0;
+    }
+    .ob-scene .sc {
+      height: auto;
+      aspect-ratio: 800 / 860;
+      transform: translateY(-17.5%);
+    }
+    .ob-facts {
+      display: none;
+    }
+  }
+
+  /* ── What moves the tower ────────────────────────────────────────
+     Ten rules and seven keyframes, lifted from the approved prototype's own
+     stylesheet and not re-authored. `.t` is the crossfade every shape takes
+     when the step changes; the other eight are loops the browser owns, and
+     no JavaScript runs between steps.
+
+     `fill` and `stroke` are not compositor-friendly, which is the known cost
+     and the reason the crossfade is 1.4s and happens once per step rather
+     than continuously.
+
+     **The reduced-motion guard is part of the block, not an addition.** It
+     stops all seven loops and the transition with them, which on this screen
+     means the tower is simply already built. */
+  .sc {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .sc .t {
+    transition:
+      fill 1.4s ease,
+      stroke 1.4s ease,
+      opacity 0.8s ease,
+      transform 1.3s cubic-bezier(0.2, 0.75, 0.2, 1);
+  }
+  .sc .tw {
+    animation: tw 4.5s ease-in-out infinite;
+  }
+  .sc .pulse {
+    transform-origin: 504px 236px;
+    animation: pl 3.6s ease-in-out infinite;
+  }
+  .sc .puff {
+    opacity: 0;
+    animation: pf 6s linear infinite;
+  }
+  .sc .drift {
+    animation: dr 40s ease-in-out infinite alternate;
+  }
+  .sc .sweep {
+    transform-origin: 504px 236px;
+    animation: sw 14s ease-in-out infinite alternate;
+  }
+  .sc .swing {
+    transform-origin: 520px 352px;
+    animation: sg 4s ease-in-out infinite alternate;
+  }
+  .sc .birds {
+    animation: bd 18s ease-in-out infinite alternate;
+  }
+  @keyframes tw {
+    50% {
+      opacity: 0.25;
+    }
+  }
+  @keyframes pl {
+    50% {
+      transform: scale(1.25);
+    }
+  }
+  @keyframes pf {
+    0% {
+      opacity: 0;
+      transform: none;
+    }
+    12% {
+      opacity: 0.26;
+    }
+    100% {
+      opacity: 0;
+      transform: translate(30px, -66px) scale(2.2);
+    }
+  }
+  @keyframes dr {
+    to {
+      transform: translateX(34px);
+    }
+  }
+  @keyframes sw {
+    from {
+      transform: rotate(-5deg);
+    }
+    to {
+      transform: rotate(6deg);
+    }
+  }
+  @keyframes sg {
+    from {
+      transform: rotate(-2deg);
+    }
+    to {
+      transform: rotate(2deg);
+    }
+  }
+  @keyframes bd {
+    to {
+      transform: translate(46px, -22px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sc *,
+    .wk i {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
   /* ── The workspace's own chrome ──────────────────────────────────
      A title row that says what this workspace is and who is in it, then the
      editor strip under it. Two rows, not one: the build had the name, the

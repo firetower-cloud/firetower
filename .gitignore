@@ -35,3 +35,6 @@ node_modules
 
 # Image manifests emitted by the snapshot build, one per build.
 /image-*.json
+
+# A scratch directory for driving the app in a browser. Not part of the build.
+desktop/.drive/

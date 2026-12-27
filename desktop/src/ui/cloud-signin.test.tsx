@@ -25,13 +25,12 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Who } from "./Connect";
+import { Who, onTheTower } from "./Connect";
 import { askForACode, anotherCode, answerACode, landedFromGoogle, startGoogle, type Door, type SentDoor } from "~/signin";
 import {
   ANOTHER_CODE,
   ANOTHER_CODE_SENT,
   BY_CONTINUING,
-  CHECK_YOUR_EMAIL,
   CODE_SENT,
   CONTINUE_WITH_GOOGLE,
   EMAIL_PLACEHOLDER,
@@ -40,16 +39,24 @@ import {
   GOOGLE_SIGNIN_OVER,
   NOT_THE_CODE,
   NO_CODE_SIGNIN_HERE,
-  OR,
-  PRIVACY_POLICY,
-  RUN_ANY_CODING_AGENT,
-  SEND_A_CODE,
   SIGN_IN,
-  SIGN_IN_TO_FIRETOWER,
-  TERMS,
   USE_A_DIFFERENT_ADDRESS,
   weSentACodeTo,
 } from "./signin-copy";
+/* **The seven the onboarding took.** They are the flow's first step now, so
+   they live in its copy module; the originals stay in `signin-copy.ts`
+   because `FirstSignIn.tsx`, `SignInCode.tsx` and the phone still draw them.
+   `CloudSignIn.tsx`'s import has the full argument. */
+import {
+  ENTER_THE_CODE,
+  EMAIL_ME_A_CODE,
+  OR,
+  PRIVACY_POLICY,
+  SIGN_HEADING,
+  SIGN_SUB,
+  TERMS,
+} from "~/ui/onboarding/onboarding-copy";
+import { CHECK_YOUR_EMAIL, RUN_ANY_CODING_AGENT, SIGN_IN_TO_FIRETOWER } from "~/ui/signin-copy";
 import type { Bootstrap } from "~/probe";
 
 const URL_ = "https://cloud.usefiretower.test";
@@ -70,6 +77,17 @@ const SELF_HOSTED: Bootstrap = {
   organization: "West Labs",
   authModes: ["password", "code+password"],
 };
+/**
+ * **A self-hosted installation that signs people in with emailed codes.**
+ *
+ * The deployment this file did not have, and the one that broke. Every
+ * self-hosted fixture here answered `password` or `code+password`, so
+ * `atTheDoor` was false for all of them and standing in for *is this the
+ * cloud* looked sound. An installation can be configured for `code` alone;
+ * then it is passwordless **and** sells nothing, and the two questions come
+ * apart.
+ */
+const SELF_HOSTED_CODE: Bootstrap = { ...SELF_HOSTED, authModes: ["code"] };
 
 /* ── The control plane, scripted ──────────────────────────────────────── */
 
@@ -138,10 +156,10 @@ describe("the page somebody with no account arrives at", () => {
   it("is the prototype's page, and not a password form", () => {
     const html = draw({ at: "door" });
 
-    expect(html).toContain(SIGN_IN_TO_FIRETOWER);
-    expect(html).toContain(RUN_ANY_CODING_AGENT);
+    expect(html).toContain(SIGN_HEADING);
+    expect(html).toContain(SIGN_SUB);
     expect(html).toContain(EMAIL_PLACEHOLDER);
-    expect(html).toContain(SEND_A_CODE);
+    expect(html).toContain(EMAIL_ME_A_CODE);
     expect(html).toContain(CONTINUE_WITH_GOOGLE);
     expect(html).toContain(OR);
 
@@ -171,12 +189,24 @@ describe("the page somebody with no account arrives at", () => {
 
   /* The divider is between two things, so a deployment with one way in
      draws no rule over nothing. */
+  /**
+   * **The rule, asserted as the element and not as the word.**
+   *
+   * `OR` used to be *OR* and is now the prototype's lower-case *or*, which
+   * is a substring of *your*, *for* and *coding* — all three of which are on
+   * this screen. `not.toContain("or")` is therefore false on every page that
+   * has ever been drawn here, and `toContain("or")` is true on every one.
+   * The divider is the one element with that class, so that is what is
+   * checked.
+   */
+  const divider = `<div class="or">${OR}</div>`;
+
   it("draws the divider only where there are two ways in", () => {
-    expect(draw({ at: "door" }, CLOUD)).toContain(OR);
+    expect(draw({ at: "door" }, CLOUD)).toContain(divider);
     const one = draw({ at: "door" }, CODE_ONLY);
     expect(one).toContain(EMAIL_PLACEHOLDER);
     expect(one).not.toContain(CONTINUE_WITH_GOOGLE);
-    expect(one).not.toContain(OR);
+    expect(one).not.toContain(divider);
   });
 });
 
@@ -196,7 +226,7 @@ describe("the code", () => {
     expect(door).toEqual({ at: "sent", email: ANA, expiresInSeconds: 600 });
 
     const html = draw(door);
-    expect(html).toContain(CHECK_YOUR_EMAIL);
+    expect(html).toContain(ENTER_THE_CODE);
     expect(html).toContain(weSentACodeTo(ANA, 10));
     /* **The prototype's three controls, in its order.** The middle one
        says *Send another code* and not *Send a code*: the first screen's
@@ -261,7 +291,7 @@ describe("the code", () => {
     expect(next.at).toBe("sent");
     const html = draw(next);
     expect(html).toContain(NOT_THE_CODE);
-    expect(html).toContain(CHECK_YOUR_EMAIL);
+    expect(html).toContain(ENTER_THE_CODE);
     // **The thing it must not have done**: dropped back to the address,
     // which would throw away a code that is still live.
     expect(html).not.toContain(EMAIL_PLACEHOLDER);
@@ -383,19 +413,19 @@ describe("a self-hosted Firetower", () => {
     const self = opensAt(SELF_HOSTED);
     expect(self).toContain(USERNAME_FIELD);
     expect(self).toContain(PASSWORD_FIELD);
-    expect(self).not.toContain(SIGN_IN_TO_FIRETOWER);
+    expect(self).not.toContain(SIGN_HEADING);
 
     // The control, and the pair is the test: the same card, with the
     // deployment changed, opens at the other one.
     const cloud = opensAt(CLOUD);
-    expect(cloud).toContain(SIGN_IN_TO_FIRETOWER);
+    expect(cloud).toContain(SIGN_HEADING);
     expect(cloud).not.toContain(USERNAME_FIELD);
 
     // And a deployment offering Google alone still opens there, because
     // the question is whether a password is worth asking for rather than
     // whether an address field will be drawn.
     const googleOnly = opensAt({ ...CLOUD, authModes: ["google"] });
-    expect(googleOnly).toContain(SIGN_IN_TO_FIRETOWER);
+    expect(googleOnly).toContain(SIGN_HEADING);
     expect(googleOnly).not.toContain(USERNAME_FIELD);
   });
 
@@ -407,15 +437,27 @@ describe("a self-hosted Firetower", () => {
     expect(html).toContain(PASSWORD_FIELD);
     expect(html).toContain("Forgotten it? Ask an administrator to reset it.");
 
-    // Not one thing from the cloud page.
+    /* **Not one thing from the cloud page**, and the list is the strings the
+       cloud page actually draws *now*. Two of these named
+       `SIGN_IN_TO_FIRETOWER` and `RUN_ANY_CODING_AGENT` until the onboarding
+       took the heading and the sub-head — at which point nothing anywhere
+       drew either, and asserting their absence from a self-hosted screen was
+       true of every build including one that had deleted this whole file.
+       A string has to be drawn somewhere for its absence here to mean
+       anything, which is what the control below is. */
     for (const cloudOnly of [
-      SIGN_IN_TO_FIRETOWER,
-      RUN_ANY_CODING_AGENT,
+      SIGN_HEADING,
+      SIGN_SUB,
       CONTINUE_WITH_GOOGLE,
       EMAIL_PLACEHOLDER,
       BY_CONTINUING,
     ]) {
       expect(html, `a self-hoster is shown "${cloudOnly}"`).not.toContain(cloudOnly);
+      /* **The control, and without it the loop above is decoration.** Each
+         of these has to be drawn *somewhere* for its absence here to be a
+         fact about self-hosting rather than a fact about the string having
+         been deleted. The cloud door is where. */
+      expect(draw({ at: "door" }, CLOUD), `nothing draws "${cloudOnly}"`).toContain(cloudOnly);
     }
   });
 
@@ -461,6 +503,169 @@ describe("a self-hosted Firetower", () => {
     expect(cloud).not.toContain(USERNAME_FIELD);
     expect(cloud).toContain(CONTINUE_WITH_GOOGLE);
     expect(self).not.toContain(CONTINUE_WITH_GOOGLE);
-    expect(cloud).toContain(SIGN_IN);
+    /* **`SIGN_HEADING`, not `SIGN_IN`.** This line read `toContain(SIGN_IN)`
+       — *Sign in* — and passed against the door state only because the old
+       heading was *Sign in to Firetower* and contained it. `SIGN_IN` is the
+       code screen's button and that screen is not drawn here, so the
+       assertion was testing the heading by accident and would have gone on
+       passing over a missing button for ever. The heading is what it meant. */
+    expect(cloud).toContain(SIGN_HEADING);
+  });
+});
+
+/* ── Which frame the door is drawn in ─────────────────────────────────── */
+
+/**
+ * The tower, and the one condition that puts it there.
+ *
+ * Asserted as the whole table rather than as the case that motivated it.
+ * Three of the four answers are *no*, and a `false` on its own is also what
+ * a build that had deleted the branch returns — so the `true` is in the same
+ * test, which is the QA plan's Rule 1 applied to a boolean.
+ */
+describe("the frame the door is drawn in", () => {
+  const BACK = () => {};
+
+  it("is the tower only where the deployment is a cloud one and the address is fixed", () => {
+    expect({
+      cloudServedPage: onTheTower(CLOUD, undefined),
+      cloudInTheApp: onTheTower(CLOUD, BACK),
+      selfHostedServedPage: onTheTower(SELF_HOSTED, undefined),
+      selfHostedInTheApp: onTheTower(SELF_HOSTED, BACK),
+    }).toEqual({
+      cloudServedPage: true,
+      cloudInTheApp: false,
+      selfHostedServedPage: false,
+      selfHostedInTheApp: false,
+    });
+  });
+
+  /**
+   * **A self-hoster cannot reach it by any route.**
+   *
+   * Not just the two above: every `authModes` a self-hosted installation can
+   * answer, against both frames. `atTheDoor` is the seam, and the thing that
+   * would break this is somebody widening it to mean *is a browser* rather
+   * than *signs in without a password*.
+   */
+  it.each([
+    ["password"],
+    ["password", "code+password"],
+    ["code+password"],
+    /* **The three that were missing, and the first of them broke.** Every
+       mode set here lacked `code` and `google`, so `atTheDoor` was false
+       for all of them and the assertion held without ever reaching the
+       condition it is about. A self-hosted installation configured for
+       emailed codes is passwordless **and** sells nothing, and it drew the
+       tower. */
+    ["code"],
+    ["code", "google"],
+    ["google"],
+  ])("never draws the tower for a deployment offering %s", (...modes) => {
+    const boot: Bootstrap = { ...SELF_HOSTED, authModes: modes };
+    expect(onTheTower(boot, undefined)).toBe(false);
+    expect(onTheTower(boot, BACK)).toBe(false);
+  });
+
+  /**
+   * **The control on the three new rows**, without which they hold for an
+   * `onTheTower` that had stopped answering true to anybody. The same mode
+   * sets, on a deployment that sells organisations.
+   */
+  it.each([["code"], ["code", "google"], ["google"]])(
+    "still draws it on a cloud deployment offering %s",
+    (...modes) => {
+      expect(onTheTower({ ...CLOUD, authModes: modes }, undefined)).toBe(true);
+    },
+  );
+
+  /**
+   * **A self-hoster's door says what it has always said.**
+   *
+   * The door's two lines moved to `onboarding-copy.ts` for the cloud and
+   * were then drawn unconditionally, so an installation using emailed codes
+   * was told its agents run *on a machine that stays awake when your laptop
+   * doesn't* — the cloud's own sentence about a product it does not have.
+   * What it said before this release, and says again, is *Run any coding
+   * agent, on your own servers*.
+   *
+   * Both halves of every pair in the same test: *the cloud line is absent*
+   * holds for a door that draws nothing, and *the self-hosted line is
+   * present* holds for one that draws both.
+   */
+  it("draws the cloud's two lines where organisations are sold", () => {
+    const html = draw({ at: "door" }, CLOUD);
+    expect(html).toContain(SIGN_HEADING);
+    expect(html).toContain(SIGN_SUB);
+    expect(html).not.toContain(SIGN_IN_TO_FIRETOWER);
+    expect(html).not.toContain(RUN_ANY_CODING_AGENT);
+  });
+
+  it("draws the self-hoster's where nothing is sold", () => {
+    const html = draw({ at: "door" }, SELF_HOSTED_CODE);
+    expect(html).toContain(SIGN_IN_TO_FIRETOWER);
+    expect(html).toContain(RUN_ANY_CODING_AGENT);
+    expect(html).not.toContain(SIGN_HEADING);
+    expect(html).not.toContain(SIGN_SUB);
+    /* The door still works — this deployment does sign people in with a
+       code, and the control for it is there. What changed is the sentence
+       over it, and nothing else. */
+    expect(html).toContain(EMAIL_ME_A_CODE);
+    /* And no tower in the markup, which is the frame's half of the same
+       mistake. */
+    expect(html).not.toContain('class="sc"');
+    expect(html).not.toContain('data-testid="onboarding"');
+  });
+
+  /** The same fork on the second screen, where the code is typed. */
+  it("says the deployment's own thing on the code screen too", () => {
+    const sent: Door = { at: "sent", email: ANA, expiresInSeconds: 600 };
+    const cloud = draw(sent, CLOUD);
+    expect(cloud).toContain(SIGN_HEADING);
+    expect(cloud).toContain(ENTER_THE_CODE);
+    expect(cloud).not.toContain(CHECK_YOUR_EMAIL);
+
+    const own = draw(sent, SELF_HOSTED_CODE);
+    expect(own).toContain(CHECK_YOUR_EMAIL);
+    expect(own).not.toContain(SIGN_HEADING);
+    expect(own).not.toContain(ENTER_THE_CODE);
+    /* The address and the expiry stay on both: they are facts about this
+       attempt rather than about the deployment. */
+    expect(own).toContain(ANA);
+  });
+
+  /**
+   * The panel naming which Firetower this is goes with the frame.
+   *
+   * On a served page there is one Firetower and no second to tell it apart
+   * from; in the app somebody picked, and both the name and the way back out
+   * of it have to stay. Both halves here, because *no panel* is also what a
+   * broken render looks like.
+   */
+  it("keeps the Firetower panel wherever there was a choice", () => {
+    const servedPage = readable(
+      renderToStaticMarkup(
+        <Who url={URL_} boot={CLOUD} from={{ at: "door" }} onIn={() => {}} onLocked={() => {}} />,
+      ),
+    );
+    const inTheApp = readable(
+      renderToStaticMarkup(
+        <Who
+          url={URL_}
+          boot={CLOUD}
+          from={{ at: "door" }}
+          onBack={BACK}
+          onIn={() => {}}
+          onLocked={() => {}}
+        />,
+      ),
+    );
+    expect(servedPage).not.toContain('class="found"');
+    expect(inTheApp).toContain('class="found"');
+    expect(inTheApp).toContain("Firetower");
+    /* And a self-hoster keeps it on a served page too, which is the half
+       that would go if the condition were read as "is a browser". */
+    const selfHosted = draw({ at: "password" }, SELF_HOSTED);
+    expect(selfHosted).toContain('class="found"');
   });
 });

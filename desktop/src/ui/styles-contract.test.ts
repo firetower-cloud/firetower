@@ -206,7 +206,186 @@ const CODE = {
   rules: [".first .code", ".first .code .box", ".first .code .box:focus"],
 };
 
-const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE];
+/**
+ * The onboarding: the two-column surface, and what moves the tower.
+ *
+ * Here for this file's reason and not as housekeeping. The scene is 223
+ * plain shapes with no animation of their own — every bit of motion it has
+ * is the ten rules below, and the eight `@keyframes` they name. Lose them
+ * and the tower still renders, fully built, in silence, on every step: a
+ * screen that looks deliberate and is wrong, with nothing else in the app
+ * going red. `.sc` itself is the only thing positioning the SVG inside its
+ * column, so losing that one leaves an 800×860 picture in the corner of the
+ * page.
+ *
+ * The chrome half is the same argument one step down: `.ob` is the two
+ * columns, and without it the question and the scene stack as two blocks of
+ * a document.
+ */
+const ONBOARDING = {
+  file: "./onboarding/Onboarding.tsx",
+  token: 'className="ob"',
+  rules: [
+    ".ob",
+    ".ob-side",
+    ".ob-head",
+    ".ob-head .nm",
+    ".ob-head .n",
+    ".ob-head .bk",
+    ".ob-head .out",
+    ".ob-body",
+    ".ob-card",
+    ".ob-step",
+    ".ob-step h1",
+    ".ob-sums",
+    ".ob-sum",
+    ".ob-sum > i",
+    ".ob-sum > span",
+    ".ob-sum .ch",
+    ".ob-step .go",
+    ".ob-step .alt",
+    ".ob-step .fld",
+    ".ob-chips",
+    ".ob-chip",
+    ".ob-ends",
+    ".ob-scene",
+    ".ob-facts",
+    ".ob-facts .f",
+    ".wk",
+    ".wk i",
+  ],
+};
+
+const TOWER = {
+  file: "./onboarding/TowerScene.tsx",
+  /* The attribute rather than the word: `sc` appears in that file's prose,
+     and `CODE` above has the argument for why that matters. */
+  token: 'className="sc"',
+  rules: [
+    ".sc",
+    ".sc .t",
+    ".sc .tw",
+    ".sc .pulse",
+    ".sc .puff",
+    ".sc .drift",
+    ".sc .sweep",
+    ".sc .swing",
+    ".sc .birds",
+  ],
+};
+
+/**
+ * The `where` step: two cards and a grid of sizes.
+ *
+ * Its own entry rather than more rows on `ONBOARDING`, so the list shrinks
+ * with the screen. `.ob-pick[data-on="true"]` is the whole of how the chosen
+ * option is shown — without it both cards look alike and the step is a
+ * question with no visible answer.
+ */
+const WHERE = {
+  file: "./onboarding/steps/Where.tsx",
+  token: 'className="ob-pick"',
+  rules: [
+    ".ob-picks",
+    ".ob-pick",
+    ".ob-pick .hd",
+    ".ob-pick .dot",
+    ".ob-pick .tx",
+    ".ob-pick .tx b",
+    ".ob-pick .tx s",
+    ".ob-sizes",
+    ".ob-size",
+    ".ob-size b",
+  ],
+};
+
+/**
+ * The `computer` step: the key to install, and the server's refusal.
+ *
+ * `.ob-key code` is the one that carries the symptom — without
+ * `white-space: nowrap` and the scroll, an ssh public key wraps across five
+ * lines and cannot be read back to check it against the machine. `.ob-told`
+ * without its brick rule is a refusal that looks like a note.
+ */
+const COMPUTER = {
+  file: "./onboarding/steps/Computer.tsx",
+  token: 'className="ob-key"',
+  rules: [".ob-step .fld.mono", ".ob-key", ".ob-key b", ".ob-key code", ".ob-told", ".ob-told b"],
+};
+
+/**
+ * The `pay` step's receipt.
+ *
+ * `.ob-receipt .amt` is the one that carries the symptom: without
+ * `tabular-nums` and a fixed width, two figures being compared in a column
+ * disagree about where the decimal point is, which is the single worst
+ * place in the product for that to happen.
+ */
+const PAY = {
+  file: "./onboarding/steps/Pay.tsx",
+  token: 'className="ob-receipt"',
+  rules: [
+    ".ob-label",
+    ".ob-receipt",
+    ".ob-receipt .row",
+    ".ob-receipt .tx",
+    ".ob-receipt .step",
+    ".ob-receipt .step button",
+    ".ob-receipt .amt",
+    ".ob-receipt .total",
+    ".ob-today",
+  ],
+};
+
+/**
+ * The `agent` step: the picker, the command, the wait and the code.
+ *
+ * `.ob-code b` is the one carrying the symptom — a device code is read off
+ * this screen and typed into another device, so losing its size and its
+ * letter-spacing turns a nine-character code into a word somebody mistypes.
+ */
+const AGENT = {
+  file: "./onboarding/steps/Agent.tsx",
+  token: "ob-pick-agent",
+  rules: [
+    ".ob-step .seg",
+    ".ob-step .seg button",
+    ".ob-steps",
+    ".ob-steps li",
+    ".ob-steps .cmd",
+    ".ob-steps .cmd code",
+    ".ob-wait",
+    ".ob-code",
+    ".ob-code b",
+  ],
+};
+
+/**
+ * The `code` step's repository list.
+ *
+ * `.ob-repos button > span` is the one carrying the symptom: a repository
+ * slug is the only thing on each row and it can be long, so without the
+ * ellipsis it pushes the tick off the end of the row it belongs to.
+ */
+const CODE_STEP = {
+  file: "./onboarding/steps/Code.tsx",
+  token: 'className="ob-repos"',
+  rules: [".ob-alt-host", ".ob-repos", ".ob-repos button", ".ob-repos button > span"],
+};
+
+const SCREENS = [
+  DISCOVER,
+  TAKE,
+  ...ALSO,
+  CODE,
+  ONBOARDING,
+  TOWER,
+  WHERE,
+  COMPUTER,
+  PAY,
+  AGENT,
+  CODE_STEP,
+];
 
 describe("the rules the plugin screens are drawn with", () => {
   it.each(SCREENS.flatMap((s) => s.rules.map((r) => [r] as const)))("defines %s", (rule) => {
@@ -221,6 +400,80 @@ describe("the rules the plugin screens are drawn with", () => {
   it.each(SCREENS.map((s) => [s.file, s.token] as const))("%s still asks for .%s", (file, token) => {
     const src = readFileSync(new URL(file, import.meta.url), "utf8");
     expect(src).toContain(token);
+  });
+
+  /**
+   * The declarations that carry the symptom, not just the selectors.
+   *
+   * `.sc .t` without its transition is a tower that teleports between steps
+   * instead of building; `.sc` without `position: absolute` is a picture
+   * outside the column it belongs to. A selector-only check calls both of
+   * those restored.
+   */
+  it("keeps the crossfade and the scene's own position", () => {
+    expect(declarations(".sc .t")).toMatch(/transition:/);
+    expect(declarations(".sc .t")).toMatch(/fill 1\.4s ease/);
+    expect(declarations(".sc")).toMatch(/position:\s*absolute/);
+  });
+
+  /**
+   * The eight loops the rules above name, and the guard that stops them.
+   *
+   * `@keyframes` are at-rules, so the scanner above does not collect them —
+   * a rule animating `tw` with no `@keyframes tw` is silent, and the part
+   * simply does not move. The reduced-motion query is in the same check
+   * because it is part of the block rather than an addition to it: without
+   * it, seven infinite loops run for somebody who has asked for none.
+   */
+  it.each(["tw", "pl", "pf", "dr", "sw", "sg", "bd", "wk"])("defines @keyframes %s", (name) => {
+    expect(css).toMatch(new RegExp(`@keyframes ${name}\\s*\\{`));
+  });
+
+  it("stops the tower for anybody who has asked for less motion", () => {
+    expect(bare).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.sc \*,\s*\.wk i \{/);
+  });
+
+  /** The scene becomes a band above the question at 860px, not a second column. */
+  /**
+   * **The chosen option, which the scanner above structurally cannot see.**
+   *
+   * `bare` blanks every quoted string so that a selector inside one cannot
+   * be mistaken for a rule — which also blanks `[data-on="true"]` down to
+   * `[data-on=   ]`, so these three can never appear in `defined`. They are
+   * checked against the raw sheet instead.
+   *
+   * They are not decoration: without them both cards on `where` look
+   * identical and the step is a question with no visible answer to it.
+   */
+  it.each([
+    '.ob-pick[data-on="true"]',
+    '.ob-pick[data-on="true"] .dot',
+    '.ob-size[data-on="true"]',
+  ])("shows which option was chosen, with %s", (selector) => {
+    expect(css).toContain(selector);
+  });
+
+  it("keeps an ssh key on one line, where it can be read back", () => {
+    expect(declarations(".ob-key code")).toMatch(/white-space:\s*nowrap/);
+    expect(declarations(".ob-key code")).toMatch(/overflow-x:\s*auto/);
+  });
+
+  it("marks a refusal with the brick rule rather than a brick box", () => {
+    expect(declarations(".ob-told")).toMatch(/border-left: 2px solid var\(--color-brick\)/);
+  });
+
+  it("lines the money up, digit under digit", () => {
+    expect(declarations(".ob-receipt .amt")).toMatch(/font-variant-numeric:\s*tabular-nums/);
+    expect(declarations(".ob-receipt .total b")).toMatch(/font-variant-numeric:\s*tabular-nums/);
+  });
+
+  it("keeps a device code big enough to read off a screen", () => {
+    expect(declarations(".ob-code b")).toMatch(/letter-spacing/);
+    expect(declarations(".ob-code b")).toMatch(/font-family: var\(--font-mono\)/);
+  });
+
+  it("stacks the two columns on a narrow screen", () => {
+    expect(bare).toMatch(/@media \(max-width: 860px\) \{[\s\S]*?\.ob \{\s*flex-direction: column;/);
   });
 
   /** The one media variant in the restored set; a row of cards at 900px wide. */

@@ -1,0 +1,347 @@
+/**
+ * What the chrome says about what has been answered, as two tables.
+ *
+ * Both derivations are pure, so both can be asserted over the whole flow at
+ * once — which is the only shape that catches a row appearing a step late or
+ * a fact that stopped appearing at all. A single `expect(rows).toHaveLength(2)`
+ * at one step is true of a great many wrong implementations.
+ */
+import { describe, expect, it, vi } from "vitest";
+import { carried, factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
+import { HELD, heldFrom, leaveForTheProvider } from "~/ui/purchase";
+import { ORDER_CLOUD, ORDER_OWN, orderFor, type Step } from "~/ui/onboarding/steps";
+import * as copy from "~/ui/onboarding/onboarding-copy";
+
+/** Somebody who answered every step. */
+const EVERYTHING: Answers = {
+  ask: "Find and fix a failing test",
+  own: false,
+  size: "Small",
+  shape: "small-2x4",
+  org: "Kevin's Firetower",
+  agent: copy.CLAUDE_CODE,
+  agentKind: "claude-code",
+  accountId: "acc_1",
+  repo: "firetower-cloud/firetower",
+  repoId: "r_1",
+  noCode: false,
+  address: "",
+  hostId: "",
+  seats: 1,
+  orgId: "",
+  up: false,
+};
+
+const rowsAt = (step: Step, a: Answers = EVERYTHING) =>
+  saidSoFar(step, a, orderFor(a.own)).map((r) => `${r.step}: ${r.text}`);
+
+describe("the collapsed rows", () => {
+  /**
+   * The whole walk, in one assertion.
+   *
+   * Each step shows every answer behind it and none of the ones in front.
+   * A row that arrives a step late or early moves two rows of this table,
+   * which is what makes it worth writing as a table.
+   */
+  it("shows every answer behind the live step and none in front of it", () => {
+    expect(Object.fromEntries(ORDER_CLOUD.map((s) => [s, rowsAt(s)]))).toEqual({
+      sign: [],
+      task: [],
+      where: ["task: Find and fix a failing test"],
+      pay: ["task: Find and fix a failing test", "where: Small machine"],
+      agent: [
+        "task: Find and fix a failing test",
+        "where: Small machine",
+        "pay: Kevin's Firetower",
+      ],
+      code: [
+        "task: Find and fix a failing test",
+        "where: Small machine",
+        "pay: Kevin's Firetower",
+        "agent: Claude Code",
+      ],
+      ready: [
+        "task: Find and fix a failing test",
+        "where: Small machine",
+        "pay: Kevin's Firetower",
+        "agent: Claude Code",
+        "code: firetower-cloud/firetower",
+      ],
+    });
+  });
+
+  /** The eight-step order shows the same rows, with the machine step in it. */
+  it("walks the own-computer order too", () => {
+    const own: Answers = { ...EVERYTHING, own: true, size: "", shape: "" };
+    /* `pay` is behind `computer` in this order — the machine step is
+       inserted *after* paying — so its row is there too. */
+    expect(rowsAt("computer", own)).toEqual([
+      "task: Find and fix a failing test",
+      "where: My own computer",
+      "pay: Kevin's Firetower",
+    ]);
+    expect(rowsAt("ready", own)).toContain("where: My own computer");
+    /* And never the rented machine's row, which is the other branch. */
+    expect(rowsAt("ready", own).join()).not.toContain("machine");
+  });
+
+  /**
+   * **A step that was skipped leaves no row.**
+   *
+   * *I'll decide later* and *Do this later* are real answers and the thing
+   * they answer is *nothing yet*. A row saying so would be the interface
+   * narrating itself, and there would be nothing to change back to.
+   *
+   * Paired with the positive in the same test, because *no rows* is also
+   * what a deleted function returns.
+   */
+  it("leaves nothing behind for a step that was skipped", () => {
+    const skipped: Answers = { ...EVERYTHING, ask: "", agent: "" };
+    const rows = rowsAt("ready", skipped);
+    expect(rows.some((r) => r.startsWith("task:"))).toBe(false);
+    expect(rows.some((r) => r.startsWith("agent:"))).toBe(false);
+    /* The control: the ones that *were* answered are still there. */
+    expect(rows).toContain("where: Small machine");
+    expect(rows).toContain("pay: Kevin's Firetower");
+    /* And with everything answered, both of the missing ones appear. */
+    expect(rowsAt("ready").some((r) => r.startsWith("task:"))).toBe(true);
+    expect(rowsAt("ready").some((r) => r.startsWith("agent:"))).toBe(true);
+  });
+
+  /**
+   * `code` is the one step whose *no* is still an answer.
+   *
+   * *No code for this one* is a decision about the job rather than a step
+   * left undone, and `ready` names it on the facts card, so the row says so.
+   */
+  it("records choosing no code at all", () => {
+    expect(rowsAt("ready", { ...EVERYTHING, repo: "", noCode: true })).toContain(
+      `code: ${copy.NO_CODE_NEEDED}`,
+    );
+    /* **And not merely from having no repository.** Somebody who has not
+       answered `code` has no repository either, and reading that as a
+       decision puts a row on the screen for a step they never saw. */
+    expect(rowsAt("ready", { ...EVERYTHING, repo: "" }).join()).not.toContain("code:");
+  });
+
+  /** Whitespace is not an answer. */
+  it("does not count a job of spaces", () => {
+    expect(rowsAt("where", { ...EVERYTHING, ask: "   " })).toEqual([]);
+  });
+
+  /**
+   * Nothing answered is no rows, at every step of both orders.
+   *
+   * `NOTHING` rather than `{ ...NOTHING, own: true }`: choosing a computer
+   * of your own **is** an answer and does produce a row, which is what the
+   * case above is for. This one is about somebody who has said nothing at
+   * all, which is the state every flow starts in.
+   */
+  it("says nothing at all before anything has been answered", () => {
+    for (const step of ORDER_CLOUD) expect(rowsAt(step, NOTHING)).toEqual([]);
+    for (const step of ORDER_OWN) {
+      expect(saidSoFar(step, NOTHING, ORDER_OWN)).toEqual([]);
+    }
+  });
+});
+
+describe("the facts card", () => {
+  const factsAt = (step: Step, a: Answers = EVERYTHING) =>
+    factsFor(step, a, orderFor(a.own)).map((f) => `${f.text}${f.wait ? " …" : f.ok ? " ✓" : ""}`);
+
+  /**
+   * The whole card, step by step.
+   *
+   * The machine appears at `pay` as a choice and becomes something being
+   * waited for after it. The agent and the repository arrive at the two
+   * steps that have them.
+   */
+  it("builds up over the flow", () => {
+    expect(Object.fromEntries(ORDER_CLOUD.map((s) => [s, factsAt(s)]))).toEqual({
+      sign: [],
+      task: [],
+      where: [],
+      pay: ["Small machine ✓"],
+      agent: ["Small machine, starting …"],
+      code: ["Small machine, starting …", "Claude Code ✓"],
+      ready: [
+        "Small machine, starting …",
+        "Claude Code ✓",
+        "firetower-cloud/firetower ✓",
+      ],
+    });
+  });
+
+  /**
+   * **A machine that has answered says so, and the pair is the test.**
+   *
+   * *starting* with dots and *ready* with a tick are the same row in two
+   * states; asserting either alone passes against a card stuck in it.
+   */
+  it("settles the machine once it is up", () => {
+    expect(factsAt("agent")).toEqual(["Small machine, starting …"]);
+    expect(factsAt("agent", { ...EVERYTHING, up: true })).toEqual(["Small machine, ready ✓"]);
+  });
+
+  /** A computer of your own is never *starting*: it is theirs and it is on. */
+  it("never says a computer of your own is starting", () => {
+    const own: Answers = { ...EVERYTHING, own: true, size: "", shape: "" };
+    for (const step of ORDER_OWN) {
+      expect(factsAt(step, own).join()).not.toContain("starting");
+    }
+    expect(factsAt("agent", own)).toEqual([`${copy.YOUR_OWN_COMPUTER} ✓`]);
+  });
+
+  /** Finishing with no repository still says what was decided. */
+  it("names the decision not to connect any code", () => {
+    expect(factsAt("ready", { ...EVERYTHING, repo: "", noCode: true })).toContain(
+      `${copy.NO_CODE_NEEDED} ✓`,
+    );
+    /* The control: no answer at all is no row, not a decision inferred. */
+    expect(factsAt("ready", { ...EVERYTHING, repo: "" }).join()).not.toContain(
+      copy.NO_CODE_NEEDED,
+    );
+  });
+
+  /** No agent connected is no agent row, and the control beside it. */
+  it("leaves the agent off where none was connected", () => {
+    expect(factsAt("ready", { ...EVERYTHING, agent: "" }).join()).not.toContain("Claude");
+    expect(factsAt("ready").join()).toContain("Claude Code");
+  });
+});
+
+/**
+ * **The answers that have to survive the provider, through the real writer
+ * and the real reader.**
+ *
+ * This is the one part of the flow that is not client-side state: the
+ * browser leaves this origin and comes back with nothing. `sessionStorage`
+ * carries three answers across, and every one of them is read on the far
+ * side by something a person can see — the job on the facts card, the step
+ * count, the `where` summary row and the machine's name on it.
+ *
+ * **Written because deleting the whole `carry` argument from the hand-off
+ * left the suite at 3477 passing, unchanged.** `heldFrom` was tested
+ * thoroughly and `leaveForTheProvider` was not tested at all, so the reader
+ * was proved against blobs nothing in the product had written. These drive
+ * the two together: `carried` builds it, the real `leaveForTheProvider`
+ * serialises it into the real key, and the real `heldFrom` reads it back.
+ *
+ * `window` is stubbed rather than mocked away, because what is under test
+ * includes *which key it is written under* and *that it is written before
+ * the page is told to leave* — both of which a fake store would let through.
+ */
+describe("what crosses the payment provider", () => {
+  const stubWindow = () => {
+    const store = new Map<string, string>();
+    const order: string[] = [];
+    vi.stubGlobal("window", {
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          order.push("held");
+          store.set(k, v);
+        },
+        removeItem: (k: string) => void store.delete(k),
+      },
+      location: {
+        hash: "#/organisation/pay",
+        assign: () => void order.push("left"),
+      },
+    });
+    return { store, order };
+  };
+
+  const leave = async (a: Answers) => {
+    const { store, order } = stubWindow();
+    await leaveForTheProvider({
+      openPage: async () => ({ url: "https://provider.test/checkout" }),
+      orgId: "o_acme",
+      name: a.org,
+      seats: a.seats,
+      shape: null,
+      carry: carried(a),
+    });
+    return { raw: store.get(HELD) ?? null, order };
+  };
+
+  it("carries the job, the own-computer choice and the machine's name", async () => {
+    const { raw } = await leave(EVERYTHING);
+    const back = heldFrom(raw);
+    expect(back).not.toBeNull();
+    expect(back).toMatchObject({
+      ask: "Find and fix a failing test",
+      own: false,
+      size: "Small",
+    });
+  });
+
+  /**
+   * **Both values of `own`**, because it decides how many steps the flow
+   * has and `false` is the falsy one a dropped key is indistinguishable
+   * from. The pair is the test: an implementation that carried nothing
+   * would answer `undefined` to both, which `heldFrom` reads as *a
+   * Firetower machine* — silently putting somebody who chose their own
+   * computer back on the rented path with a step they never saw.
+   */
+  it("tells a computer of your own from a Firetower machine", async () => {
+    const own = heldFrom((await leave({ ...EVERYTHING, own: true, size: "" })).raw);
+    const rented = heldFrom((await leave({ ...EVERYTHING, own: false })).raw);
+    expect(own?.own).toBe(true);
+    expect(rented?.own).toBe(false);
+  });
+
+  /** An empty answer is still an answer, and must not come back as absent. */
+  it("carries an empty job as an empty job", async () => {
+    const back = heldFrom((await leave({ ...EVERYTHING, ask: "" })).raw);
+    expect(back?.ask).toBe("");
+  });
+
+  /**
+   * **Held before the page is told to leave.** The browser is about to go;
+   * anything written after `assign` may never run, and what is lost is the
+   * only copy of these answers.
+   */
+  it("writes the purchase down before it leaves", async () => {
+    const { order } = await leave(EVERYTHING);
+    expect(order).toEqual(["held", "left"]);
+  });
+
+  /**
+   * **A purchase made by the other writer still names its machine.**
+   *
+   * `BuyOrganisation` writes the same blob through the same
+   * `leaveForTheProvider`, and its `carry` type was written before `size`
+   * existed — so it could not pass one even in principle. The far side of
+   * its hand-off is the onboarding, because `Gate` keeps
+   * `/organisation/paid` for the flow: an unpaid administrator who paid
+   * *there* came back *here* and read *" machine, starting"* about the
+   * machine they had just bought.
+   *
+   * Two writers and one reader. The type is `Held`'s own keys now, and the
+   * flow falls back to the catalogue for a blob that still has none — so a
+   * purchase written by any build names its machine.
+   */
+  it("reads a blob that carried no machine name", async () => {
+    const back = heldFrom((await leave({ ...EVERYTHING, size: "" })).raw);
+    expect(back).not.toBeNull();
+    /* Absent rather than empty: `heldFrom` narrows a non-string away, and
+       absent is what a blob from before the key looks like. The shape code
+       is still there, which is what the catalogue is looked up by. */
+    expect(back?.size ?? "").toBe("");
+    expect(back?.ask).toBe("Find and fix a failing test");
+  });
+
+  /**
+   * The control on all four: `carried` reads the answers it claims to, and
+   * nothing else. Without it every assertion above is satisfied by a
+   * `heldFrom` that happened to echo whatever it was handed.
+   */
+  it("carries these three answers and no others", () => {
+    expect(carried(EVERYTHING)).toEqual({
+      ask: "Find and fix a failing test",
+      own: false,
+      size: "Small",
+    });
+  });
+});
