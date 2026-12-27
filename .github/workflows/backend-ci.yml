@@ -217,6 +217,62 @@ jobs:
             cat /tmp/out
             grep -q "^warning: install openssh-server && systemctl enable --now ssh" /tmp/out
           '
+      # **The download path, against a release this job stands up itself.**
+      #
+      # Everything above installs with `--from`, so until now nothing in CI
+      # went down the branch that fetches a tarball — the one every real
+      # install uses and the one that broke. A release served on the runner's
+      # own loopback is enough to walk all three of its outcomes, and no
+      # outcome depends on GitHub being up.
+      #
+      # The positive case is first and is the point: a negative assertion
+      # about an error message passes just as well against a script that
+      # cannot install anything at all.
+      - name: a worker is fetched from a release, and the two ways that fails are told apart
+        run: |
+          set -euo pipefail
+          served=/tmp/releases/download/firetower-v9.9.9
+          mkdir -p "$served"
+          cp dist/firetower-worker-linux-x86_64.tar.gz "$served/"
+          ( cd "$served" && sha256sum firetower-worker-linux-x86_64.tar.gz > SHA256SUMS )
+          # An empty release, for the 404: the tag is there and the worker for
+          # this machine is not, which is exactly what firetower-v0.94.0
+          # through v0.95.2 were.
+          mkdir -p /tmp/releases/download/firetower-v9.9.8
+          python3 -m http.server 8731 --bind 127.0.0.1 --directory /tmp/releases &
+          trap 'kill %1' EXIT
+          sleep 2
+          # `--network host`, so 127.0.0.1 in the container is this runner.
+          docker run --rm --network host -v "$PWD/install:/install:ro" ubuntu:24.04 sh -c '
+            set -e
+            apt-get update >/dev/null
+            apt-get install -y --no-install-recommends git tmux curl ca-certificates >/dev/null
+            export FIRETOWER_RELEASES=http://127.0.0.1:8731
+
+            # 1. It is there: downloaded, checksum verified, installed.
+            sh /install/worker.sh --skip-packages --version 9.9.9 > /tmp/ok 2>&1 || { cat /tmp/ok; exit 1; }
+            cat /tmp/ok
+            grep -q "Installed firetower-worker" /tmp/ok
+            ~/.firetower/worker/bin/firetower-worker --version
+
+            # 2. The release has no worker for this machine. The message has to
+            #    say where the fault is, because the person reading it over ssh
+            #    in the product cannot do anything to their machine about it.
+            rm -rf ~/.firetower
+            ! sh /install/worker.sh --skip-packages --version 9.9.8 2>/tmp/missing
+            cat /tmp/missing
+            grep -q "firetower-v9.9.8 published no firetower-worker-linux-x86_64.tar.gz" /tmp/missing
+            grep -q "Nothing on this machine needs fixing" /tmp/missing
+
+            # 3. And a release it cannot reach is a different answer. These
+            #    two were one sentence asking the customer which had happened.
+            ! FIRETOWER_RELEASES=http://127.0.0.1:1 sh /install/worker.sh --skip-packages --version 9.9.9 2>/tmp/offline
+            cat /tmp/offline
+            grep -q "could not download firetower-worker-linux-x86_64.tar.gz" /tmp/offline
+            grep -q "Check that this machine can reach it" /tmp/offline
+            ! grep -q "published no" /tmp/offline
+          '
+
       # The control plane's installer on the same bare machine: no Node, no
       # CLI, and afterwards `firetower --version` answers. Docker's installer
       # is not exercised in a container; a real VM is where that is tried.

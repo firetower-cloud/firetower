@@ -120,19 +120,55 @@ COPY --from=build /firetower /usr/local/bin/firetower
 # connection by "Install the worker", so a machine never has to reach GitHub
 # and the worker a control plane installs is the one it was released with.
 #
-# Best effort. A development build (`VERSION` unset, or a version with no
-# release yet) has none, and the installer then downloads as it would for
-# anybody — the directory is simply empty.
+# Best effort per shape, and **not** best effort for the whole set. A
+# development build has no release to fetch from and must still build; a
+# released version with nothing at all in this directory is a control plane
+# that cannot install a worker onto any machine, and it has to say so here
+# rather than once per customer.
+#
+# It used to be best effort throughout: four `curl` failures, four lines in
+# the build log, and an image that looked exactly like a good one. That is
+# how the image for 0.95.2 was hand-dispatched against a release carrying no
+# worker assets — `release.yml`'s `worker-release` had been skipped for days
+# — and `cloud.usefiretower.com` ran for four of them with an empty
+# directory here and no way to say so.
+#
+# `released` asks one positive question — is `VERSION` plain dotted digits —
+# so `0.95.2` is a release and `edge` and `0.0.0-dev` are not. The other way
+# round is a list of the values that are not releases, which is a list
+# anybody can add to without noticing this.
+#
+# Comments stay out of the `RUN` below: a `#` inside a backslash continuation
+# is a shell comment once the lines are joined, and it would take the rest of
+# the command with it.
 ARG VERSION=0.0.0-dev
 ENV FIRETOWER_WORKER_ARTIFACTS=/usr/share/firetower/workers
-RUN mkdir -p "$FIRETOWER_WORKER_ARTIFACTS" \
-    && for shape in darwin-arm64 darwin-x86_64 linux-x86_64 linux-arm64; do \
+RUN set -eu; \
+    mkdir -p "$FIRETOWER_WORKER_ARTIFACTS"; \
+    released=0; \
+    case "$VERSION" in \
+        *[!0-9.]*) ;; \
+        [0-9]*.[0-9]*.[0-9]*) released=1 ;; \
+    esac; \
+    got=0; missing=""; \
+    for shape in darwin-arm64 darwin-x86_64 linux-x86_64 linux-arm64; do \
         asset="firetower-worker-$shape.tar.gz"; \
-        curl -fsSL --retry 3 -o "$FIRETOWER_WORKER_ARTIFACTS/$asset" \
-            "https://github.com/firetower-cloud/firetower/releases/download/firetower-v$VERSION/$asset" \
-        || { rm -f "$FIRETOWER_WORKER_ARTIFACTS/$asset"; echo "no released worker for $shape at $VERSION; machines will download"; }; \
-    done \
-    && ls -la "$FIRETOWER_WORKER_ARTIFACTS"
+        if curl -fsSL --retry 3 -o "$FIRETOWER_WORKER_ARTIFACTS/$asset" \
+            "https://github.com/firetower-cloud/firetower/releases/download/firetower-v$VERSION/$asset"; then \
+            got=$((got + 1)); \
+        else \
+            rm -f "$FIRETOWER_WORKER_ARTIFACTS/$asset"; \
+            missing="$missing $shape"; \
+        fi; \
+    done; \
+    ls -la "$FIRETOWER_WORKER_ARTIFACTS"; \
+    if [ "$got" -eq 0 ] && [ "$released" -eq 1 ]; then \
+        echo "ERROR: firetower-v$VERSION has no worker for any platform, so this control plane could not install one onto any machine. Publish the release's worker assets and build again." >&2; \
+        exit 1; \
+    fi; \
+    if [ -n "$missing" ]; then \
+        echo "WARNING: no worker in this image for:$missing. Machines of those shapes download from the release instead, and are refused by name if it has none."; \
+    fi
 
 # The root key, the token, and anything else this install owns. A volume in the
 # compose file: losing it means every stored credential has to be added again.

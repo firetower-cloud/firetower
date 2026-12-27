@@ -216,9 +216,11 @@ else
     if [ -n "$VERSION" ]; then
         base="$RELEASES/download/firetower-v$VERSION"
         which="$VERSION"
+        release="firetower-v$VERSION"
     else
         base="$RELEASES/download/worker-latest"
         which="general access"
+        release="worker-latest"
     fi
     # `${ARCH}`, braced, because the ellipsis is multibyte and follows the
     # variable with nothing in between. A shell whose locale it does not
@@ -227,8 +229,46 @@ else
     # ellipsis as part of the name, and `set -u` then kills the install with
     # `ARCH?: unbound variable`. Found while testing the rolling release.
     say "Fetching firetower-worker ($which) for $OS ${ARCH}…"
-    if ! curl -fsSL --retry 3 -o "$TMP/$ASSET" "$base/$ASSET"; then
-        die "could not fetch $base/$ASSET — is there a release for this version, and is this machine online?"
+
+    # **Two failures with two different answers**, told apart so that the
+    # person reading one is not asked to work out which it was:
+    #
+    #   the release has no worker for this shape — nothing about the machine
+    #   is wrong and nothing done on it will help;
+    #
+    #   the machine could not get to the release.
+    #
+    # This message is what the control plane shows when somebody presses
+    # "Install the worker": `install.rs` runs this script over ssh and the
+    # `die` below is the whole of what the product can say about it. It used
+    # to be one line asking *is there a release for this version, and is this
+    # machine online?* — a question, put to the one person who cannot answer
+    # it. firetower-v0.94.0 to v0.95.2 were cut with no worker assets at all
+    # (see `release.yml`'s `worker-release`), so for four days every install
+    # on every platform ended in that question.
+    #
+    # **`rc` decides, and `code` only describes.** `%{http_code}` is `000` for
+    # every scheme that has no status line, so a `file://` fetch that worked
+    # perfectly reports `000` — and a first version of this read the code
+    # alone and called that unreachable, which reddened five subtests of
+    # `promote-shape.test.mjs`. Its harness serves the rolling release over
+    # `file://`, which is the one place the whole published chain is run. So:
+    # did curl manage the transfer, and only then, what did the server say
+    # about it.
+    #
+    # `-f` is what makes `rc` answer the first question on its own: without
+    # it curl exits 0 on a 404, having written the error page into the file.
+    # With it, a 404 is a non-zero exit and `-w` still reports the code.
+    rc=0
+    code="$(curl -fsSL --retry 3 -o "$TMP/$ASSET" -w '%{http_code}' "$base/$ASSET" 2>"$TMP/curl.err")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rm -f "$TMP/$ASSET"
+        if [ "$code" = 404 ]; then
+            die "$release published no $ASSET. Nothing on this machine needs fixing. Pass --version with a release that has one."
+        fi
+        said="$(tr '\n' ' ' < "$TMP/curl.err" 2>/dev/null | sed 's/  */ /g; s/^ *//; s/ *$//')"
+        [ -n "$said" ] || said="curl exited $rc"
+        die "could not download $ASSET from $base ($said). Check that this machine can reach it."
     fi
     if curl -fsSL --retry 3 -o "$TMP/SHA256SUMS" "$base/SHA256SUMS" 2>/dev/null; then
         expected="$(grep " $ASSET\$" "$TMP/SHA256SUMS" | cut -d' ' -f1 || true)"
