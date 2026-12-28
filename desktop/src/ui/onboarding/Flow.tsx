@@ -55,7 +55,12 @@ import {
 } from "~/api/generated/organization/organization";
 import { useRentMachine } from "~/api/generated/machines/machines";
 import { outcomeOf, sentenceOf } from "~/ui/BuyOrganisation";
-import { heldReturn, leaveForTheProvider, recordAndRent } from "~/ui/purchase";
+import {
+  heldReturn,
+  leaveForTheProvider,
+  recordAndRent,
+  returnedFromTheProvider,
+} from "~/ui/purchase";
 import {
   catalogueState,
   notAfterA404,
@@ -82,13 +87,14 @@ import { useSignAgentIn } from "~/api/generated/agents/agents";
 import { useCreateAccount, useUpdateAccount } from "~/api/generated/accounts/accounts";
 import { useAgents, why } from "~/data";
 import { isReady } from "~/components/HostReadiness";
-import { carried, factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
+import { carried, factsFor, saidSoFar, type Answers } from "~/ui/onboarding/answers";
 import { finish } from "~/ui/onboarding/finish";
 import { connectAgent } from "~/ui/onboarding/connect-agent";
 import { connectComputer } from "~/ui/onboarding/connect-computer";
 import { workerDidNotInstall } from "~/ui/onboarding/onboarding-copy";
 import { parseDestination } from "~/api/environments";
 import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
+import { openingAt, type Opening, type Organisation } from "~/ui/onboarding/resume";
 import { chosenAgentKind, offeredAgents } from "~/ui/onboarding/agents";
 import { alreadyHeld, offeredRepos } from "~/ui/onboarding/repositories";
 
@@ -111,6 +117,7 @@ const FALLBACK_HOST = {
 export function Flow({
   start = "where",
   email = "",
+  paid = null,
   onSignOut,
   onLanded,
 }: {
@@ -125,6 +132,21 @@ export function Flow({
   start?: Step;
   /** The account's own address, which pre-fills the billing one. */
   email?: string;
+  /**
+   * The organisation this account is already in, where there is nothing
+   * left to pay on it.
+   *
+   * **What places somebody who reloads the provider's return address.**
+   * `Gate` reads it from `useGate`, which reads it off the same membership
+   * row the rail names. `null` for a first-time signup, who is in no
+   * organisation, and `null` for one that owes a subscription — so the
+   * only person it moves is the one it is for. See
+   * `onboarding/resume.ts`, which is where it is spent.
+   *
+   * Defaulted, because the dev preview mounts this flow without a `Gate`
+   * in front of it and has no organisation to hand it.
+   */
+  paid?: Organisation | null;
   onSignOut: () => void;
   /**
    * Out of the flow and into the product.
@@ -137,8 +159,7 @@ export function Flow({
   onLanded: () => void;
 }) {
   /**
-   * **A browser coming back from the provider opens on `pay`, not on
-   * `where`.**
+   * **Where this browser opens, decided before the first render.**
    *
    * The resume below is an effect, so it cannot run before the first
    * render — and that render used to be `start`, which is step 1. Somebody
@@ -146,30 +167,35 @@ export function Flow({
    * while their payment was being recorded behind it, and only jumped
    * forward once the write came back. On a slow record that is the wrong
    * screen for as long as it takes; on a failed one it is the wrong screen
-   * followed by a refusal about a step they are not on.
+   * followed by a refusal about a step they are not on. So it is read in a
+   * ref, which is on the window before React renders anything.
    *
-   * `pay` is the step they were on when they left, it is the step the
-   * refusal belongs to, and it is the only step where `payState` means
-   * anything. `heldReturn()` is the same two-condition check the effect
-   * makes — the return address *and* a held purchase — so this cannot put
-   * somebody on `pay` who merely typed the URL.
+   * **What it is read *from* is `resume.ts`, and that is the fix here.**
+   * This asked `heldReturn()` — the return address *and* a held purchase —
+   * and used it as the whole answer to *where is this person*. The blob is
+   * single-use: `recordAndRent` clears it once the subscription is
+   * recorded, which must stay, because a stale held purchase is how
+   * somebody gets charged twice. The address is permanent. So a reload
+   * after a successful purchase had the address, no blob, and fell through
+   * to step 1 — a customer who had just paid, back at *Where should your
+   * agents run?* and refused by Firetower Cloud if they walked forward.
+   *
+   * `openingAt` asks each half for what it can answer: the blob for
+   * *is there a payment to record*, and the organisation for *where is
+   * this person*. Somebody on the return address whose organisation is
+   * paid for is past `pay` whether or not a blob survived.
    */
-  const held = useRef<ReturnType<typeof heldReturn>>(undefined as never);
-  if (held.current === (undefined as never)) held.current = heldReturn();
-  const [step, setStep] = useState<Step>(() => (held.current ? "pay" : start));
-  const [answers, setAnswers] = useState<Answers>(() =>
-    held.current
-      ? {
-          ...NOTHING,
-          orgId: held.current.orgId,
-          org: held.current.name,
-          seats: held.current.seats,
-          shape: held.current.shape ?? "",
-          size: held.current.size ?? "",
-          own: held.current.own ?? NOTHING.own,
-        }
-      : NOTHING,
-  );
+  const opening = useRef<Opening>(undefined as never);
+  if (opening.current === (undefined as never)) {
+    opening.current = openingAt({
+      start,
+      returned: returnedFromTheProvider(),
+      held: heldReturn(),
+      paid,
+    });
+  }
+  const [step, setStep] = useState<Step>(() => opening.current.step);
+  const [answers, setAnswers] = useState<Answers>(() => opening.current.answers);
   const answer = (patch: Partial<Answers>) => setAnswers((a) => ({ ...a, ...patch }));
 
   const { own } = answers;
@@ -211,27 +237,6 @@ export function Flow({
    * somebody's answer under them, and answering a question they have
    * already answered differently.
    */
-  /**
-   * **The chosen machine's name, from the catalogue where the blob did not
-   * carry one.**
-   *
-   * `size` rides across the provider in the held purchase, and a blob
-   * written before that key existed — or by a build that did not know about
-   * it — has only `shape`, the code. The code is enough: the catalogue is
-   * what named it in the first place. Without this the facts card read
-   * *" machine, starting"* and the `where` summary row vanished, for
-   * somebody who had just paid.
-   *
-   * **A fallback and not the source.** `where` takes the name at the moment
-   * of choosing because *the row they pressed is the row they saw*, and a
-   * price list that moved under a resumed purchase must not rename the
-   * machine on the receipt. So what was carried wins, and this answers only
-   * when nothing was.
-   */
-  const named =
-    answers.size || shapes.find((s) => s.code === answers.shape)?.displayName || "";
-  const shown = named === answers.size ? answers : { ...answers, size: named };
-
   const first = shapes[0];
   useEffect(() => {
     if (!first || answers.shape || answers.own) return;
@@ -288,7 +293,9 @@ export function Flow({
      is drawn — see the resume — and a screen that says *summary* for one
      render shows a live **Continue to Stripe** over a payment already
      made. */
-  const [payState, setPayState] = useState<PayState>(held.current ? "finishing" : "summary");
+  const [payState, setPayState] = useState<PayState>(
+    opening.current.recording ? "finishing" : "summary",
+  );
   const [whyRefused, setWhyRefused] = useState<string | null>(null);
 
   const buy = async () => {
@@ -678,6 +685,38 @@ export function Flow({
       onForward: () => go(next("computer", true)),
     });
   };
+
+  /**
+   * **The chosen machine's name, from the catalogue where nothing carried
+   * one.**
+   *
+   * `size` rides across the provider in the held purchase, and a blob
+   * written before that key existed — or by a build that did not know about
+   * it — has only `shape`, the code. The code is enough: the catalogue is
+   * what named it in the first place. Without this the facts card read
+   * *" machine, starting"* and the `where` summary row vanished, for
+   * somebody who had just paid.
+   *
+   * **And `shape` is itself absent for a resumed flow**, which is the
+   * second source below. A browser that reloaded the return address has no
+   * held purchase to read either key off — the subscription is recorded and
+   * the blob is spent — but the machine it bought is on the fleet, with the
+   * shape it was rented under on its lease. `useListHosts` is already being
+   * read at `agent`, which is where that person lands.
+   *
+   * **Fallbacks and not the source, in that order.** `where` takes the name
+   * at the moment of choosing because *the row they pressed is the row they
+   * saw*, and a price list that moved under a resumed purchase must not
+   * rename the machine on the receipt. So what was carried wins, then what
+   * was chosen, then what is actually rented — each answering only when
+   * everything in front of it is absent.
+   */
+  const leased = hosts.data?.find((h) => h.lease)?.lease?.shape ?? "";
+  const named =
+    answers.size ||
+    shapes.find((s) => s.code === (answers.shape || leased))?.displayName ||
+    "";
+  const shown = named === answers.size ? answers : { ...answers, size: named };
 
   /* Both derivations are `answers.ts`'s, which has no React in it so the
      tables can be asserted whole. All this adds is where each row goes back

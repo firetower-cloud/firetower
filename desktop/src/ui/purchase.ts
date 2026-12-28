@@ -92,17 +92,45 @@ export type Held = {
 export const HELD = "firetower.buying-an-organisation";
 
 /**
- * The purchase this browser left with, if it has just come back from paying.
+ * Whether this browser is on the address the provider sends somebody to
+ * **after a payment succeeded**.
+ *
+ * Half of [`heldReturn`], named on its own because the two halves are not
+ * the same kind of fact and only one of them is spent.
+ *
+ * **This one is permanent.** It survives a reload, a bookmark and a second
+ * tab, and all it says is *a payment happened here*. The held purchase
+ * below says *which* payment, and is gone the moment that payment is
+ * recorded. Reading the pair as one answer is what stranded somebody who
+ * reloaded after a successful purchase: the address was still true, the
+ * blob was spent, and the flow read the pair as *no payment* and put them
+ * back on step 1. See `onboarding/resume.ts`, which asks each half for what
+ * it can actually answer.
+ */
+export function returnedFromTheProvider(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.location.hash.startsWith("#/organisation/paid");
+}
+
+/**
+ * The purchase this browser left with, if it has just come back from paying
+ * **and that payment has not been recorded yet**.
  *
  * Two conditions and **both are required**. The address says a payment
  * succeeded; the held purchase says which one, and is the only thing that
  * survives the browser leaving this origin. Either alone is somebody who
  * arrived another way, and finishing a purchase for them would record a
  * payment that may not exist.
+ *
+ * **It answers one question: is there a purchase to finish.** It is
+ * deliberately consumable — `recordAndRent` clears the blob — and that is
+ * what stops a second visit recording a payment twice. It is therefore not
+ * an answer to *where is this person in the flow*, which stays true after
+ * the purchase is finished; [`returnedFromTheProvider`] and the
+ * organisation itself are what answer that.
  */
 export function heldReturn(): Held | null {
-  if (typeof window === "undefined") return null;
-  if (!window.location.hash.startsWith("#/organisation/paid")) return null;
+  if (!returnedFromTheProvider()) return null;
   return heldFrom(window.sessionStorage?.getItem(HELD) ?? null);
 }
 
@@ -221,7 +249,11 @@ export async function leaveForTheProvider({
  *
  * The held blob is cleared only once the subscription is recorded, so a
  * second visit does not try to finish somebody else's purchase — and a
- * failure leaves it in place, because the purchase is not finished.
+ * failure leaves it in place, because the purchase is not finished. **That
+ * is the whole of what clearing it decides**, and it is not where somebody
+ * is in the flow: the blob is gone and the organisation is paid for, which
+ * is a state the onboarding has to be able to open in. `onboarding/resume.ts`
+ * is where that is answered, from the organisation rather than from this.
  *
  * A refusal from `record` is thrown. Declined and unreachable are different
  * sentences and the caller's `outcomeOf` is what tells them apart.

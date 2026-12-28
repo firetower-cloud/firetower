@@ -1516,11 +1516,41 @@ const server = createServer(async (req, res) => {
     }
     /* The heal: the organisation already written by an interrupted
        purchase, handed back rather than duplicated. */
+    /* **What they called it is what it is called from here on**, which the
+       fixture used to drop: it answered `ORG.name` whatever was sent, so
+       `/auth/me` kept saying *Acme* about an organisation somebody had just
+       named in a form. Nothing noticed, because nothing read the name back
+       off the server — and a resumed flow does, since the held blob that
+       used to carry it is spent by then. `__reset` puts it back. */
+    const named = await read(req);
+    if (typeof named?.name === "string" && named.name.trim()) ORG.name = named.name.trim();
     bought = bought ?? "unpaid";
     return json(res, { orgId: ORG.id, name: ORG.name });
   }
   const checkout = /^\/api\/v1\/organizations\/([^/]+)\/checkout-session$/.exec(path);
   if (req.method === "POST" && checkout) {
+    /* **An organisation that is already paid for cannot be sent to pay
+       again**, which is Firetower Cloud's refusal and not this mock's
+       invention: `409 already_subscribed` upstream, which
+       `api::selling::translate` passes through as a 400 carrying the
+       sentence. Pinned byte for byte in
+       `crates/ft-server/src/api/selling/tests.rs`.
+
+       **It is here because its absence hid a dead end.** Reloading the
+       return address after a successful purchase put somebody back on step
+       1 of the onboarding; walking forward from there reaches this call,
+       and a mock that answered with a checkout URL let the harness sail
+       past the screen a customer is stuck on. */
+    if (bought === "paid") {
+      return json(
+        res,
+        {
+          code: "InvalidRequest",
+          message: "This organisation already has a subscription. Nothing was charged.",
+        },
+        400,
+      );
+    }
     /* **The provider's page, and it is this mock's own address rather than
        the app's.** The hand-off has to be a real document load or it is not
        the thing being tested: `window.location.assign` to the same origin

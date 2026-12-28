@@ -174,11 +174,21 @@ export type Fact = { text: string; ok: boolean; wait?: boolean };
  * *starting* or *ready* rather than simply named, because by then something
  * is actually being waited for. A computer of your own never says either:
  * it is theirs, and it is on or it is not.
+ *
+ * **A machine with no name gets no line**, which is `saidSoFar`'s rule one
+ * section up — a row appears because something is known, not because a
+ * screen was walked past. Every sentence here is built by putting the name
+ * in front of a word, so an empty one reads *" machine, starting"*: a
+ * leading space where the machine somebody paid for should be. The states
+ * that produce it are real — a catalogue that has not answered, and a
+ * resumed flow naming the machine off the fleet a render later — and in
+ * both of them the honest card says nothing yet rather than something
+ * broken.
  */
 export function factsFor(step: Step, a: Answers, order: readonly Step[]): Fact[] {
   const at = order.indexOf(step);
   const facts: Fact[] = [];
-  if (at >= order.indexOf("pay")) {
+  if (at >= order.indexOf("pay") && (a.own || a.size)) {
     if (a.own) {
       facts.push({ text: YOUR_OWN_COMPUTER, ok: true });
     } else if (at > order.indexOf("pay")) {

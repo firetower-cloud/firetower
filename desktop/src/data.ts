@@ -428,6 +428,27 @@ export function useGate(): {
    * says, and `crate::billing::paywall` is what actually holds the line.
    */
   unpaid: { orgId: string; name: string } | null;
+  /**
+   * The organisation this account is in, where **there is nothing left to
+   * pay on it** — the other side of the one question [`unpaid`] reads.
+   *
+   * `null` for somebody in no organisation, and `null` for an organisation
+   * that owes a subscription. Not `null` on a self-hosted Firetower, where
+   * nothing is sold and so nothing is owed: that is the honest answer to
+   * the question as asked, and the branch that reads it is behind
+   * `billingUrl` and the provider's return address, neither of which a
+   * self-hoster has.
+   *
+   * **Not role-scoped, where `unpaid` is.** Whether a subscription exists
+   * is a fact about the organisation; who may *buy* one is a fact about the
+   * person, and that is what puts `administered()` behind the other field.
+   *
+   * `Gate` hands it to the onboarding, which is where somebody reloading
+   * the provider's return address after a successful purchase is placed —
+   * past `pay`, because that is what is true of them. See
+   * `onboarding/resume.ts`.
+   */
+  paid: { orgId: string; name: string } | null;
   email: string;
   ready: boolean;
 } {
@@ -494,6 +515,12 @@ export function useGate(): {
     me.data?.mustSubscribe && here?.role === "admin"
       ? { orgId: here.id, name: here.name }
       : null;
+  /* **Read off the same membership row** and against the same field, so
+     the two cannot both be null for somebody who is plainly one or the
+     other. An organisation this session is acting in, with `mustSubscribe`
+     false, has been paid for — or is on a deployment that sells nothing,
+     which is the same answer to *is anything outstanding*. */
+  const paid = here && !me.data?.mustSubscribe ? { orgId: here.id, name: here.name } : null;
   /**
    * **Not asked while the no-organisation door is up**, and that is a
    * requirement rather than an optimisation.
@@ -556,6 +583,7 @@ export function useGate(): {
     locked: !!me.data?.user?.mustChangePassword,
     memberless,
     unpaid,
+    paid,
     /* The address on this account, which both of the door's sentences name.
        Empty where there is none — `create_first_admin` is the one path in the
        product that makes an account without one. */

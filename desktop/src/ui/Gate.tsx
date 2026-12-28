@@ -112,7 +112,7 @@ export function Gate({
   onForgot: () => void;
   children: React.ReactNode;
 }) {
-  const { setup, locked, memberless, unpaid, email, ready } = useGate();
+  const { setup, locked, memberless, unpaid, paid, email, ready } = useGate();
   /* Unauthenticated, and about the deployment rather than about any
      organisation — so it is the one read the door below may make.
 
@@ -331,6 +331,17 @@ export function Gate({
       return (
         <Flow
           email={email}
+          /* **Where somebody who reloads this address belongs**, which is a
+             question about the organisation and not about the held
+             purchase: the blob is spent the moment the subscription is
+             recorded, and reloading used to drop a paying customer back on
+             step 1 with no way forward. `onboarding/resume.ts` is the
+             decision; this is the fact it is made from, and it comes from
+             `useGate` so that it is the same organisation the rail names.
+
+             `null` for the memberless person this branch's other term is
+             for, so nothing changes for a first-time signup. */
+          paid={paid}
           onSignOut={onForgot}
           /* **A reload, as `onDone` below is and for its reason.** The
              organisation, the subscription, the agent account and

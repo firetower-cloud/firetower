@@ -42,7 +42,13 @@
  *      state the step only gained when it started taking more than one:
  *      what landed stays imported, nobody is moved on, and pressing again
  *      does not ask the server for a repository it has already made.
- *   8. The other half of the agent step: a pasted token, where an account
+ *   8. **A purchase driven end to end and then reloaded.** The product
+ *      writes the held blob and the product clears it, so what the reload
+ *      meets is the state the product actually leaves: the return address,
+ *      no blob, a paid organisation. It opened at step 1 for that person —
+ *      a customer who had just been charged — and walking forward was
+ *      refused by Firetower Cloud.
+ *   9. The other half of the agent step: a pasted token, where an account
  *      *should* be created.
  *
  * `channel: "chrome"` for `shoot.mjs`'s reason: it drives the Chrome
@@ -133,6 +139,10 @@ const look = () =>
       marks: seg ? seg.querySelectorAll('svg[data-mark="agent"]').length : 0,
       ids: [...s.querySelectorAll("[data-testid]")].map((e) => e.getAttribute("data-testid")),
       count: text("ob-count"),
+      /* What the browser is still holding from the hand-off, which is the
+         thing section 7 is about: it is written before leaving this origin
+         and cleared once the subscription is recorded. */
+      held: window.sessionStorage.getItem("firetower.buying-an-organisation"),
       /* The facts card's title, which held the promise for the whole flow. */
       factsTitle: s.querySelector('[data-testid="ob-facts"] b')?.innerText ?? null,
       /* The receipt, cell by cell rather than as one blob, so an assertion
@@ -169,10 +179,26 @@ await page.addInitScript(
   ([registry, held]) => {
     window.localStorage.setItem("firetower.servers", registry);
     window.localStorage.setItem("firetower.scope", "o_1");
-    window.sessionStorage.setItem("firetower.buying-an-organisation", held);
+    /* **Seeded on every document, except where a section is driving the
+       real hand-off.** This runs before each load, so a blob the product
+       has just cleared comes straight back — which is what the whole flow
+       wants when the round trip is being stood in for, and exactly what
+       must not happen when the thing under test is a reload *after* the
+       blob was spent. The flag lives in `localStorage`, so it survives the
+       reload it is there for. */
+    if (window.localStorage.getItem("shoot.hold-the-purchase") !== "no") {
+      window.sessionStorage.setItem("firetower.buying-an-organisation", held);
+    }
   },
   [REGISTRY, HELD],
 );
+
+/** Whether the harness stands in for the hand-off, or the product does it. */
+const seedTheHeldPurchase = (on) =>
+  page.evaluate(
+    (v) => window.localStorage.setItem("shoot.hold-the-purchase", v),
+    on ? "yes" : "no",
+  );
 
 /* ── 1 · The top of the flow: where, then pay ─────────────────────────
    `#/organisation/pay` with a memberless cloud account is `Gate`'s own
@@ -196,6 +222,18 @@ ok(
 );
 ok(first?.text.includes("They need a computer that stays on."), "and says why they need one");
 ok(!/first job|What should we do/i.test(first?.text ?? ""), "nothing asks for a first job");
+
+/* **No Back on the first step, and this is the screen that proves why.**
+
+   It drew one, and the chevron went to `sign` — `Connect`'s step, which
+   `Flow` has no body for — so a customer pressing the first control on the
+   first screen got an empty card with nothing on it to leave by. It was
+   true of `task` while `task` was first; `where` is what everybody sees.
+
+   Driven rather than asserted in a table because the table and the header
+   are two files and a chevron can be right in one and drawn by the other.
+   Mutation: restore `at(step, own) > 0` in `hasBack` and this reddens. */
+ok(!first?.ids.includes("ob-back"), "the first step draws no Back");
 
 /* **The catalogue, read in the same pass.** Every figure below is checked
    against what the server actually answered rather than against a number
@@ -248,6 +286,10 @@ console.log("\nthe pay card");
 const pay = await look();
 ok(pay?.step === "pay", `Continue goes to pay (${pay?.step})`);
 ok(pay?.count === "2 of 4", `which is step 2 of 4 (${pay?.count})`);
+/* **And the step after it does draw one**, so the check above is about the
+   front of the flow rather than about a chevron that stopped appearing
+   anywhere. It is pressed further down. */
+ok(pay?.ids.includes("ob-back"), "the step after it does draw Back");
 
 /* **The figures, against the catalogue and against the plan.** The machine's
    two are the catalogue's own; the seat's is the plan's $15. Nothing here
@@ -520,7 +562,114 @@ await page.getByTestId("ob-open").click();
 await page.waitForTimeout(2000);
 ok(started.length === 0, `no session is started by finishing (${started.length})`);
 
-/* ── 7 · The two outcomes that are not a list ─────────────────────────── */
+/* ── 7 · A purchase driven end to end, and the reload after it ─────────
+
+   **The defect this is here for.** The flow decided where to open from
+   `heldReturn()` — the return address *and* a held purchase. The address is
+   permanent; the blob is single-use, cleared by `recordAndRent` the moment
+   the subscription is recorded, and that clearing has to stay, because a
+   stale held purchase is how somebody gets charged twice. So the first
+   arrival spent the token and a **reload of the same URL** fell through to
+   step 1: a customer who had just paid, back at *Where should your agents
+   run?*, and refused by Firetower Cloud when they walked forward —
+   *This organisation already has a subscription. Nothing was charged.*
+
+   Every other section stands the hand-off in by seeding the blob. This one
+   does not: the product writes it, the product clears it, and what is
+   checked is the state the product actually leaves behind. That is the
+   only arrangement in which the reload means anything. */
+
+console.log("\na purchase from the top, through the provider and back");
+await scene("cloud");
+await seedTheHeldPurchase(false);
+await page.goto(`${WEB}/#/organisation/pay`);
+await page.reload({ waitUntil: "networkidle" });
+await page.waitForTimeout(1200);
+
+ok((await look())?.step === "where", "a fresh signup starts at the top");
+await page.getByTestId(`ob-size-${priced.code}`).click();
+await page.waitForTimeout(200);
+await page.getByTestId("ob-continue").click();
+await page.waitForTimeout(600);
+ok((await look())?.step === "pay", "and reaches pay");
+
+/* The name is typed rather than assumed, because what the reload has to
+   bring back is **theirs** — the server's record of it, since the blob
+   that used to carry it is spent by then. */
+const THEIRS = "Kevin's Firetower";
+await page.getByTestId("ob-org").fill(THEIRS);
+await page.waitForTimeout(150);
+await page.getByTestId("ob-continue").click();
+/* Out to the stand-in provider on another origin and back, which is a real
+   document load each way — `leaveForTheProvider` writes the blob, the page
+   leaves, and `#/organisation/paid` is a fresh document. */
+await page.waitForTimeout(5000);
+
+const arrival = await look();
+ok(arrival?.step === "agent", `the purchase lands past pay (${arrival?.step})`);
+ok(arrival?.held === null, "and the held purchase is spent, as it must be");
+const recorded = await (await page.request.get(`${API}/api/v1/auth/me`)).json();
+ok(recorded?.mustSubscribe === false, "the subscription is recorded");
+ok(
+  recorded?.organizations?.[0]?.name === THEIRS,
+  `and the organisation is the one they named (${recorded?.organizations?.[0]?.name})`,
+);
+await shot("7-paid-first-arrival");
+
+/* ── and the reload, which is the bug ──────────────────────────────── */
+
+console.log("\nreloading #/organisation/paid with the purchase already made");
+await page.reload({ waitUntil: "networkidle" });
+await page.waitForTimeout(1500);
+
+const again = await look();
+ok(again?.held === null, "there is no held purchase to resume from");
+/* **The assertion.** Past `pay`, not at `where`. Stated as the position in
+   the order rather than as a step name, so a flow that opened on some
+   other screen behind the payment would still fail it. */
+const PAST_PAY = ["agent", "code", "ready", "computer"];
+ok(
+  PAST_PAY.includes(again?.step ?? ""),
+  `a reload opens past pay rather than at step 1 (${again?.step})`,
+);
+ok(again?.step !== "where", `and specifically not back at where (${again?.step})`);
+ok(again?.count === "3 of 4", `the counter agrees (${again?.count})`);
+
+/* **And it knows whose Firetower it is**, from the organisation rather than
+   from the blob: the `pay` row carries the name they typed. */
+ok(
+  again?.text.includes(THEIRS),
+  `the organisation they named is on screen (${again?.text.slice(0, 60).replace(/\n/g, " ")})`,
+);
+/* **The machine is named**, from the lease on the fleet, because nothing
+   carried the name across. `" machine, starting"` with a leading space is
+   the state this replaces, and it is the exact string a customer saw about
+   a machine they had just bought. */
+ok(
+  !/(^|\n)\s+machine,/.test(again?.text ?? ""),
+  "and no unnamed machine on the facts card",
+);
+await shot("7b-paid-after-reload");
+
+/* **There is a way on, and it is not the way back through the payment.**
+   Walking forward from step 1 reached `checkout-session`, which Firetower
+   Cloud refuses for an organisation that already has a subscription. The
+   mock answers that refusal now; nothing on this screen should be asking
+   for it. */
+ok(
+  !again?.text.includes("already has a subscription"),
+  "nothing is refusing them about a payment already made",
+);
+ok(
+  (again?.ids ?? []).some((i) => i === "ob-connect" || i === "ob-later" || i === "ob-token"),
+  `and the step they are on can be finished (${(again?.ids ?? []).join() || "nothing"})`,
+);
+
+/* Back to standing the hand-off in, which is what the sections below
+   expect. */
+await seedTheHeldPurchase(true);
+
+/* ── 8 · The two outcomes that are not a list ─────────────────────────── */
 
 for (const [s, want, says] of [
   ["no-remote-repos", "ob-no-repos", "a host with none says so"],
@@ -541,7 +690,7 @@ for (const [s, want, says] of [
   await shot(`6-${s}`);
 }
 
-/* ── 8 · An import that refuses halfway ───────────────────────────────
+/* ── 9 · An import that refuses halfway ───────────────────────────────
    The step takes a selection now, so *all of them failed* and *some of
    them failed* are different states. `import-refused-after-one` lets the
    first through and refuses the rest, which is the only scene that can
@@ -608,7 +757,7 @@ ok(
   "with nothing in the imported list twice",
 );
 
-/* ── 9 · The other half of the agent step ─────────────────────────────
+/* ── 10 · The other half of the agent step ─────────────────────────────
    Codex above is the device-code path. This is the one that pastes a
    token, and it is where an account *should* be created — so that
    "Connect makes no second account" is about the path that already has

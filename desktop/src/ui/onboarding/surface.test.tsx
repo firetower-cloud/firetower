@@ -61,8 +61,25 @@ describe("the header", () => {
     expect(html).toContain('class="mk"');
   });
 
+  /**
+   * Drawn at `pay` and not at `where`: the first step this flow draws has
+   * no Back, so there is no glyph on it to name. See `steps.ts`'s `FIRST`.
+   */
   it("names the back control for a screen reader, since it is a glyph", () => {
-    expect(draw("where")).toContain(`aria-label="${copy.BACK}"`);
+    expect(draw("pay")).toContain(`aria-label="${copy.BACK}"`);
+  });
+
+  /**
+   * **And the first step a customer sees has no way back to a blank one.**
+   *
+   * Beside the table above rather than folded into it: that test compares
+   * the header against `hasBack`, so a `hasBack` that drifted would move
+   * both halves together and stay green. This names the screen.
+   */
+  it("draws no Back on the first step", () => {
+    for (const own of [false, true]) {
+      expect(draw("where", own)).not.toContain('data-testid="ob-back"');
+    }
   });
 });
 

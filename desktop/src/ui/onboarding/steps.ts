@@ -69,15 +69,42 @@ export function orderFor(own: boolean): readonly Step[] {
   return own ? ORDER_OWN : ORDER_CLOUD;
 }
 
+/**
+ * **The first step this flow draws**, which is not the first step of the
+ * order.
+ *
+ * `sign` is index 0 of both orders and `Flow` draws no body for it: it
+ * happens before a session exists, in `Connect`, on the far side of
+ * authentication. It is in the orders because the scene, the counter and
+ * the positions are written against the whole flow — and it is not
+ * somewhere this flow can send anybody.
+ *
+ * Named rather than left as the `0` the two functions below used to clamp
+ * to. *The front of the order* and *the front of this flow* were the same
+ * answer while a step sat between them, and they stopped being the same
+ * answer when `task` was deleted and `where` moved to index 1. Both read
+ * this now, so there is one place that knows which step is the front.
+ */
+export const FIRST: Step = "where";
+
 /** Where this step sits in its order, or -1 for `landed`, which is in neither. */
 export function at(step: Step, own: boolean): number {
   return orderFor(own).indexOf(step);
 }
 
-/** The step before this one, or `sign` at the front. Never leaves the order. */
+/**
+ * The step before this one, and **never a step this flow does not draw**.
+ *
+ * Clamped to [`FIRST`] rather than to index 0: behind `where` is `sign`,
+ * which belongs to `Connect`, and answering it here is what put a customer
+ * on a blank screen. `where` is therefore a fixed point, as `ready` is at
+ * the other end — there is nowhere before the front — and so are `sign`
+ * and `landed`, which are not in this flow's walk at all.
+ */
 export function previous(step: Step, own: boolean): Step {
   const order = orderFor(own);
-  return order[Math.max(0, at(step, own) - 1)];
+  const i = at(step, own);
+  return i <= at(FIRST, own) ? step : order[i - 1];
 }
 
 /** The step after this one, or this one at the end. */
@@ -92,8 +119,18 @@ export function next(step: Step, own: boolean): Step {
  *
  * Three steps never have one — `agent`, `computer` and `ready` — because by
  * then something has been bought, connected or started and going back would
- * be a lie about what can be undone. `sign` has none because there is
- * nowhere behind it.
+ * be a lie about what can be undone. [`FIRST`] has none because there is
+ * nowhere behind it, and neither has `sign`, which is behind it.
+ *
+ * ## The front moved, and the condition did not
+ *
+ * It read `at > 0` — *is there anything behind this in the order* — and
+ * that agreed with *is there anywhere this flow can go back to* only while
+ * `task` sat between `sign` and the first drawn step. Deleting `task` made
+ * `where` index 1, so the chevron appeared on the first thing a customer
+ * sees and took them to `sign`, which `Flow` draws no body for: an empty
+ * screen with no way off it. The condition was right about the order and
+ * answering a different question.
  *
  * ## The asymmetry dissolved when `task` went, and that is a behaviour change
  *
@@ -114,7 +151,12 @@ export function next(step: Step, own: boolean): Step {
  * somebody can read and reverse rather than a silent drift.
  */
 export function hasBack(step: Step, own: boolean): boolean {
-  return at(step, own) > 0 && step !== "agent" && step !== "computer" && step !== "ready";
+  return (
+    at(step, own) > at(FIRST, own) &&
+    step !== "agent" &&
+    step !== "computer" &&
+    step !== "ready"
+  );
 }
 
 /**

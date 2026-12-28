@@ -16,6 +16,15 @@
  * orders do and do not agree about is asserted in as many words rather than
  * left to be noticed.
  *
+ * ## Back is gone from the first step, and this file is where that is recorded
+ *
+ * `where` drew a chevron that went to `sign` — a step `Flow` has no body
+ * for, so the screen was blank and had nothing on it to leave by. That was
+ * true of `task` while `task` was first and nobody reported it; `where` is
+ * the first thing a customer sees. [`FIRST`] is what the Back table and the
+ * walk below are now written against, so the front of the flow is one name
+ * rather than an index repeated in three places.
+ *
  * ## The asymmetry is gone, and this file is where that is recorded
  *
  * `code` used to have a Back on the cloud path and none on the own path.
@@ -29,6 +38,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  FIRST,
   ORDER_CLOUD,
   ORDER_OWN,
   at,
@@ -138,7 +148,7 @@ describe("the Back chevron", () => {
   it("appears on the same steps in both orders", () => {
     expect(table(false, (s) => hasBack(s, false))).toEqual({
       sign: false,
-      where: true,
+      where: false,
       pay: true,
       agent: false,
       code: true,
@@ -146,13 +156,37 @@ describe("the Back chevron", () => {
     });
     expect(table(true, (s) => hasBack(s, true))).toEqual({
       sign: false,
-      where: true,
+      where: false,
       pay: true,
       computer: false,
       agent: false,
       code: true,
       ready: false,
     });
+  });
+
+  /**
+   * **THE FIRST STEP — the one a customer can actually press, and the
+   * reason this table changed.**
+   *
+   * `where` had a chevron and it went to `sign`, which `Flow` draws no body
+   * for: a blank card with no control on it and no way off. It was true of
+   * `task` before the step was deleted and nobody reached it; `where` is
+   * the first thing on screen, so everybody does.
+   *
+   * Asserted against [`FIRST`] rather than against the name, so that moving
+   * the front of the flow moves this with it rather than leaving a number
+   * behind. Mutation: restore `at(step, own) > 0` in `hasBack` and this
+   * reddens on both orders.
+   */
+  it("never draws one on the first step this flow draws", () => {
+    for (const own of [false, true]) {
+      expect([own, FIRST, hasBack(FIRST, own)]).toEqual([own, FIRST, false]);
+      /* And the step after it does, so the mutation above is the only thing
+         this can be reading — a `hasBack` that answered false everywhere
+         would pass the line above on its own. */
+      expect(hasBack(next(FIRST, own), own)).toBe(true);
+    }
   });
 
   /**
@@ -198,18 +232,46 @@ describe("moving between steps", () => {
     }
   });
 
-  it("walks back through the whole of either order", () => {
+  /**
+   * **Back through the steps this flow draws, which starts at [`FIRST`] and
+   * not at `sign`.**
+   *
+   * `sign` is `Connect`'s, on the far side of authentication, so it is a
+   * step this walk can never arrive at — the slice below starts one later
+   * than it used to for exactly that reason.
+   */
+  it("walks back through every step this flow draws", () => {
     for (const own of [false, true]) {
-      const order = orderFor(own);
+      const order = orderFor(own).slice(at(FIRST, own));
       expect(order.slice(1).map((s) => previous(s, own))).toEqual([...order.slice(0, -1)]);
     }
   });
 
-  /** Neither end runs off the order; both are fixed points. */
+  /**
+   * **Nothing this flow draws goes back to `sign`.**
+   *
+   * The property behind the walk above, and the one that holds whatever the
+   * orders become: `Flow` has no body for `sign`, so answering it from
+   * anywhere is a blank screen. Mutation: restore `Math.max(0, …)` in
+   * `previous` and `where` answers `sign` again.
+   */
+  it("never answers a step this flow draws no body for", () => {
+    for (const own of [false, true]) {
+      for (const step of orderFor(own).slice(at(FIRST, own))) {
+        expect([step, previous(step, own)]).toEqual([step, expect.not.stringMatching(/^sign$/)]);
+      }
+    }
+  });
+
+  /** Neither end runs off the flow; both are fixed points. */
   it("stops at both ends", () => {
     for (const own of [false, true]) {
-      expect(previous("sign", own)).toBe("sign");
+      expect(previous(FIRST, own)).toBe(FIRST);
       expect(next("ready", own)).toBe("ready");
+      /* `sign` and `landed` are outside the walk rather than at its edges,
+         and both answer themselves rather than stepping into it. */
+      expect(previous("sign", own)).toBe("sign");
+      expect(previous("landed", own)).toBe("landed");
     }
   });
 

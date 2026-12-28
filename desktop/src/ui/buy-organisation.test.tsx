@@ -459,6 +459,95 @@ describe("somebody who already has the organisation they paid for", () => {
   });
 });
 
+/* ── 3d · The same address, reloaded ────────────────────────────────── */
+
+/**
+ * **Reloading `#/organisation/paid` after the purchase is recorded.**
+ *
+ * The one state the section above could not reach, and the one a customer
+ * reached on 0.96.0. The flow decided where to open from `heldReturn()` —
+ * the address **and** the held blob — and `recordAndRent` clears the blob as
+ * soon as the subscription is written, which it must, because a stale held
+ * purchase is how somebody gets charged twice.
+ *
+ * So the second load had the same address, no blob, and fell through to
+ * step 1: *Where should your agents run?*, shown to somebody whose card had
+ * just been charged. Walking forward from there reaches
+ * `checkout-session`, which Firetower Cloud refuses — *This organisation
+ * already has a subscription. Nothing was charged.* No way forward, and the
+ * only way out is signing out.
+ *
+ * The fix is `onboarding/resume.ts`: the question *where is this person* is
+ * answered from the organisation, which stays true, instead of from a token
+ * that is spent. `shoot-onboarding.mjs` section 7 drives it through a real
+ * purchase and a real reload; these are the gate's own answers.
+ */
+describe("a reload of the address the provider sends them to", () => {
+  it("opens past pay, on an organisation that is already paid for", async () => {
+    const html = await at("#/organisation/paid", {
+      orgs: [ACME],
+      /* Spent, because the subscription is recorded. That is the state the
+         product leaves behind and the whole of what makes this a reload. */
+      held: null,
+      mustSubscribe: false,
+      catalogue: "shapes",
+    });
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).not.toContain('data-step="where"');
+    expect(html).toContain('data-step="agent"');
+    /* And it knows whose Firetower it is, from the organisation rather than
+       from the blob: the answered-step row carries the name. */
+    expect(html).toContain(ACME.name);
+  });
+
+  /**
+   * **The control: an organisation that still owes a subscription is not
+   * moved.**
+   *
+   * Somebody who abandoned at the provider has the address and no payment.
+   * Placing them after `pay` would walk them past the one step they still
+   * have to take. `useGate`'s `paid` is null for them, which is what holds
+   * this rather than a second condition in the flow.
+   */
+  it("does not move somebody whose organisation was never paid for", async () => {
+    const html = await at("#/organisation/paid", {
+      orgs: [ACME],
+      held: null,
+      mustSubscribe: true,
+      catalogue: "shapes",
+    });
+    expect(html).toContain('data-testid="onboarding"');
+    expect(html).not.toContain('data-step="agent"');
+  });
+
+  /**
+   * **And `BuyOrganisation` is not what catches any of them**, which is the
+   * answer to whether it shares this defect.
+   *
+   * Its own resume has the same shape — one `heldReturn()` deciding the
+   * opening step, falling through to step 1 — but `Gate` puts the flow's
+   * branch in front of this component's at `/organisation/paid`
+   * unconditionally, so an unpaid administrator who pays *here* comes back
+   * *there*. That is the line that keeps the hole unreachable, and it is
+   * worth a test rather than a reading: this file's section 6 is the person
+   * it would otherwise strand.
+   */
+  it("never reaches the buy screen at the return address", async () => {
+    for (const mustSubscribe of [false, true]) {
+      const html = await at("#/organisation/paid", {
+        orgs: [ACME],
+        held: null,
+        mustSubscribe,
+        catalogue: "shapes",
+      });
+      expect([mustSubscribe, html.includes('data-testid="org-step"')]).toEqual([
+        mustSubscribe,
+        false,
+      ]);
+    }
+  });
+});
+
 /* ── 3c · Coming back to a step 1 that has already happened ─────────── */
 
 describe("a step 2 somebody was sent back to", () => {
@@ -559,14 +648,28 @@ describe("a step 2 somebody was sent back to", () => {
   });
 
   /**
-   * **The control**, and without it the case above holds for a surface
-   * that had stopped drawing a chevron at all. The same step, reached by
-   * walking rather than by coming back from the provider.
+   * **The control moved, because the front of the flow did.**
+   *
+   * It was *the same step, reached by walking*: `#/organisation/pay` opens
+   * the flow, and a chevron there proved the case above was not green over
+   * a surface that had stopped drawing one at all. The flow opens on
+   * `where` now, and `where` draws no chevron — it drew one, and it went to
+   * `sign`, which `Flow` has no body for, so the first control on the first
+   * screen led to a blank card. Asserting a chevron at this address would
+   * be asserting that defect.
+   *
+   * What this address can still say is which screen it reaches and that it
+   * is the front of it. The chevron's **presence** is
+   * `onboarding/surface.test.tsx`'s *draws Back exactly where the step
+   * order says it should* — the same header, rendered at every step of both
+   * orders — with `steps.ts`'s `FIRST` and `steps.test.ts`'s Back table
+   * behind it.
    */
-  it("has one on the same step when no payment is in flight", async () => {
+  it("opens the flow at its first step, which has no way back", async () => {
     const html = await at("#/organisation/pay");
     expect(html).toContain('data-testid="onboarding"');
-    expect(html).toContain('data-testid="ob-back"');
+    expect(html).toContain('data-step="where"');
+    expect(html).not.toContain('data-testid="ob-back"');
   });
 });
 

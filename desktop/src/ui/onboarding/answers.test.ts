@@ -200,6 +200,35 @@ describe("the facts card", () => {
     );
   });
 
+  /**
+   * **A machine with no name gets no line.**
+   *
+   * Every sentence on this card is the name with a word after it, so an
+   * empty one reads *" machine, starting"* — a leading space where the
+   * machine somebody paid for should be. Two real states produce it: a
+   * catalogue that has not answered, and a flow resumed after a reload,
+   * which names the machine off the fleet a render later.
+   *
+   * The same rule `saidSoFar` has for the `where` row, and the control is
+   * beside it: a computer of **your own** has no name to miss and keeps its
+   * line.
+   */
+  it("says nothing about a machine it cannot name", () => {
+    const unnamed: Answers = { ...EVERYTHING, size: "", shape: "" };
+    for (const step of ORDER_CLOUD) {
+      expect([step, factsAt(step, unnamed).join()]).toEqual([
+        step,
+        expect.not.stringContaining("machine"),
+      ]);
+    }
+    /* The control, twice over: the same step with a name draws the line,
+       and the own-computer path draws its own without needing one. */
+    expect(factsAt("agent")).toEqual(["Small machine, starting …"]);
+    expect(factsAt("agent", { ...EVERYTHING, own: true, size: "", shape: "" })).toEqual([
+      `${copy.YOUR_OWN_COMPUTER} ✓`,
+    ]);
+  });
+
   /** No agent connected is no agent row, and the control beside it. */
   it("leaves the agent off where none was connected", () => {
     expect(factsAt("ready", { ...EVERYTHING, agent: "" }).join()).not.toContain("Claude");
