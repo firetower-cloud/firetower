@@ -72,3 +72,25 @@ export function alreadyHeld(held: readonly Repo[], remote: string): Repo | undef
   const bare = (r: string) => r.replace(/\.git$/, "");
   return held.find((r) => bare(r.remote) === bare(remote));
 }
+
+/**
+ * The rows a typed query leaves, matched on the slug.
+ *
+ * **The slug and nothing else**, which is `config/Repos.tsx`'s filter and
+ * what the row draws: searching a field nobody can see finds rows for
+ * reasons the list does not show. Case-insensitive and trimmed, because
+ * nobody types `Firetower-Cloud/` and means a different repository, and a
+ * trailing space from a paste is not a query for nothing.
+ *
+ * An empty query is **every row**, not none — the field is a filter over a
+ * list that is already there rather than a search somebody has to run.
+ *
+ * Pure, and here rather than inside the step, for this file's reason: the
+ * suite has no DOM, and *fifteen rows, two matches* is a table rather than
+ * a thing to click at.
+ */
+export function matching(repos: readonly RemoteRepo[], query: string): RemoteRepo[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [...repos];
+  return repos.filter((r) => r.slug.toLowerCase().includes(needle));
+}

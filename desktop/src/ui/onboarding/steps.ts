@@ -14,7 +14,17 @@
  * Choosing *a computer I own* at `where` inserts `computer` between `pay`
  * and `agent`. It is a different capability from renting — an address, a key
  * to install and a worker — so it is a step rather than a field, and the
- * flow is eight steps long instead of seven.
+ * flow is seven steps long instead of six.
+ *
+ * ## `task` is gone
+ *
+ * The flow opened on *What should we do first?* and held the answer until
+ * the last step, where it started a session with it. Nothing starts at the
+ * end of this flow any more, so there is nothing to hold and nothing to ask
+ * for: what it configures is an account, a machine, an agent and some
+ * repositories. The step is deleted, and with it the `ask` answer, its
+ * passage through the Stripe round trip and the session `ready` spent it
+ * on.
  *
  * `landed` is in the union and in neither order. It is what the flow becomes
  * when somebody presses *Open it*: no longer onboarding, handed off to the
@@ -33,7 +43,6 @@
  */
 export type Step =
   | "sign"
-  | "task"
   | "where"
   | "pay"
   | "computer"
@@ -42,13 +51,12 @@ export type Step =
   | "ready"
   | "landed";
 
-/** Renting a Firetower machine: seven steps. */
-export const ORDER_CLOUD = ["sign", "task", "where", "pay", "agent", "code", "ready"] as const;
+/** Renting a Firetower machine: six steps. */
+export const ORDER_CLOUD = ["sign", "where", "pay", "agent", "code", "ready"] as const;
 
-/** A computer of your own: the same seven with `computer` inserted at 4. */
+/** A computer of your own: the same six with `computer` inserted at 3. */
 export const ORDER_OWN = [
   "sign",
-  "task",
   "where",
   "pay",
   "computer",
@@ -82,24 +90,31 @@ export function next(step: Step, own: boolean): Step {
 /**
  * Whether this step draws a Back chevron.
  *
- * **The prototype is asymmetric here and this is built as drawn.** Three
- * steps never have one — `agent`, `computer` and `ready` — because by then
- * something has been bought, connected or started and going back would be a
- * lie about what can be undone. The fourth rule is the odd one: the
- * prototype's expression ends `&& at <= 5`, so on the **own computer** order,
- * where `code` is index 6 rather than 5, `code` has no Back and on the cloud
- * order it does.
+ * Three steps never have one — `agent`, `computer` and `ready` — because by
+ * then something has been bought, connected or started and going back would
+ * be a lie about what can be undone. `sign` has none because there is
+ * nowhere behind it.
  *
- * That is almost certainly an accident of how the condition was written
- * rather than a decision. It is recorded in the specification as an
- * assumption the owner may overrule, and it is one character to change here
- * if they do. Until then it is the approved drawing, and the table in
- * `steps.test.ts` asserts it for all eight steps in both orders so QA reads
- * it as intended rather than filing it.
+ * ## The asymmetry dissolved when `task` went, and that is a behaviour change
+ *
+ * The condition ended `&& at <= 5`, from the prototype. With `task` in the
+ * order `code` was index 5 on the cloud path and 6 on the own path, so that
+ * clause took the chevron away from `code` on one order and not the other.
+ * The owner was asked about it and said "idk", so it was built as drawn and
+ * recorded as an assumption he could overrule.
+ *
+ * Both orders are now one shorter: `code` is 4 and 5. **`i <= 5` is
+ * therefore true of every step that gets past the three names above**, and
+ * keeping it would be a dead clause that reads like a rule. Reproducing the
+ * old behaviour instead would mean writing `i <= 4` — a number chosen to
+ * preserve an accident nobody wanted.
+ *
+ * So the clause is gone and `code` draws Back on both orders. The table in
+ * `steps.test.ts` asserts it for every step in both, so this is a decision
+ * somebody can read and reverse rather than a silent drift.
  */
 export function hasBack(step: Step, own: boolean): boolean {
-  const i = at(step, own);
-  return i > 0 && step !== "agent" && step !== "computer" && step !== "ready" && i <= 5;
+  return at(step, own) > 0 && step !== "agent" && step !== "computer" && step !== "ready";
 }
 
 /**
@@ -107,18 +122,18 @@ export function hasBack(step: Step, own: boolean): boolean {
  *
  * `sign` is before the count starts — nobody is partway through anything
  * when they have not signed in — and `ready` is after it ends, because
- * *5 of 5* over *Your Firetower is up* counts a step that is not a step.
+ * *4 of 4* over *Your Firetower is up* counts a step that is not a step.
  */
 export function counted(step: Step, own: boolean): boolean {
   return at(step, own) > 0 && step !== "ready";
 }
 
 /**
- * *2 of 5*, or *2 of 6* once a computer of your own is in the order.
+ * *2 of 4*, or *2 of 5* once a computer of your own is in the order.
  *
  * **`length - 2`, and the 2 is `sign` and `ready`.** Neither is counted, so
  * the denominator is the steps between them. An off-by-one here reads
- * *1 of 6* on the cloud path, which is the mutant `steps.test.ts` is written
+ * *1 of 5* on the cloud path, which is the mutant `steps.test.ts` is written
  * to catch — it is caught only by asserting both orders, because `length - 1`
  * is right for neither and looks right for whichever one you checked.
  */

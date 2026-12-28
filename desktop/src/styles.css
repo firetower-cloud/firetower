@@ -4245,7 +4245,24 @@ html[data-shell="browser"] .sheet {
     align-items: center;
     gap: 12px;
     min-height: 64px;
-    border-bottom: 1px solid var(--color-line);
+  }
+  /* **The rule is above `Today` and nowhere else**, which is the owner's
+     drawing: the two rows above it are what is being bought and the one
+     under it is what is charged now, so the only line on the card is the
+     one that separates those two things. Rows used to carry a border each,
+     which drew three rules for one distinction. */
+  .ob-receipt .total {
+    border-top: 1px solid var(--color-line);
+  }
+  /* The rule under the machine's row: what kind of charge it is.
+
+     It hangs off the row above rather than sitting in it, so it clears the
+     name and the two figures instead of squeezing the name's column. */
+  .ob-receipt .note {
+    margin: -6px 0 2px;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    color: var(--color-dim);
   }
   .ob-receipt .tx {
     flex: 1;
@@ -4289,16 +4306,27 @@ html[data-shell="browser"] .sheet {
      compared, and proportional digits make them disagree about where the
      decimal point is. */
   .ob-receipt .amt {
-    width: 74px;
+    width: 84px;
     text-align: right;
     font-size: 1rem;
     font-variant-numeric: tabular-nums;
     color: var(--color-bone);
   }
+  /* The hourly rate, in its own column to the left of the monthly one. The
+     seats row has nothing here and the column is simply empty on it —
+     which is the drawing, and is what makes the two monthly figures line
+     up under each other. */
+  .ob-receipt .rate {
+    text-align: right;
+    font-size: 0.9375rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-dim);
+  }
   .ob-receipt .total {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
+    margin-top: 10px;
     padding-top: 18px;
   }
   .ob-receipt .total span {
@@ -4312,13 +4340,6 @@ html[data-shell="browser"] .sheet {
     letter-spacing: -0.02em;
     font-variant-numeric: tabular-nums;
     color: var(--color-bone);
-  }
-  /* What leaves the account today, under the button that does it. */
-  .ob-today {
-    margin-top: 8px;
-    text-align: center;
-    font-size: 0.90625rem;
-    color: var(--color-dim);
   }
 
   /* `agent`'s picker is `components/ui/Segmented`, which brings its own
@@ -4428,12 +4449,44 @@ html[data-shell="browser"] .sheet {
   .ob-alt-host:hover {
     background: var(--color-raise);
   }
+  /* **The list scrolls inside its own box.** With fifteen repositories on
+     an account the page grew instead, and the button that ends the step
+     went off the bottom of the window — so the only way to reach the
+     control was to scroll past everything it was about. Four rows and a
+     bit, which is enough to read as a list that continues. */
   .ob-repos {
     display: flex;
     flex-direction: column;
+    max-height: 232px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 6px;
     border-radius: 18px;
     box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  /* The search over it. One row, a glyph and a field, on the same inset
+     outline the list below it wears. */
+  .ob-find {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 46px;
+    padding: 0 14px;
+    border-radius: 23px;
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    color: var(--color-dim);
+  }
+  .ob-find input {
+    min-width: 0;
+    flex: 1;
+    background: transparent;
+    border: 0;
+    outline: none;
+    font-size: 0.96875rem;
+    color: var(--color-bone);
+  }
+  .ob-find input::placeholder {
+    color: var(--color-mute);
   }
   .ob-repos button {
     display: flex;

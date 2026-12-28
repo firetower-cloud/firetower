@@ -52,12 +52,16 @@ export const SIGN_OUT = "Sign out";
 export const BACK = "Back";
 
 /**
- * The facts card's first line when no job was typed.
+ * The facts card's title.
  *
- * Doubles as the `task` textarea's label, which is the prototype's doing and
- * is right: the card is showing you the answer to that field.
+ * **It was `Your first job`, and that was the promise.** The card headed
+ * every screen from `where` onwards with the job somebody typed at step 2,
+ * and the flow never started it — so the one line standing over the whole
+ * right-hand column was the sentence the owner called misleading. The card
+ * below it is a receipt for what has been set up, and this is what to call
+ * the thing being set up.
  */
-export const YOUR_FIRST_JOB = "Your first job";
+export const YOUR_FIRETOWER = "Your Firetower";
 
 /** A rented machine, before and after it answers. */
 export const machineStarting = (size: string) => `${size} machine, starting`;
@@ -90,57 +94,40 @@ export const PRIVACY_POLICY = "privacy policy";
 export const EMAIL_FIELD = "Email address";
 export const CODE_FIELD = "Sign-in code";
 
-/* ── task ────────────────────────────────────────────────────────────── */
-
-export const TASK_HEADING = "What should we do first?";
-export const TASK_SUB =
-  "Say it the way you would to a colleague. We will have an agent on it in a few minutes.";
-export const TASK_PLACEHOLDER = "Find out why checkout is slow and fix it";
-/** The three chips under the field, in the prototype's order. */
-export const TASK_IDEAS = [
-  "Find and fix a failing test",
-  "Explain a repository to me",
-  "Draft release notes",
-] as const;
-export const DECIDE_LATER = "I'll decide later";
+/* ── task: deleted ────────────────────────────────────────────────────
+   The step is gone and so are its five strings. It asked for a job, held
+   it across the Stripe round trip and spent it at `ready` — and *We will
+   have an agent on it in a few minutes* was the promise the flow could not
+   keep, because nothing starts when the flow ends. See `steps.ts` for the
+   order it left, and `Flow.tsx` for the machinery that went with it. */
 
 /* ── where ───────────────────────────────────────────────────────────── */
 
-export const WHERE_HEADING = "Where should it run?";
-export const WHERE_SUB = "Agents need a computer that stays on.";
+/**
+ * **`it` had no antecedent once `task` went.**
+ *
+ * It referred to the job somebody had typed one screen earlier. With that
+ * screen gone this was a pronoun pointing at nothing, on the first question
+ * the flow asks.
+ */
+export const WHERE_HEADING = "Where should your agents run?";
+export const WHERE_SUB = "They need a computer that stays on.";
 export const A_FIRETOWER_MACHINE = "A Firetower machine";
-/**
- * The price beside it.
- *
- * **A parameter, never a constant.** Machine prices are computed on read
- * from the supplier's live figure plus margin and are never stored, so the
- * prototype's `$11.68` is what the catalogue happened to answer on the day
- * it was drawn. `api/money.ts` formats it, and the symbol is never ours.
- */
-export const aMonth = (price: string) => `${price} a month`;
 
-/**
- * The rate on the chosen machine's row.
- *
- * **The hour, because the hour is what is charged.** `money.ts` is explicit
- * that every machine is billed by the hour against a Stripe meter and that
- * the catalogue's monthly figure is a cap rather than a commitment —
- * releasing stops the charge. A month on its own reads as a month bought.
- *
- * It sits here rather than on the size tiles because the tiles are a
- * comparison and the months compare better: `$11.68 / $24.82 / $51.10 /
- * $226.30` has a spread a person can read at four across, where
- * `$0.0149 / $0.0340 / $0.0700 / $0.3100` does not. And the head is where a
- * choice has been made, which is where what you are actually charged for is
- * worth saying.
- *
- * **It also stopped the head repeating the tile.** Both said `$11.68`, so
- * one of the two was saying nothing.
- *
- * `an hour`, not `/h`, because this surface says `a month each` two steps
- * later and a screen should not change register halfway down.
- */
-export const anHour = (price: string) => `${price} an hour`;
+/* **Both price helpers are deleted; `api/money` has them.**
+
+   They were `aMonth` (*$11.68 a month*) and `anHour` (*$0.016 an hour*),
+   and the second's note argued for words over symbols *because this
+   surface says `a month each` two steps later and a screen should not
+   change register halfway down*. `pay` no longer says that: the receipt
+   the owner drew carries `$0.016/h` and `$11.68/mo`, which is `perHour`
+   and `perMonth` — the vocabulary the rest of the product already uses for
+   a machine, from the create sheet to the Machines pane.
+
+   So the argument now points the other way and both helpers go. `where`
+   reads `money.ts` directly, and somebody choosing a size here meets the
+   same two figures on the card they are about to be charged from. */
+
 export const WE_SET_IT_UP = "We set it up and keep it running.";
 export const MY_OWN_COMPUTER = "My own computer";
 export const FREE = "Free";
@@ -154,32 +141,56 @@ export const NAME_YOUR_FIRETOWER = "Name your Firetower";
 /** One seat reads as a person rather than as a number. */
 export const JUST_YOU = "Just you";
 export const people = (n: number) => `${n} people`;
+/* **`aMonthEach`, `CHARGED_ONCE_READY` and `EACH_MONTH` are deleted**, and
+   the receipt the owner drew is why:
+
+       1 seat                                   $15/mo
+       Linux x86 Small EU          $0.016/h     $11.68/mo
+       Stop it any time. You pay for the hours it runs.
+       ─────────────────────────────────────────────────
+       Today                                       $15
+
+   `aMonthEach` was a grey line under the seats saying what one costs. The
+   row now carries `/mo` on its own figure, so the sub-line restated the
+   row above it.
+
+   `CHARGED_ONCE_READY` was `BuyOrganisation`'s deleted string, back. That
+   screen removed it deliberately — *nothing is charged at this step at
+   all* — and `buy-organisation.test.tsx` pins its absence with the
+   reasoning. The onboarding reintroduced it under a machine on a card that
+   does commit money, where it is also wrong: the machine is metered by the
+   hour from the moment it comes up.
+
+   `EACH_MONTH` headed a total that added a monthly subscription to an
+   hourly meter. The owner removed the row: two numbers in one column let a
+   reader add them, and a third invites the misreading it covers.
+
+   `CONTINUE_TO_STRIPE` goes with them. The button says `CONTINUE`, which
+   is what the three steps before it say. */
+
 /**
- * The per-seat rate on the seats row.
+ * The rule under the machine's row.
  *
- * **The figure is passed in rather than written here**, which is
- * `BuyOrganisation`'s `eachSeat` and its reason: `api/money` places the
- * symbol and groups the digits through `Intl`, and *the symbol is never
- * ours*. It was `"$15 a month each"` — a hardcoded amount **and** a
- * hardcoded symbol on the one card where money is committed, so a
- * deployment whose catalogue prices in euros read `$15 a month each` above
- * a `€41.68` total.
+ * **The owner's words.** It is the only thing on the card that says what
+ * kind of charge the machine is — metered, and stoppable — which is the
+ * fact `EACH_MONTH` was obscuring by summing it with a subscription.
  *
- * On a deployment priced in dollars this still renders the prototype's
- * string character for character, which is what the copy contract asks of
- * it.
+ * The seats row has no counterpart and does not want one: a seat is
+ * monthly and does not stop.
  */
-export const aMonthEach = (price: string) => `${price} a month each`;
-export const CHARGED_ONCE_READY = "Charged once it is ready";
-export const EACH_MONTH = "Each month";
-export const CONTINUE_TO_STRIPE = "Continue to Stripe";
+export const STOP_IT_ANY_TIME = "Stop it any time. You pay for the hours it runs.";
+
 /**
- * What leaves the account today, which is the seats and not the machine.
+ * The last row: what leaves the account today.
  *
- * It survives every edit: it is money, and it is the one number on the
- * screen that differs from the monthly total.
+ * **It was a sentence under the button** — *$15 is charged today.* — and
+ * it is now the row the owner drew, with the figure in the same column as
+ * the two above it. The fact is the one that survives every edit on this
+ * card: it is money, it is now, and it is not the sum of the rows above,
+ * because the machine is not charged until it runs.
  */
-export const chargedToday = (amount: string) => `${amount} is charged today.`;
+export const TODAY = "Today";
+
 export const ONE_PERSON_FEWER = "One person fewer";
 export const ADD_A_PERSON = "Add a person";
 
@@ -258,13 +269,49 @@ export const AGENT_GROUP = "Agent";
 
 /* ── code ────────────────────────────────────────────────────────────── */
 
-export const CODE_HEADING = "Does it need your code?";
-export const CODE_SUB = "Only if this job is about a project you already have.";
+export const CODE_HEADING = "Import your repositories";
+export const CODE_SUB = "Agents can open the ones you import.";
 export const CONNECT_GITHUB = "Connect GitHub";
 export const GITLAB = "GitLab";
 export const GITEA = "Gitea";
-export const NO_CODE_FOR_THIS_ONE = "No code for this one";
-export const USE_THIS_ONE = "Use this one";
+export const NOT_NOW = "Not now";
+
+/**
+ * The button, counting what is selected.
+ *
+ * **Counted, because the step takes more than one now.** It was *Use this
+ * one*, which is the right words for a single pick and the wrong ones for a
+ * list somebody has ticked four things on. The owner's string is *Import 3
+ * repositories*; the singular is this file's, and is the same sentence with
+ * the one word English changes.
+ *
+ * There is no zero: the button is **absent** rather than dead when nothing
+ * is selected, which is `agent`'s rule and already this step's for the case
+ * where there is nothing to list.
+ */
+export const importRepositories = (n: number) =>
+  n === 1 ? "Import 1 repository" : `Import ${n} repositories`;
+
+/**
+ * Over the list.
+ *
+ * **`config/Repos.tsx`'s own field, reused verbatim**, which is the rule
+ * the `computer` step's four strings and [`asking`] already follow:
+ * somebody who meets this twice in the product should meet the same words.
+ * It is the placeholder and the accessible name both, because the field is
+ * a magnifying glass and a box with no visible label.
+ */
+export const FIND_A_REPOSITORY = "Find a repository";
+
+/**
+ * When the search matches none of them.
+ *
+ * `Repos.tsx`'s sentence, with the typed words in it — naming what was
+ * searched for is what tells this apart from [`noRepositories`], which is
+ * a fact about the account rather than about the box above it.
+ */
+export const noRepositoryMatches = (typed: string) => `No repository matches ${typed}.`;
+
 export const REPOSITORY_GROUP = "Repository";
 
 /* ── code: the three states the prototype does not draw ─────────────────
@@ -306,21 +353,25 @@ export const READY_HEADING = "Your Firetower is up";
 export const OPEN_IT = "Open it";
 
 /**
- * The three second lines, and they are a complete case analysis.
+ * The two second lines, and they are a complete case analysis.
  *
- * No agent was connected, so nothing can start; an agent and a job, so
- * something already has; an agent and no job, so it is waiting. There is no
- * fourth — a job with no agent is the first line, which is why it says
- * *whenever you like* rather than naming the job.
+ * An agent was connected, or it was not. Both say the same thing about what
+ * happens next, which is **nothing, until somebody asks for it** — and that
+ * is now true of this step.
+ *
+ * **There were three.** The third was *Your agent has started on its first
+ * job. You can close this tab and it will keep going.*, and it was the
+ * flow's largest untruth: it was drawn whenever a job had been typed at
+ * step 2, and the session that would have made it true was started by a
+ * call that could fail without changing the line. The step and the job are
+ * both gone. These two were already honest and are unchanged.
  */
 export const READY_NO_AGENT = "Sign in to an agent whenever you like and it can start working.";
-export const READY_STARTED =
-  "Your agent has started on its first job. You can close this tab and it will keep going.";
 export const READY_CONNECTED = "Everything is connected. Give it a job whenever you like.";
 
 /* ── Shared controls ─────────────────────────────────────────────────── */
 
-/** The forward button on `sign`, `task` and `where`. */
+/** The forward button on `sign`, `where` and `pay`. */
 export const CONTINUE = "Continue";
 
 /* ── The collapsed summaries ─────────────────────────────────────────── */

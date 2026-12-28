@@ -7,7 +7,7 @@
  * exists because the surface lands before any of the steps do, and a surface
  * nobody can look at is a surface nobody has checked.
  *
- * `?step=` walks the flow and `?own=1` switches to the eight-step order, so
+ * `?step=` walks the flow and `?own=1` switches to the seven-step order, so
  * the counter, the Back chevron, the summaries, the facts card and the
  * tower can all be seen changing without a server, a session or a payment.
  *
@@ -22,7 +22,7 @@ import {
   A_FIRETOWER_MACHINE,
   CLAUDE_CODE,
   MY_OWN_COMPUTER,
-  NO_CODE_FOR_THIS_ONE,
+  NOT_NOW,
   NO_CODE_NEEDED,
   machineChosen,
   machineReady,
@@ -30,7 +30,6 @@ import {
 } from "~/ui/onboarding/onboarding-copy";
 
 const STEPS = new Set<string>(ORDER_OWN);
-const ASK = "Find and fix a failing test";
 
 export function OnboardingPreview() {
   const params = useSearchParams();
@@ -46,7 +45,7 @@ export function OnboardingPreview() {
   if (params.get("live") === "1") {
     return (
       <Flow
-        start={step === "sign" ? "task" : step}
+        start={step === "sign" ? "where" : step}
         onSignOut={() => go("sign")}
         onLanded={() => go("sign")}
       />
@@ -59,24 +58,23 @@ export function OnboardingPreview() {
      typing or the label of the option they pressed. Nothing here is a
      sentence composed about an answer. */
   const summaries: Summary[] = [];
-  if (i > 1) summaries.push({ step: "task", text: ASK, onChange: () => go("task") });
-  if (i > 2)
+  if (i > 1)
     summaries.push({
       step: "where",
       text: own ? MY_OWN_COMPUTER : A_FIRETOWER_MACHINE,
       onChange: () => go("where"),
     });
-  if (i > 3) summaries.push({ step: "pay", text: "Kevin's Firetower", onChange: () => go("pay") });
+  if (i > 2) summaries.push({ step: "pay", text: "Kevin's Firetower", onChange: () => go("pay") });
   if (step === "code" || step === "ready")
     summaries.push({ step: "agent", text: CLAUDE_CODE, onChange: () => go("agent") });
   if (step === "ready")
-    summaries.push({ step: "code", text: NO_CODE_FOR_THIS_ONE, onChange: () => go("code") });
+    summaries.push({ step: "code", text: NOT_NOW, onChange: () => go("code") });
 
   /* The facts card, on the prototype's rules: the machine from `pay`, the
      agent once it is signed in, the repository at the end. */
   const facts: Fact[] = [];
-  if (i >= 3) {
-    if (i >= 4 && !own) {
+  if (i >= 2) {
+    if (i >= 3 && !own) {
       const up = step === "ready";
       facts.push({ text: up ? machineReady("Small") : machineStarting("Small"), ok: up, wait: !up });
     } else {
@@ -92,7 +90,6 @@ export function OnboardingPreview() {
       own={own}
       summaries={summaries}
       facts={facts}
-      jobLine={i > 1 ? ASK : undefined}
       onBack={() => go(previous(step, own))}
       onSignOut={() => go("sign")}
     >

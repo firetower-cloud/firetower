@@ -351,9 +351,10 @@ describe("the return from the payment page", () => {
     const html = await at("#/organisation/paid", { held: null });
     /* **The flow opens where it always opens.** `heldReturn()` wants the
        return address *and* a held purchase, so somebody who arrived at the
-       address another way starts at `task` rather than on a payment step —
-       and nothing is recorded for them, which is the point. */
-    expect(html).toContain('data-step="task"');
+       address another way starts at the flow's first question rather than
+       on a payment step — and nothing is recorded for them, which is the
+       point. That question is `where` now; it was `task`. */
+    expect(html).toContain('data-step="where"');
     expect(html).not.toContain('data-step="pay"');
   });
 
@@ -531,11 +532,11 @@ describe("a step 2 somebody was sent back to", () => {
        rule indicator gives way to the onboarding header's counter*. The
        claim is the one this case was written for — the control on the test
        above it, because a build that removed the chevron by removing the
-       header would pass that one and fail this. `pay` is step 3 of 5 on
+       header would pass that one and fail this. `pay` is step 2 of 4 on
        the rented path, which is the path a held purchase with no `own` key
        came back on. */
     expect(html).toContain('data-testid="ob-count"');
-    expect(html).toContain(">3 of 5<");
+    expect(html).toContain(">2 of 4<");
   });
 
   /**
@@ -1732,14 +1733,20 @@ describe("the held purchase", () => {
   /**
    * **The two keys the onboarding added, and the blob that predates them.**
    *
-   * The job somebody asked for at step 2 and whether they chose their own
-   * computer are answered before `pay` and spent after it, so they have to
+   * Whether they chose their own computer, and what the machine they chose
+   * is called, are answered before `pay` and read after it, so they have to
    * cross the provider. The tolerance is `shape`'s and for `shape`'s reason:
    * somebody mid-purchase when this deploys comes back without either, and
-   * absent has to mean *no job asked for* and *a Firetower machine* rather
-   * than a broken screen over a payment already taken.
+   * absent has to mean *a Firetower machine* and *unnamed* rather than a
+   * broken screen over a payment already taken.
+   *
+   * **There was a third, `ask`, and it is gone with the step that asked for
+   * it.** A blob still carrying one is the same case as a blob written
+   * before the key existed, from the other side: it is spread through and
+   * nothing reads it. Refusing a paid-for purchase over an extra key would
+   * be the expensive answer to a cosmetic difference.
    */
-  it("carries the held job and the own-computer choice, and reads a blob with neither", async () => {
+  it("carries the own-computer choice and the machine's name, and reads a blob with neither", async () => {
     const { __test } = await import("~/ui/BuyOrganisation");
     expect(
       __test.heldFrom(
@@ -1748,7 +1755,7 @@ describe("the held purchase", () => {
           name: "Acme",
           seats: 3,
           shape: "standard-4x16",
-          ask: "Find and fix a failing test",
+          size: "Standard",
           own: true,
         }),
       ),
@@ -1757,37 +1764,45 @@ describe("the held purchase", () => {
       name: "Acme",
       seats: 3,
       shape: "standard-4x16",
-      ask: "Find and fix a failing test",
+      size: "Standard",
       own: true,
     });
 
     /* The blob written before either existed. Both absent, nothing refused. */
     const older = __test.heldFrom(JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3 }));
-    expect(older?.ask).toBeUndefined();
+    expect(older?.size).toBeUndefined();
     expect(older?.own).toBeUndefined();
     expect(older?.orgId).toBe("o_acme");
+
+    /* And the blob written by the build before `task` was deleted. The
+       purchase still reads; the key is simply never looked at. */
+    const withAJob = __test.heldFrom(
+      JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3, ask: "Find a failing test" }),
+    );
+    expect(withAJob?.orgId).toBe("o_acme");
+    expect(withAJob?.seats).toBe(3);
   });
 
   /**
    * **A wrong type is dropped to absent, not carried and not refused.**
    *
-   * Both of these are spent rather than displayed: `ask` becomes the first
-   * message of a real session, and `own` decides how many steps the flow
-   * has. `JSON.parse` answers `any`, so a number where a string belongs
-   * would be rendered into a session and the string `"false"` — which is
-   * truthy — would put somebody on the eight-step path having chosen the
-   * seven-step one.
+   * `own` is spent rather than displayed: it decides how many steps the
+   * flow has, and `JSON.parse` answers `any`, so the string `"false"` —
+   * which is truthy — would put somebody on the seven-step path having
+   * chosen the six-step one. `size` is only drawn, and is narrowed with it
+   * because one key narrowed and one trusted is the inconsistency somebody
+   * copies.
    *
    * Neither is worth refusing a paid-for purchase over, which is what the
-   * last two cases hold: the purchase still reads, with the bad key gone.
+   * last cases hold: the purchase still reads, with the bad key gone.
    */
-  it("drops a held job or choice of the wrong type without losing the purchase", async () => {
+  it("drops a held choice or name of the wrong type without losing the purchase", async () => {
     const { __test } = await import("~/ui/BuyOrganisation");
     const base = { orgId: "o_acme", name: "Acme", seats: 3 };
 
-    const badAsk = __test.heldFrom(JSON.stringify({ ...base, ask: 7 }));
-    expect(badAsk?.ask).toBeUndefined();
-    expect(badAsk?.orgId).toBe("o_acme");
+    const badSize = __test.heldFrom(JSON.stringify({ ...base, size: 7 }));
+    expect(badSize?.size).toBeUndefined();
+    expect(badSize?.orgId).toBe("o_acme");
 
     const badOwn = __test.heldFrom(JSON.stringify({ ...base, own: "false" }));
     expect(badOwn?.own).toBeUndefined();
@@ -1795,8 +1810,8 @@ describe("the held purchase", () => {
 
     /* The control: the right types do survive, so the two above are about
        the type and not about the keys being dropped wholesale. */
-    const good = __test.heldFrom(JSON.stringify({ ...base, ask: "a job", own: false }));
-    expect(good?.ask).toBe("a job");
+    const good = __test.heldFrom(JSON.stringify({ ...base, size: "Standard", own: false }));
+    expect(good?.size).toBe("Standard");
     expect(good?.own).toBe(false);
   });
 
@@ -2208,7 +2223,7 @@ describe("deleting the organisation from the paywall", () => {
     /* Somebody with no organisation reaches the onboarding now, at its
        first step. A delete control there would be a destructive button
        with no object, which is what this case has always been about. */
-    expect(html).toContain('data-step="task"');
+    expect(html).toContain('data-step="where"');
     expect(html).not.toContain('data-testid="paywall-delete-organisation"');
   });
 

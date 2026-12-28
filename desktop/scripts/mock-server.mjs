@@ -52,6 +52,14 @@ const REPOS = [
  * Three hosts, because the step offers three and a second connected host
  * has to be drivable. Pushed dates out of order on purpose: the newest row
  * is not the first one written.
+ *
+ * **GitHub has sixteen, and it had five.** The owner reported the `code`
+ * step with 15+ repositories on it: the list grew the page and pushed the
+ * import button off the bottom of the window, and there was no way to find
+ * a repository but to read all of them. Five rows fit on a screen, so a
+ * fixture of five could not show either problem and could not show the
+ * search doing anything. Two of the sixteen are under a different owner, so
+ * a query can narrow rather than only match everything or nothing.
  */
 const REMOTE_REPOS = {
   github: [
@@ -60,6 +68,20 @@ const REMOTE_REPOS = {
     { slug: "acme/infra", remote: "https://github.com/acme/infra.git", defaultBranch: "trunk", private: true, pushedAt: "2026-11-30T08:02:00Z" },
     { slug: "acme/design-system", remote: "https://github.com/acme/design-system.git", defaultBranch: "main", private: false, pushedAt: "2026-12-24T13:20:00Z" },
     { slug: "acme/docs", remote: "https://github.com/acme/docs.git", defaultBranch: "trunk", private: false, pushedAt: "2026-10-04T11:55:00Z" },
+    { slug: "acme/billing", remote: "https://github.com/acme/billing.git", defaultBranch: "main", private: true, pushedAt: "2026-12-19T06:45:00Z" },
+    { slug: "acme/mobile", remote: "https://github.com/acme/mobile.git", defaultBranch: "main", private: true, pushedAt: "2026-12-12T22:08:00Z" },
+    { slug: "acme/checkout", remote: "https://github.com/acme/checkout.git", defaultBranch: "trunk", private: true, pushedAt: "2026-12-27T10:02:00Z" },
+    { slug: "acme/analytics", remote: "https://github.com/acme/analytics.git", defaultBranch: "main", private: false, pushedAt: "2026-08-14T04:30:00Z" },
+    { slug: "acme/notifications", remote: "https://github.com/acme/notifications.git", defaultBranch: "main", private: true, pushedAt: "2026-11-11T15:25:00Z" },
+    { slug: "acme/search", remote: "https://github.com/acme/search.git", defaultBranch: "master", private: false, pushedAt: "2026-07-02T12:00:00Z" },
+    { slug: "acme/identity", remote: "https://github.com/acme/identity.git", defaultBranch: "main", private: true, pushedAt: "2026-12-05T18:33:00Z" },
+    { slug: "acme/terraform", remote: "https://github.com/acme/terraform.git", defaultBranch: "trunk", private: true, pushedAt: "2026-06-21T09:09:00Z" },
+    { slug: "acme/ios-widgets", remote: "https://github.com/acme/ios-widgets.git", defaultBranch: "main", private: false, pushedAt: "2026-10-28T19:47:00Z" },
+    { slug: "acme/data-pipeline", remote: "https://github.com/acme/data-pipeline.git", defaultBranch: "main", private: true, pushedAt: "2026-09-09T03:15:00Z" },
+    /* **Two under another owner**, so a query over the slug can narrow to
+       something rather than to all of them or none. */
+    { slug: "kevin/dotfiles", remote: "https://github.com/kevin/dotfiles.git", defaultBranch: "main", private: false, pushedAt: "2026-12-02T21:11:00Z" },
+    { slug: "kevin/firetower-notes", remote: "https://github.com/kevin/firetower-notes.git", defaultBranch: "main", private: true, pushedAt: "2026-11-17T13:40:00Z" },
   ],
   gitlab_01j: [
     { slug: "platform/infra/deploy", remote: "https://git.acme.internal/platform/infra/deploy.git", defaultBranch: "main", private: true, pushedAt: "2026-12-25T07:30:00Z" },
@@ -337,15 +359,41 @@ const IMAGE = {
   includes: ["Docker", "git", "tmux", "Go", "Node.js", "npm", "pnpm", "GitHub CLI", "Claude Code", "Codex"],
 };
 
+/**
+ * **Every shape quotes an hour as well as a month, and one does not.**
+ *
+ * This published only `pricePerMonth`, so the `/h` half of every price in
+ * the product was unreachable in a browser: `where`'s head fell back to its
+ * monthly line and the `pay` card's hourly column could not be drawn at
+ * all. A whole column of the screen the owner drew had never been looked
+ * at, which is the single-valued-fixture failure in its flattest form — the
+ * one value being *absent*.
+ *
+ * **The rates are the month over 730**, because that is the relationship a
+ * *customer* is quoted on: `money.ts` is explicit that a supplier's monthly
+ * figure is a cap on what Firetower is charged and that *what a customer
+ * pays has no cap, so for them the relationship is exact*. They are written
+ * out rather than computed here, for the reason the client never computes
+ * them either — one place does the arithmetic, and a fixture that derived
+ * them would be green against a client that derived them too.
+ *
+ * **`standard-16x32` quotes no hour**, which is a real wire state:
+ * `Shape::price_per_hour` is `Option<Rate>` because every supplier answered
+ * without it before the field existed. It is the shape that proves a
+ * missing rate draws the month alone rather than a half-built string — and
+ * it is one of the four `offeredShapes` keeps, because a shape the chooser
+ * filters out (`general`, `prorated`, in stock) is a state nothing in a
+ * browser can reach.
+ */
 const SHAPES = [
-  { code: "standard-2x4", region: "eu", kind: "general", image: IMAGE, displayName: "A repository or two", cpus: 2, memoryMb: 4096, diskGb: 40, pricePerMonth: { cents: 2900, currency: "USD" }, term: "prorated", inStock: true },
-  { code: "standard-4x8", region: "eu", kind: "general", image: IMAGE, displayName: "Node and Rust builds", cpus: 4, memoryMb: 8192, diskGb: 80, pricePerMonth: { cents: 3900, currency: "USD" }, term: "prorated", inStock: true },
-  { code: "standard-8x16", region: "eu", kind: "general", image: IMAGE, displayName: "Two or three builds at once", cpus: 8, memoryMb: 16384, diskGb: 160, pricePerMonth: { cents: 6900, currency: "USD" }, term: "prorated", inStock: true },
+  { code: "standard-2x4", region: "eu", kind: "general", image: IMAGE, displayName: "A repository or two", cpus: 2, memoryMb: 4096, diskGb: 40, pricePerHour: { micros: 39_726, currency: "USD" }, pricePerMonth: { cents: 2900, currency: "USD" }, term: "prorated", inStock: true },
+  { code: "standard-4x8", region: "eu", kind: "general", image: IMAGE, displayName: "Node and Rust builds", cpus: 4, memoryMb: 8192, diskGb: 80, pricePerHour: { micros: 53_425, currency: "USD" }, pricePerMonth: { cents: 3900, currency: "USD" }, term: "prorated", inStock: true },
+  { code: "standard-8x16", region: "eu", kind: "general", image: IMAGE, displayName: "Two or three builds at once", cpus: 8, memoryMb: 16384, diskGb: 160, pricePerHour: { micros: 94_521, currency: "USD" }, pricePerMonth: { cents: 6900, currency: "USD" }, term: "prorated", inStock: true },
   { code: "standard-16x32", region: "eu", kind: "general", image: IMAGE, displayName: "Monorepos, and a dev database", cpus: 16, memoryMb: 32768, diskGb: 320, pricePerMonth: { cents: 9900, currency: "USD" }, term: "prorated", inStock: true },
-  { code: "dedicated-8x64", region: "eu", kind: "general", image: IMAGE, displayName: "Heavy builds", cpus: 8, memoryMb: 65536, diskGb: 2000, pricePerMonth: { cents: 17900, currency: "USD" }, term: "monthly", inStock: true },
-  { code: "mac-m4-16", region: "par", kind: "apple", image: { name: "macOS 15", includes: ["Xcode", "git", "tmux", "Homebrew", "Claude Code", "Codex"] }, displayName: "M4 · Xcode and one simulator", cpus: 10, memoryMb: 16384, diskGb: 256, pricePerMonth: { cents: 24900, currency: "EUR" }, term: "monthly", inStock: true },
-  { code: "mac-m4-32", region: "par", kind: "apple", image: { name: "macOS 15", includes: ["Xcode", "git", "tmux", "Homebrew", "Claude Code", "Codex"] }, displayName: "M4 · Simulators, more than one app", cpus: 12, memoryMb: 32768, diskGb: 1000, pricePerMonth: { cents: 34900, currency: "EUR" }, term: "monthly", inStock: false },
-  { code: "mac-m4pro-64", region: "par", kind: "apple", image: { name: "macOS 15", includes: ["Xcode", "git", "tmux", "Homebrew", "Claude Code", "Codex"] }, displayName: "M4 Pro · Device builds and archives", cpus: 14, memoryMb: 65536, diskGb: 2000, pricePerMonth: { cents: 54900, currency: "EUR" }, term: "monthly", inStock: true },
+  { code: "dedicated-8x64", region: "eu", kind: "general", image: IMAGE, displayName: "Heavy builds", cpus: 8, memoryMb: 65536, diskGb: 2000, pricePerHour: { micros: 245_205, currency: "USD" }, pricePerMonth: { cents: 17900, currency: "USD" }, term: "monthly", inStock: true },
+  { code: "mac-m4-16", region: "par", kind: "apple", image: { name: "macOS 15", includes: ["Xcode", "git", "tmux", "Homebrew", "Claude Code", "Codex"] }, displayName: "M4 · Xcode and one simulator", cpus: 10, memoryMb: 16384, diskGb: 256, pricePerHour: { micros: 341_096, currency: "EUR" }, pricePerMonth: { cents: 24900, currency: "EUR" }, term: "monthly", inStock: true },
+  { code: "mac-m4-32", region: "par", kind: "apple", image: { name: "macOS 15", includes: ["Xcode", "git", "tmux", "Homebrew", "Claude Code", "Codex"] }, displayName: "M4 · Simulators, more than one app", cpus: 12, memoryMb: 32768, diskGb: 1000, pricePerHour: { micros: 478_082, currency: "EUR" }, pricePerMonth: { cents: 34900, currency: "EUR" }, term: "monthly", inStock: false },
+  { code: "mac-m4pro-64", region: "par", kind: "apple", image: { name: "macOS 15", includes: ["Xcode", "git", "tmux", "Homebrew", "Claude Code", "Codex"] }, displayName: "M4 Pro · Device builds and archives", cpus: 14, memoryMb: 65536, diskGb: 2000, pricePerHour: { micros: 752_055, currency: "EUR" }, pricePerMonth: { cents: 54900, currency: "EUR" }, term: "monthly", inStock: true },
 ];
 
 /* A fleet with two of ours in it. **One list, no grouping** — the price is
@@ -1246,6 +1294,15 @@ const server = createServer(async (req, res) => {
     const body = await read(req);
     if (scene === "import-refused") {
       return json(res, { code: "ActionFailed", message: "that repository could not be reached" }, 500);
+    }
+    /* **The first lands and the rest refuse**, which is the state the
+       `code` step gained when it started importing a selection rather than
+       one row. *All of them failed* and *some of them failed* are different
+       screens and different next presses: what landed stays imported, and
+       pressing the button again must reuse those rows rather than ask for
+       them twice. A scene that refuses everything cannot show either. */
+    if (scene === "import-refused-after-one" && nowImported().length > IMPORTED_START().length) {
+      return json(res, { code: "ActionFailed", message: "github.com refused: repository not found" }, 500);
     }
     const row = {
       id: `r_${(body.slug ?? "new").replace(/[^a-z0-9]+/gi, "_")}`,

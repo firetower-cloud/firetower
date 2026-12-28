@@ -105,11 +105,12 @@ describe("the onboarding never reads a deployment flag", () => {
     const names = ours.map((f) => f.name).sort();
     expect(names).toContain("Onboarding.tsx");
     expect(names).toContain("TowerScene.tsx");
-    /* **The seven steps, each by name.** They live a directory down and
+    /* **The six steps, each by name.** They live a directory down and
        were scanned by nothing: `readdirSync` reads one level. Every one is
        listed rather than counted, so a step that stops being checked is a
-       failure that says which. */
-    for (const step of ["Task", "Where", "Computer", "Pay", "Agent", "Code", "Ready"]) {
+       failure that says which. `Task` was here and is deleted with the step
+       — see `steps.ts`. */
+    for (const step of ["Where", "Computer", "Pay", "Agent", "Code", "Ready"]) {
       expect(names, `steps/${step}.tsx is not being checked`).toContain(`steps/${step}.tsx`);
     }
     expect(ours.length).toBeGreaterThan(12);

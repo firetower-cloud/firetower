@@ -332,8 +332,13 @@ const PAY = {
     ".ob-receipt .step",
     ".ob-receipt .step button",
     ".ob-receipt .amt",
+    /* The hourly column, which the seats row leaves empty — it is what
+       makes the two monthly figures line up under each other. */
+    ".ob-receipt .rate",
+    /* And the rule under the machine, which hangs off the row rather than
+       sitting in it so it clears both figures. */
+    ".ob-receipt .note",
     ".ob-receipt .total",
-    ".ob-today",
   ],
 };
 
@@ -370,7 +375,17 @@ const AGENT = {
 const CODE_STEP = {
   file: "./onboarding/steps/Code.tsx",
   token: 'className="ob-repos"',
-  rules: [".ob-alt-host", ".ob-repos", ".ob-repos button", ".ob-repos button > span"],
+  rules: [
+    ".ob-alt-host",
+    ".ob-repos",
+    ".ob-repos button",
+    ".ob-repos button > span",
+    /* The search over the list. Without it the field has no outline and no
+       room, which on this step is a box of text floating above the list it
+       filters. */
+    ".ob-find",
+    ".ob-find input",
+  ],
 };
 
 const SCREENS = [
@@ -456,6 +471,24 @@ describe("the rules the plugin screens are drawn with", () => {
   it("keeps an ssh key on one line, where it can be read back", () => {
     expect(declarations(".ob-key code")).toMatch(/white-space:\s*nowrap/);
     expect(declarations(".ob-key code")).toMatch(/overflow-x:\s*auto/);
+  });
+
+  /**
+   * **The repository list scrolls inside its own box, and it did not.**
+   *
+   * Reported by the owner looking at an account with fifteen repositories:
+   * the page grew instead, and the button that ends the step went off the
+   * bottom of the window — so the only way to reach the control was to
+   * scroll past everything it was about.
+   *
+   * A CSS rule, so a test is the only thing that can hold it: there is no
+   * DOM in this suite and nothing in the component says *scroll*. The
+   * height is asserted as present rather than as a number, because the
+   * number is a design choice and the bound is the behaviour.
+   */
+  it("scrolls the repository list rather than the page", () => {
+    expect(declarations(".ob-repos")).toMatch(/overflow-y:\s*auto/);
+    expect(declarations(".ob-repos")).toMatch(/max-height:\s*\d/);
   });
 
   it("marks a refusal with the brick rule rather than a brick box", () => {

@@ -1,5 +1,5 @@
 /**
- * *Does it need your code?* — two states, and which one draws is whether
+ * *Import your repositories* — two states, and which one draws is whether
  * anything is connected.
  *
  * Both states are asserted in the same tests wherever they share a slot,
@@ -13,6 +13,10 @@
  * box. Everything under *asking a host* below is that, and each of those
  * tests holds every state it is about, because any one of them alone
  * passes against a step stuck in it.
+ *
+ * **The search makes it five.** Rows that exist, and a query matching none
+ * of them, is a sixth screen for the same box and a different fact from the
+ * account having none.
  */
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -49,6 +53,11 @@ const REPOS = [
   repo("firetower-cloud/firetower", { pushedAt: "2026-12-26T09:00:00Z", private: true }),
   repo("firetower-cloud/website", { defaultBranch: "trunk", pushedAt: "2026-12-11T09:00:00Z" }),
   repo("firetower-cloud/docs", { pushedAt: "2026-09-02T09:00:00Z" }),
+  /* **A fourth, under a different owner.** Three slugs sharing a prefix
+     cannot tell a search over the whole slug from one over the repository
+     name, and cannot show a query that narrows rather than one that
+     matches everything or nothing. */
+  repo("acme/payments", { pushedAt: "2026-11-02T09:00:00Z", private: true }),
 ];
 
 const draw = (on: Partial<Parameters<typeof Code>[0]> = {}) =>
@@ -58,22 +67,38 @@ const draw = (on: Partial<Parameters<typeof Code>[0]> = {}) =>
       repos={[]}
       loading={false}
       trouble={null}
-      chosen=""
+      chosen={[]}
+      query=""
+      onQuery={() => {}}
       busy={false}
       onConnect={() => {}}
-      onChoose={() => {}}
-      onUse={() => {}}
-      onNoCode={() => {}}
+      onToggle={() => {}}
+      onImport={() => {}}
+      onNotNow={() => {}}
       connecting={null}
       {...on}
     />,
   ).replace(/&#x27;/g, "'");
 
 describe("the step", () => {
-  it("asks the prototype's question, in the prototype's words", () => {
+  it("states what it does, in the owner's words", () => {
     const html = draw();
     expect(html).toContain(copy.CODE_HEADING);
     expect(html).toContain(copy.CODE_SUB);
+  });
+
+  /**
+   * **And it no longer asks about a job.**
+   *
+   * It was *Does it need your code? — Only if this job is about a project
+   * you already have.* Both halves pointed at the step that asked for a
+   * job, which is deleted, so *it* and *this job* referred to nothing.
+   */
+  it("points at no job, because there is none to point at", () => {
+    const html = draw({ hosts: CONNECTED, repos: REPOS });
+    expect(html).not.toMatch(/this job|does it need/i);
+    const strings = Object.values(copy).filter((v) => typeof v === "string") as string[];
+    expect(strings.join(" ")).not.toContain("Does it need your code");
   });
 
   /**
@@ -141,17 +166,165 @@ describe("the two states", () => {
     const html = draw({ hosts: CONNECTED, repos: REPOS });
     for (const r of REPOS) expect(html).toContain(r.slug);
     expect(html).toContain(`aria-label="${copy.REPOSITORY_GROUP}"`);
-    expect((html.match(/data-testid="ob-repo-/g) ?? []).length).toBe(3);
+    expect((html.match(/data-testid="ob-repo-/g) ?? []).length).toBe(REPOS.length);
+  });
+});
+
+/**
+ * **The step takes a selection, and it used to take one row.**
+ *
+ * *Use this one* is the right words for a single pick and the wrong ones for
+ * a list somebody has ticked four things on. Importing a single repository
+ * at signup is the unusual case.
+ */
+describe("choosing more than one", () => {
+  const twoPicked = {
+    hosts: CONNECTED,
+    repos: REPOS,
+    chosen: ["firetower-cloud/docs", "acme/payments"],
+  };
+
+  /**
+   * **Every selected row is marked, and no other row is.**
+   *
+   * Both halves in one assertion, over the whole list: a step that marked
+   * everything and a step that marked only the first both satisfy *the
+   * chosen one is on*.
+   */
+  it("marks exactly the rows that were chosen", () => {
+    const html = draw(twoPicked);
+    expect(html).toMatch(/data-testid="ob-repo-firetower-cloud\/docs" data-on="true"/);
+    expect(html).toMatch(/data-testid="ob-repo-acme\/payments" data-on="true"/);
+    expect(html).toMatch(/data-testid="ob-repo-firetower-cloud\/website" data-on="false"/);
+    expect(html).toMatch(/data-testid="ob-repo-firetower-cloud\/firetower" data-on="false"/);
+    expect((html.match(/aria-pressed="true"/g) ?? []).length).toBe(2);
   });
 
-  /** Nothing can be used until one is picked, and both halves are here. */
-  it("holds Use this one until a repository is chosen", () => {
-    const none = draw({ hosts: CONNECTED, repos: REPOS });
-    expect(none).toMatch(/<button disabled[^>]*data-testid="ob-continue"/);
-    const one = draw({ hosts: CONNECTED, repos: REPOS, chosen: "firetower-cloud/docs" });
-    expect(one).not.toMatch(/<button disabled[^>]*data-testid="ob-continue"/);
-    expect(one).toContain(copy.USE_THIS_ONE);
-    expect(one).toMatch(/data-testid="ob-repo-firetower-cloud\/docs" data-on="true"/);
+  /**
+   * **The button counts, and the count is the whole of how the step says it
+   * took more than the row pressed last.**
+   *
+   * Three values, because one is a plural the counter could be hard-coded
+   * to and one is the singular English changes.
+   */
+  it("counts what it is about to import", () => {
+    expect(draw({ ...twoPicked, chosen: ["acme/payments"] })).toContain("Import 1 repository");
+    expect(draw(twoPicked)).toContain("Import 2 repositories");
+    expect(draw({ ...twoPicked, chosen: REPOS.map((r) => r.slug) })).toContain(
+      "Import 4 repositories",
+    );
+    expect(copy.importRepositories(1)).toBe("Import 1 repository");
+    expect(copy.importRepositories(3)).toBe("Import 3 repositories");
+  });
+
+  /**
+   * **No button at all when nothing is selected**, rather than a dead one.
+   *
+   * `agent`'s rule for **Connect**: a control that cannot act is worse than
+   * no control. It was a disabled *Use this one*, which is the half of the
+   * reported defect that was about the button rather than the list.
+   */
+  it("draws no button until something is selected", () => {
+    expect(draw({ hosts: CONNECTED, repos: REPOS })).not.toContain('data-testid="ob-continue"');
+    expect(draw(twoPicked)).toContain('data-testid="ob-continue"');
+  });
+
+  /**
+   * While the selection is being imported, the button cannot be pressed
+   * twice. Both halves.
+   */
+  it("holds the button while the selection is being imported", () => {
+    expect(draw({ ...twoPicked, busy: true })).toMatch(
+      /<button[^>]*disabled[^>]*data-testid="ob-continue"/,
+    );
+    expect(draw({ ...twoPicked, busy: true })).not.toContain("Import 2 repositories");
+    expect(draw(twoPicked)).toContain("Import 2 repositories");
+  });
+});
+
+/**
+ * **The search, which exists because fifteen repositories is ordinary and
+ * two hundred is not unusual.**
+ *
+ * It is controlled from `Flow` rather than held in the step, so *filtered
+ * to nothing* is a state this file can render rather than one only a
+ * browser can reach.
+ */
+describe("searching the list", () => {
+  const hosted = { hosts: CONNECTED, repos: REPOS };
+
+  it("draws the field over the list, named for a screen reader", () => {
+    const html = draw(hosted);
+    expect(html).toContain('data-testid="ob-search"');
+    expect(html).toContain(`placeholder="${copy.FIND_A_REPOSITORY}"`);
+    expect(html).toContain(`aria-label="${copy.FIND_A_REPOSITORY}"`);
+    /* Above the list, which is where it is for. */
+    expect(html.indexOf('data-testid="ob-search"')).toBeLessThan(html.indexOf("ob-repos"));
+  });
+
+  /**
+   * **And only where there is a list to filter.** A box over a sentence
+   * saying the account has none is a control for narrowing an empty set.
+   */
+  it("comes with the list rather than with the step", () => {
+    expect(draw({ ...hosted, repos: [] })).not.toContain('data-testid="ob-search"');
+    expect(draw({ ...hosted, repos: [], loading: true })).not.toContain(
+      'data-testid="ob-search"',
+    );
+    expect(draw()).not.toContain('data-testid="ob-search"');
+  });
+
+  /**
+   * **It narrows, and the rows it leaves out are the test.**
+   *
+   * A filter that kept everything and one that kept the first row both
+   * satisfy *the match is there*, which is why the fixture has a fourth
+   * repository under another owner.
+   */
+  it("keeps what matches and drops what does not", () => {
+    const html = draw({ ...hosted, query: "pay" });
+    expect(html).toContain('data-testid="ob-repo-acme/payments"');
+    expect((html.match(/data-testid="ob-repo-/g) ?? []).length).toBe(1);
+
+    /* A prefix three of them share, so this one narrows to three. */
+    const theirs = draw({ ...hosted, query: "firetower-cloud/" });
+    expect((theirs.match(/data-testid="ob-repo-/g) ?? []).length).toBe(3);
+    expect(theirs).not.toContain('data-testid="ob-repo-acme/payments"');
+
+    /* Case and surrounding space are not part of the question. */
+    expect(draw({ ...hosted, query: "  PAYMENTS " })).toContain(
+      'data-testid="ob-repo-acme/payments"',
+    );
+
+    /* And an empty query is every row rather than none. */
+    expect((draw(hosted).match(/data-testid="ob-repo-/g) ?? []).length).toBe(REPOS.length);
+  });
+
+  /**
+   * **Matching nothing says what was typed**, and is a different screen
+   * from the account having no repositories at all — that one is a fact
+   * about the account, and this one is about the box above the list.
+   */
+  it("says so when the query matches none of them", () => {
+    const html = draw({ ...hosted, query: "kubernetes" });
+    expect(html).toContain('data-testid="ob-no-match"');
+    expect(html).toContain(copy.noRepositoryMatches("kubernetes"));
+    /* Not the other sentence, which would be a lie about the account. */
+    expect(html).not.toContain('data-testid="ob-no-repos"');
+    /* And no empty outlined box under it. */
+    expect(html).not.toContain("ob-repos");
+    /* The control, so this is about the query rather than the list. */
+    expect(draw(hosted)).not.toContain('data-testid="ob-no-match"');
+  });
+
+  /**
+   * **And the account with none is still its own screen.** The two were
+   * one empty box once; three states of one list is how that happened.
+   */
+  it("tells a filtered-out list from an account with nothing in it", () => {
+    const empty = draw({ ...hosted, repos: [], query: "anything" });
+    expect(empty).toContain('data-testid="ob-no-repos"');
+    expect(empty).not.toContain('data-testid="ob-no-match"');
   });
 });
 
@@ -210,13 +383,15 @@ describe("asking a host", () => {
    * for **Connect**, which the prototype draws only when it can act. With
    * a list there is, because the rows above it are what to press first.
    */
-  it("draws no Use this one when there is nothing it could use", () => {
+  it("draws no import button when there is nothing it could import", () => {
     for (const on of [{ loading: true }, { loading: false }, { trouble: "No." }]) {
       expect(draw({ hosts: CONNECTED, repos: [], ...on })).not.toContain(
         'data-testid="ob-continue"',
       );
     }
-    expect(draw({ hosts: CONNECTED, repos: REPOS })).toContain('data-testid="ob-continue"');
+    expect(
+      draw({ hosts: CONNECTED, repos: REPOS, chosen: ["firetower-cloud/docs"] }),
+    ).toContain('data-testid="ob-continue"');
   });
 
   /**
@@ -228,21 +403,9 @@ describe("asking a host", () => {
     expect(draw({ hosts: CONNECTED, repos: REPOS })).toContain("ob-repos");
   });
 
-  /**
-   * While the chosen repository is being connected, the button says so and
-   * cannot be pressed twice. Both halves.
-   */
-  it("holds Use this one while the repository is being connected", () => {
-    const on = { hosts: CONNECTED, repos: REPOS, chosen: "firetower-cloud/docs" };
-    expect(draw({ ...on, busy: true })).toMatch(
-      /<button disabled[^>]*data-testid="ob-continue"/,
-    );
-    expect(draw({ ...on, busy: true })).not.toContain(copy.USE_THIS_ONE);
-    expect(draw(on)).toContain(copy.USE_THIS_ONE);
-  });
 });
 
-describe("no code for this one", () => {
+describe("not now", () => {
   /**
    * **It is available in both states**, because connecting a host does not
    * commit the job to using it — somebody can connect GitHub, see the list
@@ -251,7 +414,7 @@ describe("no code for this one", () => {
   it("is offered whether or not a host is connected", () => {
     expect(draw()).toContain('data-testid="ob-no-code"');
     expect(draw({ hosts: CONNECTED, repos: REPOS })).toContain('data-testid="ob-no-code"');
-    expect(draw()).toContain(copy.NO_CODE_FOR_THIS_ONE);
+    expect(draw()).toContain(copy.NOT_NOW);
   });
 
   /**
@@ -265,6 +428,7 @@ describe("no code for this one", () => {
       { repos: [], loading: false },
       { repos: [], trouble: "GitHub refused." },
       { repos: REPOS },
+      { repos: REPOS, query: "nothing matches this" },
     ]) {
       expect(draw({ hosts: CONNECTED, ...on })).toContain('data-testid="ob-no-code"');
     }

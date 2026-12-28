@@ -5,19 +5,19 @@
  * It owns the chrome and nothing else — the header, the answered-step rows,
  * the facts card and the scene. Each step supplies its own body and knows
  * nothing about any of this. That split is what lets the sign-in step be
- * drawn on the far side of authentication from the other seven: `sign`
- * happens in `Connect`, before a session exists, and `task` through `ready`
- * happen behind `Gate`. The scene crosses that boundary as a step name and
- * nothing else does.
+ * drawn on the far side of authentication from the rest: `sign` happens in
+ * `Connect`, before a session exists, and `where` through `ready` happen
+ * behind `Gate`. The scene crosses that boundary as a step name and nothing
+ * else does.
  *
  * ## Why the answered steps stay on screen
  *
  * A wizard is a sequence of pages you have left behind. This is one surface:
  * every answered step collapses to a row saying what was said, with the way
- * back to saying it differently. That is the brief's shape and it is the
- * reason the flow can ask for the job first — you can answer *what should we
- * do first* before you know what any of the rest of it costs, and change it
- * when you do.
+ * back to saying it differently. That is the brief's shape, and it is what
+ * makes a step reversible without a page of its own: the machine chosen at
+ * `where` is still on screen, and still changeable, from the card where it
+ * is paid for.
  *
  * **The prototype does not draw these.** It is a slideshow with an *Opens
  * on* control, so it shows one step at a time and has nothing to collapse.
@@ -37,7 +37,7 @@ import { Mark } from "~/ui/Mark";
 import { TowerScene } from "~/ui/onboarding/TowerScene";
 import { sceneValues } from "~/ui/onboarding/scene";
 import { at, counted, counter, hasBack, type Step } from "~/ui/onboarding/steps";
-import { BACK, CHANGE, FIRETOWER, SIGN_OUT, YOUR_FIRST_JOB } from "~/ui/onboarding/onboarding-copy";
+import { BACK, CHANGE, FIRETOWER, SIGN_OUT, YOUR_FIRETOWER } from "~/ui/onboarding/onboarding-copy";
 
 /**
  * One answered step, collapsed.
@@ -74,18 +74,15 @@ export function Onboarding({
   own,
   summaries = [],
   facts = [],
-  jobLine,
   onBack,
   onSignOut,
   children,
 }: {
   step: Step;
-  /** Whether a computer of your own was chosen, which is what makes it eight steps. */
+  /** Whether a computer of your own was chosen, which is what makes it seven steps. */
   own: boolean;
   summaries?: Summary[];
   facts?: Fact[];
-  /** The facts card's heading: the job that was asked for, or that there is none yet. */
-  jobLine?: string;
   /**
    * Back, and signing out. **Both optional, because `sign` draws neither** —
    * it is index 0, so `hasBack` and `counted` are false and the header is the
@@ -106,12 +103,21 @@ export function Onboarding({
   children: React.ReactNode;
 }) {
   const back = hasBack(step, own) && !!onBack;
-  /* **Past `where`**, which is index 2 — the card has nothing to say before
-     something has been decided, and an empty card over the tower is a panel
-     describing nothing. The other half of the prototype's condition, *not
-     narrow*, is the media query in the sheet: it is a question about the
-     viewport, and asking it in JavaScript means asking `matchMedia`, which
-     does not exist on a server render. */
+  /* **From `pay`, which is index 2 — and it was index 2 before, when that
+     was `where`.** The number is the prototype's and has not moved; what
+     moved is the step under it, because `task` is gone from both orders.
+
+     That is the right step for it. The card's rule was *nothing to say
+     before something has been decided*, and what it used to say at `where`
+     was the job somebody had typed one screen earlier — the heading this
+     card no longer has. `factsFor` puts its first line on the card at
+     `pay`, so drawing it at `where` now would be a title over nothing,
+     which is the empty panel this condition exists to prevent.
+
+     The other half of the prototype's condition, *not narrow*, is the media
+     query in the sheet: it is a question about the viewport, and asking it
+     in JavaScript means asking `matchMedia`, which does not exist on a
+     server render. */
   const showCard = at(step, own) >= 2;
 
   return (
@@ -180,7 +186,13 @@ export function Onboarding({
         <TowerScene step={step} />
         {showCard && (
           <div className="ob-facts" data-testid="ob-facts">
-            <b>{jobLine || YOUR_FIRST_JOB}</b>
+            {/* **`Your Firetower`, and it was `Your first job`.** The title
+                held the flow's promise over every screen from `pay`
+                onwards: the job somebody typed at step 2, headlining a card
+                that is a receipt for what has been set up and over a flow
+                that never started it. The card lists what exists; this is
+                what to call the thing it belongs to. */}
+            <b>{YOUR_FIRETOWER}</b>
             {facts.map((f) => (
               <div className="f" key={f.text}>
                 <i>
