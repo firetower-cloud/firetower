@@ -66,6 +66,7 @@ import { useMe } from "~/api/generated/auth/auth";
 import { useQueryClient } from "@tanstack/react-query";
 import { ProjectChip } from "~/ui/projects/ProjectChip";
 import { ProjectForm } from "~/ui/projects/ProjectForm";
+import { useProjectEnvironments } from "~/ui/projects/environment";
 import { useCreateSession } from "~/api/generated/sessions/sessions";
 import { machineLabel, machines } from "~/api/environments";
 import { canRun, NoMachine, resolve, type Where } from "~/components/WhereItRuns";
@@ -439,6 +440,9 @@ export function StartComposer({
   const projects = useListProjects().data ?? [];
   const [projectId, setProjectId] = useState<string | null>(null);
   const [makingProject, setMakingProject] = useState(false);
+  /* What the project sheet's environment field draws, and the route that
+     makes one. The list is a query the app already holds. */
+  const projectEnvironments = useProjectEnvironments();
   const project = into ?? projectId;
   // Start as the profile the person marked default, once the list is in — but
   // only the first time, so changing it here afterwards sticks.
@@ -1397,8 +1401,13 @@ export function StartComposer({
         <ProjectForm
           project={null}
           siblings={projects}
+          environments={projectEnvironments.environments}
+          environmentsLoading={projectEnvironments.environmentsLoading}
+          onCreateEnvironment={projectEnvironments.onCreateEnvironment}
           me={me}
           onSave={async (draft) => {
+            /* One statement: a new project and what it starts with land
+               together, or neither does — see `environment.ts`. */
             const made = await createProject(draft);
             setProjectId(made.id);
             await cache.invalidateQueries({ queryKey: getListProjectsQueryKey() });

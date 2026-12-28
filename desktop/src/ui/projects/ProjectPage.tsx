@@ -43,6 +43,7 @@ import { WhoCanAccess } from "~/ui/Sharing";
 import { Blank, Settling, Trouble } from "~/ui/config/bits";
 import { COPY } from "~/ui/projects/copy";
 import { ProjectForm } from "~/ui/projects/ProjectForm";
+import { useProjectEnvironments, withoutEnvironment } from "~/ui/projects/environment";
 import { EnvironmentSection } from "~/ui/config/environments/EnvironmentSection";
 
 export function ProjectPage({ id }: { id: string }) {
@@ -67,6 +68,7 @@ export function ProjectPage({ id }: { id: string }) {
      into a project grants nothing over the pages made in it. */
   const artifacts = useProjectArtifacts(id).data ?? [];
   const change = useChangeProject();
+  const environments = useProjectEnvironments();
   const remove = useDeleteProject();
   const [editing, setEditing] = useState(false);
   const [trouble_, setTrouble] = useState<string | null>(null);
@@ -236,9 +238,14 @@ export function ProjectPage({ id }: { id: string }) {
           project={it}
           siblings={siblings}
           directories={directories}
+          environments={environments.environments}
+          environmentsLoading={environments.environmentsLoading}
+          onCreateEnvironment={environments.onCreateEnvironment}
           me={me}
           onSave={async (draft) => {
-            await change.mutateAsync({ id, data: draft });
+            /* Two routes, because they are two acts — see `environment.ts`. */
+            await change.mutateAsync({ id, data: withoutEnvironment(draft) });
+            await environments.point(id, it.environmentId ?? null, draft.environmentId);
             await refresh();
             await project.refetch();
           }}
