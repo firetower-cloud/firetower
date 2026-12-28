@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.45.0...mobile-v0.46.0) (2026-12-28)
+
+
+### Features
+
+* **desktop:** the task tracker leaves the product, and nothing behind it moves ([#817](https://github.com/firetower-cloud/firetower/issues/817)) ([c578fb9](https://github.com/firetower-cloud/firetower/commit/c578fb9f32c0231798b1bbc1dee12c50b47425e3))
+
 ## [0.45.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.44.0...mobile-v0.45.0) (2026-12-27)
 
 
