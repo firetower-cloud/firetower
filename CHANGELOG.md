@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.97.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.0...firetower-v0.97.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **desktop:** the conversation's composer wears the same edge as the home's ([#820](https://github.com/firetower-cloud/firetower/issues/820)) ([fa9a493](https://github.com/firetower-cloud/firetower/commit/fa9a4938492c2d1752a034e1c40cfa1247282867))
+
 ## [0.97.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.96.1...firetower-v0.97.0) (2026-12-28)
 
 
