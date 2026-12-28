@@ -36,6 +36,77 @@ const REPOS = [
 ];
 
 /**
+ * **What a connected git host offers**, which is not what Firetower holds.
+ *
+ * `/repos` above is the imported list. This is `/providers/{id}/repos`: the
+ * repositories the authorised account can see, which is what both
+ * `config/Repos.tsx`'s *Not imported yet* group and the onboarding's `code`
+ * step actually mean by *your repositories*.
+ *
+ * **It existed as `REPOS.map(…)` and that is why a defect got through.**
+ * Every row had the same `private: false`, no `pushedAt` at all, and the
+ * same `defaultBranch`, so a list sorted by push date was sorted by nothing
+ * and every row through it was interchangeable. A fixture whose members
+ * differ in nothing can only prove that a loop runs.
+ *
+ * Three hosts, because the step offers three and a second connected host
+ * has to be drivable. Pushed dates out of order on purpose: the newest row
+ * is not the first one written.
+ */
+const REMOTE_REPOS = {
+  github: [
+    { slug: "acme/web", remote: "https://github.com/acme/web.git", defaultBranch: "main", private: false, pushedAt: "2026-12-22T09:14:00Z" },
+    { slug: "acme/api", remote: "https://github.com/acme/api.git", defaultBranch: "main", private: true, pushedAt: "2026-12-26T17:41:00Z" },
+    { slug: "acme/infra", remote: "https://github.com/acme/infra.git", defaultBranch: "trunk", private: true, pushedAt: "2026-11-30T08:02:00Z" },
+    { slug: "acme/design-system", remote: "https://github.com/acme/design-system.git", defaultBranch: "main", private: false, pushedAt: "2026-12-24T13:20:00Z" },
+    { slug: "acme/docs", remote: "https://github.com/acme/docs.git", defaultBranch: "trunk", private: false, pushedAt: "2026-10-04T11:55:00Z" },
+  ],
+  gitlab_01j: [
+    { slug: "platform/infra/deploy", remote: "https://git.acme.internal/platform/infra/deploy.git", defaultBranch: "main", private: true, pushedAt: "2026-12-25T07:30:00Z" },
+    { slug: "platform/runner", remote: "https://git.acme.internal/platform/runner.git", defaultBranch: "master", private: true, pushedAt: "2026-12-01T16:10:00Z" },
+  ],
+  gitea_01k: [
+    { slug: "kevin/scratch", remote: "https://code.acme.dev/kevin/scratch.git", defaultBranch: "main", private: false, pushedAt: "2026-09-18T20:00:00Z" },
+  ],
+};
+
+/**
+ * **Which hosts are signed in to, as state rather than as a constant.**
+ *
+ * It was a literal `connected: true` on GitHub in every scene but three, so
+ * *connecting a host* — the act the `code` step is built around — had never
+ * once happened in this harness. Authorizing or pasting a token now adds to
+ * this, which is what makes the step's second half reachable by driving it
+ * rather than by starting in it.
+ *
+ * `CLOUD` scenes start empty: somebody who signed up twenty minutes ago has
+ * connected nothing. That is the state the onboarding is walked in, and it
+ * was the one state the mock could not produce.
+ */
+const CONNECTED_START = () =>
+  new Set(CLOUD.includes(scene) || scene === "fresh-install" ? [] : ["github"]);
+/* **Null until something asks**, not `CONNECTED_START()` at module load:
+   `scene` is assigned below this, and the other scripts in here drive the
+   mock without posting `__reset` first. Lazy, so the first read is made
+   against the scene that is actually playing. */
+let connectedProviders = null;
+const nowConnected = () => (connectedProviders ??= CONNECTED_START());
+
+/**
+ * **The repositories imported into this Firetower**, as state.
+ *
+ * A fresh cloud organisation holds none, and `POST /repos` adds one — which
+ * is what the onboarding's *Use this one* does with the row somebody picked
+ * off their host.
+ */
+const IMPORTED_START = () =>
+  ["no-repos", "no-hosts", "fresh-install", "host-needs-app", ...CLOUD].includes(scene)
+    ? []
+    : REPOS.map((r) => ({ ...r }));
+let importedRepos = null;
+const nowImported = () => (importedRepos ??= IMPORTED_START());
+
+/**
  * Environments — the shared answer to what a session starts with.
  *
  * Three, because the picker's two halves and the empty file both need one:
@@ -358,6 +429,15 @@ const AGENTS = [
     supported: true,
     needsCredential: true,
     credentialSet: true,
+    /* **The two fields the onboarding's agent step switches on**, and they
+       were both absent here. `ft-core`'s `token_setup` and
+       `signs_in_with_a_code` are the truth: Claude Code prints a token from
+       a command you run yourself, Codex signs a machine in with a code. The
+       step reads `signsInWithACode` to decide which half of itself to draw,
+       so with neither field present it drew neither half — a picker and
+       nothing under it, however hard anybody drove it. */
+    signsInWithACode: false,
+    tokenCommand: "claude setup-token",
     latestVersion: "2.1.285",
     hosts: [{ hostId: "h_1", hostName: "this Mac", installed: true, coveredByToken: true, loggedIn: true, account: "kevin@acme.com", version: "2.1.273 (Claude Code)", behind: true, mayUpdate: true }],
   },
@@ -368,6 +448,8 @@ const AGENTS = [
     supported: true,
     needsCredential: true,
     credentialSet: true,
+    signsInWithACode: true,
+    tokenCommand: null,
     latestVersion: "0.159.2",
     hosts: [{ hostId: "h_1", hostName: "this Mac", installed: true, coveredByToken: true, loggedIn: true, account: "kevin@acme.com", version: "0.159.2", behind: false, mayUpdate: true }],
   },
@@ -1070,6 +1152,10 @@ const server = createServer(async (req, res) => {
     SECRETS.held = SECRETS_HELD_START();
     pinned = null;
     repoDefaults = {};
+    /* Null rather than rebuilt here, so both are read against the scene the
+       line above has just set. */
+    connectedProviders = null;
+    importedRepos = null;
     return json(res, { detail: `back to three, playing ${scene}` });
   }
 
@@ -1083,6 +1169,94 @@ const server = createServer(async (req, res) => {
    */
   if (path === "/api/v1/environments" && scene === "environments-error") {
     return json(res, { code: "ActionFailed", message: "the control plane refused: upstream timed out" }, 500);
+  }
+
+  /* **Starting the first session**, which is the last thing the onboarding
+     does and the only place `answers.accountId` is spent. It fell through
+     to `path in routes` as well, so a write came back as the dashboard's
+     *list* and `finish` could not tell a started session from a refused
+     one. It answers with the row it made, as the server does. */
+  if (req.method === "POST" && path === "/api/v1/sessions") {
+    const body = await read(req);
+    return json(res, {
+      id: `w_new`,
+      workspaceId: "wm_new",
+      number: 999,
+      name: body.name,
+      title: body.name,
+      status: "Working",
+      agent: body.agent,
+      accountId: body.accountId ?? null,
+      repos: body.repos ?? [],
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  /* ── Connecting an agent account, which the route table was answering ──
+     `POST /agent-accounts` and `PUT /agent-accounts/{id}` both fell through
+     to `path in routes`, and that lookup has no method in it — so creating
+     an account came back as **the GET fixture**, an array. `row.id` was
+     therefore `undefined`, and the device-code request that follows it went
+     out with `accountId: undefined`. A write that answers with somebody
+     else's list is worse than a 404: the client carries on.
+
+     This is the hazard the comment above the limit-policy routes names, and
+     it is why these sit above the table rather than in it. */
+  if (req.method === "POST" && path === "/api/v1/agent-accounts") {
+    const body = await read(req);
+    return json(res, {
+      id: `acct_${Date.now()}`,
+      kind: body.kind,
+      name: body.name,
+      mode: body.mode ?? "subscription",
+      isDefault: false,
+      enabled: true,
+      state: body.secret ? "connected" : "needsSignIn",
+      revision: 1,
+      credentialSet: !!body.secret,
+      switchable: true,
+      canReportLimits: true,
+      identity: body.secret ? "kevin@acme.com" : null,
+      limits: [],
+    });
+  }
+  if (req.method === "PUT" && /^\/api\/v1\/agent-accounts\/[^/]+$/.test(path)) {
+    const body = await read(req);
+    return json(res, { id: path.split("/")[4], ...body, revision: 2 });
+  }
+  /* The agent's own device code. `ft-server`'s `/agents/{kind}/login`, which
+     answers as soon as there is a code to show. */
+  if (req.method === "POST" && /^\/api\/v1\/agents\/[^/]+\/login$/.test(path)) {
+    return json(res, { userCode: "WDJB-MJHT", verificationUri: "https://auth.openai.com/device" });
+  }
+
+  /* **A host that will not answer about its repositories**, which is a
+     different screen from one with none and was not reachable from here.
+     Both of those drew the same empty box in the onboarding's `code` step
+     until somebody connected GitHub on production and reported it. */
+  if (/^\/api\/v1\/providers\/[^/]+\/repos$/.test(path) && scene === "remote-repos-error") {
+    return json(res, { code: "ActionFailed", message: "GitHub refused: the token has expired" }, 500);
+  }
+
+  /* **Importing one**, which is what the onboarding's *Use this one* does
+     and what `Repos.tsx`'s Import button does. The mock 404'd it, so the
+     one write that turns a row on GitHub into something a session can be
+     started against had never been made here. */
+  if (req.method === "POST" && path === "/api/v1/repos") {
+    const body = await read(req);
+    if (scene === "import-refused") {
+      return json(res, { code: "ActionFailed", message: "that repository could not be reached" }, 500);
+    }
+    const row = {
+      id: `r_${(body.slug ?? "new").replace(/[^a-z0-9]+/gi, "_")}`,
+      slug: body.slug,
+      remote: body.remote,
+      defaultBranch: body.defaultBranch ?? "main",
+      connectionId: body.provider ?? null,
+      env: [],
+    };
+    nowImported().push(row);
+    return json(res, row);
   }
 
   if (path === "/api/v1/repos") {
@@ -1546,7 +1720,10 @@ const server = createServer(async (req, res) => {
       req.on("data", (c) => (raw += c));
       req.on("end", () => done(raw ? JSON.parse(raw) : {}));
     });
-    const repo = REPOS.find((r) => r.id === body.repoId);
+    /* The imported list and not the constant, so a repository connected
+       during this run — the onboarding's *Use this one* does exactly that
+       — can then be checked in to a workspace. */
+    const repo = nowImported().find((r) => r.id === body.repoId);
     // As long as a clone, so the panel's own waiting state is visible.
     await new Promise((r) => setTimeout(r, 1800));
     if (!repo) return json(res, { code: "RepoNotConnected", message: "that repository isn't connected" }, 404);
@@ -1951,11 +2128,18 @@ const server = createServer(async (req, res) => {
        under Compute saying what was removed and where its sessions went.
        It has never been drawn here, because this answered `[]`. */
     "/api/v1/hosts/retired": scene === "no-retired" ? [] : [{ id: "h_gone", name: "build-02" }],
-    /* The repositories a connected host offers to import. */
-    "/api/v1/providers/github/repos": REPOS.map((r) => ({
-      id: r.id, slug: r.slug, remote: r.remote, defaultBranch: r.defaultBranch, private: false,
-    })),
-    "/api/v1/repos": ["no-repos", "no-hosts", "fresh-install", "host-needs-app"].includes(scene) ? [] : REPOS,
+    /* The repositories each connected host offers. One route per host,
+       because the `code` step and `Repos.tsx` both ask every connected one
+       and interleave the answers — a single github route made the second
+       host untestable. `no-remote-repos` is a host that answers with an
+       empty list, which is a different screen from one that refuses. */
+    ...Object.fromEntries(
+      Object.entries(REMOTE_REPOS).map(([id, rows]) => [
+        `/api/v1/providers/${id}/repos`,
+        scene === "no-remote-repos" ? [] : rows,
+      ]),
+    ),
+    "/api/v1/repos": nowImported(),
     /* The environments list, and each one by id. `no-environments` is the
        empty state — `Blank` in row shape — and `environments-error` is the
        refusal, which is a different sentence from the absence. */
@@ -1992,13 +2176,23 @@ const server = createServer(async (req, res) => {
     "/api/v1/providers": scene === "no-hosts"
       ? []
       : scene === "fresh-install"
-        ? [{ id: "github", kind: "github", label: "GitHub", gitHost: "github.com", connected: false, configured: true, identity: null, builtin: true, maySetApplication: true, sharedApplication: false, authModes: ["deviceCode", "token"], kinds: ["issue", "pullRequest"], changeNoun: "pull request" }]
+        ? [{ id: "github", kind: "github", label: "GitHub", gitHost: "github.com", connected: nowConnected().has("github"), configured: true, identity: nowConnected().has("github") ? "kevin" : null, builtin: true, maySetApplication: true, sharedApplication: false, auth: "deviceCode", authModes: ["deviceCode", "token"], kinds: ["issue", "pullRequest"], changeNoun: "pull request" }]
         : scene === "host-needs-app"
-          ? [{ id: "gitlab_01j", kind: "gitlab", label: "GitLab (internal)", gitHost: "git.acme.internal", connected: false, configured: false, identity: null, builtin: false, maySetApplication: true, sharedApplication: false, authModes: ["token"], kinds: ["issue", "pullRequest"], changeNoun: "merge request" }]
+          ? [{ id: "gitlab_01j", kind: "gitlab", label: "GitLab (internal)", gitHost: "git.acme.internal", connected: false, configured: false, identity: null, builtin: false, maySetApplication: true, sharedApplication: false, auth: "token", authModes: ["token"], kinds: ["issue", "pullRequest"], changeNoun: "merge request" }]
           : [
-      { id: "github", kind: "github", label: "GitHub", gitHost: "github.com", connected: true, configured: true, identity: "kevin", builtin: true, maySetApplication: true, sharedApplication: false, authModes: ["deviceCode", "token"], kinds: ["issue", "pullRequest"], changeNoun: "pull request" },
-      { id: "gitlab_01j", kind: "gitlab", label: "GitLab (internal)", gitHost: "git.acme.internal", connected: false, configured: true, identity: null, builtin: false, maySetApplication: true, sharedApplication: true, authModes: ["token"], kinds: ["issue", "pullRequest"], changeNoun: "merge request" },
-      { id: "gitea_01k", kind: "gitea", label: "Gitea", gitHost: "code.acme.dev", connected: false, configured: false, identity: null, builtin: false, maySetApplication: true, sharedApplication: false, authModes: ["token"], kinds: ["issue", "pullRequest"], changeNoun: "pull request" },
+      /* **`connected` and `identity` are read, not written.** They were
+         literals, so no scene here could produce a host nobody had signed
+         in to yet — which is every cloud account on its first visit — and
+         *connecting* one could not be driven at all.
+
+         **`auth` was missing outright**, and `useConnect` switches on it:
+         absent, every host took the device-code route, so GitLab and Gitea
+         — which only accept a pasted token — could never reach the field
+         they need. It is the first of `authModes`, which is what the server
+         means by it. */
+      { id: "github", kind: "github", label: "GitHub", gitHost: "github.com", connected: nowConnected().has("github"), configured: true, identity: nowConnected().has("github") ? "kevin" : null, builtin: true, maySetApplication: true, sharedApplication: false, auth: "deviceCode", authModes: ["deviceCode", "token"], kinds: ["issue", "pullRequest"], changeNoun: "pull request" },
+      { id: "gitlab_01j", kind: "gitlab", label: "GitLab (internal)", gitHost: "git.acme.internal", connected: nowConnected().has("gitlab_01j"), configured: true, identity: nowConnected().has("gitlab_01j") ? "kevin" : null, builtin: false, maySetApplication: true, sharedApplication: true, auth: "token", authModes: ["token"], kinds: ["issue", "pullRequest"], changeNoun: "merge request" },
+      { id: "gitea_01k", kind: "gitea", label: "Gitea", gitHost: "code.acme.dev", connected: nowConnected().has("gitea_01k"), configured: false, identity: nowConnected().has("gitea_01k") ? "kevin" : null, builtin: false, maySetApplication: true, sharedApplication: false, auth: "token", authModes: ["token"], kinds: ["issue", "pullRequest"], changeNoun: "pull request" },
     ],
     "/api/v1/trackers": scene === "no-trackers" ? [] : TRACKERS,
     "/api/v1/tasks": scene === "no-tasks" ? { more: false, next: null, tasks: [] } : TASKS,
@@ -2357,11 +2551,20 @@ const server = createServer(async (req, res) => {
   }
   if (req.method === "POST" && path === "/api/v1/voice/key") return json(res, { detail: "stored" });
 
-  /* Connecting a git host: the device code, the token, and what came back. */
+  /* Connecting a git host: the device code, the token, and what came back.
+
+     **Both of these now land.** They answered and changed nothing, so
+     `/providers` went on saying the host was not connected and the half of
+     the `code` step behind a connection was unreachable by driving — the
+     only way to see it was to start in a scene that was already there. The
+     client polls `/providers` until the authorization clears, so marking it
+     here is what the poll is waiting for. */
   if (req.method === "POST" && /^\/api\/v1\/providers\/[^/]+\/authorize$/.test(path)) {
+    nowConnected().add(path.split("/")[4]);
     return json(res, { userCode: "FTWR-8213", verificationUri: "https://github.com/login/device" });
   }
   if (req.method === "POST" && /^\/api\/v1\/providers\/[^/]+\/token$/.test(path)) {
+    nowConnected().add(path.split("/")[4]);
     return json(res, { account: "kevin" });
   }
   if (/^\/api\/v1\/providers\/[^/]+\/connection$/.test(path)) {

@@ -4461,6 +4461,19 @@ html[data-shell="browser"] .sheet {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* The connected host answered with no repositories.
+
+     **A line and not an outlined box**, deliberately: the box above is the
+     thing somebody reported — they connected GitHub and got an empty one —
+     and drawing the same box with a sentence inside it is still a frame
+     around nothing. The sentence sits where the list would have been, in
+     the step's own quiet voice. */
+  .ob-blank {
+    padding: 4px 2px;
+    font-size: 1rem;
+    line-height: 1.5;
+    color: var(--color-dim);
+  }
 
   /* ── The scene column ────────────────────────────────────────────
      The sky is painted on this element rather than on the SVG, so the

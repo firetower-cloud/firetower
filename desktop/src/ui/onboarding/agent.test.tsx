@@ -32,15 +32,15 @@ const agent = (kind: string, label: string, byCode: boolean, command?: string): 
     hosts: [],
   }) as unknown as AgentView;
 
-const CLAUDE = agent("claude-code", copy.CLAUDE_CODE, false, copy.SETUP_TOKEN_COMMAND);
-const CODEX = agent("codex", copy.CODEX, true);
+const CLAUDE = agent("ClaudeCode", copy.CLAUDE_CODE, false, copy.SETUP_TOKEN_COMMAND);
+const CODEX = agent("Codex", copy.CODEX, true);
 const BOTH = [CLAUDE, CODEX];
 
 const draw = (on: Partial<Parameters<typeof Agent>[0]> = {}) =>
   renderToStaticMarkup(
     <Agent
       agents={BOTH}
-      chosen="claude-code"
+      chosen="ClaudeCode"
       onChoose={() => {}}
       token=""
       onToken={() => {}}
@@ -83,10 +83,59 @@ describe("the two that ship", () => {
   it("shows which one is chosen, both ways round", () => {
     const pressed = (html: string, kind: string) =>
       new RegExp(`aria-pressed="true"[^>]*data-testid="ob-agent-${kind}"`).test(html);
-    expect(pressed(draw({ chosen: "claude-code" }), "claude-code")).toBe(true);
-    expect(pressed(draw({ chosen: "claude-code" }), "codex")).toBe(false);
-    expect(pressed(draw({ chosen: "codex" }), "codex")).toBe(true);
-    expect(pressed(draw({ chosen: "codex" }), "claude-code")).toBe(false);
+    expect(pressed(draw({ chosen: "ClaudeCode" }), "ClaudeCode")).toBe(true);
+    expect(pressed(draw({ chosen: "ClaudeCode" }), "Codex")).toBe(false);
+    expect(pressed(draw({ chosen: "Codex" }), "Codex")).toBe(true);
+    expect(pressed(draw({ chosen: "Codex" }), "ClaudeCode")).toBe(false);
+  });
+});
+
+describe("the marks", () => {
+  /**
+   * **The reported defect: two bare words in a grey bar.**
+   *
+   * Each option carries its agent's own mark beside its name. Asserted as
+   * `AgentMark`'s `data-mark="agent"` attribute — which exists so
+   * `assert-design.mjs` can tell a brand's orange from a state's — and the
+   * attribute is on the mark and on nothing else in the product.
+   */
+  it("draws each agent's mark beside its name", () => {
+    const html = draw();
+    expect((html.match(/data-mark="agent"/g) ?? []).length).toBe(2);
+    /* The names are still there: this is the mark *and* the word, not the
+       icons-only `Segmented` that replaces one with the other. */
+    expect(html).toContain(copy.CLAUDE_CODE);
+    expect(html).toContain(copy.CODEX);
+  });
+
+  /**
+   * **Each option's own mark, not two of one.**
+   *
+   * `AgentMark` switches on the kind, so a step that passed a constant —
+   * or the chosen agent's kind for every row — draws the same glyph twice
+   * and the control is no more use than the two words were. Anthropic's
+   * path and OpenAI's `viewBox` are what tell them apart.
+   */
+  it("draws a different mark for each", () => {
+    const html = draw();
+    /* Claude's is a 24-box; Codex's is OpenAI's 2406 geometry. */
+    const boxes = [...html.matchAll(/data-mark="agent"[^>]*viewBox="([^"]+)"/g)].map((m) => m[1]);
+    expect(boxes).toEqual(["0 0 24 24", "0 0 2406 2406"]);
+  });
+
+  /**
+   * The mark is decoration; the name is the accessible name. A mark that
+   * reached the accessibility tree would read the label out twice.
+   *
+   * **The value, not the attribute.** This asserted that `aria-hidden`
+   * appeared somewhere in the tag, and `aria-hidden="false"` contains
+   * `aria-hidden` — so the first version of this test survived a mutation
+   * that put both marks into the accessibility tree.
+   */
+  it("leaves the accessible name to the words", () => {
+    const tags = [...draw().matchAll(/<svg[^>]*data-mark="agent"[^>]*>/g)].map((m) => m[0]);
+    expect(tags).toHaveLength(2);
+    for (const tag of tags) expect(tag).toContain('aria-hidden="true"');
   });
 });
 
@@ -100,8 +149,8 @@ describe("which half draws", () => {
    * half for both and fails here; one reading the server's answer passes.
    */
   const SWAPPED = [
-    agent("claude-code", copy.CLAUDE_CODE, true),
-    agent("codex", copy.CODEX, false, "codex login --token"),
+    agent("ClaudeCode", copy.CLAUDE_CODE, true),
+    agent("Codex", copy.CODEX, false, "codex login --token"),
   ];
   const swapped = (chosen: string, on: Partial<Parameters<typeof Agent>[0]> = {}) =>
     renderToStaticMarkup(
@@ -123,19 +172,19 @@ describe("which half draws", () => {
 
   it("reads the server's answer rather than the agent's name", () => {
     /* The one named *Codex* here pastes a token. */
-    const token = swapped("codex");
+    const token = swapped("Codex");
     expect(token).toContain(copy.RUN_THIS_IN_A_TERMINAL);
     expect(token).toContain("codex login --token");
     expect(token).toContain('data-testid="ob-token"');
 
     /* And the one named *Claude Code* waits for a code. */
-    const code = swapped("claude-code", { machineReady: false });
+    const code = swapped("ClaudeCode", { machineReady: false });
     expect(code).toContain(copy.CODE_WHEN_READY);
     expect(code).not.toContain('data-testid="ob-token"');
   });
 
   it("draws the command and the field for a token agent", () => {
-    const html = draw({ chosen: "claude-code" });
+    const html = draw({ chosen: "ClaudeCode" });
     expect(html).toContain(copy.RUN_THIS_IN_A_TERMINAL);
     expect(html).toContain(copy.SETUP_TOKEN_COMMAND);
     expect(html).toContain(copy.PASTE_WHAT_IT_GIVES_YOU);
@@ -156,13 +205,13 @@ describe("waiting for the machine", () => {
    * prototype's six-second timer would have shipped.
    */
   it("waits with the machine and shows the code once it is ready", () => {
-    const waiting = draw({ chosen: "codex", machineReady: false });
+    const waiting = draw({ chosen: "Codex", machineReady: false });
     expect(waiting).toContain('data-testid="ob-code-wait"');
     expect(waiting).toContain(copy.CODE_WHEN_READY);
     expect(waiting).not.toContain('data-testid="ob-device-code"');
 
     const ready = draw({
-      chosen: "codex",
+      chosen: "Codex",
       machineReady: true,
       code: { userCode: "WDJB-MJHT", verificationUri: "https://example.test/device" },
     });
@@ -175,7 +224,7 @@ describe("waiting for the machine", () => {
 
   /** A ready machine with no code yet is neither screen, not both. */
   it("shows nothing in that slot before a code has arrived", () => {
-    const html = draw({ chosen: "codex", machineReady: true, code: null });
+    const html = draw({ chosen: "Codex", machineReady: true, code: null });
     expect(html).not.toContain('data-testid="ob-code-wait"');
     expect(html).not.toContain('data-testid="ob-device-code"');
   });
@@ -188,19 +237,19 @@ describe("the two ways on", () => {
    * also what a broken render gives.
    */
   it("holds Connect back until there is something to connect with", () => {
-    expect(draw({ chosen: "claude-code", token: "" })).not.toContain(
+    expect(draw({ chosen: "ClaudeCode", token: "" })).not.toContain(
       'data-testid="ob-connect"',
     );
-    expect(draw({ chosen: "claude-code", token: "sk-ant-x" })).toContain(
+    expect(draw({ chosen: "ClaudeCode", token: "sk-ant-x" })).toContain(
       'data-testid="ob-connect"',
     );
 
-    expect(draw({ chosen: "codex", machineReady: false })).not.toContain(
+    expect(draw({ chosen: "Codex", machineReady: false })).not.toContain(
       'data-testid="ob-connect"',
     );
     expect(
       draw({
-        chosen: "codex",
+        chosen: "Codex",
         machineReady: true,
         code: { userCode: "WDJB-MJHT", verificationUri: "https://example.test/d" },
       }),
@@ -209,7 +258,7 @@ describe("the two ways on", () => {
 
   /** *Do this later* is always there: it is the answer that is always available. */
   it("always offers the way past", () => {
-    for (const on of [{}, { chosen: "codex" }, { chosen: "" }]) {
+    for (const on of [{}, { chosen: "Codex" }, { chosen: "" }]) {
       expect(draw(on)).toContain('data-testid="ob-later"');
       expect(draw(on)).toContain(copy.DO_THIS_LATER);
     }

@@ -33,6 +33,7 @@
 import { Check, Copy as CopyIcon, Loader2 } from "lucide-react";
 import { useState } from "react";
 import type { AgentView } from "~/api/generated/model";
+import { AgentMark } from "~/components/AgentMark";
 import { Segmented } from "~/components/ui/Segmented";
 import {
   AGENT_GROUP,
@@ -107,9 +108,38 @@ export function Agent({
           already exists, and `components/ui/reuse.test.ts` pins it there
           because three screens drew their own and one drifted far enough
           that somebody reported it. `testId` names the group and each
-          option as `ob-agent-{kind}`. */}
+          option as `ob-agent-{kind}`.
+
+          **The mark beside the name, and neither component was widened to
+          do it.** The step drew two bare words and was reported for it. The
+          option's label slot is already a `ReactNode` — `Segmented` took
+          one so the preview's width picker could put icons in it — and
+          `AgentMark` is the product's own glyph for a kind, drawn on nine
+          other screens. So this is the fourth *use* of two existing
+          components rather than the fourth *drawing* of either, which is
+          the distinction `reuse.test.ts` exists to keep.
+
+          Not `Segmented`'s `data-icons` mode: that one replaces the words
+          with the glyph and shrinks the segments to 24px discs, which is
+          right for a three-way appearance switch in a menu and wrong for
+          the one decision on a full-page step. The marks are *added to* the
+          names here. `.seg button` is already `inline-flex` with a 6px gap,
+          so it needs no style of its own.
+
+          `AgentMark` is `aria-hidden`, so the accessible name of each
+          segment is still its label. */}
       <Segmented
-        options={agents.map((a) => [a.kind, a.label] as const)}
+        options={agents.map(
+          (a) =>
+            [
+              a.kind,
+              <>
+                <AgentMark agent={a.kind} size={16} />
+                {a.label}
+              </>,
+              a.label,
+            ] as const,
+        )}
         value={chosen}
         onChange={onChoose}
         label={AGENT_GROUP}

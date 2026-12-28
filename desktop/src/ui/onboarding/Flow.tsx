@@ -24,7 +24,7 @@
  * which is one of the three lines that step has.
  */
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useListShapes } from "~/api/generated/machines/machines";
 import {
   getListHostsQueryKey,
@@ -34,6 +34,7 @@ import {
 } from "~/api/generated/hosts/hosts";
 import type {
   Agent as AgentKind,
+  Compute,
   Diagnosis,
   ProviderStatus,
   ShapeCode,
@@ -64,8 +65,11 @@ import { Ready } from "~/ui/onboarding/steps/Ready";
 import { useCreateSession } from "~/api/generated/sessions/sessions";
 import { useCompleteSetup } from "~/api/generated/setup/setup";
 import { useConnect } from "~/ui/config/connect";
-import { useListRepos } from "~/api/generated/repos/repos";
-import { useListProviders } from "~/api/generated/providers/providers";
+import { useCreateRepo, useListRepos } from "~/api/generated/repos/repos";
+import {
+  getListProviderReposQueryOptions,
+  useListProviders,
+} from "~/api/generated/providers/providers";
 import { useHostReadiness, useListHosts } from "~/api/generated/hosts/hosts";
 import { useSignAgentIn } from "~/api/generated/agents/agents";
 import { useCreateAccount, useUpdateAccount } from "~/api/generated/accounts/accounts";
@@ -73,29 +77,13 @@ import { useAgents, why } from "~/data";
 import { isReady } from "~/components/HostReadiness";
 import { carried, factsFor, saidSoFar, NOTHING, type Answers } from "~/ui/onboarding/answers";
 import { finish } from "~/ui/onboarding/finish";
+import { connectAgent } from "~/ui/onboarding/connect-agent";
 import { connectComputer } from "~/ui/onboarding/connect-computer";
 import { workerDidNotInstall } from "~/ui/onboarding/onboarding-copy";
 import { parseDestination } from "~/api/environments";
 import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
-
-/**
- * The agents this flow offers.
- *
- * Two, by decision. The prototype draws a third — Kimi — and it does not
- * ship; the specification's assumptions record it. A set rather than a
- * filter on the picker, so the reduction is one named place rather than a
- * condition inside a component.
- *
- * **Typed `Set<Agent>`, and it shipped untyped holding the wrong strings.**
- * It held `"claude-code"` and `"codex"`; the wire sends `ClaudeCode` and
- * `Codex`. Every agent was filtered out and the step drew a heading, a
- * sentence and an empty control — the only thing to press was *Do this
- * later*. The call site read `SHIPPED.has(a.kind as string)`, and that cast
- * is what let it through: it threw away the one type that knew the answer.
- * Typed, `tsc` rejects a member that is not an `Agent`, which is a stronger
- * guard than any test of this list could be.
- */
-const SHIPPED: ReadonlySet<AgentKind> = new Set<AgentKind>(["ClaudeCode", "Codex"]);
+import { chosenAgentKind, offeredAgents } from "~/ui/onboarding/agents";
+import { alreadyHeld, offeredRepos } from "~/ui/onboarding/repositories";
 
 /**
  * A stand-in host, for the render before `/providers` has answered.
@@ -383,10 +371,18 @@ export function Flow({
    * **Kimi is dropped.** The prototype's third option does not ship.
    */
   const allAgents = useAgents();
-  const agents = allAgents.data.filter(
-    (a) => a.enabled && a.supported && SHIPPED.has(a.kind),
-  );
-  const chosenAgent = agents.find((a) => a.kind === answers.agentKind);
+  const agents = offeredAgents(allAgents.data);
+  /**
+   * **Which agent is chosen, with the first offered as the answer until
+   * somebody says otherwise.**
+   *
+   * `agents.ts` holds the rule and says why it is a derivation rather than
+   * an effect: coming back from Stripe lands on this step directly, and an
+   * effect would paint an unanswered picker once on the screen somebody has
+   * just been charged for.
+   */
+  const agentKind = chosenAgentKind(answers.agentKind, agents);
+  const chosenAgent = agents.find((a) => a.kind === agentKind);
   const createAccount = useCreateAccount();
   const updateAccount = useUpdateAccount();
   const signIn = useSignAgentIn();
@@ -423,16 +419,29 @@ export function Flow({
     if (!chosenAgent) return;
     setAgentTrouble(null);
     try {
-      const row = await createAccount.mutateAsync({
-        data: {
-          kind: chosenAgent.kind,
-          name: chosenAgent.label,
-          mode: "Subscription" as never,
-          secret: chosenAgent.signsInWithACode ? null : token.trim(),
-        },
+      /* **One account, and `connect-agent.ts` is where that is kept.**
+         This created a second on the device-code path — `secret: null`,
+         never signed in — and made it the default and the id the first
+         session runs under. The sequence is a module so the count can be
+         executed by a test rather than read off this file, which is
+         `finish.ts`'s reason and the second time it has been the right
+         one. */
+      const id = await connectAgent({
+        agent: chosenAgent,
+        /* The account the effect below made and signed in, where it did. */
+        signedInAccountId: answers.accountId,
+        token,
+        createAccount: (args) => createAccount.mutateAsync(args as never),
+        updateAccount: (args) => updateAccount.mutateAsync(args as never),
       });
-      await updateAccount.mutateAsync({ id: row.id, data: { isDefault: true } });
-      answer({ agent: chosenAgent.label, accountId: row.id });
+      if (!id) return;
+      /* **The kind as well as the label**, because the default above is a
+         derivation and `finish` reads the answer. Connecting the agent the
+         step opened on, without ever pressing the segment, left
+         `agentKind` empty — and `finish` starts no session without one, so
+         the job somebody typed at step 2 would have been dropped on the
+         floor by the one path that is now the common one. */
+      answer({ agent: chosenAgent.label, agentKind: chosenAgent.kind, accountId: id });
       go(next("agent", own));
     } catch (e) {
       setAgentTrouble(why(e));
@@ -492,9 +501,81 @@ export function Flow({
   const gitHost =
     gitHosts.find((h) => h.kind === connectingKind) ?? gitHosts[0] ?? FALLBACK_HOST;
   const connect = useConnect(gitHost);
-  const repos = useListRepos({
-    query: { enabled: step === "code" && gitHosts.some((h) => h.connected) },
+
+  /**
+   * **The repositories the connected hosts offer, and not the ones this
+   * Firetower already holds.**
+   *
+   * This was `useListRepos` — `GET /repos`, which is the list of
+   * repositories *imported into Firetower*. On a cloud account twenty
+   * minutes old that list is empty and stays empty however long anybody
+   * waits, so connecting GitHub here gave an empty outlined box and a dead
+   * **Use this one**. It was never a slow load and never a swallowed
+   * error: it was the wrong list, and no amount of waiting was going to
+   * turn it into the right one.
+   *
+   * What this step means by *your repositories* is the ones the account
+   * they just authorised can see, which is `/providers/{id}/repos`.
+   * `config/Repos.tsx` already reads exactly that, with `useQueries` over
+   * the connected hosts and for the same reason: the rows interleave, so
+   * they cannot be a component per host, and each host keeps its own cache
+   * entry.
+   */
+  const connectedHosts = gitHosts.filter((h) => h.connected);
+  const offered = useQueries({
+    queries: connectedHosts.map((h) => ({
+      ...getListProviderReposQueryOptions(h.id),
+      enabled: step === "code",
+    })),
   });
+  /* The rows, the wait and the refusal are `repositories.ts`'s, so the
+     four outcomes of asking a host can be asserted as a table rather than
+     read off this file. */
+  const { rows, waiting: reposWaiting, refused } = offeredRepos(offered, connectedHosts);
+
+  /**
+   * **Connecting the chosen repository, which is what gives it an id.**
+   *
+   * A remote repository is a row on GitHub; `finish` starts the session
+   * against a `repoId`, which only exists once Firetower has been told
+   * about it. So *Use this one* imports it — `Repos.tsx`'s `take`, reduced
+   * to one row — and carries the host it came from, because with two
+   * accounts on one hostname the remote alone cannot say which token opens
+   * it.
+   *
+   * A repository already held is reused rather than imported twice. That
+   * is not the onboarding's own case — a fresh organisation holds none —
+   * but `ready` can go back to `code`, and the second visit must not
+   * refuse.
+   */
+  const imported = useListRepos({
+    query: { enabled: step === "code" && connectedHosts.length > 0 },
+  });
+  const createRepo = useCreateRepo();
+  const [repoTrouble, setRepoTrouble] = useState<string | null>(null);
+
+  const useTheRepo = async () => {
+    const picked = rows.find(({ repo }) => repo.slug === answers.repo);
+    if (!picked) return;
+    setRepoTrouble(null);
+    const already = alreadyHeld(imported.data ?? [], picked.repo.remote);
+    try {
+      const row =
+        already ??
+        (await createRepo.mutateAsync({
+          data: {
+            slug: picked.repo.slug,
+            remote: picked.repo.remote,
+            provider: picked.host.id,
+            defaultBranch: picked.repo.defaultBranch,
+          },
+        }));
+      answer({ repoId: row.id });
+      go(next("code", own));
+    } catch (e) {
+      setRepoTrouble(why(e));
+    }
+  };
 
   /**
    * **Finishing, which is the only step that spends anything.**
@@ -609,8 +690,13 @@ export function Flow({
       {step === "code" && (
         <Code
           hosts={gitHosts}
-          repos={repos.data ?? []}
+          repos={rows.map(({ repo }) => repo)}
+          loading={reposWaiting}
+          /* The host's refusal, or the import's. Whichever happened, in
+             whoever's words. */
+          trouble={repoTrouble ?? (refused ? why(refused) : null)}
           chosen={answers.repo}
+          busy={createRepo.isPending}
           onConnect={(host) => {
             setConnectingKind(host.kind);
             /* The hook is bound to `theHost`, which this render has just
@@ -618,8 +704,14 @@ export function Flow({
                firing against the host that was selected a moment ago. */
             setTimeout(() => connect.start(), 0);
           }}
-          onChoose={(repo) => answer({ repo: repo.slug, repoId: repo.id, noCode: false })}
-          onUse={() => go(next("code", own))}
+          /* **The id is not set here any more.** A `RemoteRepo` has no id
+             — it is a row on GitHub, not a row in Firetower — and the one
+             this flow needs arrives when *Use this one* imports it. */
+          onChoose={(repo) => {
+            setRepoTrouble(null);
+            answer({ repo: repo.slug, repoId: "", noCode: false });
+          }}
+          onUse={() => void useTheRepo()}
           onNoCode={() => {
             answer({ repo: "", repoId: "", noCode: true });
             go(next("code", own));
@@ -631,7 +723,7 @@ export function Flow({
       {step === "agent" && (
         <Agent
           agents={agents}
-          chosen={answers.agentKind}
+          chosen={agentKind}
           onChoose={(kind) => {
             setAgentTrouble(null);
             setDeviceCode(null);

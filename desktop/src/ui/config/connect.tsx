@@ -44,6 +44,19 @@ export function useConnect(host: ProviderStatus) {
     Promise.all([
       cache.invalidateQueries({ queryKey: getListProvidersQueryKey() }),
       cache.invalidateQueries({ queryKey: getListReposQueryKey() }),
+      /* **And what this host offers**, which is the list every screen that
+         starts a connection is about to draw. It was left out, so a host
+         asked once — refused, or answered before the token was pasted —
+         kept that answer until something else evicted it. `Repos.tsx` got
+         away with it because its queries mount with the pane; the
+         onboarding's `code` step does not, because connecting is the act
+         that puts the list on screen in the first place.
+
+         By predicate, because the key is one URL per host and those have
+         no shared prefix to invalidate on. */
+      cache.invalidateQueries({
+        predicate: (q) => String(q.queryKey[0] ?? "").endsWith(`/providers/${host.id}/repos`),
+      }),
     ]);
 
   const start = () => {

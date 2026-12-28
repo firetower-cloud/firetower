@@ -267,6 +267,39 @@ export const NO_CODE_FOR_THIS_ONE = "No code for this one";
 export const USE_THIS_ONE = "Use this one";
 export const REPOSITORY_GROUP = "Repository";
 
+/* ── code: the three states the prototype does not draw ─────────────────
+   The drawing is a slideshow with three repositories already in it, so it
+   has a list and nothing else. A real host is a request: it is out, it
+   answered with nothing, or it refused. All three were drawn as the same
+   empty outlined box with a dead *Use this one* under it, and that is the
+   defect this section exists for.
+
+   The refusal has no string here on purpose — it is the server's own
+   sentence, through `why`, like `agent`'s `ob-agent-trouble`. */
+
+/**
+ * While the connected host is being asked.
+ *
+ * **`config/Repos.tsx`'s line, reused verbatim**, which is the same rule
+ * the `computer` step's four strings follow: somebody who meets this state
+ * twice in the product should meet the same words. That screen says
+ * `Asking GitHub…` over its *Not imported yet* group, and this is the same
+ * question to the same host.
+ */
+export const asking = (host: string) => `Asking ${host}…`;
+
+/**
+ * When it answers with none.
+ *
+ * It names the account rather than only the absence, because *which*
+ * account was asked is the one fact that decides what somebody does next:
+ * a token scoped to a personal account sees no work repositories, and
+ * *GitHub has no repositories* on its own reads as a dead end rather than
+ * as something they can go and change.
+ */
+export const noRepositories = (host: string) =>
+  `${host} has no repositories for the account you connected.`;
+
 /* ── ready ───────────────────────────────────────────────────────────── */
 
 export const READY_HEADING = "Your Firetower is up";
