@@ -1203,12 +1203,24 @@
       0 0 0 1px var(--color-line);
     transition: box-shadow 220ms var(--ease-swift);
   }
+  /* **The same edge, for a card that pads itself differently.** The
+     conversation's composer has its own geometry — its textarea carries
+     `px-4 py-3.5`, where `.composer` pads the card — so it wears the edge
+     without the rest. One set of values, two consumers: change them above
+     and both move. */
+  .composer-edge {
+    box-shadow:
+      0 2px 6px rgb(22 22 23 / 0.06),
+      0 0 0 1px var(--color-line);
+    transition: box-shadow 220ms var(--ease-swift);
+  }
   /* **It had no visible focus state at all** — `focus:outline-none` on the
      textarea, nothing on the card, and the transition above has been on this
      rule since it was written with nothing to transition. The line moves
      `--color-line` → `--color-dim`, which is `.fld .box:focus-within`
      exactly: the thing every other field in the app already does. */
-  .composer:focus-within {
+  .composer:focus-within,
+  .composer-edge:focus-within {
     box-shadow:
       0 2px 6px rgb(22 22 23 / 0.06),
       0 0 0 1px var(--color-dim);
@@ -1218,7 +1230,9 @@
      highlight and a tight drop, the dark half of `--shadow-raise`, under the
      same ring. */
   :root[data-theme="dark"] .composer,
-  :root:not([data-theme]) .composer {
+  :root:not([data-theme]) .composer,
+  :root[data-theme="dark"] .composer-edge,
+  :root:not([data-theme]) .composer-edge {
     background: var(--color-raise);
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.04),
@@ -1226,7 +1240,9 @@
       0 0 0 1px var(--color-line);
   }
   :root[data-theme="dark"] .composer:focus-within,
-  :root:not([data-theme]) .composer:focus-within {
+  :root:not([data-theme]) .composer:focus-within,
+  :root[data-theme="dark"] .composer-edge:focus-within,
+  :root:not([data-theme]) .composer-edge:focus-within {
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.04),
       0 1px 2px rgb(0 0 0 / 0.4),

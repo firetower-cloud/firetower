@@ -516,8 +516,18 @@ export function Composer({
           </div>
         )}
 
+        {/* **`composer-edge`, which is the home composer's edge and nothing
+            else.** This card wore `--shadow-float` and a Tailwind border
+            while the home's moved to a hairline and a contact shadow, so the
+            two disagreed — and a sweep of `styles.css` could not find it,
+            because the treatment was written here in utilities rather than
+            there in a rule.
+
+            The edge only, not `.composer` itself: that class pads the card,
+            and this one's textarea already carries `px-4 py-3.5`. Wearing it
+            whole would pad twice. */}
         <div
-          className={`relative rounded-2xl border border-line bg-panel shadow-(--shadow-float) transition-colors duration-150 focus-within:border-line-soft ${
+          className={`composer-edge relative rounded-2xl bg-panel ${
             off ? "opacity-60" : ""
           }`}
         >
