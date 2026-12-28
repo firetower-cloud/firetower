@@ -9,9 +9,9 @@
  */
 import type { Step } from "~/ui/onboarding/steps";
 import {
-  MY_OWN_COMPUTER,
+  MY_OWN_MACHINE,
   NO_CODE_NEEDED,
-  YOUR_OWN_COMPUTER,
+  YOUR_OWN_MACHINE,
   machineChosen,
   machineReady,
   machineStarting,
@@ -25,7 +25,7 @@ import {
  * either way.
  */
 export type Answers = {
-  /** Whether a computer of their own was chosen at `where`. */
+  /** Whether a machine of their own was chosen at `where`. */
   own: boolean;
   /**
    * The chosen shape's **display name**, which is what every surface shows:
@@ -67,7 +67,7 @@ export type Answers = {
    * It is reachable: `ready` can go back to `code` and forward again.
    */
   noCode: boolean;
-  /** The address typed at `computer`, as `you@your-computer`. */
+  /** The address typed at `computer`, as `you@your-machine`. */
   address: string;
   /** The host this flow made, once it exists. Empty on the rented path until `pay`. */
   hostId: string;
@@ -119,12 +119,17 @@ export function saidSoFar(step: Step, a: Answers, order: readonly Step[]): Said[
   const behind = (s: Step) => order.indexOf(s) < order.indexOf(step) && order.indexOf(step) >= 0;
   const rows: Said[] = [];
   if (behind("where") && (a.own || a.size)) {
-    /* **`MY_OWN_COMPUTER`, which is the option they pressed, and not
-       `YOUR_OWN_COMPUTER`, which is what the facts card calls it.** The row
+    /* **`MY_OWN_MACHINE`, which is the option they pressed, and not
+       `YOUR_OWN_MACHINE`, which is what the facts card calls it.** The row
        echoes the answer; the card describes the setup. The two strings are a
        word apart and swapping them puts the interface's voice into a row
-       that is supposed to be theirs. */
-    rows.push({ step: "where", text: a.own ? MY_OWN_COMPUTER : machineChosen(a.size) });
+       that is supposed to be theirs.
+
+       **And it stays when `computer` is skipped**, unlike the card's line
+       below: this row is what they *said* at `where`, and they did say it.
+       Skipping the next step does not unsay it, and the row is the way back
+       to change the answer. */
+    rows.push({ step: "where", text: a.own ? MY_OWN_MACHINE : machineChosen(a.size) });
   }
   if (behind("pay") && a.org.trim()) rows.push({ step: "pay", text: a.org.trim() });
   if (behind("agent") && a.agent) rows.push({ step: "agent", text: a.agent });
@@ -172,7 +177,7 @@ export type Fact = { text: string; ok: boolean; wait?: boolean };
  * The machine from `pay` onwards — the step where it has been paid for
  * rather than merely chosen. From `agent` onwards a rented machine is
  * *starting* or *ready* rather than simply named, because by then something
- * is actually being waited for. A computer of your own never says either:
+ * is actually being waited for. A machine of your own never says either:
  * it is theirs, and it is on or it is not.
  *
  * **A machine with no name gets no line**, which is `saidSoFar`'s rule one
@@ -190,7 +195,18 @@ export function factsFor(step: Step, a: Answers, order: readonly Step[]): Fact[]
   const facts: Fact[] = [];
   if (at >= order.indexOf("pay") && (a.own || a.size)) {
     if (a.own) {
-      facts.push({ text: YOUR_OWN_COMPUTER, ok: true });
+      /* **`hostId` and not `own`**, which are two different questions that
+         agreed only while `computer` was compulsory. `own` is *which path
+         was chosen*; this card is a receipt for *what was set up*. With the
+         step skippable they come apart, and reading the choice as the
+         connection drew a ticked line claiming a machine nobody had
+         connected — the same class of mistake as the leading space, and
+         worse, because this one is legible and wrong rather than visibly
+         broken.
+
+         A machine that is not there gets no line, which is this section's
+         rule already: a row appears because something is known. */
+      if (a.hostId) facts.push({ text: YOUR_OWN_MACHINE, ok: true });
     } else if (at > order.indexOf("pay")) {
       facts.push({
         text: a.up ? machineReady(a.size) : machineStarting(a.size),

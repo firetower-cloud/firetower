@@ -232,7 +232,7 @@ export function Flow({
    * request, so there is a render before it answers; this fills the choice
    * in on the render it arrives, and only if nothing has been chosen.
    *
-   * It never overrides a choice and it never fires on the own-computer
+   * It never overrides a choice and it never fires on the own-machine
    * path, which are the two ways an auto-selection goes wrong: changing
    * somebody's answer under them, and answering a question they have
    * already answered differently.
@@ -406,7 +406,7 @@ export function Flow({
    * **Whether the machine a device code needs has answered.**
    *
    * The prototype arms a six-second timer; this is the readiness report for
-   * the host the flow actually made. On the own-computer path it is where
+   * the host the flow actually made. On the own-machine path it is where
    * `computer`'s hand-off lands — the worker is still installing while
    * somebody reads this step — and on the rented path it is the machine the
    * purchase asked for.
@@ -415,7 +415,28 @@ export function Flow({
    * answer and is also what the step says.
    */
   const hosts = useListHosts({ query: { enabled: step === "agent", refetchInterval: 4000 } });
-  const theHost = answers.hostId || hosts.data?.[0]?.id || "";
+  /**
+   * **The host this flow made, and on the own-machine path it is the only
+   * one it may be.**
+   *
+   * `hosts.data?.[0]?.id` answers *the first machine on the fleet*, which
+   * is not the question. The two agreed while `computer` was compulsory —
+   * `hostId` was always set by then, so the fallback never ran on this path
+   * — and `computer` is now skippable, which makes `hostId` empty by
+   * design and hands the fallback a question it cannot answer.
+   *
+   * What it would have answered is worse than nothing. `/hosts` is not
+   * empty for a fresh cloud account: `accounts.rs` calls
+   * `ensure_host("localhost", …)`, so the control plane's own container is
+   * on the list, and the mock carries it for exactly that reason. Skipping
+   * the step would have pointed readiness at Firetower's own container,
+   * found it ready, and asked for a device code to install an agent on it.
+   *
+   * The fallback stays for the rented path, where it is the right answer:
+   * nothing records the id of a machine the purchase rented, and the
+   * machine on the fleet is the machine that was just bought.
+   */
+  const theHost = answers.hostId || (own ? "" : (hosts.data?.[0]?.id ?? ""));
   const readiness = useHostReadiness(
     theHost,
     chosenAgent ? { agent: chosenAgent.kind } : undefined,
@@ -682,7 +703,13 @@ export function Flow({
          the one where somebody is otherwise watching a sign-in code that is
          never going to arrive. */
       onWorkerTrouble: (e) => setWorkerTrouble(workerDidNotInstall(answers.address, why(e))),
-      onForward: () => go(next("computer", true)),
+      /* **`own`, not a literal `true`.** It is the same answer — `computer`
+         is only in `ORDER_OWN`, so `next("computer", false)` has no index
+         to move from and returns `computer` — but *the order this person is
+         walking* and *the order this step happens to be in* are two
+         questions, and writing the constant is how the second gets mistaken
+         for the first. The skip below asks the same way. */
+      onForward: () => go(next("computer", own)),
     });
   };
 
@@ -711,6 +738,17 @@ export function Flow({
    * was chosen, then what is actually rented — each answering only when
    * everything in front of it is absent.
    */
+  /**
+   * **Whether this flow ends with a machine**, which `own` does not answer.
+   *
+   * `ready` and the facts card both need it. On the rented path the
+   * purchase rents one, so arriving anywhere past `pay` means there is one.
+   * On the own path it is `hostId` and nothing else — `own` is the answer
+   * to *which path was taken*, and `computer`'s *Do this later* is what
+   * makes the two disagree.
+   */
+  const hasAMachine = !own || !!answers.hostId;
+
   const leased = hosts.data?.find((h) => h.lease)?.lease?.shape ?? "";
   const named =
     answers.size ||
@@ -743,7 +781,12 @@ export function Flow({
       onSignOut={onSignOut}
     >
       {step === "ready" && (
-        <Ready agent={answers.agent} busy={finishing} onOpen={() => void open()} />
+        <Ready
+          agent={answers.agent}
+          machine={hasAMachine}
+          busy={finishing}
+          onOpen={() => void open()}
+        />
       )}
 
       {step === "code" && (
@@ -803,6 +846,7 @@ export function Flow({
           token={token}
           onToken={setToken}
           code={deviceCode}
+          machine={hasAMachine}
           machineReady={machineReady}
           busy={createAccount.isPending || updateAccount.isPending}
           /* **Both, and the agent's first.** They are different failures of
@@ -849,6 +893,42 @@ export function Flow({
             answer({ address: v });
           }}
           onConnect={() => void connectTheirComputer()}
+          /**
+           * **`agent`'s *Do this later*: drop what the step collected,
+           * then go on.**
+           *
+           * `address` is what the step collected — a half-typed one coming
+           * back is an answer to a question they have declined to answer.
+           * `told` and the worker trouble go with it: both are a previous
+           * attempt's, they are component state rather than answers, and a
+           * diagnosis surviving the skip would reappear on `agent` as a
+           * refusal about a machine nobody is connecting any more.
+           *
+           * **`hostId` is deliberately left**, and it is the one key here
+           * that is not an answer. It means *this flow made a host and it
+           * is on the fleet* — written only after `create` succeeds — so
+           * clearing it on a skip would be the flow forgetting something
+           * true, and `ready` would then tell somebody to connect a
+           * machine they already have. *I will do this later* and *there
+           * is no machine* are two facts, and this is the step where it
+           * would be easiest to let one stand in for the other.
+           *
+           * **It makes no difference today and that is not the reason.**
+           * Nothing routes back onto `computer` — no summary row names it,
+           * `hasBack` excludes it, and the only walk-forward route is
+           * through `pay`, which refuses an organisation that has already
+           * paid. So `hostId` is always empty here and the two spellings
+           * are indistinguishable: a mutation swapping them passes every
+           * check in the suite and the driven pass, because there is no
+           * reachable state that tells them apart. Written for the meaning
+           * rather than for the state that happens to exist.
+           */
+          onLater={() => {
+            setTold(null);
+            setWorkerTrouble(null);
+            answer({ address: "" });
+            go(next("computer", own));
+          }}
           stage={probe.isPending ? "probing" : create.isPending ? "saving" : "idle"}
           told={told}
         />

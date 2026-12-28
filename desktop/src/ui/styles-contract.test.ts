@@ -289,7 +289,17 @@ const WHERE = {
     ".ob-picks",
     ".ob-pick",
     ".ob-pick .hd",
-    ".ob-pick .dot",
+    /* **`.tick`, which `.dot` used to be.** `.dot` is the home's workspace
+       mark and carries ember plus a pulsing halo; sharing the name put an
+       orange disc on the unselected radio and a halo on both. Pinned here
+       so a rename back is a failure rather than a regression nobody sees —
+       this suite does not render the sheet, and that is how it shipped. */
+    ".ob-pick .tick",
+    /* **Pressable, and focusable visibly.** The cards were the one control
+       in the flow with neither: no hover at all, and a focus ring that was
+       the same bone ring as selection. */
+    ".ob-pick .hd:hover",
+    ".ob-pick .hd:focus-visible",
     ".ob-pick .tx",
     ".ob-pick .tx b",
     ".ob-pick .tx s",
@@ -462,7 +472,7 @@ describe("the rules the plugin screens are drawn with", () => {
    */
   it.each([
     '.ob-pick[data-on="true"]',
-    '.ob-pick[data-on="true"] .dot',
+    '.ob-pick[data-on="true"] .tick',
     '.ob-size[data-on="true"]',
   ])("shows which option was chosen, with %s", (selector) => {
     expect(css).toContain(selector);

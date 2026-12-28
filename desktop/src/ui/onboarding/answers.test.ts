@@ -75,17 +75,34 @@ describe("the collapsed rows", () => {
   });
 
   /** The seven-step order shows the same rows, with the machine step in it. */
-  it("walks the own-computer order too", () => {
+  it("walks the own-machine order too", () => {
     const own: Answers = { ...EVERYTHING, own: true, size: "", shape: "" };
     /* `pay` is behind `computer` in this order — the machine step is
        inserted *after* paying — so its row is there too. */
     expect(rowsAt("computer", own)).toEqual([
-      "where: My own computer",
+      `where: ${copy.MY_OWN_MACHINE}`,
       "pay: Kevin's Firetower",
     ]);
-    expect(rowsAt("ready", own)).toContain("where: My own computer");
-    /* And never the rented machine's row, which is the other branch. */
-    expect(rowsAt("ready", own).join()).not.toContain("machine");
+    expect(rowsAt("ready", own)).toContain(`where: ${copy.MY_OWN_MACHINE}`);
+    /**
+     * And never the rented machine's row, which is the other branch.
+     *
+     * **Asked of `machineChosen` rather than of the word *machine*.** It
+     * read `not.toContain("machine")`, which agreed with the question only
+     * while the own path said *computer*: both options are machines now, so
+     * the word is in the row that is supposed to be there and the proxy
+     * started failing on the state it was written to pass.
+     *
+     * What it means is *the rented branch did not run*, and the rented
+     * branch's row is `machineChosen(size)`. Asserted against the row this
+     * person would have had on the other path, with a size to name so the
+     * string is not empty.
+     */
+    const rented = copy.machineChosen("Small");
+    expect(rowsAt("ready", { ...own, size: "Small" }).join()).not.toContain(rented);
+    /* The control: the rented path does draw it, so the assertion above is
+       about the branch and not about a string nothing ever produces. */
+    expect(rowsAt("ready").join()).toContain(rented);
   });
 
   /**
@@ -180,13 +197,60 @@ describe("the facts card", () => {
     expect(factsAt("agent", { ...EVERYTHING, up: true })).toEqual(["Small machine, ready ✓"]);
   });
 
-  /** A computer of your own is never *starting*: it is theirs and it is on. */
-  it("never says a computer of your own is starting", () => {
-    const own: Answers = { ...EVERYTHING, own: true, size: "", shape: "" };
+  /** A machine of your own is never *starting*: it is theirs and it is on. */
+  it("never says a machine of your own is starting", () => {
+    const own: Answers = { ...EVERYTHING, own: true, size: "", shape: "", hostId: "h_1" };
     for (const step of ORDER_OWN) {
       expect(factsAt(step, own).join()).not.toContain("starting");
     }
-    expect(factsAt("agent", own)).toEqual([`${copy.YOUR_OWN_COMPUTER} ✓`]);
+    expect(factsAt("agent", own)).toEqual([`${copy.YOUR_OWN_MACHINE} ✓`]);
+  });
+
+  /**
+   * **The card ticks a machine that exists, not a path that was chosen.**
+   *
+   * `own` and *there is a machine* agreed for as long as `computer` was
+   * compulsory, and `computer` can be skipped now. Reading the choice as
+   * the connection drew *Your own machine ✓* — a tick, on a receipt — for
+   * somebody who had connected nothing.
+   *
+   * `hostId` is the fact: `connect-computer.ts` writes it when the host is
+   * created, and `Flow` clears it on the skip. The pair is the test, both
+   * at `agent` where the hand-off lands and at `ready` where the card is
+   * read as a receipt.
+   *
+   * Mutation: restore `if (a.own)` in `factsFor` and the first half of each
+   * pair reddens.
+   */
+  it("draws no own-machine line for a machine nobody connected", () => {
+    const skipped: Answers = { ...EVERYTHING, own: true, size: "", shape: "", hostId: "" };
+    const connected: Answers = { ...skipped, hostId: "h_1" };
+    for (const step of ["agent", "code", "ready"] as const) {
+      expect([step, factsAt(step, skipped)]).toEqual([step, expect.not.arrayContaining([
+        `${copy.YOUR_OWN_MACHINE} ✓`,
+      ])]);
+      expect([step, factsAt(step, connected)]).toEqual([step, expect.arrayContaining([
+        `${copy.YOUR_OWN_MACHINE} ✓`,
+      ])]);
+    }
+    /* **And it is the absence of a line, not a line about an absence.** The
+       card has no sentence for a machine that is not there; `ready` is where
+       that is said. */
+    expect(factsAt("agent", skipped).join()).not.toMatch(/machine/i);
+  });
+
+  /**
+   * **The `where` row stays when the step is skipped**, which is the other
+   * half of the rule above and runs the opposite way.
+   *
+   * The row is what they *said* at `where`, and they did say it — skipping
+   * `computer` does not unsay it, and the row is the way back to change the
+   * answer. Only the card's line is a claim about what was set up.
+   */
+  it("keeps the where row for a skipped machine, and drops only the card's line", () => {
+    const skipped: Answers = { ...EVERYTHING, own: true, size: "", shape: "", hostId: "" };
+    expect(rowsAt("agent", skipped)).toContain(`where: ${copy.MY_OWN_MACHINE}`);
+    expect(factsAt("agent", skipped)).toEqual([]);
   });
 
   /** Finishing with no repository still says what was decided. */
@@ -210,8 +274,8 @@ describe("the facts card", () => {
    * which names the machine off the fleet a render later.
    *
    * The same rule `saidSoFar` has for the `where` row, and the control is
-   * beside it: a computer of **your own** has no name to miss and keeps its
-   * line.
+   * beside it: a machine of **your own** has no name to miss and keeps its
+   * line, once there is one.
    */
   it("says nothing about a machine it cannot name", () => {
     const unnamed: Answers = { ...EVERYTHING, size: "", shape: "" };
@@ -222,11 +286,11 @@ describe("the facts card", () => {
       ]);
     }
     /* The control, twice over: the same step with a name draws the line,
-       and the own-computer path draws its own without needing one. */
+       and the own-machine path draws its own without needing one. */
     expect(factsAt("agent")).toEqual(["Small machine, starting …"]);
-    expect(factsAt("agent", { ...EVERYTHING, own: true, size: "", shape: "" })).toEqual([
-      `${copy.YOUR_OWN_COMPUTER} ✓`,
-    ]);
+    expect(
+      factsAt("agent", { ...EVERYTHING, own: true, size: "", shape: "", hostId: "h_1" }),
+    ).toEqual([`${copy.YOUR_OWN_MACHINE} ✓`]);
   });
 
   /** No agent connected is no agent row, and the control beside it. */

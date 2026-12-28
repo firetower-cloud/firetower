@@ -45,6 +45,7 @@ const draw = (on: Partial<Parameters<typeof Agent>[0]> = {}) =>
       token=""
       onToken={() => {}}
       code={null}
+      machine
       machineReady={false}
       busy={false}
       trouble={null}
@@ -161,6 +162,7 @@ describe("which half draws", () => {
         token=""
         onToken={() => {}}
         code={null}
+        machine
         machineReady
         busy={false}
         trouble={null}
@@ -220,6 +222,85 @@ describe("waiting for the machine", () => {
     expect(ready).toContain(copy.YOUR_CODE);
     expect(ready).toContain(copy.COPY_AND_OPEN);
     expect(ready).not.toContain('data-testid="ob-code-wait"');
+  });
+
+  /**
+   * **No machine and a machine that is not ready yet are two states**, and
+   * `machineReady` alone cannot tell them apart.
+   *
+   * It is false for a worker that is still installing and false for a
+   * machine that does not exist, and `computer`'s *Do this later* makes the
+   * second reachable. Drawn as the first, the step puts a walking animation
+   * over *your sign-in code appears here as soon as the machine is ready* —
+   * a promise about a code that is never coming, with nothing on screen to
+   * tell it from a slow one.
+   *
+   * The three states are asserted together because each is what a build
+   * stuck in another looks like. Mutation: restore
+   * `const codeWait = byCode && !machineReady` and the first row reddens.
+   */
+  it("tells no machine apart from a machine that is not ready", () => {
+    const none = draw({ chosen: "Codex", machine: false, machineReady: false });
+    expect(none).toContain('data-testid="ob-no-machine"');
+    expect(none).toContain(copy.AGENT_NEEDS_A_MACHINE);
+    expect(none).not.toContain('data-testid="ob-code-wait"');
+    expect(none).not.toContain(copy.CODE_WHEN_READY);
+
+    const notYet = draw({ chosen: "Codex", machine: true, machineReady: false });
+    expect(notYet).toContain('data-testid="ob-code-wait"');
+    expect(notYet).toContain(copy.CODE_WHEN_READY);
+    expect(notYet).not.toContain('data-testid="ob-no-machine"');
+
+    const ready = draw({ chosen: "Codex", machine: true, machineReady: true });
+    expect(ready).not.toContain('data-testid="ob-no-machine"');
+    expect(ready).not.toContain('data-testid="ob-code-wait"');
+  });
+
+  /**
+   * **And no walker**, which is the whole difference between the two
+   * panels: the three marks mean something is in progress, and nothing is.
+   */
+  it("draws no walking animation over a code that is not coming", () => {
+    const none = draw({ chosen: "Codex", machine: false });
+    expect(none).toContain('data-testid="ob-no-machine"');
+    expect(none).not.toContain('class="wk"');
+    /* The control: the state that *is* waiting still has it. */
+    expect(draw({ chosen: "Codex", machine: true, machineReady: false })).toContain('class="wk"');
+  });
+
+  /**
+   * **The token half is untouched**, because it does not need a machine:
+   * `claude setup-token` runs on the person's own computer and the token
+   * they paste is the credential.
+   *
+   * So a skipped machine must not take the one path that still works away
+   * from them. This is the step's only remaining way forward in that state
+   * besides *Do this later*.
+   */
+  it("still signs a token agent in with no machine at all", () => {
+    const html = draw({ chosen: "ClaudeCode", machine: false, token: "sk-ant-pasted" });
+    expect(html).toContain('data-testid="ob-token"');
+    expect(html).toContain(copy.RUN_THIS_IN_A_TERMINAL);
+    expect(html).toContain('data-testid="ob-connect"');
+    /* And says nothing about a machine, because this path does not want
+       one. The line belongs to the half that is actually blocked. */
+    expect(html).not.toContain('data-testid="ob-no-machine"');
+  });
+
+  /**
+   * **Always a way off this step**, whatever is missing.
+   *
+   * The state the skip creates is the one with no primary at all: no code,
+   * so no **Connect**. *Do this later* is the only control left, and a
+   * build that drew neither would be a dead end one step past the skip.
+   */
+  it("leaves do-this-later reachable for somebody with no machine", () => {
+    const none = draw({ chosen: "Codex", machine: false });
+    expect(none).toContain('data-testid="ob-later"');
+    expect(none).toContain(`>${copy.DO_THIS_LATER}<`);
+    /* The control: there is genuinely no Connect in this state, so the
+       assertion above is about the only control there is. */
+    expect(none).not.toContain('data-testid="ob-connect"');
   });
 
   /** A ready machine with no code yet is neither screen, not both. */

@@ -3,9 +3,17 @@
  * is, and the first question it asks.
  *
  * Two options. A Firetower machine, which is rented and charged for, and a
- * computer of your own, which is free and inserts the eighth step. Choosing
+ * machine of your own, which is free and inserts the eighth step. Choosing
  * the second is the only thing in the flow that changes the step count, and
  * the counter changes with it the moment it is pressed.
+ *
+ * ## The tick is `.tick`, and it used to be `.dot`
+ *
+ * `.dot` is the home's workspace mark and carries `--color-ember` with a
+ * pulsing halo on it. Sharing the name put a solid orange disc on the
+ * unselected radio and an animated orange halo on both, on the first screen
+ * of the flow, against a written rule that ember means one thing and that a
+ * screen gets one accent. See `styles.css`.
  *
  * ## Prices are read and never written
  *
@@ -58,8 +66,8 @@ import {
   A_FIRETOWER_MACHINE,
   CONTINUE,
   FREE,
-  MY_OWN_COMPUTER,
-  OWN_COMPUTER_SUB,
+  MY_OWN_MACHINE,
+  OWN_MACHINE_SUB,
   SIZE_GROUP,
   WE_SET_IT_UP,
   WHERE_HEADING,
@@ -122,7 +130,7 @@ export function Where({
               data-testid="ob-pick-cloud"
               className="hd"
             >
-              <span className="dot" aria-hidden>
+              <span className="tick" aria-hidden>
                 <Check size={14} strokeWidth={2.6} />
               </span>
               <span className="tx">
@@ -170,15 +178,15 @@ export function Where({
 
         <div className="ob-pick" data-on={own}>
           <button aria-pressed={own} onClick={onOwn} data-testid="ob-pick-own" className="hd">
-            <span className="dot" aria-hidden>
+            <span className="tick" aria-hidden>
               <Check size={14} strokeWidth={2.6} />
             </span>
             <span className="tx">
               <b>
-                <span>{MY_OWN_COMPUTER}</span>
+                <span>{MY_OWN_MACHINE}</span>
                 <span>{FREE}</span>
               </b>
-              <s>{OWN_COMPUTER_SUB}</s>
+              <s>{OWN_MACHINE_SUB}</s>
             </span>
           </button>
         </div>

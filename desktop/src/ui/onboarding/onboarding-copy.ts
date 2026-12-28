@@ -69,8 +69,16 @@ export const machineReady = (size: string) => `${size} machine, ready`;
 /** A rented machine on the step where it has only been chosen. */
 export const machineChosen = (size: string) => `${size} machine`;
 
-/** The fact card's line for the own-computer path. */
-export const YOUR_OWN_COMPUTER = "Your own computer";
+/**
+ * The fact card's line for the own-machine path.
+ *
+ * **Machine, not computer.** The rest of the product has only ever said
+ * machine — `Machines` is the Settings pane, `machineChosen` is three lines
+ * up, `A Firetower machine` is the other option on the step this follows —
+ * and this path was the one place that said something else. The owner asked
+ * for *My own machine* and the register follows it the whole way down.
+ */
+export const YOUR_OWN_MACHINE = "Your own machine";
 
 /** The fact card's line when the flow finished without a repository. */
 export const NO_CODE_NEEDED = "No code needed";
@@ -111,7 +119,7 @@ export const CODE_FIELD = "Sign-in code";
  * the flow asks.
  */
 export const WHERE_HEADING = "Where should your agents run?";
-export const WHERE_SUB = "They need a computer that stays on.";
+export const WHERE_SUB = "They need a machine that stays on.";
 export const A_FIRETOWER_MACHINE = "A Firetower machine";
 
 /* **Both price helpers are deleted; `api/money` has them.**
@@ -129,9 +137,17 @@ export const A_FIRETOWER_MACHINE = "A Firetower machine";
    same two figures on the card they are about to be charged from. */
 
 export const WE_SET_IT_UP = "We set it up and keep it running.";
-export const MY_OWN_COMPUTER = "My own computer";
+/**
+ * The owner's words, verbatim.
+ *
+ * It read *My own computer* against *A Firetower machine* directly above
+ * it, which made the two options look like two kinds of thing. They are the
+ * same kind of thing and the question is whose.
+ */
+export const MY_OWN_MACHINE = "My own machine";
 export const FREE = "Free";
-export const OWN_COMPUTER_SUB = "A Mac, a Linux box or a server you can reach over SSH.";
+/* Unchanged: it names three machines and never the word. */
+export const OWN_MACHINE_SUB = "A Mac, a Linux box or a server you can reach over SSH.";
 export const SIZE_GROUP = "Size";
 
 /* ── pay ─────────────────────────────────────────────────────────────── */
@@ -194,14 +210,15 @@ export const TODAY = "Today";
 export const ONE_PERSON_FEWER = "One person fewer";
 export const ADD_A_PERSON = "Add a person";
 
-/* ── computer ────────────────────────────────────────────────────────── */
+/* ── machine ─────────────────────────────────────────────────────────── */
 
-export const COMPUTER_HEADING = "Connect your computer";
-export const COMPUTER_SUB =
+export const MACHINE_HEADING = "Connect your machine";
+/* Unchanged: `it` is the machine in the heading. */
+export const MACHINE_SUB =
   "Firetower reaches it over SSH. Keep it switched on and your agents keep going.";
-export const COMPUTER_PLACEHOLDER = "you@your-computer";
+export const MACHINE_PLACEHOLDER = "you@your-machine";
 export const CONNECT = "Connect";
-export const COMPUTER_FIELD = "Computer address";
+export const MACHINE_FIELD = "Machine address";
 
 /* ── computer: the key, which the prototype does not draw ────────────────
    The drawing is one field and a button. The product is a public key the
@@ -262,6 +279,26 @@ export const COPIED = "Copied";
 export const PASTE_WHAT_IT_GIVES_YOU = "Paste what it gives you";
 export const TOKEN_FIELD = "Token";
 export const CODE_WHEN_READY = "Your sign-in code appears here as soon as the machine is ready";
+/**
+ * And when there is no machine at all, which `computer`'s *Do this later*
+ * now makes reachable.
+ *
+ * [`CODE_WHEN_READY`] above is true of a machine that is still installing a
+ * worker. It is a **promise** about a machine that does not exist — a code
+ * that is never coming, under a walking animation, with no way to tell that
+ * from a slow one. The two states are different facts and they need
+ * different sentences.
+ *
+ * **It names no route.** Nothing else in this product writes a navigation
+ * path into a string, and it does not have to: `WhereItRuns`'s `NoMachine`
+ * draws *No machine to run on* over **Connect one you own** at the moment
+ * somebody actually tries to run something. The product shows it, so this
+ * does not explain it. *Do this later* is directly underneath.
+ *
+ * Mine, not the prototype's — the prototype has no state for this. Through
+ * `human-ui-copy`.
+ */
+export const AGENT_NEEDS_A_MACHINE = "This agent signs in on a machine, and there isn't one yet.";
 export const YOUR_CODE = "Your code";
 export const COPY_AND_OPEN = "Copy and open the sign-in page";
 export const DO_THIS_LATER = "Do this later";
@@ -368,6 +405,26 @@ export const OPEN_IT = "Open it";
  */
 export const READY_NO_AGENT = "Sign in to an agent whenever you like and it can start working.";
 export const READY_CONNECTED = "Everything is connected. Give it a job whenever you like.";
+/**
+ * **And a third again, because a flow that can skip the machine can finish
+ * without one.**
+ *
+ * Neither line above is true of that person. *Everything is connected* is
+ * flatly false, and *sign in to an agent and it can start working* is a
+ * promise about an agent with nowhere to run — which is the same shape as
+ * the untruth the deleted third line was removed for, arrived at from the
+ * other direction.
+ *
+ * **The machine outranks the agent**, so this is the line whether or not an
+ * agent was connected: an agent with no machine cannot start work, so
+ * nothing the agent half could say is the thing somebody needs to know.
+ *
+ * Its register is its two siblings' — *whenever you like*, then what that
+ * buys — so the three read as one case analysis rather than as two plus a
+ * patch. Mine. Through `human-ui-copy`.
+ */
+export const READY_NO_MACHINE =
+  "Connect a machine whenever you like and your agents have somewhere to run.";
 
 /* ── Shared controls ─────────────────────────────────────────────────── */
 
