@@ -20,8 +20,22 @@
  * machine — the agent has to be installed on one before a code can be asked
  * for — so the waiting state reads the host's readiness instead. *Your
  * sign-in code appears here as soon as the machine is ready* is then true
- * rather than a sentence over a countdown, and on the own-computer path it
+ * rather than a sentence over a countdown, and on the own-machine path it
  * is where `computer`'s hand-off lands.
+ *
+ * ## Waiting for a machine, and having no machine, are two states
+ *
+ * `computer` can be skipped now, so this step has to be able to meet
+ * somebody with no machine at all. [`machineReady`] alone cannot tell them
+ * apart: it is false for a worker that is still installing *and* false for
+ * a machine that does not exist, and the walking animation over *as soon as
+ * the machine is ready* reads as the first in both. The second is a code
+ * that is never coming.
+ *
+ * So the step takes [`machine`] as well — whether there is one — and says
+ * which it is. The token half is untouched and still works with no machine:
+ * `claude setup-token` runs on the person's own computer and the credential
+ * is the thing they paste.
  *
  * ## *Do this later* is a real answer
  *
@@ -38,6 +52,7 @@ import { Segmented } from "~/components/ui/Segmented";
 import {
   AGENT_GROUP,
   AGENT_HEADING,
+  AGENT_NEEDS_A_MACHINE,
   AGENT_SUB,
   CODE_WHEN_READY,
   CONNECT,
@@ -58,6 +73,7 @@ export function Agent({
   token,
   onToken,
   code,
+  machine,
   machineReady,
   busy,
   trouble,
@@ -73,6 +89,13 @@ export function Agent({
   onToken: (v: string) => void;
   /** The device code, once one has been asked for and answered. */
   code: { userCode: string; verificationUri: string } | null;
+  /**
+   * Whether there is a machine at all.
+   *
+   * Separate from [`machineReady`] because *not yet* and *not at all* are
+   * different sentences and only one of them is worth waiting through.
+   */
+  machine: boolean;
   /** Whether the machine the code needs has answered yet. */
   machineReady: boolean;
   busy: boolean;
@@ -91,8 +114,13 @@ export function Agent({
   const agent = agents.find((a) => a.kind === chosen);
   const byCode = !!agent?.signsInWithACode;
   /* Waiting on a machine, which is the one thing on this flow that is
-     genuinely waiting on something somewhere else. */
-  const codeWait = byCode && !machineReady;
+     genuinely waiting on something somewhere else. **A machine that exists**
+     — `!machineReady` was standing in for this, and with `computer`
+     skippable it stopped agreeing: no machine is also not ready, and the
+     walker then promised a code against nothing. */
+  const codeWait = byCode && machine && !machineReady;
+  /* And the other half of what `machineReady` used to answer on its own. */
+  const noMachine = byCode && !machine;
   /* **The control is absent until it can do something**, which the
      prototype draws and the tests assert both halves of. */
   const canConnect = !!agent && (byCode ? !!code : token.trim().length > 0);
@@ -184,6 +212,17 @@ export function Agent({
             <i />
           </span>
           <span>{CODE_WHEN_READY}</span>
+        </div>
+      )}
+
+      {/* **The same box and no walker**, which is the whole difference: the
+          panel is where this step says there is no code on screen, and the
+          three marks mean something is in progress. Nothing is. Not
+          `.ob-told` either — that carries a brick rule for a refusal, and
+          this is a consequence of an answer they gave, not a failure. */}
+      {noMachine && (
+        <div className="ob-wait" data-testid="ob-no-machine">
+          <span>{AGENT_NEEDS_A_MACHINE}</span>
         </div>
       )}
 

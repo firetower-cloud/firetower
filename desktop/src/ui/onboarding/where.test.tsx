@@ -78,9 +78,9 @@ describe("the fork", () => {
     expect(html).toContain(copy.WHERE_SUB);
     expect(html).toContain(copy.A_FIRETOWER_MACHINE);
     expect(html).toContain(copy.WE_SET_IT_UP);
-    expect(html).toContain(copy.MY_OWN_COMPUTER);
+    expect(html).toContain(copy.MY_OWN_MACHINE);
     expect(html).toContain(copy.FREE);
-    expect(html).toContain(copy.OWN_COMPUTER_SUB);
+    expect(html).toContain(copy.OWN_MACHINE_SUB);
   });
 
   /** Which one is chosen, both ways round, in one test. */
@@ -242,7 +242,7 @@ describe("what the catalogue is able to say", () => {
   it("draws one option where nothing is rented and two where something is", () => {
     const nothing = draw({ offersAMachine: false, shapes: [] });
     expect(nothing).not.toContain(copy.A_FIRETOWER_MACHINE);
-    expect(nothing).toContain(copy.MY_OWN_COMPUTER);
+    expect(nothing).toContain(copy.MY_OWN_MACHINE);
     expect(nothing).not.toContain('data-testid="ob-pick-cloud"');
 
     expect(draw()).toContain('data-testid="ob-pick-cloud"');
@@ -276,5 +276,37 @@ describe("what the catalogue is able to say", () => {
     expect(offeredShapes(hidden).map((s) => s.code)).toEqual(["xl-16x32"]);
     /* The control: with nothing hidden, all four are offered. */
     expect(offeredShapes(SHAPES)).toHaveLength(4);
+  });
+});
+
+/**
+ * **The tick wears no ember**, which is a rule rather than a taste.
+ *
+ * `.ob-pick .dot` named itself after the home's workspace mark. `.dot`
+ * carries `background: var(--color-ember)` and a pulsing ember `::after` on
+ * `:not([data-t])`, and the onboarding rule overrode the width, the height
+ * and the radius but never the background — so the unselected radio was a
+ * solid ember disc and **both** radios wore the halo, on the first screen
+ * of the flow.
+ *
+ * `STYLE.md`: *Nothing else may use ember. Not a badge, not a hover, not a
+ * chart.* `design-handoff.md`: one accent per screen, and ember means an
+ * agent is waiting on you.
+ *
+ * Asserted on the class name rather than on a colour, because the colour is
+ * not in this component — it arrives through a stylesheet this suite does
+ * not load, which is exactly why it survived here. The name is the whole
+ * defect: anything under `.ob-pick` called `dot` inherits it again. The
+ * driven pass reads the computed colour in a real browser.
+ */
+describe("the tick", () => {
+  it("does not reuse the home's ember dot class", () => {
+    const html = draw();
+    expect(html).toContain('class="tick"');
+    expect(html).not.toMatch(/class="[^"]*\bdot\b[^"]*"/);
+    /* Both of them, in both states — the halo was on the selected card too,
+       so a fix that only reached the unselected one is not a fix. */
+    expect(draw({ own: true })).not.toMatch(/class="[^"]*\bdot\b[^"]*"/);
+    expect([...draw().matchAll(/class="tick"/g)]).toHaveLength(2);
   });
 });

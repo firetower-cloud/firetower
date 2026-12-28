@@ -96,7 +96,7 @@ export function Pay({
   onOrg: (v: string) => void;
   seats: number;
   onSeats: (n: number) => void;
-  /** The chosen machine's display name, or empty on the own-computer path. */
+  /** The chosen machine's display name, or empty on the own-machine path. */
   machine: string;
   /**
    * The chosen machine's monthly price **as the catalogue published it**,

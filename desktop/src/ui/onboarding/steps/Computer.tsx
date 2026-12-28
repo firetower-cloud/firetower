@@ -1,5 +1,5 @@
 /**
- * *Connect your computer* — the eighth step, and the one place the drawing
+ * *Connect your machine* — the eighth step, and the one place the drawing
  * and the product are furthest apart.
  *
  * The prototype is an address and a *Connect* button. Behind that button the
@@ -33,6 +33,31 @@
  * all written on the server. This renders them and invents nothing: a
  * client with its own sentence for *could not reach it* is a second answer
  * to a question the server has already answered.
+ *
+ * ## *Do this later* — the step no longer blocks the flow
+ *
+ * It demanded an address **and** an ssh connection that got in before
+ * anybody could go on, which is a prerequisite somebody may not be able to
+ * meet while signing up: the machine is at the office, the key is not
+ * installed yet, the box is asleep. The owner's decision is that they
+ * continue and configure it in the product afterwards.
+ *
+ * It is `agent`'s control, not a new one — the same `DO_THIS_LATER`, the
+ * same `.ob-ends` stack, the same quiet `.alt` under the primary — and
+ * `Flow` clears what the step *collected* before advancing, as `agent`'s
+ * does. Reused rather than invented: two steps that mean *skip this* and
+ * draw it two ways is how a flow starts looking assembled.
+ *
+ * What it clears is the address and a previous attempt's diagnosis, and
+ * **not** `hostId`: that one says a host exists on the fleet rather than
+ * recording an answer, and dropping it would have `ready` telling somebody
+ * to connect a machine they already connected. `Flow`'s handler has the
+ * whole of it.
+ *
+ * **What it costs downstream is handled rather than hoped for.** With no
+ * machine the `agent` step says so instead of promising a code, the facts
+ * card draws no line for a machine nobody connected, and `ready` has a
+ * third sentence that is true of somebody who finished without one.
  */
 import { Check, Copy as CopyIcon, Key, Loader2 } from "lucide-react";
 import { useState } from "react";
@@ -41,14 +66,15 @@ import { parseDestination } from "~/api/environments";
 import type { Diagnosis } from "~/api/generated/model";
 import {
   ADDING_IT,
-  COMPUTER_FIELD,
-  COMPUTER_HEADING,
-  COMPUTER_PLACEHOLDER,
-  COMPUTER_SUB,
   CONNECT,
   COPIED,
   COPY,
+  DO_THIS_LATER,
   GETS_IN_WITH_THIS_KEY,
+  MACHINE_FIELD,
+  MACHINE_HEADING,
+  MACHINE_PLACEHOLDER,
+  MACHINE_SUB,
   REACHING_IT,
   READING_THE_KEY,
 } from "~/ui/onboarding/onboarding-copy";
@@ -57,12 +83,15 @@ export function Computer({
   address,
   onAddress,
   onConnect,
+  onLater,
   stage,
   told,
 }: {
   address: string;
   onAddress: (v: string) => void;
   onConnect: () => void;
+  /** Go on with no machine. Clears the address, not the fleet — see `Flow`. */
+  onLater: () => void;
   /** What the one button is doing. `idle` until it is pressed. */
   stage: "idle" | "probing" | "saving";
   /** The server's diagnosis of a probe that did not get in. */
@@ -77,7 +106,7 @@ export function Computer({
     setTimeout(() => setCopied(false), 1400);
   };
 
-  /* The same parse `config/Machines.tsx` uses, so `you@your-computer` means
+  /* The same parse `config/Machines.tsx` uses, so `you@your-machine` means
      the same thing on both screens. A host is the one part that is required. */
   const typed = parseDestination(address);
   const busy = stage !== "idle";
@@ -85,8 +114,8 @@ export function Computer({
   return (
     <>
       <div>
-        <h1>{COMPUTER_HEADING}</h1>
-        <p>{COMPUTER_SUB}</p>
+        <h1>{MACHINE_HEADING}</h1>
+        <p>{MACHINE_SUB}</p>
       </div>
 
       <input
@@ -94,8 +123,8 @@ export function Computer({
         value={address}
         onChange={(e) => onAddress(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && typed.host && !busy && onConnect()}
-        placeholder={COMPUTER_PLACEHOLDER}
-        aria-label={COMPUTER_FIELD}
+        placeholder={MACHINE_PLACEHOLDER}
+        aria-label={MACHINE_FIELD}
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
@@ -138,14 +167,24 @@ export function Computer({
         </div>
       )}
 
-      <button
-        disabled={!typed.host || busy}
-        onClick={onConnect}
-        data-testid="ob-connect"
-        className="go"
-      >
-        {stage === "probing" ? REACHING_IT : stage === "saving" ? ADDING_IT : CONNECT}
-      </button>
+      {/* **`agent`'s pair of ends, for the step that now has the same two.**
+          The primary stays exactly what it was; the second answer is under
+          it, quiet and full width, which is what `.ob-ends` is for. It is
+          never disabled — *later* is an answer somebody may give while the
+          probe is still out, and a skip you have to wait for is not a skip. */}
+      <div className="ob-ends">
+        <button
+          disabled={!typed.host || busy}
+          onClick={onConnect}
+          data-testid="ob-connect"
+          className="go"
+        >
+          {stage === "probing" ? REACHING_IT : stage === "saving" ? ADDING_IT : CONNECT}
+        </button>
+        <button onClick={onLater} data-testid="ob-later" className="alt">
+          {DO_THIS_LATER}
+        </button>
+      </div>
     </>
   );
 }

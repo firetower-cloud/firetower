@@ -1,5 +1,5 @@
 /**
- * *Connect your computer* — the step where the drawing and the product are
+ * *Connect your machine* — the step where the drawing and the product are
  * furthest apart.
  *
  * The prototype is one field and a button. The product is a public key that
@@ -13,6 +13,15 @@
  * bearing — that the key is on the screen, and that a refusal keeps somebody
  * here with the server's own words rather than taking them forward into a
  * flow with no machine in it.
+ *
+ * ## And now about the third: the step no longer blocks
+ *
+ * *Do this later* goes on with no machine, by decision. A refusal still
+ * keeps somebody here — the distinction is between *the thing you asked for
+ * did not work*, which must not look like progress, and *I will do this
+ * later*, which is an answer. The cases below assert both halves, because a
+ * skip that also fired on a refusal would be the first one wearing the
+ * second one's clothes.
  */
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -45,6 +54,7 @@ function draw(on: Partial<Parameters<typeof Computer>[0]> = {}, seeded = true) {
         address=""
         onAddress={() => {}}
         onConnect={() => {}}
+        onLater={() => {}}
         stage="idle"
         told={null}
         {...on}
@@ -56,10 +66,10 @@ function draw(on: Partial<Parameters<typeof Computer>[0]> = {}, seeded = true) {
 describe("the step", () => {
   it("asks the prototype's question, in the prototype's words", () => {
     const html = draw();
-    expect(html).toContain(copy.COMPUTER_HEADING);
-    expect(html).toContain(copy.COMPUTER_SUB);
-    expect(html).toContain(`placeholder="${copy.COMPUTER_PLACEHOLDER}"`);
-    expect(html).toContain(`aria-label="${copy.COMPUTER_FIELD}"`);
+    expect(html).toContain(copy.MACHINE_HEADING);
+    expect(html).toContain(copy.MACHINE_SUB);
+    expect(html).toContain(`placeholder="${copy.MACHINE_PLACEHOLDER}"`);
+    expect(html).toContain(`aria-label="${copy.MACHINE_FIELD}"`);
     expect(html).toContain(`>${copy.CONNECT}<`);
   });
 
@@ -121,7 +131,7 @@ describe("the one button", () => {
   });
 });
 
-describe("a computer it could not get into", () => {
+describe("a machine it could not get into", () => {
   const REFUSED: Diagnosis = {
     summary: "Could not sign in to studio.local as kevin.",
     detail: "Permission denied (publickey).",
@@ -156,5 +166,74 @@ describe("a computer it could not get into", () => {
     const bare = draw({ told: { summary: "Timed out." } as Diagnosis });
     expect(bare).toContain("Timed out.");
     expect(bare).toContain('data-testid="ob-told"');
+  });
+});
+
+/**
+ * **The step stops blocking**, which is the owner's decision: somebody who
+ * cannot connect a machine while signing up continues and configures it in
+ * the product afterwards.
+ *
+ * Rendered rather than asserted off the source, for `finish.ts`'s reason —
+ * a commented-out `DO_THIS_LATER` still contains the string anybody greps
+ * for. What `Flow` does when it is pressed is `separation.test.ts`'s and
+ * the driven pass's; what is here is that the control exists, is reachable
+ * from every state the step has, and is `agent`'s control rather than a
+ * second drawing of it.
+ */
+describe("do this later", () => {
+  it("is on the step, in `agent`'s words and `agent`'s shape", () => {
+    const html = draw();
+    expect(html).toContain('data-testid="ob-later"');
+    expect(html).toContain(`>${copy.DO_THIS_LATER}<`);
+    /* The same quiet second answer, not a second primary. `.ob-ends` is the
+       stack `agent` puts its pair in; `.alt` is what makes it the quiet one.
+       Both asserted, because a skip drawn as a `.go` is two filled buttons
+       on a page whose rule is one. */
+    expect(html).toContain('class="ob-ends"');
+    expect(html).toMatch(/data-testid="ob-later" class="alt"|class="alt" data-testid="ob-later"/);
+  });
+
+  /**
+   * **Reachable from every state the step can be in**, which is the whole
+   * point of it: the states somebody most wants to leave are the ones where
+   * the primary is held.
+   *
+   * `Connect` is disabled with no address and while the probe is out, and a
+   * skip that went with it would be absent exactly when it is needed. The
+   * assertion is paired against the primary in the same render, so a build
+   * that disabled neither is not green either.
+   */
+  it("is pressable with no address, mid-probe, and over a refusal", () => {
+    for (const on of [
+      {},
+      { address: "kevin@studio.local", stage: "probing" as const },
+      { address: "kevin@studio.local", stage: "saving" as const },
+      { address: "kevin@studio.local", told: { summary: "Timed out." } as Diagnosis },
+    ]) {
+      const html = draw(on);
+      expect(html).toContain('data-testid="ob-later"');
+      expect(html).not.toMatch(/<button disabled[^>]*data-testid="ob-later"/);
+    }
+    /* The control: the primary *is* held in two of those, so the assertion
+       above is about `ob-later` and not about a render where nothing is
+       disabled at all. */
+    expect(draw()).toMatch(/<button disabled[^>]*data-testid="ob-connect"/);
+    expect(draw({ address: "kevin@studio.local", stage: "probing" })).toMatch(
+      /<button disabled[^>]*data-testid="ob-connect"/,
+    );
+  });
+
+  /** And it is wired to its own handler rather than to the primary's. */
+  it("calls onLater and never onConnect", () => {
+    const later = vi.fn();
+    const connect = vi.fn();
+    const html = draw({ onLater: later, onConnect: connect });
+    expect(html).toContain('data-testid="ob-later"');
+    /* `renderToStaticMarkup` cannot press it; the wiring is proved by the
+       driven pass and by `Flow`'s own handler being a separate closure.
+       What this pins is that neither handler ran during a render. */
+    expect(later).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
   });
 });

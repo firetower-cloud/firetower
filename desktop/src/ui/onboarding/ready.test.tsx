@@ -1,6 +1,6 @@
 /**
- * *Your Firetower is up* — the two lines, and the one thing only this step
- * does.
+ * *Your Firetower is up* — the three lines, and the one thing only this
+ * step does.
  *
  * **There were three lines and one of them was the promise.** *Your agent
  * has started on its first job. You can close this tab and it will keep
@@ -10,11 +10,18 @@
  * onboarding, nothing is starting on its own*, and that sentence was where
  * it said so outright.
  *
- * The two that are left are a complete case analysis, so they are asserted
- * as a table over every input rather than one screen at a time. The
- * property worth having is *there is no third*: every state produces one of
- * exactly two sentences, and a build that invented another — or that left
- * one unreachable — fails.
+ * **A different third arrived, and it is the opposite kind of sentence.**
+ * `computer` can be skipped now, so this step can be reached with an
+ * organisation and no machine — and both of the lines that were left assert
+ * one. *Everything is connected* is false outright, and *sign in to an
+ * agent and it can start working* is a promise about an agent with nowhere
+ * to run, which is the deleted line's shape arrived at from the other side.
+ *
+ * The three are a complete case analysis, so they are asserted as a table
+ * over every input rather than one screen at a time. The property worth
+ * having is *there is no fourth*: every state produces one of exactly three
+ * sentences, and a build that invented another — or that left one
+ * unreachable — fails.
  */
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -23,21 +30,41 @@ import { Ready, readyLine } from "~/ui/onboarding/steps/Ready";
 import * as copy from "~/ui/onboarding/onboarding-copy";
 import { finish } from "~/ui/onboarding/finish";
 
+/* **A machine by default**, because that is what every path except a
+   skipped `computer` arrives with, and a default of `false` would make the
+   no-machine line the one every unrelated case in this file rendered. */
 const draw = (on: Partial<Parameters<typeof Ready>[0]> = {}) =>
-  renderToStaticMarkup(<Ready agent="" busy={false} onOpen={() => {}} {...on} />).replace(
-    /&#x27;/g,
-    "'",
-  );
+  renderToStaticMarkup(
+    <Ready agent="" machine busy={false} onOpen={() => {}} {...on} />,
+  ).replace(/&#x27;/g, "'");
 
-describe("the two lines", () => {
-  /** Both states of the one thing that decides it. */
-  it("is a complete case analysis of whether an agent was connected", () => {
+describe("the three lines", () => {
+  /**
+   * **Both inputs, crossed**, rather than each varied with the other held.
+   *
+   * The table is the assertion: a machine and an agent are two independent
+   * facts, and the rule that the machine outranks the agent is only visible
+   * in the row where they disagree. Asserting `readyLine("", false)` and
+   * `readyLine(CLAUDE_CODE, true)` alone is green against a build that
+   * ignores the machine entirely.
+   */
+  it("is a complete case analysis of the machine and the agent", () => {
     expect({
-      none: readyLine(""),
-      claude: readyLine(copy.CLAUDE_CODE),
-      codex: readyLine(copy.CODEX),
+      nothing: readyLine("", false),
+      agentNoMachine: readyLine(copy.CLAUDE_CODE, false),
+      codexNoMachine: readyLine(copy.CODEX, false),
+      machineNoAgent: readyLine("", true),
+      claude: readyLine(copy.CLAUDE_CODE, true),
+      codex: readyLine(copy.CODEX, true),
     }).toEqual({
-      none: copy.READY_NO_AGENT,
+      /* No machine is the line whichever way the agent went: an agent
+         signed in to a Firetower with nowhere to run has not started
+         anything, so there is no machine-less sentence the agent half
+         could make true. */
+      nothing: copy.READY_NO_MACHINE,
+      agentNoMachine: copy.READY_NO_MACHINE,
+      codexNoMachine: copy.READY_NO_MACHINE,
+      machineNoAgent: copy.READY_NO_AGENT,
       claude: copy.READY_CONNECTED,
       codex: copy.READY_CONNECTED,
     });
@@ -50,9 +77,15 @@ describe("the two lines", () => {
    * constants — so a build that invented a sentence fails, and so does one
    * that made a line unreachable.
    */
-  it("says one of exactly two things, and both of them happen", () => {
-    const said = new Set(["", copy.CLAUDE_CODE, copy.CODEX, "Something else"].map(readyLine));
-    expect([...said].sort()).toEqual([copy.READY_NO_AGENT, copy.READY_CONNECTED].sort());
+  it("says one of exactly three things, and all of them happen", () => {
+    const said = new Set(
+      ["", copy.CLAUDE_CODE, copy.CODEX, "Something else"].flatMap((agent) =>
+        [true, false].map((machine) => readyLine(agent, machine)),
+      ),
+    );
+    expect([...said].sort()).toEqual(
+      [copy.READY_NO_AGENT, copy.READY_CONNECTED, copy.READY_NO_MACHINE].sort(),
+    );
   });
 
   /**
@@ -64,9 +97,21 @@ describe("the two lines", () => {
    */
   it("promises nothing is already running", () => {
     expect(Object.values(copy).join(" ")).not.toContain("has started on its first job");
-    for (const line of [copy.READY_NO_AGENT, copy.READY_CONNECTED]) {
+    for (const line of [copy.READY_NO_AGENT, copy.READY_CONNECTED, copy.READY_NO_MACHINE]) {
       expect(line).not.toMatch(/has started|keep going|already/i);
     }
+  });
+
+  /**
+   * **And the new one does not claim a machine either**, which is the
+   * mirror of the rule above and the reason it exists.
+   *
+   * *Everything is connected* is the sentence it replaces for this person.
+   * A line that said it anyway would be the defect with a third name.
+   */
+  it("does not tell somebody with no machine that everything is connected", () => {
+    expect(copy.READY_NO_MACHINE).not.toMatch(/everything is connected/i);
+    expect(readyLine(copy.CLAUDE_CODE, false)).not.toContain(copy.READY_CONNECTED);
   });
 });
 
@@ -83,6 +128,13 @@ describe("the step", () => {
   it("draws the line for the state it is in", () => {
     expect(draw()).toContain(copy.READY_NO_AGENT);
     expect(draw({ agent: copy.CODEX })).toContain(copy.READY_CONNECTED);
+    /* **The step passes the machine through**, which is a separate
+       failure from `readyLine` getting it right: a render that dropped the
+       prop would draw the agent's line over the table's row and be green
+       on every assertion above. */
+    expect(draw({ machine: false })).toContain(copy.READY_NO_MACHINE);
+    expect(draw({ agent: copy.CODEX, machine: false })).toContain(copy.READY_NO_MACHINE);
+    expect(draw({ agent: copy.CODEX, machine: false })).not.toContain(copy.READY_CONNECTED);
   });
 
   /** Held while onboarding is being marked finished, so one press is one call. */

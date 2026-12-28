@@ -23,7 +23,7 @@
  *
  * So somebody whose install failed walked the rest of the flow and arrived at
  * a machine with no worker on it and no sentence anywhere saying why — which
- * is what happened on 2026-12-27 to an own-computer customer, while
+ * is what happened on 2026-12-27 to an own-machine customer, while
  * firetower-v0.95.2 had no worker tarball published at all. `onWorkerTrouble`
  * is the half that was missing.
  *

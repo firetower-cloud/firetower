@@ -4099,11 +4099,44 @@ html[data-shell="browser"] .sheet {
     align-items: flex-start;
     gap: 14px;
     width: 100%;
+    /* The card's own radius, so the two states below paint inside its
+       corners rather than squaring them off. With the size grid open this
+       is the top half of the card and the bottom two corners curve against
+       the panel, which is the same shape the grid's own tiles make. */
+    border-radius: 18px;
     padding: 18px;
     text-align: left;
   }
-  /* The tick, filled when chosen and an empty ring when not. */
-  .ob-pick .dot {
+  /* **Pressable, and it did not say so.** Every other choice in this flow
+     raises on hover — `.ob-size` right below, `.ob-chip` above — and the two
+     cards that carry the flow's first question were the one control that
+     looked like text until it was clicked. */
+  .ob-pick .hd:hover {
+    background: var(--color-raise);
+  }
+  /**
+   * The tick, filled when chosen and an empty ring when not.
+   *
+   * **`.tick` and not `.dot`, which is the whole of the orange.** `.dot` is
+   * taken: it is the home's workspace mark — `background: var(--color-ember)`
+   * with a pulsing ember `::after` on `:not([data-t])` — and it means one
+   * thing, *an agent is waiting on you*. `STYLE.md` is explicit that nothing
+   * else may use ember and `design-handoff.md` allows one accent per screen.
+   *
+   * This rule overrode the width, the height and the radius but never the
+   * background, so the global one came through underneath: an **unselected**
+   * radio was a solid ember disc, and **both** radios — selected included —
+   * wore the `dot-halo` animation scaling ember to 2.5× outside the ring.
+   * Measured in Chrome before the rename: `rgb(255, 94, 26)` on both, on the
+   * first screen of the flow. It was never a focus ring or an accent chosen
+   * for this step; it was a class-name collision, and the fix is to stop
+   * sharing the name rather than to override one more property.
+   *
+   * `.tick` is what the product already calls this mark — `.sh-row .tick`,
+   * `.prow2 .tick`, `.pr2 .tick`, `Choose.tsx` — and every one of them is
+   * scoped under a parent, so there is no bare `.tick` to inherit from.
+   */
+  .ob-pick .tick {
     display: grid;
     place-items: center;
     flex: none;
@@ -4113,10 +4146,37 @@ html[data-shell="browser"] .sheet {
     box-shadow: inset 0 0 0 1.5px var(--color-mute);
     color: transparent;
   }
-  .ob-pick[data-on="true"] .dot {
+  .ob-pick[data-on="true"] .tick {
     background: var(--color-bone);
     box-shadow: inset 0 0 0 1.5px var(--color-bone);
     color: var(--color-panel);
+  }
+  /**
+   * **Focus outside, selection inside**, so the two are never one mark.
+   *
+   * This restates `globals.css`'s `:focus-visible` rather than overriding
+   * it — the global already reaches here, and it is written out because
+   * the decision is *not to override it*, which is invisible as an absence.
+   * Measured in Chrome, both themes: a 1px `--color-bone` ring 2px outside
+   * the card, against selection's 2px bone ring inside it. Somebody tabbing
+   * onto the choice they have already made wears both and can tell them
+   * apart.
+   *
+   * **The move not made is `.pk:focus-visible`'s**, four thousand lines
+   * down: `outline: none` plus an inset ring. That is right for a pill
+   * whose pressed background is bone and would be wrong here, because
+   * selection is *already* a 2px bone inset ring — focus would have become
+   * the same mark in the same place on the control somebody is most likely
+   * to be sat on.
+   *
+   * Written out so it is pinned. `styles-contract.test.ts` asserts this
+   * selector exists, and the failure this guards against is the one three
+   * other comments in this sheet record: somebody adding `outline: none`
+   * to tidy a control and leaving it with no focus state at all.
+   */
+  .ob-pick .hd:focus-visible {
+    outline: 1px solid var(--color-bone);
+    outline-offset: 2px;
   }
   .ob-pick .tx {
     flex: 1;

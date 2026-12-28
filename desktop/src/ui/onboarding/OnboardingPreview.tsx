@@ -21,9 +21,10 @@ import { ORDER_OWN, at, orderFor, previous, type Step } from "~/ui/onboarding/st
 import {
   A_FIRETOWER_MACHINE,
   CLAUDE_CODE,
-  MY_OWN_COMPUTER,
+  MY_OWN_MACHINE,
   NOT_NOW,
   NO_CODE_NEEDED,
+  YOUR_OWN_MACHINE,
   machineChosen,
   machineReady,
   machineStarting,
@@ -61,7 +62,7 @@ export function OnboardingPreview() {
   if (i > 1)
     summaries.push({
       step: "where",
-      text: own ? MY_OWN_COMPUTER : A_FIRETOWER_MACHINE,
+      text: own ? MY_OWN_MACHINE : A_FIRETOWER_MACHINE,
       onChange: () => go("where"),
     });
   if (i > 2) summaries.push({ step: "pay", text: "Kevin's Firetower", onChange: () => go("pay") });
@@ -78,7 +79,7 @@ export function OnboardingPreview() {
       const up = step === "ready";
       facts.push({ text: up ? machineReady("Small") : machineStarting("Small"), ok: up, wait: !up });
     } else {
-      facts.push({ text: own ? "Your own computer" : machineChosen("Small"), ok: true });
+      facts.push({ text: own ? YOUR_OWN_MACHINE : machineChosen("Small"), ok: true });
     }
   }
   if (step === "code" || step === "ready") facts.push({ text: "Claude Code", ok: true });
