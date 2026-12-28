@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.97.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.96.1...firetower-v0.97.0) (2026-12-28)
+
+
+### Features
+
+* **desktop:** the task tracker leaves the product, and nothing behind it moves ([#817](https://github.com/firetower-cloud/firetower/issues/817)) ([c578fb9](https://github.com/firetower-cloud/firetower/commit/c578fb9f32c0231798b1bbc1dee12c50b47425e3))
+
+
+### Bug Fixes
+
+* **desktop:** the radio wears no ember, and the machine step stops blocking ([#818](https://github.com/firetower-cloud/firetower/issues/818)) ([2d4d4fa](https://github.com/firetower-cloud/firetower/commit/2d4d4fa241fa13f0d78c010e42692dd00b38aba0))
+
 ## [0.96.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.96.0...firetower-v0.96.1) (2026-12-28)
 
 
