@@ -27,7 +27,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
-  ArrowUpRight,
   Check,
   ChevronDown,
   CircleAlert,
@@ -54,7 +53,7 @@ import { VoiceDialog } from "~/ui/voice/Dialogs";
 import { useVoice } from "~/ui/voice/useVoice";
 import { useAgentControls } from "~/api/generated/agents/agents";
 import { Pop } from "~/ui/Pop";
-import { Head, Menu, Opt, Sift, looselyMatches } from "~/ui/menus";
+import { Exit, Head, Menu, Opt, Sift, looselyMatches } from "~/ui/menus";
 import { Readout, isReady } from "~/components/HostReadiness";
 import { useHostReadiness } from "~/api/generated/hosts/hosts";
 import { useListRoles } from "~/api/generated/roles/roles";
@@ -1560,20 +1559,13 @@ export function StartComposer({
                 </div>
               </div>
             )}
-            <button
-              type="button"
-              className="prow tight mt-1 border-t border-line pt-2 text-dim"
-              onClick={() => {
-                close();
-                navigate("/configuration/plugins");
-              }}
-            >
-              <span className="grid h-5 w-5 shrink-0 place-items-center">
-                <Puzzle className="h-4 w-4" strokeWidth={1.6} />
-              </span>
-              <span className="lbl flex-1">Manage skills &amp; MCP</span>
-              <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-mute" strokeWidth={1.6} />
-            </button>
+            <Exit
+              icon={<Puzzle className="h-4 w-4" strokeWidth={1.6} />}
+              label="Manage skills &amp; MCP"
+              to="/configuration/plugins"
+              onLeave={close}
+              testId="skills-menu-manage"
+            />
           </div>
         </Pop>
       )}
@@ -1628,6 +1620,22 @@ export function StartComposer({
                 agentLabel={agents.find((a) => a.kind === kind)?.label}
               />
             </div>
+          )}
+          {/* **The way out, after the readout rather than before it.** The
+              readout is about the machine you picked; this is about leaving.
+
+              Absent when the list is empty, for `RepoMenu`'s reason: the
+              block above carries *Add a machine* — or *Create a cloud
+              machine* and *Connect one you own* where a supplier exists — and
+              a menu that offers one thing twice has said it twice. */}
+          {all.length > 0 && (
+            <Exit
+              icon={<Server className="h-4 w-4" strokeWidth={1.6} />}
+              label="Manage machines"
+              to="/configuration/machines"
+              onLeave={close}
+              testId="machine-menu-manage"
+            />
           )}
         </Pop>
       )}
@@ -1803,23 +1811,37 @@ export function RepoMenu({
           </>
         )}
       </Sift>
-      {/* What ticking another one actually does. Outside the scroller, so it
-          stays put while the list moves under the pointer.
+      {/* What ticking another one actually does, and the one consequence
+          nothing else on the screen shows. Outside the scroller, so it stays
+          put while the list moves under the pointer.
+
+          **Its condition is its own subject.** It used to be drawn whenever
+          there was anything to tick, and at zero it said "No repository: a
+          bare workspace with no code in it." — a sentence describing an empty
+          list, which the empty list already shows. That branch is gone, so
+          what is left is about the checkouts and is asked of them. */}
+      {checkouts.length > 0 && (
+        <div className="pkfoot">
+          <b>{checkouts.length} checked out.</b> Each one gets its own copy of the code, cut from its
+          default branch.
+        </div>
+      )}
+      {/* **Inside `RepoMenu`, so it lands on both pickers at once.** This menu
+          is drawn by the composer and by the schedules sheet, and putting the
+          row at the call sites would be two more copies of the thing this
+          component exists to stop.
 
           Not drawn when there is nothing to tick: the block above already
-          says there is no repository, and saying it twice in forty pixels
-          reads as two different facts until you have read both. */}
+          carries *Connect a repository*, and two routes to one screen in forty
+          pixels read as two different facts until you have read both. */}
       {repos.length > 0 && (
-      <div className="pkfoot">
-        {checkouts.length === 0 ? (
-          "No repository: a bare workspace with no code in it."
-        ) : (
-          <>
-            <b>{checkouts.length} checked out.</b> Each one gets its own copy of the code, cut from its
-            default branch.
-          </>
-        )}
-      </div>
+        <Exit
+          icon={<FolderGit2 className="h-4 w-4" strokeWidth={1.6} />}
+          label="Import more repositories"
+          to="/configuration/repositories"
+          onLeave={onClose}
+          testId="repo-menu-import"
+        />
       )}
     </>
   );
@@ -1984,17 +2006,12 @@ export function ProfileMenu({
           the words and the arrow that says it leaves for another screen.
           Only when there is nothing to pick, as before. */}
       {profiles.length === 0 && (
-        <button
-          type="button"
-          className="prow tight mt-1 border-t border-line pt-2 text-dim"
-          onClick={() => navigate("/configuration/roles")}
-        >
-          <span className="grid h-5 w-5 shrink-0 place-items-center">
-            <UserPlus className="h-4 w-4" strokeWidth={1.6} />
-          </span>
-          <span className="lbl flex-1">Create a profile</span>
-          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-mute" strokeWidth={1.6} />
-        </button>
+        <Exit
+          icon={<UserPlus className="h-4 w-4" strokeWidth={1.6} />}
+          label="Create a profile"
+          to="/configuration/roles"
+          testId="profile-menu-new"
+        />
       )}
     </>
   );

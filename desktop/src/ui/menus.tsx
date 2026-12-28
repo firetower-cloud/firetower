@@ -22,8 +22,9 @@
  * out of a screen where everything else is ours.
  */
 import { useMemo, useState } from "react";
-import { Check, ChevronDown, Search } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, Search } from "lucide-react";
 import { Pop } from "~/ui/Pop";
+import { navigate } from "~/shims/next-navigation";
 
 /**
  * The scrolling part of a menu, and only that part.
@@ -90,6 +91,67 @@ export function Opt({
         className={`h-4 w-4 shrink-0 ${on ? "text-slate" : "text-transparent"}`}
         strokeWidth={2.5}
       />
+    </button>
+  );
+}
+
+/**
+ * The way out of a picker: a list, and one row under it that leaves.
+ *
+ * **It was already drawn twice, by hand, in one file.** `StartComposer.tsx`
+ * wrote it for *Manage skills & MCP* and again for *Create a profile* — same
+ * classes, same 20px icon slot, same 14px glyph, same `ArrowUpRight`, same
+ * `navigate` — and the second one's comment named the first as its source,
+ * which is the shape of a primitive waiting to be extracted. The repository
+ * picker and the machine picker both wanted it, so without this it would have
+ * been written a third and a fourth time. `components/ui/reuse.test.ts` is the
+ * ratchet that counts, and it counts this row now.
+ *
+ * Here rather than in `components/ui`, beside `Menu`/`Head`/`Opt`/`Sift`, for
+ * the reason at the top of this file: it only means anything at the foot of a
+ * menu, and it carries `.prow`, which `Opt` next to it already carries.
+ *
+ * ## The two rules the row keeps
+ *
+ * **It leaves, and it says so.** `ArrowUpRight` is the whole of that
+ * statement. A row with no arrow in a list of pickable rows reads as a sixth
+ * option.
+ *
+ * **It is absent when the empty block is drawn.** Both pickers already answer
+ * *there is nothing here* with a block that carries its own verb — `RepoMenu`'s
+ * *Connect a repository*, `NoMachine`'s *Add a machine*. Two routes to one
+ * screen in forty pixels read as two different facts until you have read both,
+ * so the condition is the caller's and every caller states it.
+ */
+export function Exit({
+  icon,
+  label,
+  to,
+  onLeave,
+  testId,
+}: {
+  /** A 14px lucide glyph, in its own 20px column so the labels line up. */
+  icon: React.ReactNode;
+  label: string;
+  /** Where it goes. */
+  to: string;
+  /** Shut whatever this is the foot of, before the address changes. */
+  onLeave?: () => void;
+  testId?: string;
+}) {
+  return (
+    <button
+      type="button"
+      className="prow tight mt-1 border-t border-line pt-2 text-dim"
+      data-testid={testId}
+      onClick={() => {
+        onLeave?.();
+        navigate(to);
+      }}
+    >
+      <span className="grid h-5 w-5 shrink-0 place-items-center">{icon}</span>
+      <span className="lbl flex-1">{label}</span>
+      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-mute" strokeWidth={1.6} />
     </button>
   );
 }
