@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.96.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.95.4...firetower-v0.96.0) (2026-12-28)
+
+
+### Features
+
+* **desktop:** the onboarding configures a Firetower rather than promising one ([#812](https://github.com/firetower-cloud/firetower/issues/812)) ([17c78a4](https://github.com/firetower-cloud/firetower/commit/17c78a45e458faf39d2185e568cdbad6b95597e4))
+
 ## [0.95.4](https://github.com/firetower-cloud/firetower/compare/firetower-v0.95.3...firetower-v0.95.4) (2026-12-28)
 
 
