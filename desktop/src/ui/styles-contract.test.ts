@@ -594,3 +594,91 @@ describe("the shape of the sheet", () => {
     expect(outside).toEqual([]);
   });
 });
+
+/**
+ * The composer's edge, and the focus state it never had.
+ *
+ * **Two defects in one rule.** The card was separated from the page by
+ * `--shadow-float` alone — a lift on a surface that is the same colour
+ * underneath it, white on white in light — and it drew *nothing* on focus:
+ * `focus:outline-none` on the textarea, no rule on the card, and a
+ * `transition: box-shadow 220ms` that had been sitting on a property nothing
+ * ever changed since the day it was written.
+ *
+ * Both halves are asserted here rather than left to the eye, because a
+ * stylesheet is the one source in this app with no compiler behind it and the
+ * focus ring is the half somebody can use the product for a year without
+ * seeing.
+ *
+ * **And the edge is declared once.** `.mid .composer` used to restate the
+ * shadow per theme, so the home and the conversation disagreed the moment one
+ * of them was changed — the same mistake the comment beside it records about
+ * the font size. The last test is what stops it being restated again, and it
+ * is the one that fails if somebody "fixes" the home by giving it its own
+ * shadow back.
+ */
+describe("the composer's edge", () => {
+  const ring = (sel: string) => declarations(sel).replace(/\s+/g, " ").trim();
+
+  it("separates the card from the page with a hairline rather than a lift", () => {
+    const base = ring(".composer");
+    expect(base).toContain("0 0 0 1px var(--color-line)");
+    // The contact half of `--shadow-raise`, which is what the schedules
+    // sheet's composer already draws — not `--shadow-float`.
+    expect(base).toContain("0 2px 6px rgb(22 22 23 / 0.06)");
+    expect(base).not.toContain("--shadow-float");
+  });
+
+  it("gives focus a visible state, the one every other field uses", () => {
+    expect(defined.has(".composer:focus-within")).toBe(true);
+    const focus = ring(".composer:focus-within");
+    // `--color-line` → `--color-dim`: `.fld .box:focus-within`'s own move.
+    expect(focus).toContain("0 0 0 1px var(--color-dim)");
+    expect(focus).not.toContain("var(--color-line)");
+  });
+
+  /**
+   * **Keyed on `:root:not([data-theme])`, which is the half with no quotes
+   * in it.** The scanner above blanks quoted strings before it reads a
+   * prelude, so `[data-theme="dark"]` arrives here as `[data-theme= ]` and
+   * looking for the literal finds nothing — a test that would have passed
+   * vacuously on `undefined?.declarations` if it used `.find` and never
+   * checked the rule was there.
+   */
+  const darkRule = (sel: string) =>
+    rules.find((r) => r.selectors.includes(`:root:not([data-theme]) ${sel}`));
+
+  it("inverts the elevation on a dark ground and keeps the same ring", () => {
+    const dark = darkRule(".composer");
+    expect(dark).toBeDefined();
+    expect(dark!.declarations).toContain("inset 0 1px 0 rgb(255 255 255 / 0.04)");
+    expect(dark!.declarations).toContain("0 0 0 1px var(--color-line)");
+
+    const darkFocus = darkRule(".composer:focus-within");
+    expect(darkFocus).toBeDefined();
+    expect(darkFocus!.declarations).toContain("0 0 0 1px var(--color-dim)");
+    expect(darkFocus!.declarations).not.toContain("var(--color-line)");
+  });
+
+  /**
+   * **The theme with no attribute is the dark one**, and it has to be named
+   * beside it. `:root:not([data-theme])` is how the rest of this sheet says
+   * "dark by default"; a rule that lists only `[data-theme="dark"]` leaves
+   * every first-run window drawing the light edge on a dark ground.
+   */
+  it("says both halves of dark — the attribute and its absence", () => {
+    for (const sel of [".composer", ".composer:focus-within"]) {
+      const rule = darkRule(sel);
+      expect(rule).toBeDefined();
+      expect(rule!.selectors.some((s) => /^:root\[data-theme=\s*\] /.test(s))).toBe(true);
+    }
+  });
+
+  it("carries the edge in one place, so the home and the conversation agree", () => {
+    const restated = rules
+      .filter((r) => r.selectors.some((s) => /(^|\s)\.mid\s+\.composer$/.test(s)))
+      .filter((r) => /box-shadow/.test(r.declarations))
+      .map((r) => r.selectors.join(", "));
+    expect(restated).toEqual([]);
+  });
+});
