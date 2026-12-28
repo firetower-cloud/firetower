@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { paneFor, pickable, SourceRows, TasksPage } from "./TasksPage";
-import { paneAt, FIRST } from "~/ui/config/panes";
+import { paneAt, FIRST, PANES } from "~/ui/config/panes";
 import { StartProvider } from "~/start";
 import { getListTasksQueryKey } from "~/api/generated/tasks/tasks";
 import { getListTrackersQueryKey } from "~/api/generated/trackers/trackers";
@@ -362,19 +362,36 @@ describe("a tracker whose id is not its kind", () => {
  * that no longer resolves.
  */
 describe("the way to connect a tracker that is not connected", () => {
+  /* **Both arms land on Git hosts now, and the test is still about the
+     bug.** The Trackers pane left the Settings index when the tracker was
+     taken out of view — `config/panes.ts` — and `/configuration/trackers`
+     redirects there through `MOVED`. So the API-key arm no longer resolves to
+     a pane of its own, and what this file has to go on proving is the thing
+     that was reported: neither arm falls back to `FIRST`.
+
+     The screen under test is itself unreachable — no rail row opens it and
+     `Routes.tsx` does not mount it — and these assertions are kept rather
+     than deleted because the redirect is what makes them true. If `MOVED`
+     lost the `trackers` line, the API-key arm would fall to Repositories and
+     this would fail, which is a real door being checked even though the page
+     holding it is shut. */
   it("opens the pane that can actually connect it", () => {
     // A git host shares the token that pushes commits: Git hosts.
     expect(paneAt(paneFor({ auth: "gitProvider" }))).toBe("git-hosts");
-    // An API key is its own credential: Trackers.
-    expect(paneAt(paneFor({ auth: "apiKey" }))).toBe("trackers");
+    // An API key had its own pane; the address it names redirects there.
+    expect(paneAt(paneFor({ auth: "apiKey" }))).toBe("git-hosts");
   });
 
   it("does not fall back to whichever pane happens to be first", () => {
     for (const auth of ["gitProvider", "apiKey"] as const) {
       const pane = paneAt(paneFor({ auth }));
       expect(pane).not.toBe(FIRST);
-      // And it is a pane that exists, not a path that silently falls back.
-      expect(paneFor({ auth })).toContain(pane);
+      /* **And it resolves rather than falling back**, which is what the
+         containment check was saying while every pane's address was its own
+         name. The API-key arm names `/configuration/trackers` and lands on
+         `git-hosts`, so the two no longer match as strings — `paneAt`
+         answering something other than `FIRST` is the whole of the claim. */
+      expect(PANES.flatMap((g) => g.items.map((i) => i.at))).toContain(pane);
     }
   });
 });

@@ -56,7 +56,6 @@ import {
   Puzzle,
   Server,
   Settings2,
-  Ticket,
   UserRound,
   UsersRound,
 } from "lucide-react";
@@ -72,7 +71,6 @@ export const GLYPH: Record<string, LucideIcon> = {
   environments: Layers,
   "git-hosts": GitBranch,
   machines: Server,
-  trackers: Ticket,
   agents: Blocks,
   /* `roles` on the wire and *Profiles* to the person — see `panes.ts`. The
      glyph is the one the pane itself draws on every row. */

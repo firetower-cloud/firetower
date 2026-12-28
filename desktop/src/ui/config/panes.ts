@@ -34,14 +34,22 @@
  *
  * Grouped by what a thing *is*, not by what it produces. An earlier draft put
  * Integrations and Repositories under "Sources", which reads as a promise that
- * both feed the same pipe — and Linear yields no repositories. Services divide
- * badly by output: a git host gives code *and* work, a tracker gives only work.
+ * both feed the same pipe.
  *
- * **Integrations was two jobs under one word.** Git hosts are what you clone
- * and push with; trackers are where you read work from. Sharing a pane meant
- * every git host was drawn twice — once to connect, once in the tracker list
- * saying "connects above" — so three hosts filled six rows with three things,
- * and the tracker half was pushed off the bottom as hosts were added.
+ * **Integrations was two jobs under one word**, and splitting it is why
+ * *Git hosts* is a pane of its own rather than half of one. Git hosts are what
+ * you clone and push with; trackers were where work was read from. Sharing a
+ * pane meant every git host was drawn twice — once to connect, once in the
+ * tracker list saying "connects above" — so three hosts filled six rows with
+ * three things. The split outlived the tracker: the pane that is left is the
+ * half that was doing the work, under the name that says what it does.
+ *
+ * **Trackers has gone from this list, and that is what takes the row away.**
+ * It had a group to itself, *Work*, and both the row and the heading went with
+ * it; the owner asked for the tracker to stop being visible rather than to be
+ * removed, so `/configuration/trackers` is in `MOVED` below and the screen
+ * behind it is untouched. A group with one member is the cheapest kind to
+ * retire — nothing else was under the heading to rehome.
  *
  * **Machines joined the repositories under *Your setup*.** They were a group
  * of their own called *Compute*, which is a category word for a single row;
@@ -51,7 +59,7 @@
  *
  * **The Vault and This Firetower are one group, *Advanced*.** They were
  * *Credentials* and *Server*, one row each — two headings for two rows at the
- * bottom of a sixteen-row menu, where the thing being said is the same thing
+ * bottom of a fifteen-row menu, where the thing being said is the same thing
  * both times: most people never open these. One heading says it once, and a
  * group that holds two rows is a group rather than a label.
  *
@@ -82,12 +90,6 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
       { at: "machines", label: "Machines" },
     ],
   },
-  /* **One row, and it keeps its own group.** Trackers is where work is read
-     *from*, which is neither setup nor a thing you make yours; folding it
-     into either would put Linear under a heading about repositories or about
-     agents. The tracker's removal is specified separately and deprioritised —
-     until it lands this pane resolves, is listed, and is nobody's orphan. */
-  { group: "Work", items: [{ at: "trackers", label: "Trackers" }] },
   {
     /* What shapes how an agent runs, rather than where. Firetower is a harness
        for coding agents; this is the part of it you configure — the agents it
@@ -187,6 +189,16 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
  */
 const MOVED: Record<string, string> = {
   integrations: "git-hosts",
+  /* **Trackers is not here any more and the address still is.** The pane was
+     taken out of the index — see the grouping above — and an address is not a
+     pane: this one is in histories, in links and in anything that remembered
+     where somebody was. Without the line it would fall through to `FIRST`,
+     which is Repositories and is not what the word meant.
+     *Git hosts* is where it goes because it is the half of the old
+     *Integrations* pane that survived, and because a git host is the only
+     thing on that screen a tracker ever shared — the same connection, the
+     same credential. */
+  trackers: "git-hosts",
   /* Two panes became one. Without this, a remembered address — which is what
      Customize opened on — fell through to Repositories, so pressing Customize
      landed somewhere nobody asked for. Customize has gone as a destination and

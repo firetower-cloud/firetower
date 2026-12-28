@@ -785,13 +785,15 @@ const WHO = [
 ] as const;
 
 describe("which panes the Settings menu lists", () => {
-  /** The sixteen, in the index's own order, as the menu reads them. */
+  /** The fifteen, in the index's own order, as the menu reads them. */
   const EVERY = PANES.flatMap((g) => g.items.map((i) => i.at));
 
   it("is the index, with the two conditional rows taken out", () => {
-    expect(EVERY).toHaveLength(16);
+    /* **Fifteen since Trackers left the index**, which it did when the
+       tracker stopped being visible — see `config/panes.ts`. */
+    expect(EVERY).toHaveLength(15);
     /* A self-hosted administrator is the one role `server` is true for and
-       `billing` is false for, so the list is fifteen and the one missing is
+       `billing` is false for, so the list is fourteen and the one missing is
        named rather than counted. */
     expect(panesFor("self-hosted", admin).map((p) => p.at)).toEqual(EVERY.filter((at) => at !== "billing"));
   });

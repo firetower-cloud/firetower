@@ -358,15 +358,16 @@ describe("one organisation", () => {
      exactly as before. The easy mistake is a control that pushes the
      destinations down or takes the foot's place.
 
-     **Re-pointed, not relaxed.** Four of the six labels it named — Dashboard,
-     Machines, Organisation — stopped being rail rows when the rail went down
-     to four, so naming them would have made this a test about the redesign
+     **Re-pointed, not relaxed, twice.** Four of the six labels it named —
+     Dashboard, Machines, Organisation — stopped being rail rows in the
+     redesign, and Tasks stopped being one when the tracker was taken out of
+     view, so naming any of them would make this a test about those changes
      rather than about the organisation control. It asserts the four that are
      there, and it asserts the count, so a row quietly going missing under the
      control still fails here. */
   it("leaves the destinations alone", async () => {
     for (const html of [await rail(me([ACME], ACME)), await rail(me([ACME, NORTHWIND], ACME))]) {
-      for (const label of ["New", "Tasks", "Artifacts", "Schedules", "Projects"]) {
+      for (const label of ["New", "Artifacts", "Schedules", "Projects"]) {
         expect(html).toContain(`aria-label="${label}"`);
       }
       /* Counted inside the rail's row block: the projects below it and the
@@ -374,16 +375,19 @@ describe("one organisation", () => {
          borrows the row's geometry, so an unscoped count would count all of
          them.
 
-         **Five, and it was five for a different reason.** It used to be four
-         destinations plus the `/schedules/runs` child row; it is five
-         destinations and no child row. The number did not move, so the labels
-         above are what tell the two apart — `Projects` is asserted by name,
-         and `Runs` by its absence, or this count would go on passing through
-         a swap of one row for another. */
+         **Four, and it has been four before for other reasons.** It was four
+         destinations plus the `/schedules/runs` child row, then five
+         destinations and no child row, and it is four destinations now that
+         Tasks has gone. The number has been the same through two changes that
+         moved different rows, which is precisely why the labels above are
+         what tell them apart — `Projects` asserted by name, `Runs` and
+         `Tasks` by their absence, or this count would go on passing through a
+         swap of one row for another. */
       const rows = html.slice(html.indexOf('class="flex flex-col gap-px"'));
       const block = rows.slice(0, rows.indexOf('data-testid="rail-projects"'));
-      expect(block.match(/class="prow"/g) ?? []).toHaveLength(5);
+      expect(block.match(/class="prow"/g) ?? []).toHaveLength(4);
       expect(block).not.toContain('aria-label="Runs"');
+      expect(block).not.toContain('aria-label="Tasks"');
     }
   });
 });
@@ -504,13 +508,22 @@ describe("what survives a switch", () => {
   it("keeps the place and drops the object", () => {
     expect(landing("/sessions/s_1")).toBe("/");
     expect(landing("/")).toBe("/");
-    expect(landing("/tasks")).toBe("/tasks");
     expect(landing("/new")).toBe("/new");
     expect(landing("/configuration/repositories")).toBe("/configuration/repositories");
     expect(landing("/configuration/vault")).toBe("/configuration/vault");
     /* An address from an older build resolves the way the page resolves it,
-       rather than landing on a pane that draws nothing. */
+       rather than landing on a pane that draws nothing. `trackers` is the
+       newer of the two and the same shape: the pane left the index when the
+       tracker stopped being visible, and the address did not. */
     expect(landing("/configuration/skills")).toBe("/configuration/plugins");
+    expect(landing("/configuration/trackers")).toBe("/configuration/git-hosts");
+    /* **`/tasks` was `expect(landing("/tasks")).toBe("/tasks")`**, which said
+       a switch keeps you where you are. It is not a destination any more, so
+       it falls to the clause below it rather than naming itself — and that is
+       worth asserting rather than deleting: a retired address has to land
+       somewhere real in the organisation being switched into, and the
+       Dashboard is the same answer `/account` gets. */
+    expect(landing("/tasks")).toBe("/");
     expect(landing("/artifacts/a_1")).toBe("/artifacts");
     /* A screen that is nobody's lands on the Dashboard rather than on a
        blank rail. */

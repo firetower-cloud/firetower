@@ -844,11 +844,14 @@ describe("the shortcuts, where they are drawn", () => {
       expect(tab).not.toContain(`⌘${n}`);
     }
     for (const html of [app, tab]) {
-      for (const label of ["New", "Tasks", "Artifacts", "Schedules"]) {
+      for (const label of ["New", "Artifacts", "Schedules"]) {
         expect(html).toContain(`aria-label="${label}"`);
       }
-      /* And none of the four that left is still drawn as a row. */
-      for (const label of ["Dashboard", "Customize", "Repositories", "Machines", "Organisation"]) {
+      /* And none of the ones that left is still drawn as a row. **Tasks is
+         on this list rather than quietly off the one above it**: dropping a
+         label from a loop leaves a test that passes without checking the row
+         is gone, which is how a row survives being removed on paper. */
+      for (const label of ["Dashboard", "Customize", "Repositories", "Machines", "Organisation", "Tasks"]) {
         expect(html).not.toContain(`aria-label="${label}"`);
       }
     }

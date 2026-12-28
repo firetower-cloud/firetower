@@ -258,7 +258,7 @@ export default function Workspaces() {
             className="max-w-[34ch] text-center font-sans text-mute"
             style={{ fontSize: size.read, lineHeight: size.read * 1.6 }}
           >
-            A workspace is cut from a repository. Start one from the Dashboard, or pick a task.
+            A workspace is cut from a repository. Start one from the Dashboard.
           </Text>
         </View>
       </View>

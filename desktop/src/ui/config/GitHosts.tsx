@@ -23,8 +23,16 @@
  *
  * **This pane is the prerequisite, not the job.** Most people reach a host
  * through the Repositories screen, which connects one without coming here at
- * all; this is where hosts are added, renamed and removed. Trackers are their
- * own pane — see `Trackers`.
+ * all; this is where hosts are added, renamed and removed.
+ *
+ * **Trackers had their own pane and it is not in the Settings index any
+ * more.** The task tracker was taken out of view across the product — see
+ * `ui/destinations.ts` for the owner's words and what stayed behind it — and
+ * `/configuration/trackers` redirects here, because Git hosts is the half of
+ * the old *Integrations* pane that survived and a git host is the only thing
+ * on this screen a tracker ever shared. Nothing about hosts changed: a
+ * tracker derived from a connection used the same credential, so removing the
+ * tracker removes no git host.
  */
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -582,6 +590,12 @@ function Where({
         onSuccess: async (made) => {
           await Promise.all([
             cache.invalidateQueries({ queryKey: getListProvidersQueryKey() }),
+            /* **Kept, and nothing observes it today.** GitHub, GitLab and
+               Gitea were derived from these connections, so adding one
+               changed the tracker list; no screen reads that list now, and
+               an invalidation with no observer marks a key stale rather than
+               issuing a request. It costs nothing and it is one line fewer
+               to put back if the pane returns. */
             cache.invalidateQueries({ queryKey: getListTrackersQueryKey() }),
           ]);
           // Named before the dialog goes, so the row it belongs to can pick

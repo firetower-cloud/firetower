@@ -1,20 +1,27 @@
 import { describe, expect, test } from "vitest";
-import { PANES, paneAt } from "~/ui/config/panes";
+import { FIRST, PANES, paneAt } from "~/ui/config/panes";
 import { DESTINATIONS, destinationAt } from "./destinations";
 
 describe("the rail's own shape", () => {
-  /* **Five, and nothing under them.** Dashboard folded up into the
+  /* **Four, and nothing under them.** Dashboard folded up into the
      organisation row at the top; Customize, Repositories, Machines and
-     Organisation folded down into the Settings page. `destinations.ts` argues
-     both, and argues the fifth: Projects was a band with a rule through it
+     Organisation folded down into the Settings page; Tasks left the product
+     when the tracker stopped being visible. `destinations.ts` argues all
+     three, and argues Projects staying: it was a band with a rule through it
      over the tree in the rail, and the owner asked for the page it was
      standing in front of.
 
-     **Re-pointed from `toHaveLength(4)`, not relaxed.** An exact count is
-     what stops a destination being added without the argument being had, so
-     it stays exact. */
-  test("five destinations", () => {
-    expect(DESTINATIONS).toHaveLength(5);
+     **Re-pointed from `toHaveLength(5)`, not relaxed, for the second time.**
+     An exact count is what stops a destination being added without the
+     argument being had, so it stays exact.
+
+     **And the count alone is not what says Tasks went.** A count survives one
+     row being swapped for another, which is the defect this repository keeps
+     finding; `the rail is in the order it is drawn` below pins every row by
+     name, and `the four that left are gone, not renamed` names Tasks among
+     the ids that may not come back. */
+  test("four destinations", () => {
+    expect(DESTINATIONS).toHaveLength(4);
   });
 
   /* **And nothing under any of them.** `/schedules/runs` was a child row one
@@ -37,8 +44,9 @@ describe("the rail's own shape", () => {
    * nothing else — and this test is cheap insurance that the moment was
    * deliberate rather than a merge artefact.
    *
-   * Start something, then what arrived, then what was made, then what runs on
-   * its own, then where it is all filed.
+   * Start something, then what was made, then what runs on its own, then
+   * where it is all filed. *Then what arrived* was Tasks and is not a clause
+   * any more.
    *
    * **Projects last is the one position that is load-bearing**, and it is
    * asserted as a position rather than only as a member: the project groups
@@ -49,7 +57,6 @@ describe("the rail's own shape", () => {
   test("the rail is in the order it is drawn", () => {
     expect(DESTINATIONS.map((d) => [d.id, d.label, d.href])).toEqual([
       ["new", "New", "/new"],
-      ["tasks", "Tasks", "/tasks"],
       ["artifacts", "Artifacts", "/artifacts"],
       ["schedules", "Schedules", "/schedules"],
       ["projects", "Projects", "/projects"],
@@ -91,10 +98,20 @@ describe("the rail's own shape", () => {
      back as a row rather than wired to its new home. Projects arriving is not
      that: it is a page of its own rather than an index of panes, which is the
      test every entry here has to pass. */
-  test("the four that left are gone, not renamed", () => {
+  test("the ones that left are gone, not renamed", () => {
     for (const id of ["home", "customize", "repos", "machines", "organisation"]) {
       expect(DESTINATIONS.map((d) => d.id)).not.toContain(id);
     }
+    /* **Tasks, by id and by label, and this is the half the count cannot
+       do.** Four destinations is four whether or not one of them is Tasks,
+       so the row being absent has to be asserted rather than inferred — the
+       rail-row count that survived a row being swapped for another is on
+       this repository's record. It left for a different reason from the five
+       above: they have homes elsewhere and this one has none, which is why
+       nothing is asserted about where it went. */
+    expect(DESTINATIONS.map((d) => d.id)).not.toContain("tasks");
+    expect(DESTINATIONS.map((d) => d.label)).not.toContain("Tasks");
+    expect(DESTINATIONS.map((d) => d.href)).not.toContain("/tasks");
     expect(DESTINATIONS.map((d) => d.href)).not.toContain("/");
     expect(DESTINATIONS.filter((d) => d.href.startsWith("/configuration"))).toEqual([]);
   });
@@ -125,10 +142,15 @@ describe("the index, and what resolves", () => {
   /** Every pane name that has an address, from the index itself. */
   const every = PANES.flatMap((g) => g.items.map((i) => i.at));
 
-  test("is sixteen panes, each with a distinct name", () => {
-    expect(every).toHaveLength(16);
-    expect(new Set(every).size).toBe(16);
+  /* **Fifteen since Trackers left the index**, and the group it was alone in
+     left with it. Exact, for the same reason the destination count is: a pane
+     appearing here is a row somebody can press, so one arriving without the
+     argument being had should fail. */
+  test("is fifteen panes, each with a distinct name", () => {
+    expect(every).toHaveLength(15);
+    expect(new Set(every).size).toBe(15);
     expect(every).toContain("vault");
+    expect(every).not.toContain("trackers");
   });
 
   /* Every pane's own address resolves to that pane, rather than falling back
@@ -152,9 +174,8 @@ describe("the index, and what resolves", () => {
 });
 
 describe("which surface a path is in", () => {
-  test("the rail's five, from their own addresses", () => {
+  test("the rail's four, from their own addresses", () => {
     expect(destinationAt("/new")).toBe("new");
-    expect(destinationAt("/tasks")).toBe("tasks");
     expect(destinationAt("/artifacts")).toBe("artifacts");
     expect(destinationAt("/schedules")).toBe("schedules");
     expect(destinationAt("/projects")).toBe("projects");
@@ -222,6 +243,28 @@ describe("which surface a path is in", () => {
     expect(destinationAt("/configuration")).toBeNull();
     expect(paneAt("/configuration/nonsense")).toBe("repositories");
     expect(paneAt("/configuration/integrations")).toBe("git-hosts");
+  });
+
+  /**
+   * **The two addresses the tracker left behind, and they answer differently
+   * on purpose.**
+   *
+   * `/configuration/trackers` is a pane address and panes have a redirect
+   * mechanism, so it keeps a destination: Git hosts, which is the half of the
+   * old *Integrations* pane that survived. Landing on `FIRST` instead would
+   * be the Customize bug again — an address in somebody's history opening
+   * somewhere nobody asked for.
+   *
+   * `/tasks` has no such mechanism and needs none. It is nobody's surface, it
+   * lights no row, and `Routes.tsx` falls it through to the Dashboard. The
+   * assertion is that it resolves to *nothing* rather than to a destination:
+   * a `tasks` surface coming back here would mean the rail had a row again.
+   */
+  test("the addresses the tracker left behind still land somewhere", () => {
+    expect(paneAt("/configuration/trackers")).toBe("git-hosts");
+    expect(paneAt("/configuration/trackers")).not.toBe(FIRST);
+    expect(destinationAt("/tasks")).toBeNull();
+    expect(destinationAt("/tasks/mine")).toBeNull();
   });
 
   /* The screens that are nobody's. Lighting a row for the account screen

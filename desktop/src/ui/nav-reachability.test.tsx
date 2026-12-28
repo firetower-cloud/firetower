@@ -37,9 +37,11 @@
  * rail had shrunk and the Settings page did not exist, the indexes moved out
  * of the second panel into the rail and into the Settings menu, the panel was
  * deleted, and `/schedules/runs` left the rail for the page that owns it.
- * What never moved is the arithmetic — sixteen panes, plus `/schedules/runs`
- * — so this file was rewritten around whatever the doors were and the count
- * stayed exact.
+ * What never moved is the arithmetic — every pane, plus `/schedules/runs` —
+ * so this file was rewritten around whatever the doors were and the count
+ * stayed exact. It is fifteen panes now rather than sixteen: Trackers left
+ * the index when the tracker stopped being visible, and the number moved with
+ * it rather than the check being loosened to accommodate it.
  *
  * ## One door is not a row, and it is checked differently
  *
@@ -65,7 +67,9 @@ import { getListProjectsQueryKey } from "~/api/generated/projects/projects";
 import { getListReposQueryKey } from "~/api/generated/repos/repos";
 import { getListHostsQueryKey } from "~/api/generated/hosts/hosts";
 import { getListSkillsQueryKey } from "~/api/generated/skills/skills";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Backend, Fleet } from "~/fleet";
 import { DESTINATIONS } from "~/ui/destinations";
 import { COPY } from "~/ui/projects/copy";
@@ -229,9 +233,15 @@ beforeEach(() => {
 const EVERY = PANES.flatMap((g) => g.items.map((i) => i.at));
 
 describe("the arithmetic", () => {
-  it("is sixteen panes, and this file checks all of them", () => {
-    expect(EVERY).toHaveLength(16);
-    expect(new Set(EVERY).size).toBe(16);
+  /* **Fifteen, down from sixteen, and the arithmetic is the point of the
+     file rather than a fact about it.** Trackers left the index when the
+     tracker stopped being visible — see `config/panes.ts` — and every count
+     below moved with it rather than being relaxed. A pane removed from
+     `PANES` without this number moving would mean one pane going unchecked
+     by a file whose whole job is that none does. */
+  it("is fifteen panes, and this file checks all of them", () => {
+    expect(EVERY).toHaveLength(15);
+    expect(new Set(EVERY).size).toBe(15);
   });
 });
 
@@ -325,7 +335,6 @@ describe("every pane has a row in the Settings menu, and the menu replaces the r
     "environments",
     "git-hosts",
     "machines",
-    "trackers",
     "agents",
     "roles",
     "agent-teams",
@@ -337,8 +346,9 @@ describe("every pane has a row in the Settings menu, and the menu replaces the r
     "vault",
   ];
 
-  it("names fourteen ungated panes and two gated ones, and that is all sixteen", () => {
+  it("names thirteen ungated panes and two gated ones, and that is all fifteen", () => {
     expect([...UNGATED, "billing", "server"].sort()).toEqual([...EVERY].sort());
+    expect(UNGATED).toHaveLength(13);
   });
 
   for (const at of UNGATED) {
@@ -378,12 +388,18 @@ describe("every pane has a row in the Settings menu, and the menu replaces the r
      pane, so *What you pay* has no rows and no heading. */
   it("draws the approved headings, and none with nothing under it", async () => {
     const admin = await indexAt("/configuration/repositories", ADMIN, true);
-    for (const heading of ["Your setup", "Work", "Make it yours", "Organisation", "What you pay", "What it cost", "Advanced"]) {
+    for (const heading of ["Your setup", "Make it yours", "Organisation", "What you pay", "What it cost", "Advanced"]) {
       expect(admin, heading).toContain(heading);
     }
     const member = await indexAt("/configuration/repositories", MEMBER, false);
     expect(member).not.toContain("What you pay");
     expect(member).toContain("What it cost");
+    /* **And *Work* is not drawn, which is the half a list of headings cannot
+       say.** It held Trackers and nothing else, so removing the pane removed
+       the group — and a heading over nothing is the one way a group here can
+       misbehave. Asserted by absence rather than by the six above being six:
+       a seventh heading arriving would not fail a loop over six. */
+    expect(admin).not.toContain(">Work<");
   });
 
   /* **Settings replaces the rail rather than standing beside it.** The five
@@ -630,11 +646,18 @@ describe("the rail, as the one menu", () => {
     );
   }
 
-  it("draws four rows, each with its name beside its icon", async () => {
+  /* **Three rows named here and four in the rail**, because Projects is
+     asserted below with the `+` that makes its position load-bearing.
+
+     **Re-pointed from four, and the row that went is named.** A loop over a
+     shorter list is exactly the shape that goes on passing while checking
+     less — this repository found a rail-row count surviving one row being
+     swapped for another — so Tasks is asserted absent rather than merely
+     unmentioned. */
+  it("draws three rows above Projects, each with its name beside its icon", async () => {
     const html = await drawRail();
     for (const [id, label] of [
       ["new", "New"],
-      ["tasks", "Tasks"],
       ["artifacts", "Artifacts"],
       ["schedules", "Schedules"],
     ]) {
@@ -644,6 +667,9 @@ describe("the rail, as the one menu", () => {
          retired. */
       expect(html).toContain(`<span class="nm">${label}</span>`);
     }
+    expect(html).toContain('data-testid="nav-projects"');
+    expect(html).not.toContain('data-testid="nav-tasks"');
+    expect(html).not.toContain('<span class="nm">Tasks</span>');
   });
 
   /* And the row you are on says so, which is how a menu answers *where am
@@ -1132,6 +1158,9 @@ describe("the projects, and the workspaces in them", () => {
  * deleting the panel rests on.
  */
 describe("the second panel is gone, and nothing went with it", () => {
+  /* `/tasks` is in here and is not a destination: it is the retired address,
+     kept because a surface that draws no panel is exactly what it has to keep
+     doing while it falls through to the Dashboard. */
   const SURFACES = ["/", "/new", "/tasks", "/artifacts", "/schedules", "/schedules/runs", "/projects", "/sessions/w_1"];
 
   it("draws no panel on any surface, and no module can import one", async () => {
@@ -1166,8 +1195,8 @@ describe("the second panel is gone, and nothing went with it", () => {
   /**
    * **Every address, from one list, pressed or opened.**
    *
-   * Sixteen panes, `/schedules/runs`, the five destinations and the
-   * Dashboard. Twenty-three addresses, which is the whole of what the rewrite
+   * Fifteen panes, `/schedules/runs`, the four destinations and the
+   * Dashboard. Twenty-one addresses, which is the whole of what the rewrite
    * had to keep reachable.
    *
    * **Twenty-two until the owner's two corrections**, and both changed this
@@ -1175,19 +1204,30 @@ describe("the second panel is gone, and nothing went with it", () => {
    * destination, which adds `/projects`; `/schedules/runs` stopped being a
    * rail row, which moves it out of the rail's half of the loop and into the
    * page's. Nothing left the list.
+   *
+   * **Twenty-one since the tracker was taken out of view, and two left.** The
+   * `/tasks` destination and the `trackers` pane. This is the one place in
+   * the file where a number going *down* is the correct outcome, so the two
+   * that went are named below rather than being left to the arithmetic — an
+   * address quietly dropping out of a list that is only checked for its
+   * length is how a page gets orphaned without anything failing. Neither is
+   * orphaned: `/configuration/trackers` has a redirect and `/tasks` has the
+   * Dashboard, and both are asserted right after.
    */
-  it("reaches all twenty-three addresses the rewrite touched", async () => {
+  it("reaches all twenty-one addresses the rewrite touched", async () => {
     const addresses = [
       "/",
       ...DESTINATIONS.map((d) => d.href),
       "/schedules/runs",
       ...EVERY.map((at) => `/configuration/${at}`),
     ];
-    expect(addresses).toHaveLength(23);
+    expect(addresses).toHaveLength(21);
     expect(addresses).toContain("/projects");
+    expect(addresses).not.toContain("/tasks");
+    expect(addresses).not.toContain("/configuration/trackers");
 
-    /* The five destinations are rail rows; the Dashboard is the organisation
-       row; the sixteen are Settings rows. Each is asked of the surface the
+    /* The four destinations are rail rows; the Dashboard is the organisation
+       row; the fifteen are Settings rows. Each is asked of the surface the
        rail draws at that address. */
     for (const at of addresses.filter((a) => a !== "/schedules/runs")) {
       const html = await indexAt(at, ADMIN, true);
@@ -1210,5 +1250,105 @@ describe("the second panel is gone, and nothing went with it", () => {
   it("reaches the two conditional panes under the role that has them", async () => {
     expect(await indexAt("/configuration/billing", ADMIN, true)).toContain('data-testid="settings-billing"');
     expect(await indexAt("/configuration/server", ADMIN, false)).toContain('data-testid="settings-server"');
+  });
+});
+
+/**
+ * ## The tracker is unreachable, and that is the state being held
+ *
+ * Every other describe in this file asks *does this page have a door*. This
+ * one asks the opposite of one page, because the opposite is now the
+ * requirement: the owner asked for the task tracker to stop being visible
+ * without anything behind it being removed.
+ *
+ * > I want to descope it without breaking backward compat and I just want
+ * > this feature not to be visible so nobody uses it or minds about it
+ * > because it's confusing.
+ *
+ * **So the screens are still in the tree and nothing mounts them.** That is
+ * an unusual thing to want and an easy thing to undo by accident — a `case`
+ * added back to `Configuration`'s switch, a route added back to `Routes` —
+ * which is exactly why it is asserted rather than left to the diff. It is the
+ * same question `no page may be orphaned` asks, with the sign flipped, and it
+ * belongs in the same file so that one of the two cannot be edited without
+ * the other being read.
+ *
+ * **What is not asserted here is anything about the server.** The API still
+ * answers, `task_key` is still written, and an older copy of this client
+ * still draws the Tasks screen against this control plane. None of that is
+ * this file's business; the doors are.
+ */
+describe("the tracker has no door, and keeps having none", () => {
+  const ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+  /** Every `.ts`/`.tsx` under `src` that is not a test and not generated. */
+  function product(): { path: string; text: string }[] {
+    const out: { path: string; text: string }[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== "generated") walk(path);
+        } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+          out.push({ path: path.slice(ROOT.length).split(sep).join("/"), text: readFileSync(path, "utf8") });
+        }
+      }
+    };
+    walk(ROOT);
+    return out;
+  }
+
+  /**
+   * **Nothing imports either screen, so nothing can render one.**
+   *
+   * This is the link the rest of the removal hangs off. `TasksPage` was the
+   * only thing that ever seeded a workspace with a `taskKey`, so with no
+   * importer there is no seed carrying one — which is why the composer's task
+   * chip, its headline and its branch prefix draw for nobody without a line
+   * of `StartComposer` being touched. Asserting the import is asserting all
+   * of it, and it does not go stale the way a list of affordances would.
+   *
+   * Test files are excluded on purpose: both screens keep their own tests,
+   * which render them directly and are what would prove a restore works.
+   */
+  it("mounts neither the Tasks screen nor the Trackers pane", () => {
+    const mounts = product().filter((f) => /from "~\/ui\/(TasksPage|config\/Trackers)"/.test(f.text));
+    expect(mounts.map((f) => f.path)).toEqual([]);
+    /* And the paired half: both modules are still here, because this is a
+       removal of doors rather than of code. A deletion would make the line
+       above pass by having nothing to find. */
+    expect(existsSync(new URL("./TasksPage.tsx", import.meta.url))).toBe(true);
+    expect(existsSync(new URL("./config/Trackers.tsx", import.meta.url))).toBe(true);
+  });
+
+  /**
+   * **The addresses still land somewhere, which is the backward-compat half.**
+   *
+   * `/tasks` and `/tasks/mine` are in histories and in links this app handed
+   * out. They fall off the end of `Routes` onto the Dashboard, the same way
+   * `/new` falls onto the composer — asked through the router rather than of
+   * `destinationAt`, because what is being claimed is that a screen comes
+   * out, not that a table says so.
+   */
+  it("lands both task addresses on the Dashboard, drawing no Tasks screen", async () => {
+    for (const at of ["/tasks", "/tasks/mine"]) {
+      const html = await schedulesAt(at);
+      /* The Dashboard's composer, which is the thing only the Dashboard
+         draws — a heading would be the opener line, which is random. */
+      expect(html, at).toContain('data-testid="home-composer"');
+      /* And the sentence only the Tasks screen says. */
+      expect(html, at).not.toContain("Work the tracker already knows about.");
+    }
+  });
+
+  /** And no row anywhere draws it: not in the rail, not in the Settings menu. */
+  it("draws no row for either, in either index", async () => {
+    for (const at of ["/", "/configuration/repositories"]) {
+      const html = await indexAt(at, ADMIN, true);
+      expect(html, at).not.toContain('data-testid="nav-tasks"');
+      expect(html, at).not.toContain('data-testid="settings-trackers"');
+      expect(html, at).not.toContain(">Tasks<");
+      expect(html, at).not.toContain(">Trackers<");
+    }
   });
 });
