@@ -1,0 +1,193 @@
+/**
+ * Where the flow opens, as a table over the three facts that decide it.
+ *
+ * ## The defect, and why a table is what catches it
+ *
+ * The opening step was `heldReturn()` and nothing else: the provider's
+ * return address **and** a held purchase in `sessionStorage`. The two were
+ * read as one answer, and they are not the same kind of fact — the address
+ * is permanent and the blob is single-use, cleared by `recordAndRent` the
+ * moment the subscription is recorded.
+ *
+ * So the state below marked *the reload* was unreachable to think about: the
+ * address was still true, the blob was spent, and the flow answered `where`
+ * — step 1, *Where should your agents run?* — to somebody whose card had
+ * just been charged. Walking forward from there asks Firetower Cloud for a
+ * second checkout and is refused with *This organisation already has a
+ * subscription. Nothing was charged.* No way forward and no way out.
+ *
+ * Every combination is asserted rather than the two that used to be
+ * distinguishable, because the bug was a state nobody had a name for.
+ * `shoot-onboarding.mjs` section 7 drives the same thing through a real
+ * purchase and a real reload; this is the decision on its own.
+ */
+import { describe, expect, it } from "vitest";
+import { openingAt, type Organisation } from "~/ui/onboarding/resume";
+import { NOTHING } from "~/ui/onboarding/answers";
+import type { Held } from "~/ui/purchase";
+
+const HELD: Held = {
+  orgId: "o_acme",
+  name: "Kevin's Firetower",
+  seats: 3,
+  shape: "small-2x8",
+  size: "Small",
+  own: false,
+};
+const PAID: Organisation = { orgId: "o_acme", name: "Kevin's Firetower" };
+
+const open = (returned: boolean, held: Held | null, paid: Organisation | null) =>
+  openingAt({ start: "where", returned, held, paid });
+
+describe("where the flow opens", () => {
+  /**
+   * **All eight, named.** Three booleans' worth of state, and the one that
+   * shipped wrong is a single row of it.
+   */
+  it("answers every combination of the three facts", () => {
+    const rows = [false, true].flatMap((returned) =>
+      [null, HELD].flatMap((held) =>
+        [null, PAID].map((paid) => {
+          const o = open(returned, held, paid);
+          return [returned, !!held, !!paid, o.step, o.recording].join(" ");
+        }),
+      ),
+    );
+    expect(rows).toEqual([
+      /* Not on the return address: the top of the flow, whatever else is
+         lying around. A held blob without the address is somebody who
+         abandoned at the provider; a paid organisation without it is not in
+         this flow at all. */
+      "false false false where false",
+      "false false true where false",
+      "false true false pay true",
+      "false true true pay true",
+      /* On the return address. */
+      "true false false where false",
+      /* **The reload.** The address is true, the blob is spent, the
+         organisation is paid for — and this is the row that read `where`. */
+      "true false true agent false",
+      /* A purchase to finish beats everything, paid or not: they have been
+         charged and the record has not been written. */
+      "true true false pay true",
+      "true true true pay true",
+    ]);
+  });
+
+  /**
+   * `held` arrives from `heldReturn()`, which already requires the address —
+   * so the two rows above where it is held without being returned cannot
+   * happen through `Flow`. They are asserted anyway: this function takes
+   * them apart, and a caller that one day reads the blob on its own gets the
+   * safe answer rather than an undefined one.
+   */
+  it("finishes a purchase it is handed even without the address", () => {
+    expect(open(false, HELD, null).step).toBe("pay");
+    expect(open(false, HELD, null).recording).toBe(true);
+  });
+});
+
+describe("what the first render knows", () => {
+  /**
+   * **Everything the hand-off carried**, which is the whole point of
+   * carrying it: the name on the field, the seats on the stepper, the
+   * machine on the card, and which of the two orders the flow is on.
+   */
+  it("opens a resumed purchase on what was carried across the provider", () => {
+    expect(open(true, HELD, null).answers).toEqual({
+      ...NOTHING,
+      orgId: "o_acme",
+      org: "Kevin's Firetower",
+      seats: 3,
+      shape: "small-2x8",
+      size: "Small",
+      own: false,
+    });
+  });
+
+  /**
+   * **A blob from a build that did not have every key still opens a
+   * screen.** `shape`, `size` and `own` are optional — `heldFrom` tolerates
+   * them for a purchase already paid for — and absent must be the state each
+   * one's absence meant, not `undefined` on a rendered field.
+   */
+  it("fills the keys an older hand-off did not carry", () => {
+    const old = { orgId: "o_acme", name: "Acme", seats: 1 } as Held;
+    expect(open(true, old, null).answers).toEqual({
+      ...NOTHING,
+      orgId: "o_acme",
+      org: "Acme",
+      seats: 1,
+    });
+  });
+
+  /**
+   * **A reload opens knowing the organisation and nothing else**, because
+   * the organisation is the only thing that is still true. Nothing invents
+   * seats, a machine or a path from a blob that is gone.
+   */
+  it("opens a reload on the organisation alone", () => {
+    expect(open(true, null, PAID).answers).toEqual({
+      ...NOTHING,
+      orgId: "o_acme",
+      org: "Kevin's Firetower",
+    });
+  });
+
+  /** A first-time signup opens on nothing at all. */
+  it("opens a fresh flow on nothing", () => {
+    expect(open(false, null, null).answers).toEqual(NOTHING);
+    expect(openingAt({ start: "code", returned: false, held: null, paid: null }).step).toBe(
+      "code",
+    );
+  });
+});
+
+describe("the reload is past pay", () => {
+  /**
+   * **Stated as a position rather than as a step name.**
+   *
+   * The claim is *after the step that takes the money*, and `agent`
+   * happening to be the name is an accident of the cloud order. A flow that
+   * opened on some other screen behind the payment would pass a name check
+   * and fail this.
+   */
+  it("opens after the step that already happened", () => {
+    const ORDER = ["sign", "where", "pay", "agent", "code", "ready"];
+    expect(ORDER.indexOf(open(true, null, PAID).step)).toBeGreaterThan(ORDER.indexOf("pay"));
+  });
+
+  /**
+   * **And nothing is recorded a second time.**
+   *
+   * The blob is gone because the subscription is already written. A resumed
+   * flow that opened `recording` would put `pay` into `finishing` over a
+   * payment nobody is making, and `Flow`'s effect would have a purchase to
+   * finish that does not exist.
+   */
+  it("records nothing, because there is nothing left to record", () => {
+    expect(open(true, null, PAID).recording).toBe(false);
+  });
+
+  /**
+   * **The address is required, and this is the row that says so.**
+   *
+   * Without it, anybody in a paid organisation who reached this flow would
+   * be placed after `pay` — including the memberless first-time signup the
+   * moment step 1 writes their organisation, if `paid` were ever answered
+   * for them. The address is what makes it a return.
+   */
+  it("does not move somebody who did not come back from the provider", () => {
+    expect(open(false, null, PAID).step).toBe("where");
+  });
+
+  /**
+   * **And an organisation that still owes a subscription is not moved
+   * either**, which is `paid` being null for them rather than a second
+   * condition here. That person has a payment to make and `pay` is where
+   * they make it.
+   */
+  it("leaves an unpaid organisation at the top of the flow", () => {
+    expect(open(true, null, null).step).toBe("where");
+  });
+});
