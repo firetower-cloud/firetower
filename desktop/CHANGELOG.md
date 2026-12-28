@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.65.4](https://github.com/firetower-cloud/firetower/compare/desktop-v0.65.3...desktop-v0.65.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **desktop:** the agent step chose nothing, wore no marks, and the code step offered an empty box ([#809](https://github.com/firetower-cloud/firetower/issues/809)) ([33c4814](https://github.com/firetower-cloud/firetower/commit/33c481412e8e497a1d03aa0ae04aa1323c264650))
+
 ## [0.65.3](https://github.com/firetower-cloud/firetower/compare/desktop-v0.65.2...desktop-v0.65.3) (2026-12-27)
 
 
