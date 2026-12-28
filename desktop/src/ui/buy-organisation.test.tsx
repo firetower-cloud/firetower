@@ -559,14 +559,28 @@ describe("a step 2 somebody was sent back to", () => {
   });
 
   /**
-   * **The control**, and without it the case above holds for a surface
-   * that had stopped drawing a chevron at all. The same step, reached by
-   * walking rather than by coming back from the provider.
+   * **The control moved, because the front of the flow did.**
+   *
+   * It was *the same step, reached by walking*: `#/organisation/pay` opens
+   * the flow, and a chevron there proved the case above was not green over
+   * a surface that had stopped drawing one at all. The flow opens on
+   * `where` now, and `where` draws no chevron — it drew one, and it went to
+   * `sign`, which `Flow` has no body for, so the first control on the first
+   * screen led to a blank card. Asserting a chevron at this address would
+   * be asserting that defect.
+   *
+   * What this address can still say is which screen it reaches and that it
+   * is the front of it. The chevron's **presence** is
+   * `onboarding/surface.test.tsx`'s *draws Back exactly where the step
+   * order says it should* — the same header, rendered at every step of both
+   * orders — with `steps.ts`'s `FIRST` and `steps.test.ts`'s Back table
+   * behind it.
    */
-  it("has one on the same step when no payment is in flight", async () => {
+  it("opens the flow at its first step, which has no way back", async () => {
     const html = await at("#/organisation/pay");
     expect(html).toContain('data-testid="onboarding"');
-    expect(html).toContain('data-testid="ob-back"');
+    expect(html).toContain('data-step="where"');
+    expect(html).not.toContain('data-testid="ob-back"');
   });
 });
 

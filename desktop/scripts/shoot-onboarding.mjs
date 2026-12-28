@@ -197,6 +197,18 @@ ok(
 ok(first?.text.includes("They need a computer that stays on."), "and says why they need one");
 ok(!/first job|What should we do/i.test(first?.text ?? ""), "nothing asks for a first job");
 
+/* **No Back on the first step, and this is the screen that proves why.**
+
+   It drew one, and the chevron went to `sign` — `Connect`'s step, which
+   `Flow` has no body for — so a customer pressing the first control on the
+   first screen got an empty card with nothing on it to leave by. It was
+   true of `task` while `task` was first; `where` is what everybody sees.
+
+   Driven rather than asserted in a table because the table and the header
+   are two files and a chevron can be right in one and drawn by the other.
+   Mutation: restore `at(step, own) > 0` in `hasBack` and this reddens. */
+ok(!first?.ids.includes("ob-back"), "the first step draws no Back");
+
 /* **The catalogue, read in the same pass.** Every figure below is checked
    against what the server actually answered rather than against a number
    written into this script. */
@@ -248,6 +260,10 @@ console.log("\nthe pay card");
 const pay = await look();
 ok(pay?.step === "pay", `Continue goes to pay (${pay?.step})`);
 ok(pay?.count === "2 of 4", `which is step 2 of 4 (${pay?.count})`);
+/* **And the step after it does draw one**, so the check above is about the
+   front of the flow rather than about a chevron that stopped appearing
+   anywhere. It is pressed further down. */
+ok(pay?.ids.includes("ob-back"), "the step after it does draw Back");
 
 /* **The figures, against the catalogue and against the plan.** The machine's
    two are the catalogue's own; the seat's is the plan's $15. Nothing here
