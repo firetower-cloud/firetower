@@ -1,16 +1,39 @@
 /**
- * *Does it need your code?* — two states, and the second one only exists
+ * *Import your repositories* — two states, and the second one only exists
  * once the first has been answered.
  *
  * `noHost`: nothing is connected, so the step offers the three git hosts the
  * product supports and a way past. `hosted`: something is, so it offers the
- * repositories that host has and *Use this one*.
+ * repositories that host has and a button that imports what was ticked.
  *
  * **Three hosts, as drawn.** The brief describes this step as *connect
  * GitHub / no, just start*; the prototype offers GitHub, GitLab and Gitea,
  * and the product supports all three — `config/GitHosts.tsx` is the pane,
  * and the server's `needs_github` is documented as meaning *nothing here can
  * be connected* rather than GitHub specifically. Built as drawn.
+ *
+ * ## It asked a question and it now states an action
+ *
+ * It was *Does it need your code? — Only if this job is about a project you
+ * already have.* Both halves pointed at the job typed at step 2, and there
+ * is no job: the step imports repositories into a Firetower, which is
+ * something the account keeps whether or not anybody runs anything today.
+ *
+ * ## Three behaviours the owner asked for, looking at fifteen repositories
+ *
+ * **Multi-select.** It imported one — *Use this one*. Importing a single
+ * repository at signup is the unusual case, and a list with a radio button
+ * on it was asking a narrower question than the heading does.
+ *
+ * **The list scrolls inside its own box.** With fifteen rows the page grew
+ * and pushed the button off the bottom of the window, so the control that
+ * ends the step was reachable only by scrolling past everything it was
+ * about.
+ *
+ * **A search above it.** Fifteen is already too many to pick out of by eye,
+ * and an account with two hundred is ordinary. The field is controlled from
+ * `Flow` rather than held here, so *filtered to nothing* is a state this
+ * file can be rendered in rather than one only a browser can reach.
  *
  * ## The connecting itself is `useConnect`'s
  *
@@ -20,43 +43,44 @@
  * and a pasted token stays inline — a code sends you to another device, so
  * it should not be competing with a list that is still re-flowing behind it.
  *
- * ## *No code for this one* is an answer, not a skip
+ * ## *Not now* is an answer, not a skip
  *
- * It is a decision about the job, `ready` names it on the facts card, and
  * `answers.ts` records it as `noCode` rather than inferring it from an empty
- * repository — *has not chosen one* and *decided against one* are different
+ * selection — *has not chosen any* and *decided against* are different
  * states and only one of them is an answer.
  *
- * ## `hosted` is four states and shipped as one
+ * ## `hosted` is five states and shipped as one
  *
  * Somebody connected GitHub here on production and got an empty outlined
  * box with a greyed-out **Use this one** under it. The list is a request to
  * a host, so it has four outcomes — out, answered with rows, answered with
  * none, refused — and all four drew the same empty box, because the only
- * thing this step read was `repos.map`.
+ * thing this step read was `repos.map`. The search adds a fifth: rows that
+ * exist and none of them matching.
  *
- * So the three that are not a list say what happened, and **the button is
- * absent rather than dead when there is nothing it could use**. That is the
- * prototype's own rule, borrowed from the step before this one: `agent`
+ * So the ones that are not a list say what happened, and **the button is
+ * absent rather than dead when there is nothing it could import**. That is
+ * the prototype's own rule, borrowed from the step before this one: `agent`
  * draws **Connect** only when `canConnect`, on the grounds that a control
- * that cannot act is worse than no control. A disabled button under a list
- * is a different thing and stays — the rows above it are what to press
- * first.
+ * that cannot act is worse than no control.
  */
-import { Check, Loader2 } from "lucide-react";
+import { Check, Loader2, Search } from "lucide-react";
 import type { ProviderStatus, RemoteRepo } from "~/api/generated/model";
 import {
   CODE_HEADING,
   CODE_SUB,
   CONNECT_GITHUB,
+  FIND_A_REPOSITORY,
   GITEA,
   GITLAB,
-  NO_CODE_FOR_THIS_ONE,
+  NOT_NOW,
   REPOSITORY_GROUP,
-  USE_THIS_ONE,
   asking,
+  importRepositories,
   noRepositories,
+  noRepositoryMatches,
 } from "~/ui/onboarding/onboarding-copy";
+import { matching } from "~/ui/onboarding/repositories";
 
 /** The three the prototype draws, in its order, with the words it uses. */
 const HOSTS: { kind: string; says: string; primary: boolean }[] = [
@@ -71,11 +95,13 @@ export function Code({
   loading,
   trouble,
   chosen,
+  query,
+  onQuery,
   busy,
   onConnect,
-  onChoose,
-  onUse,
-  onNoCode,
+  onToggle,
+  onImport,
+  onNotNow,
   connecting,
 }: {
   /** What this deployment can connect, so a host it does not have is not offered. */
@@ -92,14 +118,17 @@ export function Code({
   loading: boolean;
   /** Whatever a host or an import said went wrong. Its words. */
   trouble: string | null;
-  /** The chosen repository's slug — `acme/backend` — or empty. */
-  chosen: string;
-  /** Whether the chosen repository is being connected right now. */
+  /** The selected repositories, by slug. */
+  chosen: string[];
+  /** What is typed in the search field. */
+  query: string;
+  onQuery: (v: string) => void;
+  /** Whether the selection is being imported right now. */
   busy: boolean;
   onConnect: (host: ProviderStatus) => void;
-  onChoose: (repo: RemoteRepo) => void;
-  onUse: () => void;
-  onNoCode: () => void;
+  onToggle: (repo: RemoteRepo) => void;
+  onImport: () => void;
+  onNotNow: () => void;
   /** The node `useConnect` wants drawn: a device-code modal, or a token field. */
   connecting: React.ReactNode;
 }) {
@@ -108,6 +137,8 @@ export function Code({
      Across two connected hosts it is the first — the sentence is about an
      account, and naming one of two is better than naming neither. */
   const asked = connected[0]?.label ?? "";
+  const shown = matching(repos, query);
+  const picked = new Set(chosen);
 
   return (
     <>
@@ -134,8 +165,8 @@ export function Code({
               </button>
             );
           })}
-          <button onClick={onNoCode} data-testid="ob-no-code" className="alt">
-            {NO_CODE_FOR_THIS_ONE}
+          <button onClick={onNotNow} data-testid="ob-no-code" className="alt">
+            {NOT_NOW}
           </button>
         </div>
       ) : (
@@ -161,21 +192,47 @@ export function Code({
             </p>
           )}
 
+          {/* **The field comes with the list and not with the step.** There
+              is nothing to search while a host is still being asked, and a
+              box over a sentence saying the account has none would be a
+              control for filtering an empty set. */}
           {repos.length > 0 && (
+            <label className="ob-find" data-testid="ob-find">
+              <Search size={16} strokeWidth={1.8} aria-hidden />
+              <input
+                value={query}
+                onChange={(e) => onQuery(e.target.value)}
+                placeholder={FIND_A_REPOSITORY}
+                aria-label={FIND_A_REPOSITORY}
+                data-testid="ob-search"
+              />
+            </label>
+          )}
+
+          {shown.length > 0 && (
             <div role="group" aria-label={REPOSITORY_GROUP} className="ob-repos">
-              {repos.map((repo) => (
+              {shown.map((repo) => (
                 <button
                   key={repo.slug}
-                  aria-pressed={repo.slug === chosen}
-                  onClick={() => onChoose(repo)}
+                  aria-pressed={picked.has(repo.slug)}
+                  onClick={() => onToggle(repo)}
                   data-testid={`ob-repo-${repo.slug}`}
-                  data-on={repo.slug === chosen}
+                  data-on={picked.has(repo.slug)}
                 >
                   <span>{repo.slug}</span>
-                  {repo.slug === chosen && <Check size={18} strokeWidth={2} aria-hidden />}
+                  {picked.has(repo.slug) && <Check size={18} strokeWidth={2} aria-hidden />}
                 </button>
               ))}
             </div>
+          )}
+
+          {/* **Rows exist and the query matches none of them.** A different
+              fact from the account having none, and it names what was
+              typed, because the thing to change is in the box above. */}
+          {repos.length > 0 && shown.length === 0 && (
+            <p className="ob-blank" data-testid="ob-no-match">
+              {noRepositoryMatches(query)}
+            </p>
           )}
 
           {/* The host's refusal, or the import's, in the server's words —
@@ -186,20 +243,23 @@ export function Code({
             </div>
           )}
 
-          {repos.length > 0 && (
-            <button
-              disabled={!chosen || busy}
-              onClick={onUse}
-              data-testid="ob-continue"
-              className="go"
-            >
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} /> : USE_THIS_ONE}
+          {/* **Counted, and absent at zero.** The count is the whole of what
+              tells somebody the step took more than the row they pressed
+              last. Nothing selected means nothing to import, and a dead
+              button under a list says less than no button does. */}
+          {chosen.length > 0 && (
+            <button onClick={onImport} disabled={busy} data-testid="ob-continue" className="go">
+              {busy ? (
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+              ) : (
+                importRepositories(chosen.length)
+              )}
             </button>
           )}
           {/* Still available with a host connected: connecting one does not
-              commit the job to using it. */}
-          <button onClick={onNoCode} data-testid="ob-no-code" className="alt">
-            {NO_CODE_FOR_THIS_ONE}
+              commit the account to importing from it. */}
+          <button onClick={onNotNow} data-testid="ob-no-code" className="alt">
+            {NOT_NOW}
           </button>
         </div>
       )}

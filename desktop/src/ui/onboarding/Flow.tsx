@@ -1,27 +1,36 @@
 /**
- * The seven steps behind the sign-in, and the answers they collect.
+ * The five steps behind the sign-in, and the answers they collect.
  *
  * `sign` is not here. It happens before a session exists — `Connect` draws
- * it, outside `Gate` — so the flow this component owns starts at `task`. The
- * two halves share the surface and the scene and nothing else, which is the
- * whole cost of the split: `Onboarding` takes a step name and `Scene` is a
- * pure function of one.
+ * it, outside `Gate` — so the flow this component owns starts at `where`.
+ * The two halves share the surface and the scene and nothing else, which is
+ * the whole cost of the split: `Onboarding` takes a step name and `Scene` is
+ * a pure function of one.
  *
  * ## The state is client-side, by decision
  *
  * Closing the tab starts over. That was chosen because it is reversible: no
  * migration, no half-finished rows on the server, nothing to clean up if the
  * shape of the flow changes next week. The one exception is the Stripe round
- * trip, which leaves this origin and comes back — `BuyOrganisation`'s `Held`
+ * trip, which leaves this origin and comes back — `purchase.ts`'s `Held`
  * blob carries the answers across, and that is not persistence, it is the
  * same tab finishing the same purchase.
  *
- * ## The held ask
+ * ## What this flow does and does not do
  *
- * The flow asks for the job at step 2 and cannot start it until step 7:
- * there is no host, no agent account and no repository until then. So it is
- * held here, spent at `ready`, and dropped if no agent was ever connected —
- * which is one of the three lines that step has.
+ * **It configures. It does not start anything.** It opened on *What should
+ * we do first?*, held that answer across the Stripe round trip and spent it
+ * at `ready` on a session — and the owner's note on the whole of it was that
+ * the wording *makes you believe something will run in the end but when you
+ * end the onboarding, nothing is starting on its own*. The step is deleted
+ * and so is everything that existed to serve it: `Answers.ask`, `Held.ask`,
+ * the `carry` key, `useCreateSession`, the refusal line on `ready` that
+ * carried a session that would not start, and the sentence on that step
+ * promising one had.
+ *
+ * What is left is an organisation, a machine, an agent and some
+ * repositories — and `complete_setup`, which is the one call `ready` still
+ * makes. See `finish.ts`.
  */
 import { useEffect, useRef, useState } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
@@ -55,17 +64,15 @@ import {
   type CatalogueState,
 } from "~/ui/machine-catalogue";
 import { Onboarding } from "~/ui/onboarding/Onboarding";
-import { Task } from "~/ui/onboarding/steps/Task";
 import { Where } from "~/ui/onboarding/steps/Where";
 import { Computer } from "~/ui/onboarding/steps/Computer";
 import { Pay, type PayState } from "~/ui/onboarding/steps/Pay";
 import { Agent } from "~/ui/onboarding/steps/Agent";
 import { Code } from "~/ui/onboarding/steps/Code";
 import { Ready } from "~/ui/onboarding/steps/Ready";
-import { useCreateSession } from "~/api/generated/sessions/sessions";
 import { useCompleteSetup } from "~/api/generated/setup/setup";
 import { useConnect } from "~/ui/config/connect";
-import { useCreateRepo, useListRepos } from "~/api/generated/repos/repos";
+import { getListReposQueryKey, useCreateRepo, useListRepos } from "~/api/generated/repos/repos";
 import {
   getListProviderReposQueryOptions,
   useListProviders,
@@ -102,7 +109,7 @@ const FALLBACK_HOST = {
 } as unknown as ProviderStatus;
 
 export function Flow({
-  start = "task",
+  start = "where",
   email = "",
   onSignOut,
   onLanded,
@@ -110,7 +117,7 @@ export function Flow({
   /**
    * Where to open.
    *
-   * The product never passes it — the flow starts at `task`, because `sign`
+   * The product never passes it — the flow starts at `where`, because `sign`
    * is behind it and `Connect` drew that. It is here so the dev preview can
    * open at a step without walking to it, which is the same thing
    * `Connect`'s `Who` does with `from`.
@@ -123,18 +130,19 @@ export function Flow({
    * Out of the flow and into the product.
    *
    * By the time this runs the organisation is paid for, the agent is
-   * connected, the job has been started if there was one, and
-   * `complete_setup` has recorded that onboarding is finished.
+   * connected, the chosen repositories are imported, and `complete_setup`
+   * has recorded that onboarding is finished. Nothing is running: this flow
+   * sets an account up and the product is where work is started.
    */
   onLanded: () => void;
 }) {
   /**
    * **A browser coming back from the provider opens on `pay`, not on
-   * `task`.**
+   * `where`.**
    *
    * The resume below is an effect, so it cannot run before the first
    * render — and that render used to be `start`, which is step 1. Somebody
-   * who had just been charged therefore saw *What should we do first?*
+   * who had just been charged therefore saw the first question of the flow
    * while their payment was being recorded behind it, and only jumped
    * forward once the write came back. On a slow record that is the wrong
    * screen for as long as it takes; on a failed one it is the wrong screen
@@ -158,17 +166,15 @@ export function Flow({
           seats: held.current.seats,
           shape: held.current.shape ?? "",
           size: held.current.size ?? "",
-          ask: held.current.ask ?? NOTHING.ask,
           own: held.current.own ?? NOTHING.own,
         }
       : NOTHING,
   );
   const answer = (patch: Partial<Answers>) => setAnswers((a) => ({ ...a, ...patch }));
 
-  const { ask, own } = answers;
+  const { own } = answers;
   const order = orderFor(own);
   const go = (to: Step) => setStep(to);
-  const onward = () => go(next(step, own));
 
   /**
    * **What this deployment rents, asked once and latched.**
@@ -305,8 +311,8 @@ export function Flow({
         name: answers.org.trim(),
         seats: answers.seats,
         shape: (answers.shape || null) as ShapeCode | null,
-        /* The two answers that have to survive the round trip. `heldFrom`
-           tolerates both being absent, which is every purchase not made
+        /* The answers that have to survive the round trip. `heldFrom`
+           tolerates them being absent, which is every purchase not made
            through this flow. */
         /* **And the machine's display name**, which is the only one of
            these a person reads. See `Held.size`: without it the facts card
@@ -435,12 +441,16 @@ export function Flow({
         updateAccount: (args) => updateAccount.mutateAsync(args as never),
       });
       if (!id) return;
-      /* **The kind as well as the label**, because the default above is a
-         derivation and `finish` reads the answer. Connecting the agent the
-         step opened on, without ever pressing the segment, left
-         `agentKind` empty — and `finish` starts no session without one, so
-         the job somebody typed at step 2 would have been dropped on the
-         floor by the one path that is now the common one. */
+      /* **The kind as well as the label**, because which agent is chosen
+         is a derivation until somebody presses the segment — `chosenAgentKind`
+         falls back to the first offered — and this is where that
+         derivation is written down as an answer.
+
+         It was recorded for `finish`, which started the first session with
+         it; nothing starts now, and `answers.agentKind` is still what the
+         picker reads on a second visit to this step. Without it, coming
+         back through a summary row re-derives the choice instead of
+         showing the one that was made. */
       answer({ agent: chosenAgent.label, agentKind: chosenAgent.kind, accountId: id });
       go(next("agent", own));
     } catch (e) {
@@ -534,94 +544,111 @@ export function Flow({
   const { rows, waiting: reposWaiting, refused } = offeredRepos(offered, connectedHosts);
 
   /**
-   * **Connecting the chosen repository, which is what gives it an id.**
+   * **Importing what was ticked, which is what the step is for.**
    *
-   * A remote repository is a row on GitHub; `finish` starts the session
-   * against a `repoId`, which only exists once Firetower has been told
-   * about it. So *Use this one* imports it — `Repos.tsx`'s `take`, reduced
-   * to one row — and carries the host it came from, because with two
-   * accounts on one hostname the remote alone cannot say which token opens
-   * it.
+   * A remote repository is a row on GitHub; a repository in a Firetower is
+   * a row this product holds, with a provider against it so a checkout
+   * knows which token opens it. Importing is `Repos.tsx`'s `take`, and it
+   * is now a loop rather than one row: the step takes a selection.
+   *
+   * **In order, and it stops at the first refusal.** A host that refuses
+   * one repository will usually refuse the next, and four refusals in a row
+   * is four screens of the same sentence. What was already imported stays
+   * imported — nothing is rolled back, because a repository in the account
+   * is not a thing anybody wants undone — and the refusal names what
+   * happened. Pressing the button again re-imports nothing: `alreadyHeld`
+   * finds the rows that landed.
    *
    * A repository already held is reused rather than imported twice. That
-   * is not the onboarding's own case — a fresh organisation holds none —
-   * but `ready` can go back to `code`, and the second visit must not
-   * refuse.
+   * is not only the second-visit case any more: with a selection, one that
+   * failed last time sits beside three that did not.
    */
   const imported = useListRepos({
     query: { enabled: step === "code" && connectedHosts.length > 0 },
   });
   const createRepo = useCreateRepo();
   const [repoTrouble, setRepoTrouble] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  /* **The search box's state, here rather than in the step**, so that
+     *filtered to nothing* is a state `Code` can be rendered in. The suite
+     has no DOM; a `useState` inside the step would be a state only a
+     browser could reach. Both ways off the step clear it — see
+     `importTheRepos` and `onNotNow`. */
+  const [repoQuery, setRepoQuery] = useState("");
 
-  const useTheRepo = async () => {
-    const picked = rows.find(({ repo }) => repo.slug === answers.repo);
-    if (!picked) return;
+  const importTheRepos = async () => {
+    const picked = rows.filter(({ repo }) => answers.repos.includes(repo.slug));
+    if (picked.length === 0) return;
     setRepoTrouble(null);
-    const already = alreadyHeld(imported.data ?? [], picked.repo.remote);
+    setImporting(true);
+    /* **The held list grows as the loop runs**, so a selection that names
+       the same remote twice — two hosts offering one repository — imports
+       it once. `imported.data` is the cache, and the cache is a render
+       behind by definition. */
+    const held = [...(imported.data ?? [])];
+    const ids: string[] = [];
     try {
-      const row =
-        already ??
-        (await createRepo.mutateAsync({
-          data: {
-            slug: picked.repo.slug,
-            remote: picked.repo.remote,
-            provider: picked.host.id,
-            defaultBranch: picked.repo.defaultBranch,
-          },
-        }));
-      answer({ repoId: row.id });
+      for (const { repo, host } of picked) {
+        const already = alreadyHeld(held, repo.remote);
+        const row =
+          already ??
+          (await createRepo.mutateAsync({
+            data: {
+              slug: repo.slug,
+              remote: repo.remote,
+              provider: host.id,
+              defaultBranch: repo.defaultBranch,
+            },
+          }));
+        ids.push(row.id);
+        if (!already) held.push(row);
+      }
+      answer({ repoIds: ids });
+      /* **The list is left behind with the step.** Coming back through a
+         summary row must not land on a list hiding most of itself behind a
+         query somebody typed four screens ago. */
+      setRepoQuery("");
       go(next("code", own));
     } catch (e) {
+      /* What landed before the refusal is kept, so pressing again does not
+         import it twice and the rows are not lost. */
+      answer({ repoIds: ids });
       setRepoTrouble(why(e));
+    } finally {
+      /* **Whichever way it ended.** A retry reads the imported list again,
+         so the rows that did land are found by `alreadyHeld` rather than
+         asked for a second time. Without this the cache is still the one
+         from before the import and a second press duplicates them. */
+      void cache.invalidateQueries({ queryKey: getListReposQueryKey() });
+      setImporting(false);
     }
   };
 
   /**
-   * **Finishing, which is the only step that spends anything.**
+   * **Finishing, which no longer spends anything.**
    *
-   * Two things happen here and nowhere else.
+   * It started the job asked for at step 2. There is no step 2 and no job:
+   * see the header. One call is left.
    *
-   * **The held job is spent.** It was asked for at step 2 and could not be
-   * started until now — there was no host, no agent account and no
-   * repository. If an agent was connected and something was typed, this is
-   * the session that *Your agent has started on its first job* is
-   * promising. If no agent was connected the job is dropped, and `ready`'s
-   * first line is what says so.
-   *
-   * **`complete_setup` is called.** This is the fix for a defect the
-   * specification traced: `Setup.tsx` is the only thing in the product that
-   * calls it, and a cloud customer reached that screen on the way back from
+   * **`complete_setup`.** This is the fix for a defect the specification
+   * traced: `Setup.tsx` is the only other thing in the product that calls
+   * it, and a cloud customer reached that screen on the way back from
    * Stripe — *"{their own organisation} is set up"* over **Open Firetower**,
    * the self-hoster's finishing screen, shown to somebody who had just paid
    * for a subscription. Once this has run, `useGate().setup` is false and
    * `Gate` never draws it for a cloud customer again. `Setup.tsx` is not
    * edited and keeps working for self-hosters, for whom it is the right
    * screen and the only one.
-   *
-   * **A session that fails does not strand them.** The organisation exists
-   * and is paid for; the agent and the repository are connected. Refusing
-   * to let somebody into a working product because one workspace would not
-   * start would be the worst trade on this screen. The refusal is shown and
-   * the way in stays open.
    */
-  const createSession = useCreateSession();
   const completeSetup = useCompleteSetup();
   const [finishing, setFinishing] = useState(false);
-  const [readyTrouble, setReadyTrouble] = useState<string | null>(null);
 
   const open = async () => {
     setFinishing(true);
-    setReadyTrouble(null);
-    /* The sequence is `finish.ts`'s, so that it can be executed by a test
-       rather than read off this file's source. What is here is the three
-       pieces of React state around it. */
-    await finish({
-      answers,
-      createSession: (args) => createSession.mutateAsync(args as never),
-      completeSetup: () => completeSetup.mutateAsync(),
-      onTrouble: (e) => setReadyTrouble(why(e)),
-    });
+    /* Still `finish.ts`'s, so that one call can be executed by a test
+       rather than read off this file's source — one call is still one call
+       that can be deleted silently. */
+    await finish({ completeSetup: () => completeSetup.mutateAsync() });
     setFinishing(false);
     onLanded();
   };
@@ -666,7 +693,6 @@ export function Flow({
       own={own}
       summaries={summaries}
       facts={factsFor(step, shown, order)}
-      jobLine={ask.trim() || undefined}
       /* **No way back while the payment is being recorded**, which is
          `BuyOrganisation`'s rule kept rather than re-derived: they have been
          charged and the write has not come back, and leaving the screen
@@ -678,13 +704,7 @@ export function Flow({
       onSignOut={onSignOut}
     >
       {step === "ready" && (
-        <Ready
-          agent={answers.agent}
-          ask={answers.ask}
-          busy={finishing}
-          trouble={readyTrouble}
-          onOpen={() => void open()}
-        />
+        <Ready agent={answers.agent} busy={finishing} onOpen={() => void open()} />
       )}
 
       {step === "code" && (
@@ -695,8 +715,10 @@ export function Flow({
           /* The host's refusal, or the import's. Whichever happened, in
              whoever's words. */
           trouble={repoTrouble ?? (refused ? why(refused) : null)}
-          chosen={answers.repo}
-          busy={createRepo.isPending}
+          chosen={answers.repos}
+          query={repoQuery}
+          onQuery={setRepoQuery}
+          busy={importing}
           onConnect={(host) => {
             setConnectingKind(host.kind);
             /* The hook is bound to `theHost`, which this render has just
@@ -704,16 +726,25 @@ export function Flow({
                firing against the host that was selected a moment ago. */
             setTimeout(() => connect.start(), 0);
           }}
-          /* **The id is not set here any more.** A `RemoteRepo` has no id
-             — it is a row on GitHub, not a row in Firetower — and the one
-             this flow needs arrives when *Use this one* imports it. */
-          onChoose={(repo) => {
+          /* **No ids here.** A `RemoteRepo` has no id — it is a row on
+             GitHub, not a row in Firetower — and the ones this flow carries
+             arrive when the button imports them. Toggling clears them, so a
+             selection changed after a partial import is not holding rows
+             that are no longer in it. */
+          onToggle={(repo) => {
             setRepoTrouble(null);
-            answer({ repo: repo.slug, repoId: "", noCode: false });
+            answer({
+              repos: answers.repos.includes(repo.slug)
+                ? answers.repos.filter((slug) => slug !== repo.slug)
+                : [...answers.repos, repo.slug],
+              repoIds: [],
+              noCode: false,
+            });
           }}
-          onUse={() => void useTheRepo()}
-          onNoCode={() => {
-            answer({ repo: "", repoId: "", noCode: true });
+          onImport={() => void importTheRepos()}
+          onNotNow={() => {
+            setRepoQuery("");
+            answer({ repos: [], repoIds: [], noCode: true });
             go(next("code", own));
           }}
           connecting={connect.node}
@@ -761,6 +792,10 @@ export function Flow({
              are computed live from the supplier; the currency is the
              supplier's. */
           machinePrice={shapes.find((s) => s.code === answers.shape)?.pricePerMonth ?? null}
+          /* **The catalogue's own hourly rate, or nothing.** Optional on
+             the wire, and never divided out of the monthly figure — see
+             `Pay`'s note and `money.ts`'s `HOURS_IN_A_MONTH`. */
+          machineRate={shapes.find((s) => s.code === answers.shape)?.pricePerHour ?? null}
           state={payState}
           whyRefused={whyRefused}
           onGo={() => void buy()}
@@ -799,18 +834,6 @@ export function Flow({
             })
           }
           onContinue={() => go(next("where", own))}
-        />
-      )}
-
-      {step === "task" && (
-        <Task
-          ask={ask}
-          onAsk={(v) => answer({ ask: v })}
-          onContinue={onward}
-          onLater={() => {
-            answer({ ask: "" });
-            go(next("task", own));
-          }}
         />
       )}
     </Onboarding>

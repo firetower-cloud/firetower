@@ -53,23 +53,20 @@ export const PLAN_CURRENCY = "USD";
  * two are optional for the same reason `shape` is: a build that returns
  * holding a blob written before they existed must come back to a finished
  * organisation rather than a broken screen. See [`heldFrom`].
+ *
+ * **There was a third: `ask`, the job typed at the onboarding's step 2.**
+ * That step is deleted and nothing on the far side spends it, so it is gone
+ * from the type, from the writer and from the reader. A blob written by the
+ * build before this one still carries the key; [`heldFrom`] spreads the
+ * parsed object, so it survives as an unread extra rather than failing a
+ * purchase that has already been paid for.
  */
 export type Held = {
   orgId: string;
   name: string;
   seats: number;
   shape?: ShapeCode | null;
-  /**
-   * The job somebody asked for at step 2 of the onboarding, held because
-   * nothing can start it until the last step.
-   *
-   * It leaves this origin in `sessionStorage` and comes back, which is the
-   * only part of the flow that is not simply client-side state. Progress is
-   * client-side by decision; this is not persistence, it is the same tab
-   * finishing the same purchase.
-   */
-  ask?: string;
-  /** Whether a computer of their own was chosen, which is what makes the flow eight steps. */
+  /** Whether a computer of their own was chosen, which is what makes the flow seven steps. */
   own?: boolean;
   /**
    * The chosen shape's **display name**, which is the only thing on the
@@ -133,25 +130,25 @@ export function heldFrom(raw: string | null): Held | null {
     /* **The onboarding's two, narrowed rather than trusted.** They are
        optional, so absent is a state — a blob from a build before the
        onboarding, or a purchase that did not come through it. Absent means
-       *no job was asked for* and *a Firetower machine*, which is what both
-       meant before they existed.
+       *a Firetower machine* and *unnamed*, which is what both meant before
+       they existed.
 
-       Narrowed because `JSON.parse` answers `any` and these two are
-       *spent*: `ask` becomes the first message of a real session and `own`
-       decides how many steps the flow has. A number where a string belongs
-       would be rendered into a session; `"false"` is truthy and would put
-       somebody on the wrong path. Neither is worth refusing a paid-for
-       purchase over, so the wrong type is dropped to absent rather than
-       failing the parse. */
+       Narrowed because `JSON.parse` answers `any` and `own` is *spent*: it
+       decides how many steps the flow has, and `"false"` is truthy, so a
+       string there would put somebody on the wrong path. Not worth refusing
+       a paid-for purchase over, so the wrong type is dropped to absent
+       rather than failing the parse.
+
+       A blob that still carries `ask` — written by the build before the
+       `task` step was deleted — keeps it through the spread and nothing
+       reads it. That is the same tolerance `shape` has had from the start. */
     return {
       ...held,
-      ask: typeof held.ask === "string" ? held.ask : undefined,
       own: typeof held.own === "boolean" ? held.own : undefined,
-      /* Narrowed with the other two, and for a weaker version of their
-         reason: this one is only ever drawn, never spent, so the worst a
-         number would do is render. It is dropped to absent all the same —
-         three keys narrowed one way and one trusted is the inconsistency
-         somebody copies. */
+      /* Narrowed with `own`, and for a weaker version of its reason: this
+         one is only ever drawn, never spent, so the worst a number would do
+         is render. It is dropped to absent all the same — one key narrowed
+         and one trusted is the inconsistency somebody copies. */
       size: typeof held.size === "string" ? held.size : undefined,
     };
   } catch {
@@ -193,8 +190,12 @@ export async function leaveForTheProvider({
    * the onboarding's hand-off was a mutation that left the whole suite
    * green; it is a type error now, which is the only kind of check that
    * runs before the code does.
+   *
+   * **It lost `ask` and kept the compiler behind it.** Two keys is still
+   * two things a person sees on the other side of a payment — which path
+   * the flow is on, and what the machine they bought is called.
    */
-  carry: { ask?: string; own?: boolean; size?: string };
+  carry: { own?: boolean; size?: string };
 }): Promise<void> {
   const page = await openPage({ orgId, data: { plan: PLAN, seats } });
   window.sessionStorage.setItem(

@@ -15,7 +15,11 @@
  * The table is the specification's, copied from it rather than read off the
  * implementation. The first row is the one to read twice: at `sign` the
  * tower is **finished** — `done: 6`, lit, beam sweeping, deepest night — and
- * at `task` it collapses to bare ground and builds back up.
+ * at `where` it drops to a pair of legs and builds back up.
+ *
+ * **`task` had a row and does not any more.** It was the collapse, `done: 0`
+ * on bare ground, and the step is deleted. The drop still happens, one step
+ * later and one rung further up: `sign` is 6 and `where` is 1.
  *
  * ## The three mutants this is written to catch
  *
@@ -57,8 +61,6 @@ const TABLE: Record<
 > = {
   // prettier-ignore
   sign:     { done: 6, t: 0, legs: 1, brace: 1, cabin: 1, person: 1, lamp: 1, beam: 1, stars: 1,    moon: 1,    sun: 0 },
-  // prettier-ignore
-  task:     { done: 0, t: 0, legs: 0, brace: 0, cabin: 0, person: 0, lamp: 0, beam: 0, stars: 1,    moon: 1,    sun: 0 },
   // prettier-ignore
   where:    { done: 1, t: 1, legs: 1, brace: 0, cabin: 0, person: 0, lamp: 0, beam: 0, stars: 0.9,  moon: 1,    sun: 0 },
   // prettier-ignore
@@ -104,20 +106,40 @@ describe("the tower, step by step", () => {
   });
 
   /**
-   * **Every part moves at least once.**
+   * **Every part moves at least once, except the legs.**
    *
    * This is the guard the QA plan calls Rule 1, made structural. A scene
    * module that answered 0 for everything, or `undefined` for everything,
    * satisfies most of the table's cells; it cannot satisfy this. Each column
-   * is required to take more than one value across the nine steps, so a part
+   * is required to take more than one value across the steps, so a part
    * wired to a constant fails here even if somebody later rewrites the table
    * around it.
+   *
+   * **`legs` is the exception, and it became one when `task` was deleted.**
+   * That was the only step with `done: 0`, so it was the only step where the
+   * legs were a ghost outline rather than a part. Every step the flow can
+   * now be on has `done >= 1`, so `oLegs` is 1 throughout and `gLegs` is
+   * drawn nowhere.
+   *
+   * Nothing is broken by that — the tower still drops from six parts at
+   * `sign` to one at `where` and builds back up — but a piece of the artwork
+   * is now unreachable, and the honest way to say so is to name it here
+   * rather than to drop the property. If the ghosted legs are wanted back,
+   * `DONE.where` is the `0` to write and this list is the line to empty.
    */
+  const ALWAYS_BUILT = ["legs"] as const;
+
   it("moves every part at least once across the flow", () => {
     const columns = Object.keys(TABLE.sign) as (keyof (typeof TABLE)["sign"])[];
     const flat = STEPS.map((s) => read(s));
     const stuck = columns.filter((k) => new Set(flat.map((v) => v[k])).size < 2);
-    expect(stuck).toEqual([]);
+    expect(stuck).toEqual([...ALWAYS_BUILT]);
+  });
+
+  /** And the one that does not move is built, rather than missing everywhere. */
+  it("has the legs up on every step the flow can reach", () => {
+    expect(STEPS.map((s) => sceneValues(s).oLegs)).toEqual(STEPS.map(() => 1));
+    expect(STEPS.map((s) => sceneValues(s).gLegs)).toEqual(STEPS.map(() => 0));
   });
 
   /** `oStairs` is `oPerson`'s expression, and they arrive together or not at all. */
@@ -200,7 +222,7 @@ describe("what is not built yet", () => {
 
   /** Materials on the ground until the cabin goes up, and the hoist only while bracing. */
   it("clears the pile and runs the hoist at the right moments", () => {
-    expect(STEPS.map((s) => sceneValues(s).oPile)).toEqual([0, 1, 1, 1, 0, 0, 0, 0, 0]);
+    expect(STEPS.map((s) => sceneValues(s).oPile)).toEqual([0, 1, 1, 0, 0, 0, 0, 0]);
     expect(STEPS.filter((s) => sceneValues(s).oHoist === 1)).toEqual(["pay"]);
   });
 

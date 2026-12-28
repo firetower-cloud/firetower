@@ -25,8 +25,6 @@ import {
  * either way.
  */
 export type Answers = {
-  /** The job asked for at `task`, or empty where *I'll decide later* was pressed. */
-  ask: string;
   /** Whether a computer of their own was chosen at `where`. */
   own: boolean;
   /**
@@ -48,18 +46,25 @@ export type Answers = {
   agentKind: string;
   /** The account row this flow made, once it has one. */
   accountId: string;
-  /** The repository chosen at `code`, by slug. Empty until one is. */
-  repo: string;
-  /** Its id, which is what a session is started against. */
-  repoId: string;
   /**
-   * Whether *No code for this one* was pressed.
+   * The repositories selected at `code`, by slug.
    *
-   * **A flag rather than `repo === ""`**, because those are two different
-   * states and only one of them is an answer. Somebody who has not reached
-   * `code` has no repository either, and reading the absence as a decision
-   * puts *No code needed* on the card for a step they never saw. It is
-   * reachable: `ready` can go back to `code` and forward again.
+   * **A list, because the step imports as many as were ticked.** It was one
+   * slug and one id: *Use this one*. Importing a single repository at
+   * signup is the unusual case, and a list of fifteen with one radio button
+   * on it is a question the step was not asking.
+   */
+  repos: string[];
+  /** Their ids, once `code` has imported them. Same order as [`repos`]. */
+  repoIds: string[];
+  /**
+   * Whether *Not now* was pressed.
+   *
+   * **A flag rather than `repos.length === 0`**, because those are two
+   * different states and only one of them is an answer. Somebody who has
+   * not reached `code` has no repository either, and reading the absence as
+   * a decision puts *No code needed* on the card for a step they never saw.
+   * It is reachable: `ready` can go back to `code` and forward again.
    */
   noCode: boolean;
   /** The address typed at `computer`, as `you@your-computer`. */
@@ -75,7 +80,6 @@ export type Answers = {
 };
 
 export const NOTHING: Answers = {
-  ask: "",
   own: false,
   size: "",
   shape: "",
@@ -83,8 +87,8 @@ export const NOTHING: Answers = {
   agent: "",
   agentKind: "",
   accountId: "",
-  repo: "",
-  repoId: "",
+  repos: [],
+  repoIds: [],
   noCode: false,
   address: "",
   hostId: "",
@@ -101,12 +105,12 @@ export type Said = { step: Step; text: string };
  *
  * **Built from the answers and not from the step index.** A row appears
  * because something was said, not because a screen was walked past — so
- * *I'll decide later* at `task` and *Do this later* at `agent` leave no row,
- * which is right: there is nothing to show and nothing to change back to.
+ * *Do this later* at `agent` leaves no row, which is right: there is nothing
+ * to show and nothing to change back to.
  *
- * `code` is the one step whose *no* is still an answer: *No code for this
- * one* is a decision about the job, and `ready` names it on the facts card,
- * so it gets a row saying so.
+ * `code` is the one step whose *no* is still an answer: *Not now* is a
+ * decision, and `ready` names it on the facts card, so it gets a row saying
+ * so.
  *
  * Each row's text is the answer itself. Nothing here composes a sentence
  * about one.
@@ -114,7 +118,6 @@ export type Said = { step: Step; text: string };
 export function saidSoFar(step: Step, a: Answers, order: readonly Step[]): Said[] {
   const behind = (s: Step) => order.indexOf(s) < order.indexOf(step) && order.indexOf(step) >= 0;
   const rows: Said[] = [];
-  if (behind("task") && a.ask.trim()) rows.push({ step: "task", text: a.ask.trim() });
   if (behind("where") && (a.own || a.size)) {
     /* **`MY_OWN_COMPUTER`, which is the option they pressed, and not
        `YOUR_OWN_COMPUTER`, which is what the facts card calls it.** The row
@@ -126,7 +129,11 @@ export function saidSoFar(step: Step, a: Answers, order: readonly Step[]): Said[
   if (behind("pay") && a.org.trim()) rows.push({ step: "pay", text: a.org.trim() });
   if (behind("agent") && a.agent) rows.push({ step: "agent", text: a.agent });
   if (behind("code")) {
-    if (a.repo) rows.push({ step: "code", text: a.repo });
+    /* **Every slug, not a count.** The row is the answer echoed back, and
+       four repositories named is what they chose; *4 repositories* would be
+       this file describing it, which is the thing `CHANGE`'s note says this
+       section does not do. */
+    if (a.repos.length) rows.push({ step: "code", text: a.repos.join(", ") });
     else if (a.noCode) rows.push({ step: "code", text: NO_CODE_NEEDED });
   }
   return rows;
@@ -143,15 +150,17 @@ export function saidSoFar(step: Step, a: Answers, order: readonly Step[]): Said[
  * and round-tripped through the real writer and the real reader — see
  * `answers.test.ts`.
  *
- * Three keys and no more. `orgId`, `name` and `seats` are the purchase's
- * own and `leaveForTheProvider` already takes them; what is here is the
- * onboarding's: the job somebody asked for at step 2, whether they chose a
- * computer of their own, and the machine's display name. Each is read on
- * the far side by something a person can see — the facts card, the step
- * count, the `where` summary row.
+ * **Two keys now, and it was three.** `ask` was the job somebody typed at
+ * step 2 and it is gone with that step; there is nothing on the far side to
+ * spend it on. What is left is still load-bearing and still cannot be
+ * dropped silently: `own` decides how long the flow is and `size` is the
+ * machine's display name, which is the only one of these a person reads —
+ * without it the facts card said *" machine, starting"* about a machine
+ * they had just paid for. `orgId`, `name` and `seats` are the purchase's
+ * own and `leaveForTheProvider` already takes them.
  */
-export function carried(a: Answers): { ask: string; own: boolean; size: string } {
-  return { ask: a.ask, own: a.own, size: a.size };
+export function carried(a: Answers): { own: boolean; size: string } {
+  return { own: a.own, size: a.size };
 }
 
 /** One line on the facts card. */
@@ -183,8 +192,11 @@ export function factsFor(step: Step, a: Answers, order: readonly Step[]): Fact[]
     }
   }
   if (a.agent && (step === "code" || step === "ready")) facts.push({ text: a.agent, ok: true });
-  if (step === "ready" && (a.repo || a.noCode)) {
-    facts.push({ text: a.repo || NO_CODE_NEEDED, ok: true });
+  if (step === "ready" && (a.repos.length || a.noCode)) {
+    /* One line, however many were imported — the card is a column 340px
+       wide over a picture, and fifteen ticks is a list rather than a
+       receipt. */
+    facts.push({ text: a.repos.join(", ") || NO_CODE_NEEDED, ok: true });
   }
   return facts;
 }

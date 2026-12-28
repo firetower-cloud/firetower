@@ -33,7 +33,7 @@
  * `done` is **how much tower is built**, not how far through the flow
  * somebody is, and the two run opposite ways at the start. `sign` is
  * `done: 6` — the finished tower, lit, against the deepest night, with the
- * beam sweeping — and `task` is `done: 0`, bare ground. The tower collapses
+ * beam sweeping — and `where` is `done: 1`, a pair of legs. The tower drops
  * the moment you sign in and builds back up as you answer. An implementer
  * who reads *legs at 1* as *legs at step 1 of the flow* builds it backwards:
  * legs arrive at `where`, bracing at `pay`, the cabin at
@@ -235,7 +235,6 @@ export const SKY: readonly Palette[] = [
  */
 const DONE: Record<Step, number> = {
   sign: 6,
-  task: 0,
   where: 1,
   pay: 2,
   computer: 3,
@@ -259,7 +258,6 @@ type PaletteIndex = 0 | 1 | 2 | 3 | 4 | 5;
  */
 const PALETTE_AT: Record<Step, PaletteIndex> = {
   sign: 0,
-  task: 0,
   where: 1,
   pay: 2,
   computer: 3,
@@ -315,7 +313,7 @@ export type SceneValues = {
  * The whole scene, for one step.
  *
  * Pure, cheap and called once per render. `Scene.tsx` memoises on the step
- * name, so typing in the `task` textarea does not touch 223 elements.
+ * name, so typing in the `pay` name field does not touch 223 elements.
  */
 export function sceneValues(step: Step): SceneValues {
   const done = DONE[step];

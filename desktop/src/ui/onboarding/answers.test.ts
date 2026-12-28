@@ -12,9 +12,15 @@ import { HELD, heldFrom, leaveForTheProvider } from "~/ui/purchase";
 import { ORDER_CLOUD, ORDER_OWN, orderFor, type Step } from "~/ui/onboarding/steps";
 import * as copy from "~/ui/onboarding/onboarding-copy";
 
-/** Somebody who answered every step. */
+/**
+ * Somebody who answered every step.
+ *
+ * **Two repositories, not one.** The step takes a selection now, and a
+ * fixture holding one slug cannot tell *the first of the list* from *all of
+ * it* — the row and the facts line both join what they are given, and a
+ * one-element join is the element.
+ */
 const EVERYTHING: Answers = {
-  ask: "Find and fix a failing test",
   own: false,
   size: "Small",
   shape: "small-2x4",
@@ -22,8 +28,8 @@ const EVERYTHING: Answers = {
   agent: copy.CLAUDE_CODE,
   agentKind: "claude-code",
   accountId: "acc_1",
-  repo: "firetower-cloud/firetower",
-  repoId: "r_1",
+  repos: ["firetower-cloud/firetower", "firetower-cloud/website"],
+  repoIds: ["r_1", "r_2"],
   noCode: false,
   address: "",
   hostId: "",
@@ -46,37 +52,34 @@ describe("the collapsed rows", () => {
   it("shows every answer behind the live step and none in front of it", () => {
     expect(Object.fromEntries(ORDER_CLOUD.map((s) => [s, rowsAt(s)]))).toEqual({
       sign: [],
-      task: [],
-      where: ["task: Find and fix a failing test"],
-      pay: ["task: Find and fix a failing test", "where: Small machine"],
-      agent: [
-        "task: Find and fix a failing test",
-        "where: Small machine",
-        "pay: Kevin's Firetower",
-      ],
-      code: [
-        "task: Find and fix a failing test",
-        "where: Small machine",
-        "pay: Kevin's Firetower",
-        "agent: Claude Code",
-      ],
+      where: [],
+      pay: ["where: Small machine"],
+      agent: ["where: Small machine", "pay: Kevin's Firetower"],
+      code: ["where: Small machine", "pay: Kevin's Firetower", "agent: Claude Code"],
       ready: [
-        "task: Find and fix a failing test",
         "where: Small machine",
         "pay: Kevin's Firetower",
         "agent: Claude Code",
-        "code: firetower-cloud/firetower",
+        /* **Both of them, named.** The row is the answer echoed back, so a
+           selection of two is two slugs rather than a count of them. */
+        "code: firetower-cloud/firetower, firetower-cloud/website",
       ],
     });
   });
 
-  /** The eight-step order shows the same rows, with the machine step in it. */
+  /** And `task` is not a step any of them can be behind. */
+  it("has no row for the step that asked for a job", () => {
+    for (const step of ORDER_OWN) {
+      expect(rowsAt(step).join()).not.toContain("task:");
+    }
+  });
+
+  /** The seven-step order shows the same rows, with the machine step in it. */
   it("walks the own-computer order too", () => {
     const own: Answers = { ...EVERYTHING, own: true, size: "", shape: "" };
     /* `pay` is behind `computer` in this order — the machine step is
        inserted *after* paying — so its row is there too. */
     expect(rowsAt("computer", own)).toEqual([
-      "task: Find and fix a failing test",
       "where: My own computer",
       "pay: Kevin's Firetower",
     ]);
@@ -88,45 +91,38 @@ describe("the collapsed rows", () => {
   /**
    * **A step that was skipped leaves no row.**
    *
-   * *I'll decide later* and *Do this later* are real answers and the thing
-   * they answer is *nothing yet*. A row saying so would be the interface
-   * narrating itself, and there would be nothing to change back to.
+   * *Do this later* at `agent` is a real answer and the thing it answers is
+   * *nothing yet*. A row saying so would be the interface narrating itself,
+   * and there would be nothing to change back to.
    *
    * Paired with the positive in the same test, because *no rows* is also
    * what a deleted function returns.
    */
   it("leaves nothing behind for a step that was skipped", () => {
-    const skipped: Answers = { ...EVERYTHING, ask: "", agent: "" };
+    const skipped: Answers = { ...EVERYTHING, agent: "" };
     const rows = rowsAt("ready", skipped);
-    expect(rows.some((r) => r.startsWith("task:"))).toBe(false);
     expect(rows.some((r) => r.startsWith("agent:"))).toBe(false);
     /* The control: the ones that *were* answered are still there. */
     expect(rows).toContain("where: Small machine");
     expect(rows).toContain("pay: Kevin's Firetower");
-    /* And with everything answered, both of the missing ones appear. */
-    expect(rowsAt("ready").some((r) => r.startsWith("task:"))).toBe(true);
+    /* And with everything answered, the missing one appears. */
     expect(rowsAt("ready").some((r) => r.startsWith("agent:"))).toBe(true);
   });
 
   /**
    * `code` is the one step whose *no* is still an answer.
    *
-   * *No code for this one* is a decision about the job rather than a step
-   * left undone, and `ready` names it on the facts card, so the row says so.
+   * *Not now* is a decision rather than a step left undone, and `ready`
+   * names it on the facts card, so the row says so.
    */
   it("records choosing no code at all", () => {
-    expect(rowsAt("ready", { ...EVERYTHING, repo: "", noCode: true })).toContain(
+    expect(rowsAt("ready", { ...EVERYTHING, repos: [], noCode: true })).toContain(
       `code: ${copy.NO_CODE_NEEDED}`,
     );
     /* **And not merely from having no repository.** Somebody who has not
        answered `code` has no repository either, and reading that as a
        decision puts a row on the screen for a step they never saw. */
-    expect(rowsAt("ready", { ...EVERYTHING, repo: "" }).join()).not.toContain("code:");
-  });
-
-  /** Whitespace is not an answer. */
-  it("does not count a job of spaces", () => {
-    expect(rowsAt("where", { ...EVERYTHING, ask: "   " })).toEqual([]);
+    expect(rowsAt("ready", { ...EVERYTHING, repos: [] }).join()).not.toContain("code:");
   });
 
   /**
@@ -159,7 +155,6 @@ describe("the facts card", () => {
   it("builds up over the flow", () => {
     expect(Object.fromEntries(ORDER_CLOUD.map((s) => [s, factsAt(s)]))).toEqual({
       sign: [],
-      task: [],
       where: [],
       pay: ["Small machine ✓"],
       agent: ["Small machine, starting …"],
@@ -167,7 +162,9 @@ describe("the facts card", () => {
       ready: [
         "Small machine, starting …",
         "Claude Code ✓",
-        "firetower-cloud/firetower ✓",
+        /* One line for the selection, however many were imported: the card
+           is a narrow column over a picture, not a list. */
+        "firetower-cloud/firetower, firetower-cloud/website ✓",
       ],
     });
   });
@@ -194,11 +191,11 @@ describe("the facts card", () => {
 
   /** Finishing with no repository still says what was decided. */
   it("names the decision not to connect any code", () => {
-    expect(factsAt("ready", { ...EVERYTHING, repo: "", noCode: true })).toContain(
+    expect(factsAt("ready", { ...EVERYTHING, repos: [], noCode: true })).toContain(
       `${copy.NO_CODE_NEEDED} ✓`,
     );
     /* The control: no answer at all is no row, not a decision inferred. */
-    expect(factsAt("ready", { ...EVERYTHING, repo: "" }).join()).not.toContain(
+    expect(factsAt("ready", { ...EVERYTHING, repos: [] }).join()).not.toContain(
       copy.NO_CODE_NEEDED,
     );
   });
@@ -216,9 +213,10 @@ describe("the facts card", () => {
  *
  * This is the one part of the flow that is not client-side state: the
  * browser leaves this origin and comes back with nothing. `sessionStorage`
- * carries three answers across, and every one of them is read on the far
- * side by something a person can see — the job on the facts card, the step
- * count, the `where` summary row and the machine's name on it.
+ * carries two answers across, and both are read on the far side by
+ * something a person can see — the step count, and the `where` summary row
+ * with the machine's name on it. It carried three; `ask` went with the step
+ * that asked for it.
  *
  * **Written because deleting the whole `carry` argument from the hand-off
  * left the suite at 3477 passing, unchanged.** `heldFrom` was tested
@@ -265,15 +263,25 @@ describe("what crosses the payment provider", () => {
     return { raw: store.get(HELD) ?? null, order };
   };
 
-  it("carries the job, the own-computer choice and the machine's name", async () => {
+  it("carries the own-computer choice and the machine's name", async () => {
     const { raw } = await leave(EVERYTHING);
     const back = heldFrom(raw);
     expect(back).not.toBeNull();
-    expect(back).toMatchObject({
-      ask: "Find and fix a failing test",
-      own: false,
-      size: "Small",
-    });
+    expect(back).toMatchObject({ own: false, size: "Small" });
+  });
+
+  /**
+   * **And carries no job, because there is no step that asks for one.**
+   *
+   * Asserted on the serialised blob rather than on `carried`, because this
+   * is about what crosses the provider: a key left in the writer would ride
+   * across and be read back by a build that no longer has anywhere to put
+   * it.
+   */
+  it("no longer carries a job across the provider", async () => {
+    const { raw } = await leave(EVERYTHING);
+    expect(raw).not.toBeNull();
+    expect(JSON.parse(raw as string)).not.toHaveProperty("ask");
   });
 
   /**
@@ -289,12 +297,6 @@ describe("what crosses the payment provider", () => {
     const rented = heldFrom((await leave({ ...EVERYTHING, own: false })).raw);
     expect(own?.own).toBe(true);
     expect(rented?.own).toBe(false);
-  });
-
-  /** An empty answer is still an answer, and must not come back as absent. */
-  it("carries an empty job as an empty job", async () => {
-    const back = heldFrom((await leave({ ...EVERYTHING, ask: "" })).raw);
-    expect(back?.ask).toBe("");
   });
 
   /**
@@ -329,19 +331,21 @@ describe("what crosses the payment provider", () => {
        absent is what a blob from before the key looks like. The shape code
        is still there, which is what the catalogue is looked up by. */
     expect(back?.size ?? "").toBe("");
-    expect(back?.ask).toBe("Find and fix a failing test");
+    /* The control: the other carried answer still came across, so this is a
+       blob that was written rather than one that was not. */
+    expect(back?.own).toBe(false);
+    expect(back?.orgId).toBe("o_acme");
   });
 
   /**
-   * The control on all four: `carried` reads the answers it claims to, and
-   * nothing else. Without it every assertion above is satisfied by a
+   * The control on all of them: `carried` reads the answers it claims to,
+   * and nothing else. Without it every assertion above is satisfied by a
    * `heldFrom` that happened to echo whatever it was handed.
+   *
+   * **`toEqual` and not `toMatchObject`**, which is what makes this the
+   * check that `ask` is gone from the writer rather than merely unread.
    */
-  it("carries these three answers and no others", () => {
-    expect(carried(EVERYTHING)).toEqual({
-      ask: "Find and fix a failing test",
-      own: false,
-      size: "Small",
-    });
+  it("carries these two answers and no others", () => {
+    expect(carried(EVERYTHING)).toEqual({ own: false, size: "Small" });
   });
 });

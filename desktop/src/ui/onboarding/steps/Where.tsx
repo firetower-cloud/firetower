@@ -1,5 +1,6 @@
 /**
- * *Where should it run?* — the fork that decides how long the flow is.
+ * *Where should your agents run?* — the fork that decides how long the flow
+ * is, and the first question it asks.
  *
  * Two options. A Firetower machine, which is rented and charged for, and a
  * computer of your own, which is free and inserts the eighth step. Choosing
@@ -33,10 +34,25 @@
  * invented. The size is then chosen at `pay`.
  *
  * `machine-catalogue.ts` is where *refused* is kept apart from *absent*.
+ *
+ * ## One vocabulary for a price, and it is `api/money`'s
+ *
+ * The figures were `anHour("$0.016")` and `aMonth("$11.68")` — words, on
+ * the argument that `pay` said *a month each* two steps later. `pay` no
+ * longer does: the receipt the owner drew carries `$0.016/h` and
+ * `$11.68/mo`, which are `perHour` and `perMonth`. Those are also what the
+ * create sheet, `AddMachine`, `RentedMachine` and the Machines pane say
+ * about the same machine, so somebody who picks a size here reads the same
+ * two figures on the card they are charged from and in the pane that
+ * manages it afterwards.
+ *
+ * **And the tiles now carry the unit.** They printed a bare `$11.68` beside
+ * a head reading `$0.016 an hour`, so the one number being compared four
+ * ways across the row was the one with nothing saying what it was per.
  */
 import { Check } from "lucide-react";
 import type { Shape } from "~/api/generated/model";
-import { money, rate } from "~/api/money";
+import { perHour, perMonth } from "~/api/money";
 import { gb } from "~/ui/config/CreateCloudMachine";
 import {
   A_FIRETOWER_MACHINE,
@@ -48,8 +64,6 @@ import {
   WE_SET_IT_UP,
   WHERE_HEADING,
   WHERE_SUB,
-  aMonth,
-  anHour,
 } from "~/ui/onboarding/onboarding-copy";
 
 /**
@@ -117,12 +131,12 @@ export function Where({
                   {/* **No figure where there is no price**, rather than a
                       placeholder. See the header: this step runs before
                       there is an organisation to read the catalogue as. */}
-                  {chosen?.pricePerHour ? (
-                    <span data-testid="ob-cloud-price">{anHour(rate(chosen.pricePerHour))}</span>
-                  ) : (
-                    chosen && (
-                      <span data-testid="ob-cloud-price">{aMonth(money(chosen.pricePerMonth))}</span>
-                    )
+                  {chosen && (
+                    <span data-testid="ob-cloud-price">
+                      {chosen.pricePerHour
+                        ? perHour(chosen.pricePerHour)
+                        : perMonth(chosen.pricePerMonth)}
+                    </span>
                   )}
                 </b>
                 <s>{WE_SET_IT_UP}</s>
@@ -143,7 +157,7 @@ export function Where({
                     <b>
                       <span>{shape.displayName}</span>
                       <span data-testid={`ob-size-price-${shape.code}`}>
-                        {money(shape.pricePerMonth)}
+                        {perMonth(shape.pricePerMonth)}
                       </span>
                     </b>
                     <s>{specOf(shape)}</s>

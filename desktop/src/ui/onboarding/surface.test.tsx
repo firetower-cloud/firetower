@@ -44,9 +44,9 @@ describe("the header", () => {
   });
 
   it("counts the steps it counts, and names neither end", () => {
-    expect(draw("task")).toContain(counter("task", false));
-    expect(draw("task")).toContain(">1 of 5<");
-    expect(draw("task", true)).toContain(">1 of 6<");
+    expect(draw("where")).toContain(counter("where", false));
+    expect(draw("where")).toContain(">1 of 4<");
+    expect(draw("where", true)).toContain(">1 of 5<");
     /* Both ends: no counter, and no Sign out beside it. */
     for (const step of ["sign", "ready"] as const) {
       expect(draw(step)).not.toContain('data-testid="ob-count"');
@@ -56,27 +56,27 @@ describe("the header", () => {
   });
 
   it("always names the product and draws its mark", () => {
-    const html = draw("task");
+    const html = draw("where");
     expect(html).toContain(copy.FIRETOWER);
     expect(html).toContain('class="mk"');
   });
 
   it("names the back control for a screen reader, since it is a glyph", () => {
-    expect(draw("task")).toContain(`aria-label="${copy.BACK}"`);
+    expect(draw("where")).toContain(`aria-label="${copy.BACK}"`);
   });
 });
 
 describe("the answered steps", () => {
   const SUMS: Summary[] = [
-    { step: "task", text: "Find and fix a failing test", onChange: () => {} },
     { step: "where", text: copy.A_FIRETOWER_MACHINE, onChange: () => {} },
+    { step: "pay", text: "Kevin's Firetower", onChange: () => {} },
   ];
 
   it("collapses each to a row with a way back into it", () => {
-    const html = draw("pay", false, { summaries: SUMS });
-    expect(html).toContain("Find and fix a failing test");
+    const html = draw("agent", false, { summaries: SUMS });
+    expect(html).toContain("Kevin&#x27;s Firetower");
     expect(html).toContain(copy.A_FIRETOWER_MACHINE);
-    expect(html).toContain('data-testid="ob-change-task"');
+    expect(html).toContain('data-testid="ob-change-pay"');
     expect(html).toContain('data-testid="ob-change-where"');
     expect((html.match(new RegExp(`>${copy.CHANGE}<`, "g")) ?? []).length).toBe(2);
   });
@@ -90,8 +90,8 @@ describe("the answered steps", () => {
    * a row that wraps it in a sentence of our own.
    */
   it("shows the answer itself, with nothing added to it", () => {
-    const html = draw("pay", false, { summaries: SUMS });
-    expect(html).toContain('<span id="ob-said-task">Find and fix a failing test</span>');
+    const html = draw("agent", false, { summaries: SUMS });
+    expect(html).toContain('<span id="ob-said-pay">Kevin&#x27;s Firetower</span>');
     expect(html).toContain(`<span id="ob-said-where">${copy.A_FIRETOWER_MACHINE}</span>`);
   });
 
@@ -103,26 +103,26 @@ describe("the answered steps", () => {
    * so it is unambiguous without a per-step string being written for it.
    */
   it("names every Change link from the row it belongs to", () => {
-    const html = draw("pay", false, { summaries: SUMS });
-    expect(html).toContain('aria-labelledby="ob-change-task ob-said-task"');
+    const html = draw("agent", false, { summaries: SUMS });
+    expect(html).toContain('aria-labelledby="ob-change-pay ob-said-pay"');
     expect(html).toContain('aria-labelledby="ob-change-where ob-said-where"');
     /* The ids the names point at have to be the ids that exist. */
-    expect(html).toContain('id="ob-said-task"');
-    expect(html).toContain('id="ob-change-task"');
+    expect(html).toContain('id="ob-said-pay"');
+    expect(html).toContain('id="ob-change-pay"');
     /* And no per-step copy crept back in. */
     expect(html).not.toContain("aria-label=\"Change");
   });
 
   /** A tick per answered row — the owner's shape, and the sign it is settled. */
   it("ticks each answered row", () => {
-    const html = draw("pay", false, { summaries: SUMS });
+    const html = draw("agent", false, { summaries: SUMS });
     const rows = html.slice(html.indexOf("ob-summaries"), html.indexOf("ob-step"));
     expect((rows.match(/lucide-check/g) ?? []).length).toBe(2);
   });
 
   /** Nothing answered yet is no rows, not an empty box with a border. */
   it("draws nothing at all before anything has been answered", () => {
-    expect(draw("task")).not.toContain('data-testid="ob-summaries"');
+    expect(draw("where")).not.toContain('data-testid="ob-summaries"');
   });
 });
 
@@ -132,21 +132,35 @@ describe("the facts card", () => {
     { text: "Claude Code", ok: true },
   ];
 
-  /** Both halves in one test: present past `where`, absent before it. */
+  /**
+   * Both halves in one test: present from `pay`, absent before it.
+   *
+   * **It was present from `where`, and the step under index 2 moved when
+   * `task` was deleted.** `factsFor` puts its first line on the card at
+   * `pay`, and what the card used to say at `where` was the job typed one
+   * screen earlier — the heading it no longer has. Drawing it at `where`
+   * now would be a title over nothing.
+   */
   it("appears once something has been decided and not before", () => {
-    for (const step of ["sign", "task"] as const) {
+    for (const step of ["sign", "where"] as const) {
       expect(draw(step)).not.toContain('data-testid="ob-facts"');
     }
-    for (const step of ["where", "pay", "agent", "code", "ready"] as const) {
+    for (const step of ["pay", "agent", "code", "ready"] as const) {
       expect(draw(step)).toContain('data-testid="ob-facts"');
     }
   });
 
-  it("heads with the job, or says there is not one yet", () => {
-    expect(draw("pay", false, { jobLine: "Draft release notes" })).toContain(
-      "Draft release notes",
-    );
-    expect(draw("pay")).toContain(copy.YOUR_FIRST_JOB);
+  /**
+   * **It is headed `Your Firetower`, and it was headed `Your first job`.**
+   *
+   * The job somebody typed at step 2 stood over every screen of the
+   * right-hand column — over a card that lists what has been set up, in a
+   * flow that never started it. That title held the promise for the whole
+   * of the flow.
+   */
+  it("heads the card with what the card is about", () => {
+    expect(draw("pay")).toContain(copy.YOUR_FIRETOWER);
+    expect(draw("pay")).not.toContain("Your first job");
   });
 
   /**
@@ -169,7 +183,7 @@ describe("the tower", () => {
     /* The transplant's first defect: the extractor mangled both of these
        into `sc-camel-…`, and without them the scene draws at 800×860 device
        pixels in the corner rather than filling its column. */
-    const html = draw("task");
+    const html = draw("where");
     expect(html).toContain('viewBox="0 0 800 860"');
     expect(html).toContain('preserveAspectRatio="xMidYMax slice"');
     expect(html).not.toContain("sc-camel");
@@ -198,6 +212,6 @@ describe("the tower", () => {
   });
 
   it("says nothing to a screen reader", () => {
-    expect(draw("task")).toMatch(/<svg class="sc" aria-hidden="true"/);
+    expect(draw("where")).toMatch(/<svg class="sc" aria-hidden="true"/);
   });
 });

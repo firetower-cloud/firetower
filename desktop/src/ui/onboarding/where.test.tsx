@@ -1,6 +1,6 @@
 /**
- * *Where should it run?* — the fork, the prices, and the three states the
- * catalogue can be in.
+ * *Where should your agents run?* — the fork, the prices, and the three
+ * states the catalogue can be in.
  *
  * The catalogue half is the part worth the words. `GET
  * /api/v1/machines/shapes` is behind `may_rent`, which wants an
@@ -124,16 +124,23 @@ describe("the prices", () => {
     for (const s of SHAPES) {
       expect(html).toContain(`data-testid="ob-size-price-${s.code}"`);
     }
-    expect(html).toContain("$11.68");
-    expect(html).toContain("$24.82");
-    expect(html).toContain("$226.30");
+    /* **The tiles carry the unit now.** They printed a bare `$11.68` under
+       a head reading `$0.016 an hour`, so the one figure being compared
+       four ways was the one with nothing saying what it was per. `/mo` and
+       `/h` are `api/money`'s, which is what the create sheet, the Machines
+       pane and the `pay` card all say about the same machine. */
+    expect(html).toContain("$11.68/mo");
+    expect(html).toContain("$24.82/mo");
+    expect(html).toContain("$226.30/mo");
     /* **The chosen one's row carries the hour, and the tiles the month.**
        Both said `$11.68` before, so the row was repeating the tile and one
        of the two was saying nothing. The hour is also what is actually
        charged — `money.ts` says every machine is metered by it — so the row
        where a choice has been made is where it belongs. */
-    expect(html).toContain(copy.anHour("$0.016"));
-    expect(html).not.toContain(copy.aMonth("$11.68"));
+    expect(html).toContain("$0.016/h");
+    /* And the screen has one register for a month, not two. */
+    expect(html).not.toContain("a month");
+    expect(html).not.toContain("an hour");
 
     /* **A second size, because one cannot fail.** Drawn with only the Small
        selected, a row that ignored the choice and printed a constant read
@@ -142,8 +149,8 @@ describe("the prices", () => {
        with different rates is what makes the assertion about *the chosen
        shape* rather than about a number. */
     const big = draw({ size: "xl-16x32" });
-    expect(big).toContain(copy.anHour("$0.31"));
-    expect(big).not.toContain(copy.anHour("$0.016"));
+    expect(big).toContain("$0.31/h");
+    expect(big).not.toContain("$0.016/h");
 
     /* **The control that makes the three figures above mean something**:
        a different catalogue prints different figures. Without it they are

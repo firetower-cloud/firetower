@@ -13,33 +13,66 @@
  * which both flows import so that there is one copy of the sequence that
  * moves money.
  *
- * ## The receipt is two rows and a total
+ * ## The receipt, as the owner drew it
  *
- * Seats, and the machine if one was chosen. The machine row says *Charged
- * once it is ready* because it is: nothing is charged for a machine that was
- * never made, and the lease is opened after the subscription exists.
+ *     1 seat                                   $15/mo
+ *     Linux x86 Small EU          $0.016/h     $11.68/mo
+ *     Stop it any time. You pay for the hours it runs.
+ *     ─────────────────────────────────────────────────
+ *     Today                                       $15
  *
- * **The line under the button survives every edit.** *{seats} is charged
- * today* is the one figure on the screen that differs from the monthly
- * total, and it is money leaving an account now. Shortening the screen is
- * never a reason to drop it.
+ * Three things went and one arrived.
+ *
+ * **The monthly total went.** It read *Each month $26.68* and added a
+ * subscription to an hourly meter. Two numbers in one column let a reader
+ * add them if they want to; a third does the addition for them and is
+ * wrong, because the machine is charged for the hours it runs and may run
+ * for none of them.
+ *
+ * **`Charged once it is ready` went.** `BuyOrganisation` deleted that string
+ * deliberately and `buy-organisation.test.tsx` pins its absence with the
+ * reasoning. It is also not true of this card: the lease is opened right
+ * after the subscription is recorded, and the meter starts when the machine
+ * comes up.
+ *
+ * **The seat row's grey line went**, because the row now says `/mo` on its
+ * own figure and the line under it was restating that.
+ *
+ * **The rule under the machine arrived**: *Stop it any time. You pay for the
+ * hours it runs.* It is the fact the total was obscuring, said once, on the
+ * row it is about. The seats get no counterpart: a seat is monthly and does
+ * not stop.
+ *
+ * ## Two sources, and neither figure is computed here
+ *
+ * `$15` is the plan's, from `TEAM.centsPerSeat` in `PLAN_CURRENCY`.
+ * `$11.68/mo` and `$0.016/h` are the catalogue's, read off the shape as the
+ * supplier published them. **The monthly is never derived from the hourly**,
+ * which `money.ts` says in full on `HOURS_IN_A_MONTH`: nothing in that
+ * module multiplies by it, because the catalogue is where the arithmetic
+ * happens and two places computing one figure is two places that eventually
+ * disagree. `machines/fake.rs` prices a month at less than 730 of its own
+ * hours on purpose, so a card that multiplied would be wrong on a real
+ * deployment and green against a fixture that did the same.
+ *
+ * **The line under the button survives every edit** — it is money, it is
+ * now, and it is the one figure on the card that is not a row above it. It
+ * is a row rather than a sentence now, in the same column as the others.
  */
 import { Loader2, Minus, Plus } from "lucide-react";
-import { money } from "~/api/money";
+import { money, perHour, perMonth } from "~/api/money";
 import { PLAN_CURRENCY } from "~/ui/purchase";
-import type { Money } from "~/api/generated/model";
+import type { Money, Rate } from "~/api/generated/model";
 import { MAX_SEATS, TEAM } from "~/ui/BuyOrganisation";
 import {
   ADD_A_PERSON,
-  CHARGED_ONCE_READY,
-  CONTINUE_TO_STRIPE,
-  EACH_MONTH,
-  aMonthEach,
+  CONTINUE,
   JUST_YOU,
   NAME_YOUR_FIRETOWER,
   ONE_PERSON_FEWER,
   PAY_HEADING,
-  chargedToday,
+  STOP_IT_ANY_TIME,
+  TODAY,
   machineChosen,
   people,
 } from "~/ui/onboarding/onboarding-copy";
@@ -54,6 +87,7 @@ export function Pay({
   onSeats,
   machine,
   machinePrice,
+  machineRate,
   state,
   whyRefused,
   onGo,
@@ -75,6 +109,17 @@ export function Pay({
    * screen where money is committed is the last thing that may be invented.
    */
   machinePrice: Money | null;
+  /**
+   * And its hourly rate, where the catalogue published one.
+   *
+   * **Read, not derived.** `pricePerHour` is optional on the wire — every
+   * supplier answered without it before the field existed — so `null` here
+   * is *this catalogue does not quote an hour*, and the row carries the
+   * monthly figure alone rather than one this file worked out. Dividing the
+   * month by 730 would disagree with the invoice on any supplier that sells
+   * a month more cheaply than 730 of its hours, which is the usual case.
+   */
+  machineRate: Rate | null;
   state: PayState;
   /** Whatever the server said about a refusal. Its words, never ours. */
   whyRefused: string | null;
@@ -97,27 +142,12 @@ export function Pay({
    * the buy flow showing the same seat. It is the hardcoded symbol it
    * replaced, over-corrected: one value standing in for a different
    * question it happened to agree with.
+   *
+   * **It is also the whole of what leaves the account today**, which is why
+   * one value feeds both the seats row and the `Today` row. A machine that
+   * has not been made is not charged for; there is nothing to add.
    */
   const seatPrice = money({ cents: seatCents, currency: PLAN_CURRENCY });
-  /**
-   * **The monthly total, where there is one to state.**
-   *
-   * Cents cannot be added across currencies, and a sum under either symbol
-   * would be a wrong number on the screen where money is committed. Stripe
-   * holds one currency per subscription and the machine is billed through
-   * it, so a catalogue denominated differently from the plan is a
-   * misconfiguration rather than a state — and the honest answer to it is
-   * the two rows above, each true, and no sum.
-   *
-   * Omitted rather than guessed at, which is this card's existing rule: a
-   * machine it cannot price gets no row, because *a row with a name and
-   * nothing beside it raises the question it exists to answer*. Same
-   * reasoning, same card.
-   */
-  const together =
-    machinePrice && machinePrice.currency !== PLAN_CURRENCY
-      ? null
-      : money({ cents: seatCents + (machinePrice?.cents ?? 0), currency: PLAN_CURRENCY });
   const busy = state === "redirecting" || state === "finishing";
 
   return (
@@ -141,7 +171,6 @@ export function Pay({
         <div className="row" data-testid="ob-seats-row">
           <span className="tx">
             <b>{seats === 1 ? JUST_YOU : people(seats)}</b>
-            <s>{aMonthEach(money({ cents: TEAM.centsPerSeat, currency: PLAN_CURRENCY }))}</s>
           </span>
           <span className="step">
             <button
@@ -161,8 +190,10 @@ export function Pay({
               <Plus size={16} strokeWidth={1.7} aria-hidden />
             </button>
           </span>
+          {/* **`/mo` and no `/h`.** A seat is sold by the month and there is
+              no hour of one to quote. */}
           <span className="amt" data-testid="ob-seats-price">
-            {seatPrice}
+            {perMonth({ cents: seatCents, currency: PLAN_CURRENCY })}
           </span>
         </div>
 
@@ -170,23 +201,35 @@ export function Pay({
             be read: a line with a name and no figure beside it raises the
             question it exists to answer. */}
         {machine && machinePrice !== null && (
-          <div className="row" data-testid="ob-machine-row">
-            <span className="tx">
-              <b>{machineChosen(machine)}</b>
-              <s>{CHARGED_ONCE_READY}</s>
-            </span>
-            <span className="amt" data-testid="ob-machine-price">
-              {money(machinePrice)}
-            </span>
-          </div>
+          <>
+            <div className="row" data-testid="ob-machine-row">
+              <span className="tx">
+                <b>{machineChosen(machine)}</b>
+              </span>
+              {/* **Both figures, in two columns.** The hour is what is
+                  metered and the month is what 730 of them come to, and the
+                  rule under the row is what relates them. */}
+              {machineRate && (
+                <span className="rate" data-testid="ob-machine-rate">
+                  {perHour(machineRate)}
+                </span>
+              )}
+              <span className="amt" data-testid="ob-machine-price">
+                {perMonth(machinePrice)}
+              </span>
+            </div>
+            <p className="note" data-testid="ob-machine-note">
+              {STOP_IT_ANY_TIME}
+            </p>
+          </>
         )}
 
-        {together !== null && (
-          <div className="total">
-            <span>{EACH_MONTH}</span>
-            <b data-testid="ob-total">{together}</b>
-          </div>
-        )}
+        {/* Money leaving the account now, and not the sum of the rows above
+            it: the machine is charged for the hours it runs. */}
+        <div className="total" data-testid="ob-today">
+          <span>{TODAY}</span>
+          <b data-testid="ob-today-amount">{seatPrice}</b>
+        </div>
       </div>
 
       {whyRefused && (
@@ -197,13 +240,8 @@ export function Pay({
 
       <div className="ob-ends">
         <button disabled={busy || !org.trim()} onClick={onGo} data-testid="ob-continue" className="go">
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} /> : CONTINUE_TO_STRIPE}
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} /> : CONTINUE}
         </button>
-        {/* Money leaving an account now, and not the same number as the
-            total above it. */}
-        <p className="ob-today" data-testid="ob-today">
-          {chargedToday(seatPrice)}
-        </p>
       </div>
     </>
   );

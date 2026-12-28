@@ -6,25 +6,26 @@
  * Two of the three mutants the QA plan names are invisible to a test that
  * checks one order:
  *
- * - `order.length - 2` → `order.length - 1` in the counter reads *1 of 6* on
- *   the cloud path and *1 of 7* on the own path. Either table alone looks
+ * - `order.length - 2` → `order.length - 1` in the counter reads *1 of 5* on
+ *   the cloud path and *1 of 6* on the own path. Either table alone looks
  *   plausible; the pair does not.
- * - `at <= 5` → `at <= 6` in `hasBack` puts a Back button on `code` in the
- *   own-computer order, where the prototype has none. It changes **nothing**
- *   on the cloud order, so a cloud-only test is green over it.
+ * - a step dropped from one order and not the other moves every index after
+ *   it, and the counter and the Back table both read off indices.
  *
- * So every table below is written twice, side by side, and the asymmetry
- * between them is asserted in as many words rather than left to be noticed.
+ * So every table below is written twice, side by side, and what the two
+ * orders do and do not agree about is asserted in as many words rather than
+ * left to be noticed.
  *
- * ## The asymmetry is intended, and this file is where that is recorded
+ * ## The asymmetry is gone, and this file is where that is recorded
  *
- * `code` has a Back on the cloud path and none on the own path. That falls
- * out of the prototype's `at <= 5` meeting an eighth step, and it is almost
- * certainly an accident of how the condition was written. It is built as
- * drawn, on the rule that an approved prototype is a contract. [`THE
- * ASYMMETRY`] below pins it so QA reads it as intended rather than filing it
- * as a bug — and so that changing it is a deliberate edit to a named test
- * rather than a silent one.
+ * `code` used to have a Back on the cloud path and none on the own path.
+ * That fell out of the prototype's `at <= 5` meeting an eighth step, the
+ * owner was asked and said "idk", and it was built as drawn. Deleting
+ * `task` made both orders one shorter, which put `code` at 4 and 5 — inside
+ * the ceiling on both — so the clause had stopped doing anything and was
+ * removed rather than re-tuned to `at <= 4` to preserve an accident.
+ * [`THE SYMMETRY`] below pins the new answer, so this is a deliberate edit
+ * to a named test rather than a silent drift.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -47,14 +48,24 @@ const table = (own: boolean, f: (s: Step) => unknown) =>
   Object.fromEntries(orderFor(own).map((s) => [s, f(s)]));
 
 describe("the two orders", () => {
-  it("renting a machine is seven steps", () => {
-    expect(ORDER_CLOUD).toEqual(["sign", "task", "where", "pay", "agent", "code", "ready"]);
+  it("renting a machine is six steps", () => {
+    expect(ORDER_CLOUD).toEqual(["sign", "where", "pay", "agent", "code", "ready"]);
   });
 
-  it("a computer of your own inserts an eighth, between pay and agent", () => {
+  /**
+   * **`task` is in neither, and that is the deletion's own assertion.**
+   *
+   * A step removed from the union but left in an order is a type error; a
+   * step removed from an order and left in the union is not, and would be a
+   * step nothing can reach with every table still complete.
+   */
+  it("never offers to ask for a job", () => {
+    expect([...ORDER_CLOUD, ...ORDER_OWN]).not.toContain("task");
+  });
+
+  it("a computer of your own inserts a seventh, between pay and agent", () => {
     expect(ORDER_OWN).toEqual([
       "sign",
-      "task",
       "where",
       "pay",
       "computer",
@@ -74,28 +85,26 @@ describe("the two orders", () => {
 describe("the counter", () => {
   /**
    * **Both tables, because one of them is right under the mutant.**
-   * `length - 1` reads *1 of 6* on the cloud path, which is the denominator
+   * `length - 1` reads *1 of 5* on the cloud path, which is the denominator
    * of the *other* order — so a test that only knew about the own path would
    * be green over it.
    */
-  it("counts five on the cloud path and six on the own one", () => {
+  it("counts four on the cloud path and five on the own one", () => {
     expect(table(false, (s) => (counted(s, false) ? counter(s, false) : null))).toEqual({
       sign: null,
-      task: "1 of 5",
-      where: "2 of 5",
-      pay: "3 of 5",
-      agent: "4 of 5",
-      code: "5 of 5",
+      where: "1 of 4",
+      pay: "2 of 4",
+      agent: "3 of 4",
+      code: "4 of 4",
       ready: null,
     });
     expect(table(true, (s) => (counted(s, true) ? counter(s, true) : null))).toEqual({
       sign: null,
-      task: "1 of 6",
-      where: "2 of 6",
-      pay: "3 of 6",
-      computer: "4 of 6",
-      agent: "5 of 6",
-      code: "6 of 6",
+      where: "1 of 5",
+      pay: "2 of 5",
+      computer: "3 of 5",
+      agent: "4 of 5",
+      code: "5 of 5",
       ready: null,
     });
   });
@@ -126,10 +135,9 @@ describe("the counter", () => {
 
 describe("the Back chevron", () => {
   /** Both tables in full, which is the only thing that sees the mutant. */
-  it("appears on the same three steps in both orders, and on code only in one", () => {
+  it("appears on the same steps in both orders", () => {
     expect(table(false, (s) => hasBack(s, false))).toEqual({
       sign: false,
-      task: true,
       where: true,
       pay: true,
       agent: false,
@@ -138,29 +146,33 @@ describe("the Back chevron", () => {
     });
     expect(table(true, (s) => hasBack(s, true))).toEqual({
       sign: false,
-      task: true,
       where: true,
       pay: true,
       computer: false,
       agent: false,
-      code: false,
+      code: true,
       ready: false,
     });
   });
 
   /**
-   * THE ASYMMETRY — intended, recorded, and one character to change.
+   * THE SYMMETRY — a behaviour change, recorded here.
    *
-   * `code` is index 5 on the cloud order and index 6 on the own order, and
-   * the prototype's condition ends `at <= 5`. The owner was asked and said
-   * "idk", so it is built as drawn. If it should be symmetric, this is the
-   * test to edit and `steps.ts`'s `i <= 5` is the character.
+   * `code` had a Back on the cloud order and none on the own one, because
+   * the prototype's condition ends `at <= 5` and `code` was index 5 and 6.
+   * It is 4 and 5 now, so that clause had stopped excluding anything.
+   *
+   * It was removed rather than re-tuned. Keeping it would be a dead clause
+   * that reads like a rule; writing `at <= 4` would be a number picked to
+   * reproduce an accident the owner had already shrugged at. If the
+   * asymmetry is wanted back, this is the test to edit and `i <= 4` is the
+   * clause to restore.
    */
-  it("is the one place the two orders disagree", () => {
+  it("treats the two orders the same, which it did not before", () => {
     const differs = ORDER_CLOUD.filter((s) => hasBack(s, false) !== hasBack(s, true));
-    expect(differs).toEqual(["code"]);
+    expect(differs).toEqual([]);
     expect(hasBack("code", false)).toBe(true);
-    expect(hasBack("code", true)).toBe(false);
+    expect(hasBack("code", true)).toBe(true);
   });
 
   /**
@@ -225,7 +237,6 @@ describe("the union and the orders agree", () => {
   it("reaches every step of the flow from the own order", () => {
     const union: Step[] = [
       "sign",
-      "task",
       "where",
       "pay",
       "computer",

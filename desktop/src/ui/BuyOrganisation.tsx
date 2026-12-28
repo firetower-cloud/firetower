@@ -576,10 +576,14 @@ export function BuyOrganisation({
   /**
    * Anything the onboarding needs back on the other side of the provider.
    *
-   * The job somebody asked for at step 2, and whether they chose a computer
-   * of their own. Both are the onboarding's state and neither means anything
-   * to a purchase — this component does not read them, it only puts them in
-   * the blob it already writes and `heldFrom` hands them back.
+   * Whether they chose a computer of their own, and what the machine they
+   * chose is called. Both are the onboarding's state and neither means
+   * anything to a purchase — this component does not read them, it only
+   * puts them in the blob it already writes and `heldFrom` hands them back.
+   *
+   * There was a third, `ask`, and the onboarding step that asked for it is
+   * deleted. `Pick<Held, …>` is what made that one line to change here
+   * rather than a silent mismatch between two writers.
    *
    * Absent everywhere this flow is reached on its own, which is every
    * self-hosted path and the unpaid-administrator one.
@@ -599,7 +603,7 @@ export function BuyOrganisation({
   unpaid?: { orgId: string; name: string } | null;
   onLeave: () => void;
   onDone: () => void;
-  carry?: Pick<Held, "ask" | "own" | "size">;
+  carry?: Pick<Held, "own" | "size">;
 }) {
   /**
    * **Read before the first render, not in an effect.**
