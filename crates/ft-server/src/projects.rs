@@ -105,6 +105,23 @@ pub struct NewProject {
     /// never meant to be in.
     #[serde(default)]
     pub directory_id: Option<ft_core::DirectoryId>,
+    /// Which environment every session in it starts with.
+    ///
+    /// Omit for none, which is where a project starts unless somebody says
+    /// otherwise — the same shape `directory_id` above has, and the same
+    /// reason: this is a thing the form may or may not have been told.
+    ///
+    /// **One field rather than a `create` followed by a `select`.** The
+    /// sequence is buildable by any client today and buys a failure nobody
+    /// has words for: the project exists, the pointer does not, and the sheet
+    /// is holding a Create button that must not be pressed again. Here the
+    /// two land together or neither does.
+    ///
+    /// D3 is checked against the destination root before the insert, with
+    /// [`crate::environments::elsewhere`]'s sentence — the one
+    /// [`crate::environments::Environments::select`] already refuses with.
+    #[serde(default)]
+    pub environment_id: Option<ft_core::EnvironmentId>,
 }
 
 /// What an edit may change: the two things a person wrote.
@@ -195,6 +212,26 @@ impl std::fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// Something the request named is not there, or not theirs to see.
+///
+/// **A 404 rather than a refusal, and it carries no sentence of its own.**
+/// `api::projects` turns it into `ApiError::not_found`, which is where the
+/// words *no such environment* come from — the same ones the handler already
+/// answers with when the `directoryId` on the way in names a directory this
+/// person cannot reach. Absent and unreadable are one answer here, as they
+/// are everywhere else in this module: telling somebody a thing exists is
+/// itself something they were not meant to learn.
+#[derive(Debug)]
+pub struct Missing(pub &'static str);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no such {}", self.0)
+    }
+}
+
+impl std::error::Error for Missing {}
 
 fn no(what: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(Refused(what.into()))
@@ -417,6 +454,50 @@ impl Projects {
             return Err(no(taken(where_.whose(), &name)));
         }
 
+        // D3, asked before the insert for the same reason the name is: so the
+        // answer names the environment they picked rather than being a row
+        // count. The rule is *enforced* by the condition in the insert below;
+        // this is what makes the refusal readable, which is exactly the split
+        // `Environments::select` makes.
+        //
+        // **`Viewer`, and the org, on the environment itself** — the two
+        // halves `select` checks. Reading `environments` unscoped here would
+        // let somebody point a project at a bundle they may not see by
+        // guessing an id, and the subpath comparison alone would not catch
+        // that: roots are built from slugs unique *per organisation*, so
+        // `u.kevin` is a real root in more than one of them.
+        //
+        // **Stored paths on both sides.** `Environment::path` as the API
+        // hands it out is slash-spelled (`u/kevin/acme_ci`) and `Root` is
+        // dot-spelled (`u.kevin`); comparing those two is a condition that
+        // can only ever be false. `e.path::text` is asked for here so both
+        // sides are the database's own spelling.
+        if let Some(wanted) = &new.environment_id {
+            let found: Option<(String, String)> = sqlx::query_as(&format!(
+                "SELECT e.name, e.path::text FROM environments e \
+                  WHERE e.id = $2 AND e.org_id = $3 AND {visible}",
+                visible = filed_where("e", 1, 3, Level::Viewer),
+            ))
+            .bind(person)
+            .bind(wanted.as_str())
+            .bind(org.as_str())
+            .fetch_optional(self.acting_in(org).pool())
+            .await
+            .context("reading the environment a project is to start with")?;
+            // Absent and unreadable are one answer, as everywhere else here:
+            // telling somebody an environment exists is itself something they
+            // were not meant to learn.
+            let Some((env_name, env_path)) = found else {
+                return Err(anyhow::Error::new(Missing("environment")));
+            };
+            let theirs = crate::environments::stored_root(&env_path);
+            if theirs != root {
+                return Err(no(crate::environments::elsewhere(
+                    &env_name, &theirs, &root,
+                )));
+            }
+        }
+
         let base = ft_core::slug(&name);
         let tail = &id.as_str()[id.as_str().len().saturating_sub(8)..];
         // Two attempts. Names collide on a slug without colliding on a name —
@@ -424,28 +505,56 @@ impl Projects {
         // the ADR's answer to that is a discriminator, not a refusal. The first
         // attempt is what somebody reads in the path; the second is what they
         // get when the clean one was taken.
+        // **D3 as one condition in one statement**, which is what the
+        // environments migration asks for in so many words: the rule "cannot
+        // be expressed" in the schema, so it is a condition on the way in
+        // rather than a trigger, and `Environments::select` is the other
+        // place it is written. A project is *born* pointing somewhere, and a
+        // rule enforced only by the readable pre-check above would be a rule
+        // enforced by a `SELECT` and a race.
+        //
+        // `$7::text IS NULL` first, so a project with no environment is the
+        // insert it always was and pays for no join.
+        let guarded = format!(
+            "INSERT INTO projects (id, org_id, name, description, path, created_by, environment_id) \
+             SELECT $1, $2, $3, $4, $5::ltree, $6, $7 \
+              WHERE $7::text IS NULL \
+                 OR EXISTS (SELECT 1 FROM environments e \
+                             WHERE e.id = $7 \
+                               AND subpath(e.path, 0, 2) = subpath($5::ltree, 0, 2) \
+                               AND {visible}) \
+             ON CONFLICT DO NOTHING",
+            // `$6` is the person and `$2` is the organisation, which is what
+            // the insert already binds them as.
+            visible = filed_where("e", 6, 2, Level::Viewer),
+        );
         for leaf in [base.clone(), format!("{base}_{tail}")] {
             let path = where_.with(&leaf);
-            let done = sqlx::query(
-                "INSERT INTO projects (id, org_id, name, description, path, created_by) \
-                 VALUES ($1, $2, $3, $4, $5::ltree, $6) ON CONFLICT DO NOTHING",
-            )
-            .bind(id.as_str())
-            .bind(org.as_str())
-            .bind(&name)
-            .bind(&description)
-            .bind(path.to_ltree())
-            .bind(person)
-            .execute(self.acting_in(org).pool())
-            .await
-            .context("creating a project")?;
+            let done = sqlx::query(&guarded)
+                .bind(id.as_str())
+                .bind(org.as_str())
+                .bind(&name)
+                .bind(&description)
+                .bind(path.to_ltree())
+                .bind(person)
+                .bind(new.environment_id.as_ref().map(|e| e.as_str()))
+                .execute(self.acting_in(org).pool())
+                .await
+                .context("creating a project")?;
             if done.rows_affected() == 1 {
                 return Ok(id);
             }
         }
 
-        // A discriminated path cannot collide, so reaching here means the name
-        // index refused between the check above and now. Same sentence.
+        // A discriminated path cannot collide, so reaching here means either
+        // the name index refused between the check above and now, or the
+        // environment stopped satisfying D3 in the same window. The first is
+        // overwhelmingly the likelier and has a sentence; the second is a
+        // race against a move, and `Missing` is the honest answer to "the
+        // thing you named is not there to point at any more".
+        if new.environment_id.is_some() && !self.named(&root, &name).await? {
+            return Err(anyhow::Error::new(Missing("environment")));
+        }
         Err(no(taken(where_.whose(), &name)))
     }
 
@@ -879,6 +988,7 @@ mod tests {
             name: name.into(),
             description: None,
             directory_id: None,
+            environment_id: None,
         }
     }
 
@@ -1572,6 +1682,7 @@ mod tests {
                     name: "Acme".into(),
                     description: Some("x".repeat(DESCRIPTION_LIMIT + 1)),
                     directory_id: None,
+                    environment_id: None,
                 },
             )
             .await

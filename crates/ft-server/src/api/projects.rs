@@ -26,7 +26,7 @@ use super::access::{at_least, whoever};
 use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::access::Level;
 use crate::auth::Principal;
-use crate::projects::{NewProject, Project, ProjectEdit, Refused, Root};
+use crate::projects::{Missing, NewProject, Project, ProjectEdit, Refused, Root};
 use crate::AppState;
 use axum::{extract::Path, http::StatusCode, Extension, Json};
 
@@ -37,7 +37,13 @@ use axum::{extract::Path, http::StatusCode, Extension, Json};
 pub(super) fn wrote(e: anyhow::Error) -> ApiError {
     match e.downcast::<Refused>() {
         Ok(no) => ApiError::new(ErrorCode::InvalidRequest, no.to_string()),
-        Err(e) => e.into(),
+        // A thing the request named that is not there, or not theirs to see —
+        // the same 404 this handler already gives for a `directoryId` it
+        // cannot reach, and the same words, so the two cannot drift.
+        Err(e) => match e.downcast::<Missing>() {
+            Ok(gone) => ApiError::not_found(gone.0),
+            Err(e) => e.into(),
+        },
     }
 }
 
@@ -298,6 +304,7 @@ mod tests {
             name: name.into(),
             description: None,
             directory_id: None,
+            environment_id: None,
         }
     }
 
@@ -665,6 +672,7 @@ mod tests {
                 name: "Q4 Launch".into(),
                 description: None,
                 directory_id: Some(ft_core::DirectoryId::from_stored(directory.clone())),
+                environment_id: None,
             }),
         )
         .await
@@ -680,6 +688,7 @@ mod tests {
                 name: "Theirs".into(),
                 description: None,
                 directory_id: Some(ft_core::DirectoryId::from_stored(directory)),
+                environment_id: None,
             }),
         )
         .await
@@ -714,6 +723,7 @@ mod tests {
                 name: "Acme".into(),
                 description: None,
                 directory_id: Some(ft_core::DirectoryId::from_stored(directory.clone())),
+                environment_id: None,
             }),
         )
         .await

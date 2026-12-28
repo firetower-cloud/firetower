@@ -910,15 +910,9 @@ impl Environments {
             return Ok(false);
         };
 
-        let theirs = path.split('.').take(2).collect::<Vec<_>>().join(".");
+        let theirs = stored_root(&path);
         if here != theirs {
-            return Err(no(format!(
-                "{} is in {} and this project is in {}. A project can only start with an \
-                 environment filed in the same place.",
-                name,
-                spelled(&theirs),
-                spelled(&here),
-            )));
+            return Err(no(elsewhere(&name, &theirs, &here)));
         }
 
         // **Both sides of the join, not only the project.** A path's first two
@@ -1247,6 +1241,40 @@ fn spelled(root: &str) -> String {
     ft_core::ResourcePath::from_stored(root).to_string()
 }
 
+/// The same, for a path in the spelling the *database* holds — `u.kevin.acme_ci`
+/// → `u.kevin`.
+///
+/// **Two spellings, two functions, deliberately.** [`root_of`] above takes the
+/// slash form the API hands out and this takes the stored form, and the pair
+/// exists because the one thing that must never happen here is a root compared
+/// against a root written the other way: `u/kevin` and `u.kevin` are the same
+/// root and are never equal, so that condition is false for every input and
+/// D3 would read as enforced while enforcing nothing.
+pub(crate) fn stored_root(path: &str) -> String {
+    path.split('.').take(2).collect::<Vec<_>>().join(".")
+}
+
+/// D3, refused in words.
+///
+/// **One sentence, two moments.** [`Environments::select`] says it when a
+/// project that already exists is pointed somewhere it may not point, and
+/// [`crate::projects::Projects::create`] says it when a project is *born*
+/// pointing there. It is the same rule and it has to be the same words:
+/// `desktop/src/ui/config/environments/copy.ts` carries one
+/// `picker.refused`, and `copy.test.ts` holds that string to this file — so
+/// a second wording here would be a sentence on screen that nothing checks.
+///
+/// Both roots are given stored (`u.kevin`), and spelled on the way out.
+pub(crate) fn elsewhere(environment: &str, theirs: &str, here: &str) -> String {
+    format!(
+        "{} is in {} and this project is in {}. A project can only start with an \
+         environment filed in the same place.",
+        environment,
+        spelled(theirs),
+        spelled(here),
+    )
+}
+
 fn read(r: sqlx::postgres::PgRow) -> Result<Environment> {
     Ok(Environment {
         id: ft_core::EnvironmentId::from_stored(r.get::<String, _>("id")),
@@ -1392,6 +1420,7 @@ mod tests {
                     name: name.into(),
                     description: None,
                     directory_id: None,
+                    environment_id: None,
                 },
             )
             .await
@@ -1412,6 +1441,160 @@ mod tests {
     }
 
     // ── D3 ──────────────────────────────────────────────────────────────
+
+    // ── D3, at the moment a project is *born* pointing somewhere ─────────
+    //
+    // `projects::create` takes an optional `environment_id`, so the rule has a
+    // second way in. These are the `select` tests above asked of creation:
+    // the same rule, the same sentence, and the same "nothing was written".
+
+    /// The ordinary case, which is also the proof the field is wired at all.
+    #[tokio::test]
+    async fn a_project_can_be_born_pointing_at_an_environment_in_its_own_root() {
+        let (db, environments, projects, _accounts, org, me, my_slug) = set_up().await;
+        let id = environments
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Staging"))
+            .await
+            .unwrap();
+
+        let project = projects
+            .create(
+                &org,
+                me.as_str(),
+                &Root::Personal(my_slug.clone()),
+                &NewProject {
+                    name: "Acme".into(),
+                    description: None,
+                    directory_id: None,
+                    environment_id: Some(id.clone()),
+                },
+            )
+            .await
+            .unwrap();
+
+        // The pointer and the project land together — which is the whole
+        // argument for one field over a `create` then a `select`.
+        assert_eq!(
+            pointed_at(&db, project.as_str()).await.1.as_deref(),
+            Some(id.as_str()),
+        );
+    }
+
+    /// Omitted, which is what every caller that does not know about
+    /// environments sends — and what every existing one still sends.
+    #[tokio::test]
+    async fn a_project_born_without_one_points_at_nothing() {
+        let (db, _environments, projects, _accounts, org, me, my_slug) = set_up().await;
+        let project = a_project(&projects, &org, me.as_str(), &my_slug, "Acme").await;
+        assert_eq!(pointed_at(&db, &project).await.1, None);
+    }
+
+    /// **D3, refused at birth, in `select`'s own words.**
+    ///
+    /// The sentence is asserted against the *same* three parts the `select`
+    /// test asserts, because it is the same sentence from the same function —
+    /// `copy.ts` carries one `picker.refused` and the desk's `copy.test.ts`
+    /// holds that string to this file, so a second wording here would be a
+    /// sentence on screen that nothing checks.
+    #[tokio::test]
+    async fn a_project_cannot_be_born_pointing_at_an_environment_filed_elsewhere() {
+        let (db, environments, projects, _accounts, org, me, my_slug) = set_up().await;
+        let id = environments
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Staging"))
+            .await
+            .unwrap();
+
+        a_directory(&db, &org, "d_b", "Backend", "backend").await;
+        granted(&db, "d_b", me.as_str(), "admin").await;
+
+        let refused = projects
+            .create(
+                &org,
+                me.as_str(),
+                &Root::Directory {
+                    slug: "backend".into(),
+                    name: "Backend".into(),
+                },
+                &NewProject {
+                    name: "Acme".into(),
+                    description: None,
+                    directory_id: None,
+                    environment_id: Some(id.clone()),
+                },
+            )
+            .await
+            .unwrap_err();
+
+        let said = refused
+            .downcast_ref::<crate::projects::Refused>()
+            .unwrap()
+            .0
+            .as_str();
+        assert!(said.starts_with("Staging is in u/"), "{said}");
+        assert!(said.contains("this project is in d/backend"), "{said}");
+        assert!(
+            said.ends_with("A project can only start with an environment filed in the same place."),
+            "{said}",
+        );
+
+        // **And no project was made.** The refusal has to be the whole of what
+        // happened: a project created and then refused its pointer is the
+        // half-built state the single field exists to prevent.
+        let made: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM projects WHERE path <@ 'd.backend'::ltree")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(made, 0);
+    }
+
+    /// An environment this person cannot read is one that is not there.
+    ///
+    /// **Absent, not refused** — the module's own rule. Telling somebody an
+    /// id resolves is itself something they were not meant to learn, and the
+    /// subpath comparison alone would not have caught this: Ana's root and
+    /// the asker's are different roots, but a reader who only compared paths
+    /// would have let a *same-named* root in another organisation through.
+    #[tokio::test]
+    async fn an_environment_somebody_cannot_read_is_not_one_they_can_start_with() {
+        let (db, environments, projects, accounts, org, me, my_slug) = set_up().await;
+        let ana = person(&accounts, &org, "ana").await;
+        let ana_slug = slug_of(&db, ana.as_str()).await;
+        let hers = environments
+            .create(&org, ana.as_str(), &own(&ana_slug), &asked_for("Hers"))
+            .await
+            .unwrap();
+
+        let err = projects
+            .create(
+                &org,
+                me.as_str(),
+                &Root::Personal(my_slug.clone()),
+                &NewProject {
+                    name: "Acme".into(),
+                    description: None,
+                    directory_id: None,
+                    environment_id: Some(hers.clone()),
+                },
+            )
+            .await
+            .unwrap_err();
+
+        // A 404 shape, carrying no sentence of its own and naming nothing
+        // about what it did or did not find.
+        assert_eq!(
+            err.downcast_ref::<crate::projects::Missing>().map(|m| m.0),
+            Some("environment"),
+        );
+        assert!(err.downcast_ref::<crate::projects::Refused>().is_none());
+
+        let made: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE name = 'Acme'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(made, 0);
+    }
+
 
     /// **D3 — a project may only point at an environment under its own
     /// permission root.** The rule this feature's security rests on, named
