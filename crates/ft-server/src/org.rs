@@ -35,6 +35,15 @@
 //! as `of_membership` with the answer unconstrained, rather than a new kind
 //! of claim — nothing a caller sends reaches it.
 //!
+//! [`of_host`] is the fifth, and the only one whose question comes from a
+//! *worker* rather than from a browser. A session's agent calling a Firetower
+//! tool arrives down its machine's socket, with no principal and no
+//! `user_sessions` row to read an organisation off, and the thing the control
+//! plane already knows about that call is **which machine it came in on** —
+//! an id it minted and a connection it opened. So the machine's row is what
+//! says whose organisation the call is acting in. See [`crate::delegate`],
+//! which is its one caller.
+//!
 //! **Who asks, and how often.** [`Home`] is what a component holding an
 //! org-bearing table asks. It answers the `installation` row once and keeps
 //! the answer — a control plane belongs to one organisation for the life of
@@ -280,6 +289,54 @@ pub async fn registered_here(pool: &Pool, id: &str) -> Result<Option<Org>> {
     // Bound back out of the row rather than taken from the argument, for
     // `of_membership`'s reason one screen up: they are equal by the `WHERE`,
     // and reading it is what makes the `Org` a thing that was found.
+    Ok(found.map(|(org,)| Org::resolved(org)))
+}
+
+/// The organisation a **machine** belongs to.
+///
+/// **What this exists for.** A session's agent asking Firetower for something
+/// — `spawn`, `list_compute`, `rename_workspace` — arrives over its worker's
+/// socket, not over HTTP. There is no principal, no bearer token and no
+/// `user_sessions` row, so none of the four sources above can answer it, and
+/// what `crate::delegate` did instead was ask [`Home`] — which is the
+/// *installation's* organisation. On an installation holding one, that is the
+/// right answer by coincidence; on one holding two it is the wrong answer for
+/// every tenant but the first, and the whole MCP surface answers "the session
+/// that asked no longer exists" from the first call.
+///
+/// **Why the machine and not the session.** `host_id` is the control plane's
+/// own name for a connection it opened: the fleet supervises a host it read
+/// from the database and tags every frame off that socket with the id it was
+/// supervising. A `session_id`, by contrast, is whatever the worker put in
+/// the frame. Resolving the organisation from the machine and then looking
+/// the session up *inside* it means a worker can only ever reach sessions in
+/// its own machine's organisation — a claimed session id next door finds
+/// nothing, exactly as it should. Resolving from the session instead would
+/// mean believing the caller about which tenant it is, which is a boundary
+/// with a hole in it.
+///
+/// `None` for a machine that has been removed, which is the honest answer and
+/// is what the caller turns into words.
+///
+/// ## Unguarded, for [`of_installation`]'s reason
+///
+/// `hosts` carries `org_id` and therefore an `org_isolation` policy, the
+/// policy is set from the pool key, and this row is what *answers* which
+/// organisation that key should be. A guarded read could only ever confirm
+/// machines belonging to the organisation the connection is already set to —
+/// which is the installation's, which is the bug. It is the same circularity
+/// `api::connectors::claim_pending` is unguarded for, one table over.
+///
+/// It reads **one column of one row, by an id no caller chose**, and returns
+/// an organisation rather than any of that organisation's data. There is
+/// nothing to enumerate: a host id that names nothing and a host id in
+/// another organisation are the same `None`, because this query never reads
+/// `organizations` and never compares against the installation's.
+pub async fn of_host(pool: &Pool, host: &str) -> Result<Option<Org>> {
+    let found: Option<(String,)> = sqlx::query_as("SELECT org_id FROM hosts WHERE id = $1")
+        .bind(host)
+        .fetch_optional(&pool.unguarded())
+        .await?;
     Ok(found.map(|(org,)| Org::resolved(org)))
 }
 

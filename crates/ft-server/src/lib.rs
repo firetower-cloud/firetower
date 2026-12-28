@@ -548,8 +548,18 @@ impl AppState {
     /// the right answer there too, and it is the wrong *name* for it, which
     /// is why a handler should read `api::access::acting_in(&principal)` and
     /// say so on the line. Every caller here is background work holding the
-    /// process's state: `delegate`, `schedules::settle`, `schedules::launch`
-    /// and an upgrade run.
+    /// process's state: `schedules::settle`, `schedules::launch` and an
+    /// upgrade run.
+    ///
+    /// **`delegate` used to be on that list and no longer is**, which is the
+    /// correction worth reading. A session's agent calling a Firetower tool
+    /// is not background work: it is a request, made by somebody, in an
+    /// organisation. It had no principal to read one off, so it took the
+    /// installation's — right on every installation holding one organisation
+    /// and wrong for every tenant on one holding two.
+    /// `delegate::acting_for` resolves it from the machine the call arrived
+    /// on and moves the state, and `delegate::org_here` is this method under
+    /// a name that says what it answers there.
     ///
     /// One named method rather than a lookup scattered through the
     /// background paths, so that the day a background job has to learn whose
