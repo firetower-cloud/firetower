@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.66.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.66.0...desktop-v0.66.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **desktop:** a reload after checkout no longer strands the customer ([#815](https://github.com/firetower-cloud/firetower/issues/815)) ([6e2eb48](https://github.com/firetower-cloud/firetower/commit/6e2eb4852fe2dc02e634dec8404df2799f20ad23))
+
 ## [0.66.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.65.4...desktop-v0.66.0) (2026-12-28)
 
 
