@@ -1,19 +1,35 @@
 /**
- * Five tabs and a stack. No drawer.
+ * Four tabs and a stack. No drawer.
  *
- * **Dashboard, Workspaces, Tasks, Artifacts, You** — and four of the five are
- * the desk's own words for the same objects: `Dashboard`, `Tasks` and
- * `Artifacts` are its ⌘1, ⌘2 and ⌘3, same object, same word, same glyph. A
- * phone does not get a different name for a thing the desk already named.
+ * **Dashboard, Workspaces, Artifacts, You** — and three of the four are the
+ * desk's own words for the same objects: `Dashboard` and `Artifacts` are rows
+ * in its rail, same object, same word, same glyph. A phone does not get a
+ * different name for a thing the desk already named.
  *
- * ## Why the fifth does not break that rule
+ * ## It was five, and Tasks was the fifth
  *
- * It was four, and the argument for four was this one — so the fifth was
- * checked against it rather than waved through. **The desk already has this
- * list and already calls it Workspaces**: `desktop/src/ui/RailPanel.tsx:265`
- * draws `<Head name="Workspaces">`, and the component behind it is
- * `function Workspaces()`. It is the Dashboard destination's *rail panel* —
- * the 252pt column beside ⌘1, opened with ⌘\.
+ * The task tracker was taken out of view on every client. The owner asked for
+ * it to stop being visible rather than to be removed:
+ *
+ * > I want to descope it without breaking backward compat and I just want
+ * > this feature not to be visible so nobody uses it or minds about it
+ * > because it's confusing.
+ *
+ * So the trigger has gone and `tasks.tsx` has not. Nothing on the server
+ * moved either — the routes still answer and a copy of this app from before
+ * the change still draws the tab against the same control plane. See
+ * `desktop/src/ui/destinations.ts`, which carries the same decision for the
+ * desk and the whole of the argument.
+ *
+ * **The ceiling is no longer the binding constraint**, which is the one thing
+ * this change hands the next person. Read on for what that used to cost.
+ *
+ * ## Why Workspaces does not break the naming rule
+ *
+ * It was four, then five, and the argument for four was this one — so
+ * Workspaces was checked against it rather than waved through. **The desk
+ * already has this list and already calls it Workspaces**: it is the
+ * Dashboard destination's *rail panel* — the 252pt column beside the rail.
  *
  * So the honest statement of the change is narrower than "a fifth tab": **the
  * desk's Dashboard panel becomes the phone's second destination.** No desk
@@ -27,11 +43,14 @@
  * forbids, because the desk does not say Home. Its job is unchanged anyway:
  * start work, and say what is waiting.
  *
- * **What it costs, which is real.** Five is the ceiling. iOS shows at most
- * five before it replaces the last with *More…* and buries everything past it
- * in a list; Material's bottom navigation is specified for three to five. The
- * **sixth destination is now impossible**, and the next thing the phone wants
- * a place for has to displace something rather than join it.
+ * **What it cost, which was real, and no longer binds.** Five is the ceiling:
+ * iOS shows at most five before it replaces the last with *More…* and buries
+ * everything past it in a list, and Material's bottom navigation is specified
+ * for three to five. This paragraph used to end *the sixth destination is now
+ * impossible, and the next thing the phone wants a place for has to displace
+ * something rather than join it.* **That is no longer true.** Tasks leaving
+ * puts the bar at four, so there is one slot free — and what goes in it is
+ * the navigation work's decision rather than this removal's.
  *
  * ## The two the redesign deleted
  *
@@ -141,12 +160,15 @@ function Signed() {
       labelStyle={{ default: { color: color.mute }, selected: { color: color.bone } }}
       /* Android only, and iOS ignores it. The default is `auto`, which is
          `BottomNavigationView`'s old rule: at four destinations it draws the
-         selected label and leaves the other three as bare glyphs. That is a
-         different tab bar from the one above this comment — "every trigger
-         has an icon as well as a label" — and a different one from iOS, where
-         all four are always named. Material 3 asks for persistent labels
-         between three and five destinations, so `labeled` is both the
-         platform's current advice and what the rest of the app already does. */
+         selected label and leaves the other three as bare glyphs. **That is
+         now the bar this app actually has**, where it used to be the case
+         this comment was guarding against in advance — so `labeled` is doing
+         work rather than holding a line. It is a different tab bar from the
+         one above this comment — "every trigger has an icon as well as a
+         label" — and a different one from iOS, where all four are always
+         named. Material 3 asks for persistent labels between three and five
+         destinations, so `labeled` is both the platform's current advice and
+         what the rest of the app already does. */
       labelVisibilityMode="labeled"
     >
       <NativeTabs.Trigger name="index">
@@ -154,25 +176,23 @@ function Signed() {
         <NativeTabs.Trigger.Label>Dashboard</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
 
-      {/* The second slot, between the Dashboard and Tasks, because it is the
+      {/* The second slot, straight after the Dashboard, because it is the
           Dashboard's own panel on the desk and it reads as belonging beside
-          it. `square.stack` because the thing is a stack of places: the three
-          glyphs already spoken for are a house, a checklist and a square on a
-          circle, and nothing in that set reads as a list. `list.bullet` was
-          the alternative and it names the shape of the screen rather than
-          what is on it. */}
+          it. `square.stack` because the thing is a stack of places: the two
+          other glyphs are a house and a square on a circle, and neither reads
+          as a list. `list.bullet` was the alternative and it names the shape
+          of the screen rather than what is on it.
+
+          **It read *between the Dashboard and Tasks*.** The checklist that
+          was the third glyph has gone with the tracker, which is why the set
+          above is two rather than three. */}
       <NativeTabs.Trigger name="workspaces">
         <NativeTabs.Trigger.Icon sf="square.stack" md="layers" />
         <NativeTabs.Trigger.Label>Workspaces</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="tasks">
-        <NativeTabs.Trigger.Icon sf="checklist" md="checklist" />
-        <NativeTabs.Trigger.Label>Tasks</NativeTabs.Trigger.Label>
-      </NativeTabs.Trigger>
-
-      {/* ⌘3 on the desk, the fourth slot here. A destination rather than a
-          pushed route: artifacts outlive the workspace that made them —
+      {/* A rail row on the desk, the third slot here. A destination rather
+          than a pushed route: artifacts outlive the workspace that made them —
           `artifacts` has foreign keys to `users` and `organizations` and to
           nothing else — so the library is yours, not a workspace's. */}
       <NativeTabs.Trigger name="artifacts">

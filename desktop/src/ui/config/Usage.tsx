@@ -1,12 +1,20 @@
 /**
  * What the agents spent, and on what.
  *
- * The pane answers two questions that are not the same: "what did this feature
- * cost me", which is a developer's and is grouped by task, and "where is the
- * money going", which is an administrator's and is grouped by person or
- * directory. One ledger, cut either way — so the grouping controls sit on the
- * ledger rather than at the top of the pane, because they change that and
- * nothing above it.
+ * The pane answers two questions that are not the same: "what did this piece
+ * of work cost me", which is a developer's and is grouped by workspace, and
+ * "where is the money going", which is an administrator's and is grouped by
+ * person or directory. One ledger, cut either way — so the grouping controls
+ * sit on the ledger rather than at the top of the pane, because they change
+ * that and nothing above it.
+ *
+ * **The first of those was grouped by task and the tracker has gone from the
+ * product.** Workspace is what answers it now: it is the worktree the work
+ * happened in, it carries the name the agent gave it, and it is what somebody
+ * points at saying *that piece of work*. `usage-rules.ts`'s `OFFERED` and
+ * `LEVELS_START` are where that is decided; nothing on the server moved, so a
+ * ledger that was grouped by task before this change still has every token it
+ * had, counted under the workspace it was spent in.
  *
  * **Access is not a mode, and there is no gate.** Consumption has no role
  * check on the server: every read underneath is narrowed by `filed_within`,
@@ -42,8 +50,8 @@
  * changing the period sometimes does nothing, which is a lie about the
  * controls rather than a fact about quotas.
  *
- * The counterargument — a subscription at 91% is more urgent than which task
- * cost most — was weighed and rejected: urgency on this product has exactly
+ * The counterargument — a subscription at 91% is more urgent than which
+ * workspace cost most — was weighed and rejected: urgency on this product has exactly
  * one carrier and it is ember, which this screen may not use. Moving Limits up
  * to shout would be using position to do ember's job.
  */
@@ -76,6 +84,7 @@ import {
   GROUPS,
   GROUPS_MANY,
   METER_FILL,
+  OFFERED,
   RANGES,
   SEARCHABLE,
   SORTS,
@@ -152,10 +161,10 @@ function useDebounced<T>(value: T, ms: number) {
  * either had to remember the other. Three of them did, by accident rather
  * than by rule — the Group-by and Then-by menus only ever offer legal values,
  * and the swap is gated by `maySwap`. The fourth did not: the scope picker
- * forces the grouping to *task* when you narrow to one person, left the
- * second level alone, and turned *by person, then by task* into *by task,
- * then by task* — a pair the menu refuses to offer, with every row openable
- * and every one empty.
+ * forces the grouping away from *person* when you narrow to one person, left
+ * the second level alone, and turned *by person, then by workspace* into *by
+ * workspace, then by workspace* — a pair the menu refuses to offer, with
+ * every row openable and every one empty.
  *
  * This is the third time on this branch that a rule was enforced at one
  * entry point and reached through another, so it is not enforced at entry
@@ -375,12 +384,19 @@ export function Usage() {
                     setScope(s);
                     setPicking(null);
                     /* Grouping by person under a scope of one person is
-                       one row, so the ledger moves to tasks — and the second
-                       level goes with it where it named what the first level
-                       has just become. `moveLevels` is what makes that true
-                       rather than something this line has to remember. */
+                       one row, so the ledger moves to workspaces — and the
+                       second level goes with it where it named what the first
+                       level has just become. `moveLevels` is what makes that
+                       true rather than something this line has to remember.
+
+                       **It moved to tasks, and had to move with the rest.**
+                       This is the one place a grouping is chosen by this file
+                       rather than by somebody pressing a control, so leaving
+                       it would have put the ledger on a dimension the picker
+                       no longer offers — with no control on the page able to
+                       get you off it. */
                     if (s.kind !== "all" && group === "person") {
-                      moveLevels({ group: "task", then });
+                      moveLevels({ group: "workspace", then });
                     }
                     reset();
                   }}
@@ -573,7 +589,13 @@ function Reading({
       {/* The shape of the work, now that the tokens are all in the headline.
           Turns is not a column of its own — it is the unit everything else is
           counted in, so it reads better as how many a conversation took than
-          as a number beside them. */}
+          as a number beside them.
+
+          **Three tiles, and the fourth was Tasks.** It read *Nothing here was
+          started from a tracker* for anybody who had not connected one, which
+          is most installations and is the owner's own. `totals.tasks` still
+          comes back on the wire and is still counted; it is no longer drawn.
+          `.figures` is `flex-wrap`, so three is a row it already handles. */}
       <div className="figures">
         <Figure
           id="workspaces"
@@ -583,16 +605,6 @@ function Reading({
             totals && totals.workspaces !== totals.conversations
               ? `Holding ${plural(totals.conversations, "conversation")}.`
               : "One conversation each."
-          }
-        />
-        <Figure
-          id="tasks"
-          label="Tasks"
-          value={totals ? count(totals.tasks) : "—"}
-          note={
-            totals && totals.tasks === 0
-              ? "Nothing here was started from a tracker."
-              : "Worked on in this period."
           }
         />
         <Figure
@@ -1136,9 +1148,11 @@ export function Ledger({
             testId="usage-group-by"
             label="Group by"
             value={by}
-            options={(Object.keys(GROUPS) as GroupKey[])
-              .filter((k) => k !== then)
-              .map((k) => ({ value: k, label: `by ${GROUPS[k]}` }))}
+            /* `OFFERED` rather than `Object.keys(GROUPS)`: the vocabulary is
+               every dimension the server groups by, and the menu is the
+               subset anybody may ask for. They were the same list until the
+               tracker left — see `usage-rules.ts`. */
+            options={OFFERED.filter((k) => k !== then).map((k) => ({ value: k, label: `by ${GROUPS[k]}` }))}
             onChange={onGroup}
           />
           <Choose
@@ -1386,9 +1400,11 @@ function Line({
         </b>
         {!nested && (
           <s>
-            {/* The key, then the sentence — with air between them, or
-                `FIRE-412` and `9 workspaces` read as one word. */}
-            {g.key && by === "task" && <span className="mr-3.5 font-mono text-ui">{g.key}</span>}
+            {/* **The mono key went with the task grouping.** It drew
+                `FIRE-412` ahead of the sentence, spaced so that the key and
+                `9 workspaces` did not read as one word, and `task` was the
+                only grouping whose key was worth saying twice — every other
+                one puts its key in the name above. */}
             {detail(g, by)}
           </s>
         )}

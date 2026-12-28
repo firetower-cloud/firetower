@@ -25,7 +25,7 @@ import { Pop } from "~/ui/Pop";
  * What was missing was the pair having a name.
  *
  * **The trigger says the answer, not the question.** `aria-label` carries the
- * question, so a screen reader hears *"Group by, by task"* rather than a
+ * question, so a screen reader hears *"Group by, by workspace"* rather than a
  * button whose only accessible name is whatever it happens to be set to this
  * minute. That is also why there is no visible label beside it: a toolbar of
  * five `Label: value` pairs is twice the width and says nothing the value does

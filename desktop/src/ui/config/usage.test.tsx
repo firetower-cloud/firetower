@@ -95,8 +95,8 @@ describe("the containment checker, before it is trusted with the pane", () => {
 
   /** **The mutation this exists for**: the web's stacked ledger meter. */
   it("catches a hue on a ledger row's meter", () => {
-    const html = `<div data-testid="usage-pane"><span data-testid="usage-row-meter-FIRE-412"><i style="background:var(--color-series-2)"></i></span></div>`;
-    expect(escaped(html)).toEqual([["usage-pane", "usage-row-meter-FIRE-412"]]);
+    const html = `<div data-testid="usage-pane"><span data-testid="usage-row-meter-w_renderer"><i style="background:var(--color-series-2)"></i></span></div>`;
+    expect(escaped(html)).toEqual([["usage-pane", "usage-row-meter-w_renderer"]]);
   });
 
   it("catches one on an element with no id at all", () => {
@@ -249,11 +249,23 @@ const COLUMNS = Array.from({ length: 14 }, (_, i) => ({
   models: by(180_000 + i * 9_000),
 }));
 
+/**
+ * Four ledger rows, as workspaces.
+ *
+ * **They were tasks — `w_renderer` and its siblings — and the ledger opens on
+ * workspaces now.** Re-pointed rather than left: a fixture whose keys are
+ * issue identifiers under a heading reading *Where it went, by workspace* is
+ * a test that says one thing and asserts another, and the next person to read
+ * it cannot tell which half is stale.
+ *
+ * `turns` is set per row because a workspace's sub-line is its turns, where a
+ * task's was workspaces and conversations.
+ */
 const ROWS: Group[] = [
-  group({ key: "FIRE-412", name: "Bring the administration screens into the renderer", tokens: 214_000, workspaces: 9, conversations: 31 }),
-  group({ key: "FIRE-418", name: "Serve the renderer from the control plane’s root", tokens: 183_000 }),
-  // A task whose title did not come back, and work filed against no task.
-  group({ key: "FIRE-377", name: null, tokens: 94_000 }),
+  group({ key: "w_renderer", name: "Bring the administration screens into the renderer", tokens: 214_000, workspaces: 1, turns: 31 }),
+  group({ key: "w_serve-root", name: "Serve the renderer from the control plane’s root", tokens: 183_000 }),
+  // A workspace whose name did not come back, and spend filed against none.
+  group({ key: "w_unnamed", name: null, tokens: 94_000 }),
   group({ key: null, name: null, tokens: 61_000 }),
 ];
 
@@ -306,7 +318,11 @@ const COLLEAGUES = [{ id: "u_1", username: "kevin" }, { id: "u_2", username: "da
 /** The parameters the pane asks with, for the opening state of its controls. */
 function asks(over: Partial<Record<string, unknown>> = {}) {
   const { from, to } = periodOf("d14", new Date());
-  return { from, to, bucket: "day", group: "task", sort: "tokens", direction: "desc", limit: 25, ...over };
+  /* `workspace`, which is what `LEVELS_START` is since the tracker was taken
+     out of view. The pane's opening read is keyed by this, so a stale value
+     here would miss the cache and every assertion below would be made against
+     a settling pane rather than against the answer. */
+  return { from, to, bucket: "day", group: "workspace", sort: "tokens", direction: "desc", limit: 25, ...over };
 }
 
 type Seed = {
@@ -545,11 +561,20 @@ describe("the pane", () => {
     expect(draw({ answer: one })).not.toContain('data-testid="usage-key"');
   });
 
-  it("counts the four things the work was made of", () => {
+  /* **Three, and it was four.** The Tasks tile went with the tracker; its
+     note read *Nothing here was started from a tracker* for anybody who had
+     not connected one, which is most installations. `totals.tasks` still
+     comes back on the wire and is still in `TOTALS` below — it is no longer
+     drawn, which is what the fourth assertion here says.
+
+     **The name is re-pointed too.** A test called *the four things* whose
+     body checks three is the cheapest version of this repository's recurring
+     defect, and the figure count is exactly the kind of number that survives
+     one tile being swapped for another. */
+  it("counts the three things the work was made of", () => {
     const h = html();
     for (const [id, label] of [
       ["workspaces", "Workspaces"],
-      ["tasks", "Tasks"],
       ["conversations", "Conversations"],
       ["people", "People"],
     ]) {
@@ -557,6 +582,10 @@ describe("the pane", () => {
     }
     expect(subtree(h, "usage-figure-conversations")).toContain("1,284 turns, about 7.4 each.");
     expect(subtree(h, "usage-figure-workspaces")).toContain("Holding 173 conversations.");
+    /* The tile, the label and the sentence that only it said. */
+    expect(h).not.toContain('data-testid="usage-figure-tasks"');
+    expect(h).not.toContain(">Tasks<");
+    expect(h).not.toContain("Nothing here was started from a tracker.");
   });
 
   /** Said plainly, and **no agent is named** — which of them report is a
@@ -582,7 +611,7 @@ describe("the ledger", () => {
 
   it("says how it is cut, and in what", () => {
     const h = html();
-    expect(subtree(h, "usage-ledger-heading")).toContain("Where it went, by task");
+    expect(subtree(h, "usage-ledger-heading")).toContain("Where it went, by workspace");
     expect(subtree(h, "usage-ledger-note")).toContain("Billed tokens in this period.");
     // The web's three-column header strip is gone; the note replaces it.
     expect(h).not.toContain(">Tokens<");
@@ -596,17 +625,29 @@ describe("the ledger", () => {
       expect(h).toContain(`data-testid="usage-row-tokens-${id}"`);
       expect(h).toContain(`data-testid="usage-row-meter-${id}"`);
     }
-    expect(subtree(h, "usage-row-tokens-FIRE-412")).toContain("214K");
+    expect(subtree(h, "usage-row-tokens-w_renderer")).toContain("214K");
   });
 
-  /** A task with a key and no name is one whose title did not come back; a
-   *  task with neither is work that was not filed against one. */
+  /**
+   * A row the data could not name still says something and still wears the
+   * italic.
+   *
+   * **The task pair went with the grouping.** It said *Title unavailable* for
+   * a task whose title did not come back and *No task assigned* for work
+   * filed against none — two facts, told apart, and neither reachable now
+   * that `task` is not a grouping the pickers offer. A workspace always has a
+   * key, so the key is the name when the name is missing and `Unknown` is
+   * what is left when there is no key either.
+   */
   it("says why a row has no name, in italic", () => {
     const h = html();
-    const noTitle = subtree(h, "usage-row-name-FIRE-377");
-    expect(noTitle).toContain("Title unavailable");
+    const noTitle = subtree(h, "usage-row-name-w_unnamed");
+    expect(noTitle).toContain("w_unnamed");
     expect(noTitle).toContain("unnamed");
-    expect(subtree(h, "usage-row-name-none")).toContain("No task assigned");
+    expect(subtree(h, "usage-row-name-none")).toContain("Unknown");
+    /* And neither of the retired strings is anywhere on the pane. */
+    expect(h).not.toContain("No task assigned");
+    expect(h).not.toContain("Title unavailable");
   });
 
   /** A greyed control is how an interface says you are being withheld from,
@@ -624,8 +665,8 @@ describe("the ledger", () => {
     expect(sort).not.toContain("ASC");
   });
 
-  it("offers a find on task, and none on a grouping too short to need one", () => {
-    expect(subtree(html(), "usage-find-input")).toContain("Find a task");
+  it("offers a find on workspace, and none on a grouping too short to need one", () => {
+    expect(subtree(html(), "usage-find-input")).toContain("Find a workspace");
     const byModel = draw({
       answer: FULL,
       params: asks({ group: "model" }),
@@ -641,7 +682,7 @@ describe("the ledger", () => {
     };
     const h = draw({ answer: more });
     const rest = subtree(h, "usage-rest");
-    expect(rest).toContain("37 more tasks");
+    expect(rest).toContain("37 more workspaces");
     expect(rest).toContain("% of the period");
     // Not a row: no meter, no fill, nothing to set the scale by.
     expect(rest).not.toContain("data-testid=\"usage-row-meter");
@@ -714,7 +755,7 @@ const ledger = (over: Partial<Parameters<typeof Ledger>[0]> = {}) =>
       groups={ROWS}
       total={ROWS.length}
       periodTokens={TOTALS.tokens}
-      by="task"
+      by="workspace"
       then=""
       sort="tokens:desc"
       typed=""
@@ -748,7 +789,7 @@ describe("the ledger has nothing to paint a hue with", () => {
     for (const over of [
       {},
       { then: "model" as const, groups: [{ ...ROWS[0], children: kids }] },
-      { then: "model" as const, groups: [{ ...ROWS[0], children: kids }], open: "FIRE-412" },
+      { then: "model" as const, groups: [{ ...ROWS[0], children: kids }], open: "w_renderer" },
       { by: "model" as const },
       { rest: group({ key: null, tokens: 9_000 }), total: 41 },
     ]) {
@@ -767,7 +808,7 @@ describe("the ledger under a second level", () => {
 
   it("says both levels in its own heading", () => {
     expect(subtree(ledger({ then: "model" }), "usage-ledger-heading")).toContain(
-      "Where it went, by task and then by model",
+      "Where it went, by workspace and then by model",
     );
   });
 
@@ -775,11 +816,11 @@ describe("the ledger under a second level", () => {
    *  neither is drawn — let alone greyed — before there is one. */
   it("makes every row openable, and offers the swap", () => {
     const h = ledger({ then: "model", groups: withKids });
-    expect(h).toContain('data-testid="usage-row-chevron-FIRE-412"');
+    expect(h).toContain('data-testid="usage-row-chevron-w_renderer"');
     expect(h).toContain('data-testid="usage-swap-levels"');
     expect(h).toContain("Swap the two levels. The totals do not move.");
-    expect(subtree(h, "usage-row-FIRE-412")).toContain('aria-expanded="false"');
-    expect(subtree(h, "usage-row-FIRE-412")).toContain('role="button"');
+    expect(subtree(h, "usage-row-w_renderer")).toContain('aria-expanded="false"');
+    expect(subtree(h, "usage-row-w_renderer")).toContain('role="button"');
   });
 
   /**
@@ -788,20 +829,20 @@ describe("the ledger under a second level", () => {
    * every row — and the children are the models.
    */
   it("opens one row onto six children, and says what is left", () => {
-    const h = ledger({ then: "model", groups: withKids, open: "FIRE-412" });
-    const block = subtree(h, "usage-row-children-FIRE-412");
+    const h = ledger({ then: "model", groups: withKids, open: "w_renderer" });
+    const block = subtree(h, "usage-row-children-w_renderer");
     const childRows = block.match(/data-testid="usage-row-(?!name|meter|tokens|chevron|children)/g);
     expect(childRows ?? []).toHaveLength(6);
-    expect(subtree(h, "usage-row-children-more-FIRE-412")).toContain("2 more, not shown");
-    expect(subtree(h, "usage-row-FIRE-412")).toContain('aria-expanded="true"');
+    expect(subtree(h, "usage-row-children-more-w_renderer")).toContain("2 more, not shown");
+    expect(subtree(h, "usage-row-w_renderer")).toContain('aria-expanded="true"');
     // And the children's own meters are still one neutral length each.
     expect(block).not.toContain("--color-series-");
     expect(block).toContain("var(--color-dim)");
   });
 
   it("says plainly when a row has nothing under it", () => {
-    const h = ledger({ then: "model", groups: withKids, open: "FIRE-418" });
-    expect(subtree(h, "usage-row-children-none-FIRE-418")).toContain("Nothing to break this down by.");
+    const h = ledger({ then: "model", groups: withKids, open: "w_serve-root" });
+    expect(subtree(h, "usage-row-children-none-w_serve-root")).toContain("Nothing to break this down by.");
   });
 
   /** Directory is a place, not a thing that happens inside another row. */
@@ -823,8 +864,8 @@ describe("the ledger under a second level", () => {
     expect(ledger({ by: "directory", then: "person" })).not.toContain('data-testid="usage-swap-levels"');
     expect(ledger({ by: "directory", then: "person" })).not.toContain("disabled");
     // And it is still offered everywhere the swapped pair is legal.
-    expect(ledger({ by: "task", then: "person" })).toContain('data-testid="usage-swap-levels"');
-    expect(ledger({ by: "person", then: "task" })).toContain('data-testid="usage-swap-levels"');
+    expect(ledger({ by: "workspace", then: "person" })).toContain('data-testid="usage-swap-levels"');
+    expect(ledger({ by: "person", then: "workspace" })).toContain('data-testid="usage-swap-levels"');
   });
 });
 
@@ -843,7 +884,7 @@ describe("the ledger when a search matched nothing", () => {
     // The ledger's heading and its controls stay — it is the list that is
     // empty, not the section.
     expect(h).toContain('data-testid="usage-ledger-heading"');
-    expect(h).not.toContain('data-testid="usage-row-FIRE-412"');
+    expect(h).not.toContain('data-testid="usage-row-w_renderer"');
   });
 });
 
@@ -862,9 +903,20 @@ describe("the ledger's grouping", () => {
     expect(ledger({ by: "person" })).not.toContain('data-testid="usage-find"');
   });
 
-  /** The breadth pair takes the grouping's own noun. */
+  /**
+   * The breadth pair takes the grouping's own noun.
+   *
+   * **Both halves, re-pointed, because the pair is the test.** One of them
+   * alone passes against a `BREADTH` map that returns one constant for
+   * everything; what this proves is that the noun *changes*, not which noun
+   * it is. The task half was `by: "task"` and is `by: "workspace"`.
+   *
+   * **Person still says *tasks*, and it is asserted rather than tolerated.**
+   * The server orders this sort by `COUNT(DISTINCT c.task_key)`, so the word
+   * names what is actually counted; changing it here while the control plane
+   * has not changed would be a label agreeing with nothing. See `BREADTH`. */
   it("renames the breadth sort per grouping", () => {
-    expect(ledger({ by: "task", sort: "breadth:desc" })).toContain("most workspaces first");
+    expect(ledger({ by: "workspace", sort: "breadth:desc" })).toContain("most turns first");
     expect(ledger({ by: "person", sort: "breadth:desc" })).toContain("most tasks first");
   });
 
@@ -891,7 +943,7 @@ describe("what the pane asks the server for", () => {
       from: periodOf("d14", new Date()).from,
       to: periodOf("d14", new Date()).to,
       bucket: "day",
-      group: "task",
+      group: "workspace",
       sort: "tokens",
       direction: "desc",
       limit: 25,
@@ -921,19 +973,19 @@ describe("what the pane asks the server for", () => {
   it("draws nothing from an answer filed under another period", () => {
     const h = draw({ answer: FULL, params: asks({ bucket: "week", from: "2020-01-01T00:00:00.000Z" }) });
     expect(h).toContain('data-testid="usage-settling"');
-    expect(h).not.toContain('data-testid="usage-row-FIRE-412"');
+    expect(h).not.toContain('data-testid="usage-row-w_renderer"');
   });
 
   it("draws nothing from an answer filed under another scope", () => {
     const h = draw({ answer: FULL, params: asks({ person: "me" }) });
     expect(h).toContain('data-testid="usage-settling"');
-    expect(h).not.toContain('data-testid="usage-row-FIRE-412"');
+    expect(h).not.toContain('data-testid="usage-row-w_renderer"');
   });
 
   it("draws nothing from an answer filed under a search it is not making", () => {
     const h = draw({ answer: FULL, params: asks({ find: "renderer" }) });
     expect(h).toContain('data-testid="usage-settling"');
-    expect(h).not.toContain('data-testid="usage-row-FIRE-412"');
+    expect(h).not.toContain('data-testid="usage-row-w_renderer"');
   });
 
   /** The reading and the ledger both come off the one read, so both follow. */
@@ -947,9 +999,9 @@ describe("what the pane asks the server for", () => {
     };
     const h = draw({ answer: quiet });
     expect(subtree(h, "usage-total")).toContain("11K");
-    expect(h).toContain('data-testid="usage-row-FIRE-412"');
-    expect(h).not.toContain('data-testid="usage-row-FIRE-418"');
-    expect(draw({ answer: FULL })).toContain('data-testid="usage-row-FIRE-418"');
+    expect(h).toContain('data-testid="usage-row-w_renderer"');
+    expect(h).not.toContain('data-testid="usage-row-w_serve-root"');
+    expect(draw({ answer: FULL })).toContain('data-testid="usage-row-w_serve-root"');
   });
 });
 
@@ -1035,12 +1087,12 @@ describe("the states", () => {
     const one: Consumption = {
       totals: { ...TOTALS, tokens: 1_000, workspaces: 1, conversations: 1, tasks: 1, people: 1, turns: 1, rows: 1, unreportedTurns: 0 },
       series: [{ start: COLUMNS[0].start, models: [{ model: MODELS[0], tokens: 1_000 }] }],
-      groups: [group({ key: "FIRE-412", name: "The first one", tokens: 1_000, models: [{ model: MODELS[0], tokens: 1_000 }] })],
+      groups: [group({ key: "w_renderer", name: "The first one", tokens: 1_000, models: [{ model: MODELS[0], tokens: 1_000 }] })],
       groupCount: 1,
     };
     const h = draw({ answer: one });
     expect(h).toContain('data-testid="usage-chart"');
-    expect(h).toContain('data-testid="usage-row-FIRE-412"');
+    expect(h).toContain('data-testid="usage-row-w_renderer"');
     // No key: one hue mapping one name is not a key.
     expect(h).not.toContain('data-testid="usage-key"');
     expect(subtree(h, "usage-figure-people")).toContain("Ran an agent in this period.");
@@ -1163,7 +1215,7 @@ describe("a read in flight", () => {
     const h = draw({ answer: FULL, fetching: true });
     expect(h).toContain('data-testid="usage-settling"');
     // The ledger keeps the previous rows, visibly stale.
-    expect(h).toContain('data-testid="usage-row-FIRE-412"');
+    expect(h).toContain('data-testid="usage-row-w_renderer"');
     expect(h).toContain("dimmed");
   });
 

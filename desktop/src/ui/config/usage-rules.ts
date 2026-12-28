@@ -127,6 +127,18 @@ export const RANGES = {
 
 export type RangeKey = keyof typeof RANGES;
 
+/**
+ * Every dimension the ledger can be cut by, and what one of it is called.
+ *
+ * **This is the vocabulary, not the menu.** The two were the same list until
+ * the tracker stopped being visible, and `Object.keys(GROUPS)` was standing in
+ * for *what may the picker offer* on the strength of them agreeing. They do
+ * not agree any more: `task` is still a dimension the server groups by and
+ * still has a word for itself, and it is not something anybody can ask for
+ * here. `OFFERED` below is the menu; this stays total so that a `by` arriving
+ * from anywhere — an older build, a reply already in flight — still has a noun
+ * rather than composing `Where it went, by undefined`.
+ */
 export const GROUPS = {
   task: "task",
   agent: "agent",
@@ -139,6 +151,26 @@ export const GROUPS = {
 } as const;
 
 export type GroupKey = keyof typeof GROUPS;
+
+/**
+ * The dimensions the two pickers offer, in the order they are drawn.
+ *
+ * **`task` is absent, and that is the whole of what the Usage page gave up.**
+ * The tracker was taken out of the product — see `ui/destinations.ts` — and a
+ * grouping nobody can start work from is a column that is empty on every row
+ * of an installation that never connected one. Everything the screenshot
+ * named went with it rather than being hidden one at a time: the *by task*
+ * option here, the *Find a task* box, *No task assigned*, the *Where it went,
+ * by task* heading, and the Tasks figure tile. Each of the first four is
+ * composed from `GROUPS[by]`, so they are gone because there is no `by` that
+ * reaches them.
+ *
+ * **Nothing on the server moved.** `/consumption?group=task` still answers,
+ * `task_key` is still written, and an older copy of this client still draws
+ * the ledger by task against this control plane. The spend already recorded
+ * against a task is still counted — it is grouped under its workspace instead.
+ */
+export const OFFERED: GroupKey[] = (Object.keys(GROUPS) as GroupKey[]).filter((k) => k !== "task");
 
 /**
  * What more than one of a thing is called.
@@ -158,7 +190,20 @@ export const GROUPS_MANY: Record<GroupKey, string> = {
   workspace: "workspaces",
 };
 
-/** What "breadth" counts, for each way of grouping. */
+/**
+ * What "breadth" counts, for each way of grouping.
+ *
+ * **Three of these still say *tasks*, and they are correct.** `sortSay` turns
+ * them into *most tasks first*, and the server orders that sort by
+ * `COUNT(DISTINCT c.task_key)` — so the noun is what is actually being
+ * counted. Renaming it to *workspaces* while the control plane still sorts by
+ * the task key would be a label standing in for a question it no longer
+ * agrees with, which is a worse defect than the word being here.
+ *
+ * Changing it is the server's half of the removal and is specified there. The
+ * owner has this on the record: *"This system will still be visible in the
+ * usage tracking, etc. But I don't mind for now."*
+ */
 export const BREADTH: Record<GroupKey, string> = {
   task: "workspaces",
   person: "tasks",
@@ -170,8 +215,13 @@ export const BREADTH: Record<GroupKey, string> = {
   workspace: "turns",
 };
 
-/** Where a list is long enough that finding beats ranking. */
-export const SEARCHABLE: GroupKey[] = ["task", "workspace"];
+/**
+ * Where a list is long enough that finding beats ranking.
+ *
+ * One, since the tracker went. It was the pair, and workspace is the half that
+ * was never NULL — which is also why it is what the ledger opens on.
+ */
+export const SEARCHABLE: GroupKey[] = ["workspace"];
 
 /** The two levels the ledger is cut by. */
 export type Levels = { group: GroupKey; then: GroupKey | "" };
@@ -185,8 +235,17 @@ export type Levels = { group: GroupKey; then: GroupKey | "" };
  * which is why the controls are only asserted from legal ones: an illegal
  * start is a state the product cannot be in, and testing it would be testing
  * a precondition rather than the rule.
+ *
+ * **It opened on `task` and opens on `workspace`.** Opening on a dimension the
+ * picker no longer offers would be a worse bug than the one being fixed — the
+ * heading would name it, the find box would name it, and no control on the
+ * page could get you off it. Workspace answers the same question *what did
+ * this piece of work cost me* and is the one dimension that is never empty:
+ * `consumption_events.workspace_id` is `not null`, where the column this used
+ * to name is NULL on every row of an installation that never connected a
+ * tracker. That was the owner's complaint, so the replacement cannot have it.
  */
-export const LEVELS_START: Levels = { group: "task", then: "" };
+export const LEVELS_START: Levels = { group: "workspace", then: "" };
 
 /**
  * Which second levels a first level may be cut by.
@@ -198,7 +257,7 @@ export const LEVELS_START: Levels = { group: "task", then: "" };
  * twice while the heading claims a breakdown and every row opens on nothing.
  */
 export function thenOptions(group: GroupKey): GroupKey[] {
-  return (Object.keys(GROUPS) as GroupKey[]).filter((k) => k !== group && k !== "directory");
+  return OFFERED.filter((k) => k !== group && k !== "directory");
 }
 
 /**
@@ -206,11 +265,11 @@ export function thenOptions(group: GroupKey): GroupKey[] {
  *
  * **The single question every control asks**, rather than a guard per
  * control. Three of them were protected only by their own menu's option list
- * and the fourth — the scope picker, which forces the grouping to *task* when
- * you narrow to one person — had nothing, so *by person, then by task*
- * narrowed to Dana became *by task, then by task*: a pair the Then-by menu
- * does not offer, with no way back to a legal one, every row openable and
- * every one of them empty.
+ * and the fourth — the scope picker, which forces the grouping away from
+ * *person* when you narrow to one person — had nothing, so *by person, then
+ * by workspace* narrowed to Dana became *by workspace, then by workspace*: a
+ * pair the Then-by menu does not offer, with no way back to a legal one,
+ * every row openable and every one of them empty.
  *
  * That is the third time on this branch that a rule was enforced at one
  * entry point and reached through another. So it is not enforced at entry
@@ -264,9 +323,9 @@ export function maySwap(group: GroupKey, then: GroupKey | ""): boolean {
  * which one won — the menu's *most recent* beside the pill's `ASC` is a
  * control arguing with itself.
  *
- * `__` is where the breadth pair takes the grouping's own noun, because a task
- * sprawling across worktrees and a model reaching people are both breadth and
- * neither is the other's column.
+ * `__` is where the breadth pair takes the grouping's own noun, because a
+ * workspace's turns and a model reaching people are both breadth and neither
+ * is the other's column.
  */
 export const SORTS = [
   { key: "tokens:desc", says: "most tokens first" },
@@ -463,29 +522,42 @@ export function readState(q: {
 /** The sub-line under a row, in the terms that dimension is actually about. */
 export function detail(g: Group, by: GroupKey): string {
   switch (by) {
-    case "task":
-      return `${plural(g.workspaces, "workspace")}, ${plural(g.conversations, "conversation")}`;
+    /* **`g.workspaces` where this read `g.tasks`**, for person and for the
+       default arm. It is a substitution rather than a relabelling: both counts
+       come back on every row from one query — `COUNT(DISTINCT c.workspace_id)`
+       beside `COUNT(DISTINCT c.task_key)` — so this picks which true number to
+       say rather than putting a new word on the old one. The one it now says
+       is the one that is never zero: `workspace_id` is `not null`, and on an
+       installation that never connected a tracker every row of this read
+       *0 tasks*.
+
+       `case "task"` went with it. It is unreachable — `OFFERED` does not
+       carry `task` — and leaving an arm that cannot be taken is the half of
+       this removal that rots. The default arm answers if a `by` ever arrives
+       from somewhere this screen does not control. */
     case "person":
-      return `${plural(g.tasks, "task")}, ${plural(g.conversations, "conversation")}`;
+      return `${plural(g.workspaces, "workspace")}, ${plural(g.conversations, "conversation")}`;
     case "model":
     case "subscription":
       return `${plural(g.people, "person", "people")}, ${plural(g.turns, "turn")}`;
     case "workspace":
       return plural(g.turns, "turn");
     default:
-      return `${plural(g.tasks, "task")}, ${plural(g.people, "person", "people")}`;
+      return `${plural(g.workspaces, "workspace")}, ${plural(g.people, "person", "people")}`;
   }
 }
 
 /**
  * What to call a row the data could not name.
  *
- * A task with a key and no name is one whose title did not come back; a task
- * with neither is work that was not filed against one. They are different
- * facts and the page says which.
+ * **The task pair has gone and was not replaced.** It said *Title
+ * unavailable* for a task whose title did not come back and *No task
+ * assigned* for work that was not filed against one — two different facts,
+ * worth telling apart, and neither reachable now that `task` is not a
+ * grouping anybody can ask for. Nothing else on the ledger has that shape: a
+ * workspace always has a key, and a missing one is `Unknown` either way.
  */
 export function unnamed(g: Group, by: GroupKey): string {
-  if (by === "task") return g.key ? "Title unavailable" : "No task assigned";
   if (by === "subscription") return "No subscription";
   return g.key ?? "Unknown";
 }

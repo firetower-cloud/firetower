@@ -32,7 +32,6 @@ import { Machines } from "~/ui/config/Machines";
 import { Repos } from "~/ui/config/Repos";
 import { Environments } from "~/ui/config/environments/Environments";
 import { GitHosts } from "~/ui/config/GitHosts";
-import { Trackers } from "~/ui/config/Trackers";
 import { Agents } from "~/ui/config/Agents";
 import { Library } from "~/ui/config/Library";
 import { Roles } from "~/ui/config/Roles";
@@ -154,8 +153,14 @@ function Pane({ at, open }: { at: string; open: string | null }) {
       return <Environments open={open} />;
     case "git-hosts":
       return <GitHosts live />;
-    case "trackers":
-      return <Trackers live />;
+    /* **No `trackers` arm, and its absence is enforced rather than noticed.**
+       `configuration-panes.test.ts` reads this switch both ways: a pane in
+       `PANES` with no case fails, and a case no index lists fails too. The
+       pane left the index when the tracker stopped being visible, so the arm
+       had to leave with it — a screen with no row is the Vault bug `panes.ts`
+       keeps the paragraph about. `Trackers.tsx` itself is untouched and
+       unrendered; `/configuration/trackers` lands on Git hosts, through
+       `MOVED`. */
     case "machines":
       return <Machines live open={open} />;
     case "agents":

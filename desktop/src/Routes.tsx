@@ -8,7 +8,6 @@
  * same fleet without one of them being a smaller copy of the other.
  */
 import { Home } from "~/ui/Home";
-import { TasksPage } from "~/ui/TasksPage";
 import { ArtifactsPage } from "~/ui/ArtifactsPage";
 import { ProjectsPage } from "~/ui/projects/ProjectsPage";
 import { ProjectPage } from "~/ui/projects/ProjectPage";
@@ -31,7 +30,14 @@ export function Routes({ backend, onSwitch, onForgot }: { backend: Backend; onSw
      app itself has handed out — it just lands on the screen that took the
      job over. */
   if (path.startsWith("/new")) return <Home backend={backend} onSwitch={onSwitch} />;
-  if (path.startsWith("/tasks")) return <TasksPage backend={backend} />;
+  /* **`/tasks` has no screen any more and is deliberately not listed.** The
+     tracker's browser was taken out of the product — `destinations.ts` carries
+     the owner's words and what stayed behind it — so the address falls off the
+     end of this function and lands on the Dashboard, the same way `/new` lands
+     on the composer. It is in histories and in links this app handed out, so
+     landing somewhere beats a blank screen. Nothing on the server went with
+     it: `/api/v1/tasks` still answers, and an older copy of this client still
+     draws the page from it. */
   /* `startsWith` matched `/artifacts/a_1` and rendered the library, so a
      link that named an artifact opened the list of them. The id is read
      here and the page opens it. */

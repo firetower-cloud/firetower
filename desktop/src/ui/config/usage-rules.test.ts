@@ -18,6 +18,7 @@ import {
   BREADTH,
   GROUPS,
   METER_FILL,
+  OFFERED,
   RANGES,
   SEARCHABLE,
   SERIES_FRAMES,
@@ -390,16 +391,27 @@ const row = (g: Partial<Group>): Group =>
 
 describe("a ledger row", () => {
   /**
-   * A task with a key and no name is one whose title did not come back; a
-   * task with neither is work that was not filed against one. Two different
-   * facts, and the row says which.
+   * **The task pair has gone from here because it has gone from `unnamed`.**
+   * It said *Title unavailable* for a task whose title did not come back and
+   * *No task assigned* for work filed against none — two facts worth telling
+   * apart, and neither reachable now that `task` is not a grouping the
+   * pickers offer. Asserting them against a `by` nothing can produce would be
+   * a test holding the only remaining copy of a removed string.
+   *
+   * **Subscription is the surviving case and carries the point.** The
+   * assertion that matters is that a dimension can still say *why* rather
+   * than falling to `Unknown`, so the shape is checked by the one dimension
+   * that still does it rather than by the one that used to do it twice.
    */
   it("says why it has no name, rather than saying nothing", () => {
-    expect(unnamed(row({ key: "FIRE-377" }), "task")).toBe("Title unavailable");
-    expect(unnamed(row({}), "task")).toBe("No task assigned");
     expect(unnamed(row({}), "subscription")).toBe("No subscription");
     expect(unnamed(row({}), "model")).toBe("Unknown");
     expect(unnamed(row({ key: "gpt-5.1-codex" }), "model")).toBe("gpt-5.1-codex");
+    /* And no grouping anybody can ask for says anything about a task. */
+    for (const by of OFFERED) {
+      expect(unnamed(row({}), by)).not.toContain("task");
+      expect(unnamed(row({ key: "FIRE-377" }), by)).not.toContain("task");
+    }
   });
 
   /** A row filed against nothing is a real row and is named `none`. */
@@ -409,14 +421,29 @@ describe("a ledger row", () => {
     expect(rowKey(row({ key: null }))).toBe("none");
   });
 
+  /**
+   * **Person and the default arm read `workspaces` where they read `tasks`.**
+   * Both counts come back on every row from the one detail query, so this is
+   * a choice of which true number to say rather than a relabelling — and the
+   * one chosen is the one that is never zero, where the task count was zero
+   * on every row of an installation that never connected a tracker.
+   *
+   * The rows are given both counts deliberately. Reading `workspaces` while
+   * `tasks` is set to something different is what makes the substitution
+   * provable: a revert to `g.tasks` fails here rather than passing on two
+   * numbers that happened to agree.
+   */
   it("describes itself in the terms its dimension is about", () => {
-    expect(detail(row({ workspaces: 9, conversations: 31 }), "task")).toBe(
+    expect(detail(row({ workspaces: 9, tasks: 4, conversations: 31 }), "person")).toBe(
       "9 workspaces, 31 conversations",
     );
-    expect(detail(row({ tasks: 4, conversations: 12 }), "person")).toBe("4 tasks, 12 conversations");
     expect(detail(row({ people: 1, turns: 7 }), "model")).toBe("1 person, 7 turns");
     expect(detail(row({ turns: 2 }), "workspace")).toBe("2 turns");
-    expect(detail(row({ tasks: 3, people: 2 }), "repository")).toBe("3 tasks, 2 people");
+    expect(detail(row({ workspaces: 3, tasks: 8, people: 2 }), "repository")).toBe("3 workspaces, 2 people");
+    /* And no grouping anybody can ask for counts in tasks. */
+    for (const by of OFFERED) {
+      expect(detail(row({ workspaces: 2, tasks: 5, conversations: 3, people: 4, turns: 6 }), by)).not.toContain("task");
+    }
   });
 
   /**
@@ -470,29 +497,58 @@ describe("the sort, as one sentence", () => {
   /** Eight sentences, and no ALL-CAPS anywhere in any of them. */
   it("offers eight, and none of them shouts", () => {
     expect(SORTS).toHaveLength(8);
-    for (const s of SORTS) {
-      const said = sortSay(s.key, "task");
-      expect(said).not.toMatch(/\b[A-Z]{2,}\b/);
-      expect(said).not.toContain("__");
+    /* Asked of every grouping a control can reach rather than of one, which
+       is what it was: `__` is filled from the grouping, so one grouping only
+       proves one substitution. */
+    for (const by of OFFERED) {
+      for (const s of SORTS) {
+        const said = sortSay(s.key, by);
+        expect(said).not.toMatch(/\b[A-Z]{2,}\b/);
+        expect(said).not.toContain("__");
+      }
     }
   });
 
   /**
-   * The breadth pair is the one that changes with the grouping: a task
-   * sprawling across worktrees and a model reaching people are both breadth,
-   * and neither is the other's column.
+   * The breadth pair is the one that changes with the grouping: a workspace's
+   * turns and a model reaching people are both breadth, and neither is the
+   * other's column.
+   *
+   * **Person still says *tasks*, and that is checked rather than tolerated.**
+   * The server orders this sort by `COUNT(DISTINCT c.task_key)`, so the noun
+   * is what is actually being counted; renaming it to *workspaces* while the
+   * control plane sorts by the task key would be a label standing in for a
+   * question it no longer agrees with. The word survives the tracker leaving
+   * the product because the column it names has not left the ledger — see
+   * `BREADTH` in `usage-rules.ts`. It is asserted here so that the day the
+   * server's half lands, this fails and is changed deliberately rather than
+   * drifting into a sort control that names a column nobody orders by.
+   *
+   * **And the nouns differ from each other**, which is the assertion a single
+   * grouping cannot make: one `BREADTH` map returning one constant for
+   * everything would pass every per-grouping check taken alone.
    */
   it("names what breadth counts, per grouping", () => {
-    expect(sortSay("breadth:desc", "task")).toBe("most workspaces first");
+    expect(sortSay("breadth:desc", "workspace")).toBe("most turns first");
     expect(sortSay("breadth:asc", "person")).toBe("fewest tasks first");
     expect(sortSay("breadth:desc", "model")).toBe("most people first");
-    expect(sortSay("tokens:desc", "task")).toBe("most tokens first");
-    expect(sortSay("name:asc", "task")).toBe("A to Z");
+    expect(sortSay("tokens:desc", "workspace")).toBe("most tokens first");
+    expect(sortSay("name:asc", "workspace")).toBe("A to Z");
+    expect(new Set(OFFERED.map((by) => sortSay("breadth:desc", by))).size).toBeGreaterThan(1);
   });
 
-  /** Every grouping has a word for it, or the sentence comes out broken. */
+  /**
+   * Every grouping has a word for it, or the sentence comes out broken.
+   *
+   * **Over `GROUPS` rather than over `OFFERED`, deliberately.** `GROUPS` is
+   * the vocabulary and is wider than the menu since the tracker left: `task`
+   * is still a dimension the server groups by, and a `by` arriving from
+   * anywhere this screen does not control must still compose a sentence
+   * rather than *most undefined first*.
+   */
   it("has a breadth noun for every way of grouping", () => {
     for (const k of Object.keys(GROUPS)) expect(BREADTH[k as keyof typeof BREADTH]).toBeTruthy();
+    expect(Object.keys(GROUPS).length).toBeGreaterThan(OFFERED.length);
   });
 
   it("is two query parameters wearing one label", () => {
@@ -568,8 +624,10 @@ const MOVERS: Record<string, (at: Levels) => Levels> = {
   "then-by menu": (at) => levelsAfter({ group: at.group, then: "model" }),
   /* Only drawn where the swapped pair is offerable, and clamped even so. */
   swap: (at) => (maySwap(at.group, at.then) ? levelsAfter({ group: at.then as GroupKey, then: at.group }) : at),
-  /* Narrowing the scope to one person forces the grouping to task. */
-  "scope picker": (at) => (at.group === "person" ? levelsAfter({ group: "task", then: at.then }) : at),
+  /* Narrowing the scope to one person forces the grouping off person. It
+     forced it to `task` until the tracker was taken out of view; `Usage.tsx`
+     is the one copy of that decision and this mirrors it. */
+  "scope picker": (at) => (at.group === "person" ? levelsAfter({ group: "workspace", then: at.then }) : at),
 };
 
 describe("every control leaves the two levels offerable", () => {
@@ -582,14 +640,19 @@ describe("every control leaves the two levels offerable", () => {
 
   /**
    * **The one that broke, spelled out**, because a property over every pair
-   * is easy to read past: *by person, then by task*, narrowed to one person,
-   * became *by task, then by task* — which the menu does not offer, and
-   * which the server drops, so the heading promised a breakdown every row
-   * then opened on nothing.
+   * is easy to read past: *by person, then by workspace*, narrowed to one
+   * person, becomes *by workspace, then by workspace* — which the menu does
+   * not offer, and which the server drops, so the heading promised a
+   * breakdown every row then opened on nothing.
+   *
+   * It was written with `task` on both sides, because `task` was what the
+   * scope picker forced. The bug is the picker's forced grouping colliding
+   * with whatever the second level already was, so it moved to the dimension
+   * the picker forces now rather than being deleted with the old one.
    */
   it("drops a second level that names what the first has just become", () => {
-    expect(MOVERS["scope picker"]({ group: "person", then: "task" })).toEqual({
-      group: "task",
+    expect(MOVERS["scope picker"]({ group: "person", then: "workspace" })).toEqual({
+      group: "workspace",
       then: "",
     });
   });
@@ -597,7 +660,7 @@ describe("every control leaves the two levels offerable", () => {
   /** And a second level the new grouping *can* be cut by survives. */
   it("keeps a second level the new grouping can still be cut by", () => {
     expect(MOVERS["scope picker"]({ group: "person", then: "model" })).toEqual({
-      group: "task",
+      group: "workspace",
       then: "model",
     });
   });
@@ -619,9 +682,16 @@ describe("the two levels", () => {
   /** The base of the induction the controls are asserted under: the pane
    *  opens on a pair it would offer, so no control ever starts from one it
    *  would not. */
+  /* **And on a grouping the pickers actually offer**, which the first half
+     cannot say: `offerable` is about the *pair*, and a grouping absent from
+     the Group-by menu makes an offerable pair all the same. Opening on one
+     would leave the heading and the find box naming a dimension with no
+     control on the page able to get you off it — which is what would have
+     happened here if `LEVELS_START` had been left on `task`. */
   it("opens on a pair it would offer", () => {
     expect(offerable(LEVELS_START)).toBe(true);
-    expect(LEVELS_START).toEqual({ group: "task", then: "" });
+    expect(LEVELS_START).toEqual({ group: "workspace", then: "" });
+    expect(OFFERED).toContain(LEVELS_START.group);
   });
 
   /** A legal pair is passed through untouched — clamping is not rewriting. */
@@ -642,7 +712,14 @@ describe("the two levels", () => {
       expect(thenOptions(k)).not.toContain(k);
       expect(thenOptions(k).length).toBeGreaterThan(0);
     }
-    expect(thenOptions("task")).toContain("model");
+    expect(thenOptions("person")).toContain("model");
+    /* **And never task, under anything.** The Then-by menu is built from the
+       same list as the Group-by menu, so a dimension taken out of one is out
+       of the other — a second level nobody can reach from a first is the
+       half of this that is easy to forget. */
+    for (const k of Object.keys(GROUPS) as (keyof typeof GROUPS)[]) {
+      expect(thenOptions(k)).not.toContain("task");
+    }
   });
 
   /**
@@ -652,17 +729,17 @@ describe("the two levels", () => {
    */
   it("is not swappable into a pair the menu would not offer", () => {
     expect(maySwap("directory", "person")).toBe(false);
-    expect(maySwap("directory", "task")).toBe(false);
+    expect(maySwap("directory", "workspace")).toBe(false);
   });
 
   it("is swappable wherever the swapped pair is one somebody could build", () => {
-    expect(maySwap("task", "model")).toBe(true);
-    expect(maySwap("person", "task")).toBe(true);
+    expect(maySwap("workspace", "model")).toBe(true);
+    expect(maySwap("person", "repository")).toBe(true);
   });
 
   /** And there is nothing to swap without a second level. */
   it("is not swappable with one level", () => {
-    expect(maySwap("task", "")).toBe(false);
+    expect(maySwap("workspace", "")).toBe(false);
   });
 
   /**
@@ -749,9 +826,19 @@ describe("the scope", () => {
     expect(none.people).toHaveLength(0);
   });
 
-  /** Finding beats ranking on the two lists long enough to need it. */
-  it("offers a search on task and workspace only", () => {
-    expect(SEARCHABLE).toEqual(["task", "workspace"]);
+  /**
+   * Finding beats ranking on the list long enough to need it.
+   *
+   * **It was the pair and is one.** `task` went with the tracker, and
+   * workspace is the half that was never NULL — which is why it is also what
+   * the ledger opens on. The negative half is the one that matters: a
+   * `Find a task` box reappearing is the sharpest single sign the removal
+   * came undone, because it is the control that names the dimension in the
+   * placeholder a person reads.
+   */
+  it("offers a search on workspace only", () => {
+    expect(SEARCHABLE).toEqual(["workspace"]);
+    expect(SEARCHABLE).not.toContain("task");
   });
 });
 
@@ -759,9 +846,14 @@ describe("the scope", () => {
 
 describe("what the controls ask the server for", () => {
   const now = new Date(2026, 10, 26, 12);
+  /* **`workspace`, where this said `task`.** The describe is about the
+     request the *controls* add up to, so it has to start from a grouping the
+     controls can produce: asking what the pane sends while grouped by a
+     dimension the Group-by menu does not offer is a request nothing on the
+     page can make. */
   const base = {
     range: "d14" as const,
-    group: "task" as const,
+    group: "workspace" as const,
     then: "" as const,
     scope: { kind: "all" } as const,
     sort: "tokens:desc" as SortKey,
@@ -780,7 +872,7 @@ describe("what the controls ask the server for", () => {
     expect(consumptionAsk(base)).toEqual({
       ...periodOf("d14", now),
       bucket: "day",
-      group: "task",
+      group: "workspace",
       sort: "tokens",
       direction: "desc",
       limit: 25,
@@ -836,7 +928,7 @@ describe("what the controls ask the server for", () => {
   /** A second level equal to the first cuts nothing, so it is not sent. */
   it("sends a second level only where it is a different one", () => {
     expect(consumptionAsk({ ...base, then: "model" }).then).toBe("model");
-    expect(consumptionAsk({ ...base, then: "task" })).not.toHaveProperty("then");
+    expect(consumptionAsk({ ...base, then: "workspace" })).not.toHaveProperty("then");
     expect(consumptionAsk(base)).not.toHaveProperty("then");
   });
 

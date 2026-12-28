@@ -20,8 +20,15 @@
  * and the send button all pushed the form, so the modal was not an edge case
  * — it was the whole start flow wearing a composer as a façade. Every control
  * on this box now resolves in place and the send button creates the session.
- * `(tabs)/tasks.tsx` is the one thing that still opens the form, which is what
- * the form is now for.
+ *
+ * **Nothing links to it from anywhere now.** `(tabs)/tasks.tsx` was the one
+ * thing that still opened the form, and the Tasks tab has gone — the task
+ * tracker was taken out of view on every client, which `(tabs)/_layout.tsx`
+ * carries in full. The form is kept rather than deleted, like the tab's own
+ * screen and like the desk's: this is a removal of doors, and the route still
+ * answers for an address somebody typed or a notification somebody kept. What
+ * it is *for* is the question the tracker's full removal settles, and that is
+ * specified separately.
  *
  * ## Where the shelf ends and the picks begin
  *
