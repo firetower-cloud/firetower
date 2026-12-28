@@ -1323,6 +1323,7 @@ mod tests {
                     name: "Acme".into(),
                     description: None,
                     directory_id: None,
+                    environment_id: None,
                 },
             )
             .await

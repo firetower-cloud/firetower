@@ -40,6 +40,7 @@ import { WhoCanAccess } from "~/ui/Sharing";
 import { Blank, Group, Section } from "~/ui/config/bits";
 import { COPY } from "~/ui/projects/copy";
 import { ProjectForm, type Draft } from "~/ui/projects/ProjectForm";
+import { useProjectEnvironments, withoutEnvironment } from "~/ui/projects/environment";
 
 export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
   const cache = useQueryClient();
@@ -52,6 +53,7 @@ export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
   const remove = useDeleteProject();
   const create = useCreateProject();
   const change = useChangeProject();
+  const environments = useProjectEnvironments();
 
   /**
    * The one being edited, or `null` for nobody. **Making a new one is not
@@ -86,9 +88,16 @@ export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
 
   const save = async (draft: Draft) => {
     if (editing) {
-      await change.mutateAsync({ id: editing.id, data: draft });
+      /* Two routes, because they are two acts — see `environment.ts`. The
+         rename goes through `change`, which has never carried a pointer, and
+         the pointer goes through `select`/`deselect`. */
+      await change.mutateAsync({ id: editing.id, data: withoutEnvironment(draft) });
+      await environments.point(editing.id, editing.environmentId ?? null, draft.environmentId);
     } else {
-      await create.mutateAsync({ data: draft });
+      /* One statement: the project and what it starts with land together. */
+      await create.mutateAsync({
+        data: { ...withoutEnvironment(draft), ...(draft.environmentId ? { environmentId: draft.environmentId } : {}) },
+      });
     }
     await refresh();
   };
@@ -154,6 +163,9 @@ export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
              The server is what enforces it and says the same sentence. */
           siblings={data}
           directories={directories}
+          environments={environments.environments}
+          environmentsLoading={environments.environmentsLoading}
+          onCreateEnvironment={environments.onCreateEnvironment}
           me={me.data?.user}
           onSave={save}
           onClose={shut}

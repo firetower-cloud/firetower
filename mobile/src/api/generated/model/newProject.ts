@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0
  */
 import type { DirectoryId } from './directoryId';
+import type { EnvironmentId } from './environmentId';
 
 /**
  * A project somebody is making. Name, a description if they wrote one, and
@@ -15,5 +16,6 @@ export interface NewProject {
   /** @nullable */
   description?: string | null;
   directoryId?: null | DirectoryId;
+  environmentId?: null | EnvironmentId;
   name: string;
 }

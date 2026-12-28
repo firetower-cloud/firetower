@@ -19417,6 +19417,17 @@
               }
             ]
           },
+          "environmentId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EnvironmentId",
+                "description": "Which environment every session in it starts with.\n\nOmit for none, which is where a project starts unless somebody says\notherwise — the same shape `directory_id` above has, and the same\nreason: this is a thing the form may or may not have been told.\n\n**One field rather than a `create` followed by a `select`.** The\nsequence is buildable by any client today and buys a failure nobody\nhas words for: the project exists, the pointer does not, and the sheet\nis holding a Create button that must not be pressed again. Here the\ntwo land together or neither does.\n\nD3 is checked against the destination root before the insert, with\n[`crate::environments::elsewhere`]'s sentence — the one\n[`crate::environments::Environments::select`] already refuses with."
+              }
+            ]
+          },
           "name": {
             "type": "string"
           }

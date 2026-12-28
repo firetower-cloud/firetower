@@ -118,6 +118,67 @@ describe("no screen re-implements a component that exists", () => {
 });
 
 /**
+ * The way out of a menu, which was the fourth thing to be found written four
+ * times — and the first this file could not see.
+ *
+ * **`OWNED` above could not hold it, and that is the point of a separate
+ * block.** Every entry there keys on one distinguishing class, and `Exit`'s
+ * is `prow` — which `Opt` beside it wears, which the rail wears, and which
+ * `Composer.tsx` wears on a *picker trigger* that is legitimately not this
+ * row. A single-token rule would have been either silent or permanently red.
+ *
+ * So the signature is what actually makes this row what it is, asked two
+ * ways, because a copy can drift on either:
+ *
+ * - **The class string whole.** How a copy is normally made — selected,
+ *   pasted, and then slowly changed. `Composer.tsx`'s trigger stops one word
+ *   short of it and is correctly not caught.
+ * - **A row class and a leaving arrow in the same file.** How a copy is made
+ *   when somebody retypes it instead. `ScheduleDetail.tsx` imports
+ *   `ArrowUpRight` as a marker glyph in a table cell and writes no row class,
+ *   so it is correctly not caught either.
+ *
+ * It was drawn by hand in `StartComposer.tsx` for *Manage skills & MCP* and
+ * again for *Create a profile* — the second one's comment naming the first as
+ * its source — and the repository and machine pickers were about to make it
+ * four. There is one now, and this is what keeps it at one.
+ */
+describe("the way out of a menu is written once", () => {
+  const OWNER = "ui/menus.tsx";
+  /** `Exit`'s own class string, as `menus.tsx` writes it. */
+  const ROW = "prow tight mt-1 border-t border-line pt-2 text-dim";
+
+  test("nobody pastes the row's classes", () => {
+    const elsewhere = FILES.filter((f) => !f.path.endsWith(OWNER))
+      .filter((f) => f.text.includes(ROW))
+      .map((f) => f.path.replace(/^\/?/, ""))
+      .sort();
+    expect(elsewhere).toEqual([]);
+  });
+
+  test("nobody rebuilds it out of a row and an arrow", () => {
+    const elsewhere = FILES.filter((f) => !f.path.endsWith(OWNER))
+      .filter((f) => /className=[{"`][^"`}]*\bprow\b/.test(f.text))
+      .filter((f) => /\bArrowUpRight\b/.test(f.text))
+      .map((f) => f.path.replace(/^\/?/, ""))
+      .sort();
+    expect(elsewhere).toEqual([]);
+  });
+
+  /**
+   * And the owner really is the owner — a guard against the rule passing
+   * because the row was renamed or moved out from under it, which would make
+   * both tests above vacuously green.
+   */
+  test("the row it is about is still in the file it names", () => {
+    const owner = FILES.find((f) => f.path.endsWith(OWNER));
+    expect(owner?.text).toContain(ROW);
+    expect(owner?.text).toContain("ArrowUpRight");
+    expect(owner?.text).toMatch(/export function Exit\b/);
+  });
+});
+
+/**
  * Every token the stylesheets define is used by something.
  *
  * **This is the third thing found complete and unreferenced**, after the
