@@ -191,7 +191,15 @@ pub async fn serve(state: AppState, mut requests: mpsc::Receiver<AgentRequest>) 
 /// private, and a test that reached around them would be testing a copy of the
 /// dispatch rather than the dispatch. `crate::api::execution_tests` drives this
 /// exactly as the fleet does.
+///
+/// **And it is where the organisation is resolved**, once, before any tool
+/// runs — see [`acting_for`]. Every tool below then reads `state.db`,
+/// `state.roles`, `state.skills` and the rest and is already in the right
+/// organisation, which is the same arrangement `api::Acting` makes for an
+/// HTTP handler. Resolving inside each tool instead would be twenty-five
+/// places to forget.
 pub(crate) async fn handle(state: &AppState, request: &AgentRequest) -> Result<String> {
+    let state = &acting_for(state, request).await?;
     match request.tool.as_str() {
         "spawn" => spawn(state, request, None).await,
         "plan_team_spawn" => plan_team_spawn(state, request).await,
@@ -220,6 +228,74 @@ pub(crate) async fn handle(state: &AppState, request: &AgentRequest) -> Result<S
         "commit_deletion" => commit_deletion(state, request).await,
         other => bail!("`{other}` is not something a session can ask Firetower for"),
     }
+}
+
+/// The same state, acting in the organisation this call belongs to.
+///
+/// **The defect this replaced, because it is worth being exact about.** Every
+/// tool below opens by loading the session that asked, through
+/// `state.db.session`, which filters on `Scoped::org_id` — and the state
+/// `delegate::serve` holds is the *process's*, whose `org::Home` is
+/// `Which::Installation`. So the question asked was "is there a session with
+/// this id **in the installation's own organisation**", and for a customer on
+/// Firetower Cloud the answer is no. Not a narrower answer: a wrong one. The
+/// session is there, owned by somebody who may use it, on a machine that is
+/// connected — and twenty-four of the twenty-five tools answered *the session
+/// that asked no longer exists* from the very first call.
+///
+/// **`plan` is the twenty-fifth and it is the worse one.** It never loads the
+/// session: it writes straight through `Db::set_session_plan`, whose
+/// `WHERE id = $2 AND org_id = $3` matched nothing, and then answered *Plan
+/// saved*. A statement that can affect no rows and report success is the
+/// shape this programme keeps finding, and here it meant a lead's plan went
+/// nowhere, every time, with nothing on any screen and nothing in any log.
+///
+/// Ten more sites read
+/// `state.installation_org()` for the organisation to file a new profile,
+/// team or skill in, each with a comment saying "an agent tool, so no
+/// principal: the installation's organisation". That stopped being true the
+/// day an installation could hold two.
+///
+/// Nothing caught it because nothing could: with one organisation the
+/// installation's *is* the session's, so the wrong question returns the right
+/// answer on every self-hosted install, every dev box and every test.
+///
+/// **Why the machine decides and not the request.** A delegation call carries
+/// two ids. `session_id` is whatever the worker put in the frame; `host_id`
+/// is the control plane's own name for the socket the frame arrived on, set
+/// by the connection loop rather than by anything the other end sent. So the
+/// organisation is read off the machine — [`crate::org::of_host`] — and the
+/// session is then looked up *inside* it, with its `WHERE org_id` and its
+/// policy both intact. A worker naming a session id from another organisation
+/// finds nothing, which is the same refusal as naming one that never existed.
+///
+/// Believing `session_id` about which tenant it belongs to would have been
+/// the shorter patch and it is a tenant boundary with a hole in it: the
+/// lookup would have to find the row before knowing who may see it.
+///
+/// On a self-hosted installation this resolves the organisation the
+/// `installation` row names, because that is the one every machine is in —
+/// the same answer as before, by a route that can give a different one.
+async fn acting_for(state: &AppState, request: &AgentRequest) -> Result<AppState> {
+    let org = crate::org::of_host(state.db.pool(), request.host_id.as_str())
+        .await?
+        .context("the machine this session runs on is no longer in the fleet")?;
+    Ok(state.acting_in(&org))
+}
+
+/// Which organisation this call is acting in, for the ten sites that need to
+/// *name* one rather than read through a component.
+///
+/// [`AppState::installation_org`] by another name, and the name is the whole
+/// of why this exists. That method answers whatever organisation `state.db`
+/// is keyed to, which on a state [`acting_for`] produced is the session's —
+/// but it is called `installation_org`, and ten call sites here carried a
+/// comment saying *an agent tool, so no principal: the installation's
+/// organisation*. Every one of them was then filing a new profile, team or
+/// skill into the wrong tenant, or opening the wrong tenant's vault. A
+/// correct value under a wrong name is how this defect survives a reading.
+async fn org_here(state: &AppState) -> Result<crate::org::Org> {
+    state.installation_org().await
 }
 
 // ── deleting things ────────────────────────────────────────────────────
@@ -1498,8 +1574,8 @@ async fn spawn(state: &AppState, request: &AgentRequest, launching: Launching) -
     let owner = lead.owner.as_str().to_string();
     let child = create_session_as(
         state.clone(),
-        // An agent tool, so no principal: the installation's organisation.
-        state.installation_org().await?,
+        // The organisation this call is acting in — see `acting_for`.
+        org_here(state).await?,
         owner.clone(),
         owner,
         req,
@@ -2628,10 +2704,9 @@ async fn remove(state: &AppState, lead: &Session, child: &Session) -> Result<Str
     };
     crate::api::sessions::destroy_as(
         state.clone(),
-        // An agent tool, so no principal: the installation's organisation.
-        // The same answer, and the same limitation, as the `create_session_as`
-        // above — see `AppState::installation_org`.
-        state.installation_org().await?,
+        // The organisation this call is acting in, like the
+        // `create_session_as` above — see `acting_for`.
+        org_here(state).await?,
         &me,
         child.id.clone(),
         how,
@@ -2742,11 +2817,10 @@ async fn reroute(
         );
     }
 
-    // An agent tool, so no principal: the organisation is the
-    // installation's. See `AppState::installation_org`.
+    // The organisation this call is acting in. See `acting_for`.
     let moved_to = crate::api::accounts::switch_for(
         state,
-        &state.installation_org().await?,
+        &org_here(state).await?,
         owner,
         child.id.clone(),
         crate::api::accounts::SwitchAccount {
@@ -2874,7 +2948,7 @@ async fn file_profile(
     let Some(name) = text(input, "directory") else {
         return Ok("your own space".into());
     };
-    let org = state.installation_org().await?;
+    let org = org_here(state).await?;
     let target = state
         .access
         .directory_by_slug(&org, &name)
@@ -2966,7 +3040,7 @@ async fn refile(
     };
     let owner = session.owner.as_str();
     let (slug, whose) = owner_of(state, session).await?;
-    let org = state.installation_org().await?;
+    let org = org_here(state).await?;
     let from = state
         .access
         .path_of(crate::access::FiledKind::Role, role_id)
@@ -3314,9 +3388,8 @@ async fn create_profile(state: &AppState, request: &AgentRequest) -> Result<Stri
     let mut new = new_role_from(&request.input)?;
     resolve_scopes(state, owner, &request.input, &mut new, &[]).await?;
     crate::roles::check(&new).map_err(|e| anyhow::anyhow!("{e}"))?;
-    // The installation's organisation: an agent tool, so no
-    // principal. See `AppState::installation_org`.
-    let org = state.installation_org().await?;
+    // The organisation this call is acting in. See `acting_for`.
+    let org = org_here(state).await?;
     let (slug, whose) = owner_of(state, &session).await?;
     let id = state.roles.create(&org, owner, &slug, &new).await?;
     let where_it_is = file_profile(state, id.as_str(), &request.input, owner, &whose).await?;
@@ -3912,7 +3985,7 @@ async fn create_team(state: &AppState, request: &AgentRequest) -> Result<String>
     let (slug, _) = owner_of(state, &session).await?;
     let where_it_is = match text(&request.input, "directory") {
         Some(asked) => {
-            let org = state.installation_org().await?;
+            let org = org_here(state).await?;
             let target = state
                 .access
                 .directory_by_slug(&org, &asked)
@@ -3934,9 +4007,8 @@ async fn create_team(state: &AppState, request: &AgentRequest) -> Result<String>
         None => "your own space".to_string(),
     };
 
-    // The installation's organisation: an agent tool, so no
-    // principal. See `AppState::installation_org`.
-    let org = state.installation_org().await?;
+    // The organisation this call is acting in. See `acting_for`.
+    let org = org_here(state).await?;
     let id = state
         .agent_teams
         .create(&org, owner, &slug, new.directory.as_deref(), &new)
@@ -4492,7 +4564,7 @@ async fn file_skill(
     let Some(name) = text(input, "directory") else {
         return Ok("your own space".into());
     };
-    let org = state.installation_org().await?;
+    let org = org_here(state).await?;
     let target = state
         .access
         .directory_by_slug(&org, &name)
@@ -4548,9 +4620,8 @@ async fn create_skill(state: &AppState, request: &AgentRequest) -> Result<String
     // Writer on it below.
     let because = held_because(&new);
     let hold = because.is_some();
-    // The installation's organisation: an agent tool, so no
-    // principal. See `AppState::installation_org`.
-    let org = state.installation_org().await?;
+    // The organisation this call is acting in. See `acting_for`.
+    let org = org_here(state).await?;
     let (slug, whose) = owner_of(state, &session).await?;
     let id = state.skills.create(&org, owner, &slug, &new, hold).await?;
     let where_it_is = file_skill(state, id.as_str(), &request.input, owner, &whose).await?;
@@ -7411,6 +7482,371 @@ mod tests {
             assert!(
                 no.contains("is not something a session can ask Firetower for"),
                 "`{forbidden}` reached something: {no}"
+            );
+        }
+    }
+
+    // ── two organisations, one installation ──────────────────────────────
+    //
+    // **Why these are here and not in `isolation/`.** That suite asks
+    // whether a query filters, and every assertion in it is a negative. The
+    // defect these cover is the opposite shape: a lookup that filtered
+    // correctly, on an organisation nobody had any business resolving. It
+    // answered *nothing* where it should have answered a row, so the only
+    // assertion that catches it is a positive one — this call is answered —
+    // and the only fixture that can ask it is two organisations against one
+    // database.
+    //
+    // **And it cannot be asked anywhere else in this file.** Every other
+    // test above runs on an installation holding one organisation, where the
+    // installation's organisation and the session's are the same value: the
+    // wrong question returns the right answer, and all of them stayed green
+    // over the whole MCP surface being down for every customer on Firetower
+    // Cloud.
+
+    /// A second organisation, with a machine and a lead session inside it.
+    ///
+    /// Through `Accounts::create_organization` — the method
+    /// `POST /api/v1/organizations` calls — so what sits beside the
+    /// installation's own has the rows a real one has.
+    ///
+    /// The host and the session are planted through `Db::as_org`, which is
+    /// `isolation::World`'s shape and is planting data rather than bypassing
+    /// the lookup under test: every assertion below goes through `handle` on
+    /// the **process's** state, which is what `delegate::serve` holds and is
+    /// the only path an agent's tool call has.
+    struct NextDoor {
+        org: crate::org::Org,
+        host: ft_core::HostId,
+        session: SessionId,
+    }
+
+    async fn next_door(db: &crate::db::Db) -> NextDoor {
+        let made = crate::accounts::Accounts::new(db.pool().unguarded())
+            .create_organization("Next Door", "admin.next-door", "admin@next-door.test")
+            .await
+            .expect("a second organisation, through the supported path");
+        let org = crate::org::Org::resolved(made.organization.id.as_str());
+        let owner = made.administrator.id.as_str().to_string();
+
+        let theirs = db.as_org(org.clone());
+        let host = theirs
+            .ensure_test_host("fire-next-door", &owner)
+            .await
+            .expect("a machine next door");
+        let session = SessionId::new();
+        theirs
+            .insert_session(
+                &session,
+                &host.id,
+                &owner,
+                None,
+                "Working",
+                "",
+                None,
+                None,
+                "ClaudeCode",
+                ft_core::WorkspaceSize::Medium,
+                ft_core::Share::Equal,
+                &[],
+                None,
+            )
+            .await
+            .expect("a lead session next door");
+
+        let it = NextDoor {
+            org,
+            host: host.id,
+            session,
+        };
+        it.audit(db).await;
+        it
+    }
+
+    impl NextDoor {
+        /// What was planted, counted outside both the filter and the guard.
+        ///
+        /// `World::audit`'s reason, and it is load-bearing in both
+        /// directions here. The positive assertions would pass against a
+        /// fixture that planted the session in the *installation's*
+        /// organisation by accident — which is precisely the arrangement the
+        /// defect makes work — and the one negative assertion below would
+        /// pass against a session that was never written at all.
+        async fn audit(&self, db: &crate::db::Db) {
+            let plain = db.pool().unguarded();
+            let where_it_is: String =
+                sqlx::query_scalar("SELECT org_id FROM sessions WHERE id = $1")
+                    .bind(self.session.as_str())
+                    .fetch_one(&plain)
+                    .await
+                    .expect("the session that was just planted");
+            assert_eq!(
+                where_it_is,
+                self.org.as_str(),
+                "the session is not next door, so nothing below is about two organisations"
+            );
+
+            let machine: String = sqlx::query_scalar("SELECT org_id FROM hosts WHERE id = $1")
+                .bind(self.host.as_str())
+                .fetch_one(&plain)
+                .await
+                .expect("the machine that was just planted");
+            assert_eq!(
+                machine,
+                self.org.as_str(),
+                "the machine is not next door, and the machine is what resolves the organisation"
+            );
+
+            let here = db.org().await.expect("the installation's organisation");
+            assert_ne!(
+                here,
+                self.org.as_str(),
+                "both tenants are the same organisation, which is the state every \
+                 single-organisation installation is in and the one these tests cannot run in"
+            );
+        }
+    }
+
+    /// **The twenty-fifth tool, which did not refuse — it lied.**
+    ///
+    /// `plan` never loads the session. It writes through
+    /// `Db::set_session_plan`, whose `WHERE … AND org_id = $3` matched no row
+    /// next door, and then said *Plan saved*. So the assertion that catches
+    /// it cannot be about the answer: it has to read the column back.
+    #[tokio::test]
+    async fn a_plan_from_a_session_next_door_is_actually_written() {
+        let (state, db, _admin) = library().await;
+        let it = next_door(&db).await;
+
+        let said = handle(
+            &state,
+            &call(
+                it.host.clone(),
+                &it.session,
+                "plan",
+                json!({ "steps": [{ "step": "Reconcile the ledger", "status": "doing" }] }),
+            ),
+        )
+        .await
+        .expect("a lead next door saving a plan");
+        assert!(said.contains("Plan saved"), "{said}");
+
+        let stored: serde_json::Value =
+            sqlx::query_scalar("SELECT plan FROM sessions WHERE id = $1")
+                .bind(it.session.as_str())
+                .fetch_one(&db.pool().unguarded())
+                .await
+                .expect("the session next door");
+        assert_eq!(
+            stored
+                .as_array()
+                .and_then(|steps| steps.first())
+                .and_then(|step| step.get("step"))
+                .and_then(serde_json::Value::as_str),
+            Some("Reconcile the ledger"),
+            "the plan it said it saved is not on the row: {stored}"
+        );
+    }
+
+    /// **The defect, reproduced.**
+    ///
+    /// A lead next door asks Firetower for four of the things the owner's
+    /// agent asked for on 2026-12-28, down the road `delegate::serve` hands
+    /// them along, on the state the process holds. Before `acting_for` every
+    /// one of them came back *Firetower could not do that: the session that
+    /// asked no longer exists*, starting with the first.
+    #[tokio::test]
+    async fn a_tool_call_from_a_session_next_door_is_answered() {
+        let (state, db, _admin) = library().await;
+        let it = next_door(&db).await;
+
+        for (tool, input) in [
+            ("rename_workspace", json!({ "name": "The ledger" })),
+            ("list_compute", json!({})),
+            ("list_profiles", json!({})),
+            ("children", json!({})),
+        ] {
+            let said = handle(&state, &call(it.host.clone(), &it.session, tool, input))
+                .await
+                .unwrap_or_else(|e| panic!("`{tool}` from a session next door: {e:#}"));
+            assert!(
+                !said.contains("no longer exists"),
+                "`{tool}` answered: {said}"
+            );
+        }
+    }
+
+    /// **And `spawn` would have failed the same way**, which is the question
+    /// the owner never got to ask.
+    ///
+    /// It loads the session that asked through the same lookup, so it is the
+    /// same defect one tool along. Asserted as a *refusal that is not this
+    /// one*: a spawn with no brief is refused for want of a brief, which is
+    /// the tool working. What it must not say is that the session is gone.
+    #[tokio::test]
+    async fn spawn_from_a_session_next_door_gets_past_the_session_lookup() {
+        let (state, db, _admin) = library().await;
+        let it = next_door(&db).await;
+
+        let said = match handle(
+            &state,
+            &call(it.host.clone(), &it.session, "spawn", json!({})),
+        )
+        .await
+        {
+            Ok(said) => said,
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(
+            !said.contains("no longer exists"),
+            "spawn never reached its own arguments: {said}"
+        );
+    }
+
+    /// **What a lead next door creates belongs to its own organisation.**
+    ///
+    /// The other half of the defect, and the quieter half. Ten sites in this
+    /// module named the organisation to file something in by asking
+    /// `AppState::installation_org`, each with a comment saying *an agent
+    /// tool, so no principal: the installation's organisation*. A skill
+    /// written by a customer's lead would have been filed in Firetower's own
+    /// organisation, or refused by the `WITH CHECK` on the way in.
+    ///
+    /// The second assertion is the one with bait in it: the skill is real,
+    /// it is somewhere, and the claim is that the somewhere is not here.
+    #[tokio::test]
+    async fn a_skill_written_next_door_is_filed_next_door() {
+        let (state, db, _admin) = library().await;
+        let it = next_door(&db).await;
+
+        handle(
+            &state,
+            &call(
+                it.host.clone(),
+                &it.session,
+                "create_skill",
+                json!({
+                    "name": "close-the-books",
+                    "description": "How this team closes a month.",
+                    "body": "Reconcile, then file.",
+                }),
+            ),
+        )
+        .await
+        .expect("a lead next door writing a skill");
+
+        let plain = db.pool().unguarded();
+        let filed: Vec<String> = sqlx::query_scalar("SELECT org_id FROM skills WHERE name = $1")
+            .bind("close-the-books")
+            .fetch_all(&plain)
+            .await
+            .expect("the skill that was just written");
+        assert_eq!(
+            filed,
+            vec![it.org.as_str().to_string()],
+            "the skill a lead next door wrote is filed in {filed:?}, and next door is {}",
+            it.org
+        );
+    }
+
+    /// **A worker cannot reach a session in another organisation.**
+    ///
+    /// The boundary the fix rests on, asserted rather than argued. The
+    /// organisation comes from the machine the call arrived on, so a worker
+    /// on this installation's own machine naming the session id next door is
+    /// told the same thing it would be told about a session id that never
+    /// existed.
+    ///
+    /// The bait is that the session **does** exist and is reachable from its
+    /// own machine — `a_tool_call_from_a_session_next_door_is_answered` is
+    /// that, and `NextDoor::audit` counts the row either way.
+    #[tokio::test]
+    async fn naming_a_session_next_door_from_a_machine_here_reaches_nothing() {
+        let (state, db, admin) = library().await;
+        let it = next_door(&db).await;
+        let (here, _mine) = lead_for(&db, &admin).await;
+
+        let no = handle(
+            &state,
+            &call(
+                here,
+                &it.session,
+                "rename_workspace",
+                json!({ "name": "Theirs" }),
+            ),
+        )
+        .await
+        .expect_err("a machine here must not reach a session next door")
+        .to_string();
+        assert!(
+            no.contains("the session that asked no longer exists"),
+            "a session next door was reached from a machine here: {no}"
+        );
+
+        // And it was not renamed, which is the half an error message cannot
+        // promise on its own. The name is on the workspace, which is where
+        // `Db::rename_session` writes it.
+        let still: String = sqlx::query_scalar(
+            "SELECT w.name FROM workspaces w
+               JOIN sessions s ON s.workspace_id = w.id
+              WHERE s.id = $1",
+        )
+        .bind(it.session.as_str())
+        .fetch_one(&db.pool().unguarded())
+        .await
+        .expect("the workspace next door");
+        assert_ne!(
+            still, "Theirs",
+            "the workspace next door was renamed anyway"
+        );
+    }
+
+    /// **A call from a machine that has been removed says so.**
+    ///
+    /// The one new refusal `acting_for` introduces. It is reachable: a
+    /// machine can be retired while a worker's last frames are in flight.
+    #[tokio::test]
+    async fn a_call_from_a_machine_that_is_gone_says_which_thing_is_missing() {
+        let (state, db, admin) = library().await;
+        let (_host, lead) = lead_for(&db, &admin).await;
+
+        let no = handle(
+            &state,
+            &call(ft_core::HostId::new(), &lead, "children", json!({})),
+        )
+        .await
+        .expect_err("a machine that is not in the fleet")
+        .to_string();
+        assert!(
+            no.contains("the machine this session runs on is no longer in the fleet"),
+            "{no}"
+        );
+    }
+
+    /// **One organisation behaves exactly as it did**, which is every
+    /// self-hosted installation and every dev box.
+    ///
+    /// The control for all of the above, and not decoration: a fix that
+    /// resolved the organisation from the machine and got it *wrong* for a
+    /// single-tenant installation would pass every assertion in this section
+    /// and break everybody who is not on Firetower Cloud.
+    #[tokio::test]
+    async fn with_one_organisation_a_tool_call_is_answered_as_before() {
+        let (state, db, admin) = library().await;
+        let (host, lead) = lead_for(&db, &admin).await;
+
+        for (tool, input) in [
+            ("rename_workspace", json!({ "name": "The ledger" })),
+            ("list_compute", json!({})),
+            ("list_profiles", json!({})),
+            ("children", json!({})),
+        ] {
+            let said = handle(&state, &call(host.clone(), &lead, tool, input))
+                .await
+                .unwrap_or_else(|e| panic!("`{tool}` on a single-tenant installation: {e:#}"));
+            assert!(
+                !said.contains("no longer exists"),
+                "`{tool}` answered: {said}"
             );
         }
     }

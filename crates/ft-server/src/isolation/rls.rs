@@ -983,7 +983,7 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "org.rs",
-        4,
+        5,
         "of_installation, which reads the row that says which organisation this \
          is — it cannot go through a guard that refuses what it cannot resolve, \
          and `installation` carries no policy for the same reason; \
@@ -1004,7 +1004,23 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          policy on it and there is nothing here for a guard to hide. It \
          reads one column back out of the row, behind the deployment's \
          provisioning credential, which creates organisations outright \
-         and so is already believed about which exist",
+         and so is already believed about which exist; and of_host, the \
+         fifth, which answers which organisation a **machine** belongs to. \
+         It is of_installation's circularity exactly, one table over: \
+         `hosts` carries `org_id` and therefore a policy, the policy is set \
+         from the pool key, and this row is what *answers* which \
+         organisation that key should be — so a guarded read could only ever \
+         find machines in the organisation the connection is already set to, \
+         which is the installation's, which is the defect. Its one caller is \
+         `delegate::acting_for`: a session's agent calling a Firetower tool \
+         arrives over a worker's socket with no principal and no \
+         `user_sessions` row, and the machine the frame came in on is the \
+         only thing about that call the control plane established rather \
+         than was told. It reads one column of one row by an id no caller \
+         chose and returns an organisation, never any of that \
+         organisation's data; a host id naming nothing and a host id next \
+         door are the same `None`, because it never reads `organizations` \
+         and never compares against the installation's",
     ),
     (
         "vault.rs",
