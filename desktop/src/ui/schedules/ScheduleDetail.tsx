@@ -42,7 +42,7 @@ import {
   useScheduleRuns,
 } from "~/api/generated/schedules/schedules";
 import { destroySession, sessionWork } from "~/api/generated/sessions/sessions";
-import { useRepos } from "~/data";
+import { useRepos, why } from "~/data";
 import type { Schedule, ScheduleRun } from "~/api/generated/model";
 import { BackToSchedules, RunNowButton, saysWhen } from "./SchedulesPage";
 import { NewSchedule } from "./NewSchedule";
@@ -316,6 +316,10 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
               </h2>
               <History
                 runs={runs}
+                /* **Why there are no rows, when there are none.** An empty
+                   list and a refused read are different facts and the panel
+                   drew the first for both — see `History`. */
+                unreadable={history.isError ? why(history.error) : null}
                 norepo={norepo}
                 keepall={keepall}
                 total={it.runsTotal}
@@ -539,9 +543,16 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
  * row without one is a record and nothing more — and it is drawn rather than
  * left to hover, because a tooltip is not an affordance on a surface that can
  * be touched.
+ *
+ * **Exported for its tests**, the way `actions` and `baseOf` are. The three
+ * states it draws — rows, nothing yet, and *the read was refused* — differ by
+ * two props, and reaching them through the whole screen would mean seeding a
+ * schedule, its triggers, its repositories and its machine to assert on a
+ * sentence none of those decide.
  */
-function History({
+export function History({
   runs,
+  unreadable,
   norepo,
   keepall,
   total,
@@ -553,6 +564,13 @@ function History({
   onNewer,
 }: {
   runs: ScheduleRun[];
+  /**
+   * What the server said, when the history could not be read at all.
+   *
+   * `null` is a read that worked — which is the only state in which an
+   * empty list means *there are none*.
+   */
+  unreadable: string | null;
   norepo: boolean;
   keepall: boolean;
   /** Every run this schedule has ever had, which is what the heading counts. */
@@ -566,6 +584,37 @@ function History({
   onOlder: () => void;
   onNewer: () => void;
 }) {
+  /**
+   * **A refused read is not an empty history, and this panel said it was.**
+   *
+   * `runs` is `history.data ?? []`, so every way the read can fail arrived
+   * here as zero rows and drew *No runs yet* — under a heading counting the
+   * real total off `GET /schedules/{id}`, which is answered. So the panel
+   * stated a falsehood with the number contradicting it one line up.
+   *
+   * It became reachable when `Gate` let an unpaid administrator into
+   * `/schedules`: the list and one schedule are open from behind the paywall
+   * and `/schedules/{id}/runs` is not, so this is the first screen in the
+   * product that routinely draws a schedule whose history it may not read.
+   * It was never only the paywall, though — a 500, a dropped connection or a
+   * revoked session all landed in the same sentence, which is why the branch
+   * is on *the read failed* rather than on the status.
+   *
+   * **The words are the server's own**, through `why`, rather than a
+   * sentence of this panel's. There is one refusal on this path and it is
+   * `billing::paywall::copy::NOT_SUBSCRIBED`; a second phrasing here is how
+   * a customer comes to believe the screen and the gate disagree about
+   * whether they have paid. `why` is already the house answer to *what did
+   * the server say* and already carries the one substitution that needs
+   * making.
+   */
+  if (unreadable) {
+    return (
+      <p className="s-foot-note" data-testid="runs-unreadable">
+        {unreadable}
+      </p>
+    );
+  }
   if (runs.length === 0) {
     return <p className="s-foot-note">No runs yet. It will not run until you turn it on.</p>;
   }

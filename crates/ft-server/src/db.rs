@@ -4318,6 +4318,18 @@ impl Db {
 
     /// One schedule, with nobody asking — for the sweep, which has an owner id
     /// on the row rather than a person making a request.
+    ///
+    /// **Held to this handle's organisation**, by `org_isolation` rather than
+    /// by a `WHERE` of its own, which is the whole schedules surface's shape
+    /// and is written up in `isolation::inventory` as a gap of its own.
+    ///
+    /// That is worth a sentence here because this read is where the clock's
+    /// defect lived. The sweep listed every organisation's due triggers and
+    /// then called this on the **installation's** handle: a tenant's row is
+    /// not in the installation's organisation, the policy answered nothing,
+    /// and the trigger was skipped. `Ok(None)` for a row that is plainly
+    /// there, treated as "deleted". `schedules::due` now moves its state onto
+    /// `DueTrigger::org` before it gets here, so the handle and the row agree.
     pub async fn schedule(&self, id: &ScheduleId) -> Result<Option<ScheduleRow>> {
         Ok(sqlx::query(&format!(
             "SELECT {SCHEDULE_COLUMNS} FROM schedules s WHERE s.id = $1"
@@ -4598,7 +4610,7 @@ impl Db {
     ) -> Result<Vec<DueTrigger>> {
         let rows = sqlx::query(
             "SELECT t.id AS trigger_id, t.schedule_id, t.kind, t.config, t.next_fire_at,
-                    s.owner_id, s.revision,
+                    s.owner_id, s.revision, s.org_id,
                     -- \"Still going\" is `SessionStatus::in_flight()` — Starting
                     -- or Working, and nothing else. A run parked at a question
                     -- is not in flight and does not block tomorrow; a run
@@ -4613,11 +4625,24 @@ impl Db {
                     -- To be exact about what is and is not available here,
                     -- because a written reason that is wrong is worse than
                     -- none: `schedule_runs` and `schedule_triggers` carry no
-                    -- `org_id` at all. `schedules` **does** carry one — but
-                    -- nothing in this crate filters on it, the schedules
-                    -- surface is unscoped end to end, and scoping it is a
-                    -- ticket of its own rather than something to do halfway
-                    -- from inside the clock.
+                    -- `org_id` at all. `schedules` **does** carry one, and
+                    -- `s.org_id` above is it. **This statement is where the
+                    -- clock learns whose work each trigger is.** It is not
+                    -- filtered on — filtering it is what would stop every
+                    -- tenant but the first firing — it is *selected*, carried
+                    -- out on `DueTrigger::org`, and `schedules::due` moves
+                    -- the whole state onto it before it reads the schedule,
+                    -- claims the occurrence or launches anything.
+                    --
+                    -- The sentence here used to say that nothing in this
+                    -- crate filtered on `schedules.org_id` and that scoping
+                    -- it was a ticket of its own. That was true when it was
+                    -- written and was the whole defect: the clock listed
+                    -- every organisation's due triggers and then read each
+                    -- schedule back through the installation's handle, where
+                    -- `org_isolation` answered a tenant's row with nothing.
+                    -- Every tenant's schedule was skipped, before
+                    -- `set_next_fire_at`, so the clock did not even advance.
                     --
                     -- What C1 is answerable for is the `sessions` read, and
                     -- nothing crosses a boundary through it: the session is
@@ -4660,6 +4685,10 @@ impl Db {
                 due_at: r.get("next_fire_at"),
                 owner_id: r.get("owner_id"),
                 revision: r.get("revision"),
+                // Bound back out of the row rather than taken from anything a
+                // caller sent, which is `org::of_host`'s discipline and the
+                // reason the mint lives in `org` rather than here.
+                org: crate::org::of_schedule_row(r.get::<String, _>("org_id")),
                 busy: r.get("busy"),
             })
             .collect())
@@ -5013,15 +5042,65 @@ impl Db {
         ))
     }
 
-    /// Runs the sweep still has something to do about.
+    /// Runs **this organisation** still has something to do about.
     ///
     /// A scan of `schedule_runs_live`, which is the size of the fleet's live
     /// work rather than of all history.
+    ///
+    /// Held to this handle's organisation, which is right for the one thing
+    /// that calls it: `schedules::launch::live_run_of`, the question *does
+    /// the schedule in front of somebody have a run in flight*. The sweep
+    /// wants [`Self::live_runs_everywhere`] instead, and the two are separate
+    /// methods rather than one with a flag precisely so that neither caller
+    /// can get the other's answer by accident.
+    ///
+    /// **And `live_run_of` has no caller of its own today**, which is said
+    /// here rather than left for somebody to discover: this method's whole
+    /// live chain is one `pub` function nothing reaches. It is kept guarded
+    /// anyway, for `vault::names`' reason one crate over — removing a `pub`
+    /// method is a separate decision from keying it — and because the shape
+    /// it is kept in decides what happens the day a page asks the question.
+    /// A deployment-wide `live_runs` wired to a handler would answer with
+    /// every organisation's runs, filtered only by a schedule id.
     pub async fn live_runs(&self) -> Result<Vec<LiveRun>> {
+        let scoped = self.scoped().await?;
+        let rows = sqlx::query(&format!(
+            "SELECT {RUN_WORK}
+              WHERE r.state IN ('claimed', 'running') AND s.org_id = $1
+              ORDER BY r.claimed_at"
+        ))
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
+        .await?;
+
+        Ok(rows.iter().map(as_live_run).collect())
+    }
+
+    /// The same, for the **clock**: every organisation's live runs.
+    ///
+    /// **The second half of the defect the due phase had.** `schedule_runs`
+    /// carries no `org_id`, but [`RUN_WORK`] joins `schedules`, which does —
+    /// so the policy dropped every tenant's row and the reconciler and the
+    /// settle phases saw nothing but the installation's own. Once a tenant's
+    /// schedule fires, a run nobody settles stays `running` for ever, the
+    /// overlap check reads it as busy for ever, and the schedule fires
+    /// exactly once in its life. A read that silently answers with a subset
+    /// is the shape this programme keeps finding.
+    ///
+    /// Each row carries [`LiveRun::org`] and the sweep moves its whole state
+    /// onto it before it reads a session, settles a run or tears a workspace
+    /// down — so nothing here is a tenant's data reaching a handle that is
+    /// not theirs. This read returns the run's own bookkeeping and the
+    /// schedule's owner, and nothing a session holds.
+    pub async fn live_runs_everywhere(&self) -> Result<Vec<LiveRun>> {
         let rows = sqlx::query(&format!(
             "SELECT {RUN_WORK} WHERE r.state IN ('claimed', 'running') ORDER BY r.claimed_at"
         ))
-        .fetch_all(&self.pool)
+        // `unguarded`, for the reason written above and for `schedules_due`'s:
+        // this is the deployment's clock and it has to see every
+        // organisation's work or that organisation's schedules stop after one
+        // run each.
+        .fetch_all(&self.pool.unguarded())
         .await?;
 
         Ok(rows.iter().map(as_live_run).collect())
@@ -5049,7 +5128,12 @@ impl Db {
               ORDER BY r.ended_at"
         ))
         .bind(since)
-        .fetch_all(&self.pool)
+        // Deployment-wide, for [`Self::live_runs_everywhere`]'s reason: this
+        // is the clock, its one caller is `schedules::settle::words`, and a
+        // tenant's finished run whose summary never arrived would otherwise
+        // keep its empty summary for ever. Each row carries its organisation
+        // and the sweep acts in it.
+        .fetch_all(&self.pool.unguarded())
         .await?;
 
         Ok(rows.iter().map(as_live_run).collect())
@@ -5080,7 +5164,14 @@ impl Db {
               ORDER BY r.ended_at"
         ))
         .bind(since)
-        .fetch_all(&self.pool)
+        // Deployment-wide, for [`Self::live_runs_everywhere`]'s reason: its
+        // one caller is `schedules::settle::teardowns`, and a tenant's clean
+        // run whose workspace this never saw would hold a worktree on that
+        // customer's machine for ever, against a `delete_clean_runs` they
+        // asked for. Each row carries its organisation and the sweep acts in
+        // it — which matters more here than anywhere else in the module,
+        // because what follows is a delete.
+        .fetch_all(&self.pool.unguarded())
         .await?;
 
         Ok(rows.iter().map(as_live_run).collect())
@@ -5145,7 +5236,7 @@ impl Db {
 /// What the sweep reads about a run, and the schedule behind it.
 const RUN_WORK: &str = "r.id, r.schedule_id, r.session_id, r.state, r.outcome, r.detail,
             r.fire_at, r.claimed_at, r.launched_at, r.ended_at, r.source,
-            s.owner_id, s.delete_clean_runs,
+            s.org_id, s.owner_id, s.delete_clean_runs,
             extract(epoch FROM s.max_runtime)::bigint AS max_runtime_secs,
             extract(epoch FROM s.needs_you_within)::bigint AS needs_you_secs
        FROM schedule_runs r
@@ -5155,6 +5246,7 @@ fn as_live_run(r: &sqlx::postgres::PgRow) -> LiveRun {
     LiveRun {
         id: ScheduleRunId::from_stored(r.get::<String, _>("id")),
         schedule_id: ScheduleId::from_stored(r.get::<String, _>("schedule_id")),
+        org: crate::org::of_schedule_row(r.get::<String, _>("org_id")),
         session_id: r
             .get::<Option<String>, _>("session_id")
             .map(SessionId::from_stored),
@@ -5832,7 +5924,8 @@ fn control_kind(kind: ft_core::controls::ControlKind) -> String {
 /// `HOST_COLUMNS` is: the intervals are selected as epoch seconds rather than
 /// as `interval`, so nothing here has to decode Postgres's own interval type
 /// to answer "how long may a run take".
-const SCHEDULE_COLUMNS: &str = "s.id, s.owner_id, s.created_by, s.from_session_id, s.name, \
+const SCHEDULE_COLUMNS: &str = "s.id, s.org_id, s.owner_id, s.created_by, s.from_session_id, \
+     s.name, \
      s.spec, s.pins, s.approved_by, s.approved_at, s.revision, s.active, s.paused_reason, \
      s.delete_clean_runs, s.created_at, s.updated_at, \
      extract(epoch FROM s.max_runtime)::bigint AS max_runtime_secs, \
@@ -5889,6 +5982,20 @@ impl SchedulerLock {
 #[derive(Debug, Clone)]
 pub struct ScheduleRow {
     pub id: ScheduleId,
+    /// **Which organisation this schedule belongs to**, off its own row.
+    ///
+    /// Carried rather than looked up again, and carried as an
+    /// [`crate::org::Org`] rather than a `String`, so that `schedules::launch`
+    /// can name the organisation a run acts in without asking
+    /// `AppState::installation_org` — which on a state nobody moved answers
+    /// *ours*, and would file a tenant's session, its workspace and
+    /// everything the agent writes in the control plane's own organisation.
+    ///
+    /// **It cannot disagree with the handle that read it.** Every read of
+    /// `schedules` on the default path is held to one organisation by
+    /// `org_isolation`, so a row that came back at all came back from the
+    /// organisation this names. See [`crate::org::of_schedule_row`].
+    pub org: crate::org::Org,
     pub owner_id: String,
     pub created_by: String,
     pub from_session_id: Option<String>,
@@ -5910,6 +6017,7 @@ pub struct ScheduleRow {
 fn schedule_from_row(r: &sqlx::postgres::PgRow) -> ScheduleRow {
     ScheduleRow {
         id: ScheduleId::from_stored(r.get::<String, _>("id")),
+        org: crate::org::of_schedule_row(r.get::<String, _>("org_id")),
         owner_id: r.get("owner_id"),
         created_by: r.get("created_by"),
         from_session_id: r.get("from_session_id"),
@@ -5964,6 +6072,16 @@ pub struct DueTrigger {
     pub due_at: Option<chrono::DateTime<chrono::Utc>>,
     pub owner_id: String,
     pub revision: i32,
+    /// **Whose schedule this is**, off the `schedules` row the sweep is
+    /// already joined to.
+    ///
+    /// An [`crate::org::Org`] and not a `String`, so the clock cannot reach a
+    /// tenant's rows without having resolved one — `crate::org::Home::fixed`
+    /// takes an `Org`, and `Org` has no public constructor. The sweep itself
+    /// is deployment-wide and has to be; everything the clock does *with* a
+    /// trigger happens in this organisation. See
+    /// [`crate::org::of_schedule_row`].
+    pub org: crate::org::Org,
     /// Whether a run of this schedule is still in flight. A run parked at a
     /// question is not.
     pub busy: bool,
@@ -6017,6 +6135,21 @@ fn run_from_row(r: &sqlx::postgres::PgRow) -> RunRow {
 pub struct LiveRun {
     pub id: ScheduleRunId,
     pub schedule_id: ScheduleId,
+    /// **Whose run this is**, off the `schedules` row this read is joined to.
+    ///
+    /// The settle phases are the other half of the clock, and they have the
+    /// same deficit the due phase had: `schedule_runs` carries no `org_id`,
+    /// but [`RUN_WORK`] joins `schedules`, which does — so on the
+    /// installation's handle `org_isolation` dropped every tenant's run and
+    /// the sweep saw none of them. A tenant's run would have been launched
+    /// and then never settled, never reconciled, and never torn down: `busy`
+    /// would stay true for ever and the schedule would fire exactly once in
+    /// its life.
+    ///
+    /// So the sweep's reads are deployment-wide and this is what
+    /// `AppState::acting_in` is handed for each row. See
+    /// [`crate::org::of_schedule_row`].
+    pub org: crate::org::Org,
     pub session_id: Option<SessionId>,
     pub state: String,
     /// What a finished run left, by name. Read rather than re-derived when a

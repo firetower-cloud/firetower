@@ -23,6 +23,7 @@ import { getMeQueryKey } from "~/api/generated/auth/auth";
 import { getSetupStateQueryKey } from "~/api/generated/setup/setup";
 import { getBootstrapQueryKey } from "~/api/generated/meta/meta";
 import { getListShapesQueryKey } from "~/api/generated/machines/machines";
+import { getListSchedulesQueryKey } from "~/api/generated/schedules/schedules";
 import * as copy from "~/ui/org-copy";
 import * as machines from "~/ui/config/machines-copy";
 import type { Backend } from "~/fleet";
@@ -130,11 +131,26 @@ function cache(
    * *finished* as well, or nothing here can show the product.
    */
   completed = false,
+  /**
+   * How many schedules are standing in the organisation.
+   *
+   * **`null` is the read never answering**, which is not zero: the control
+   * that reads this is drawn off a count, and a build that treated *could
+   * not ask* as *there are none* would hide it exactly when the server is
+   * unwell. Seeded rather than fetched, like everything else here.
+   */
+  schedules: number | null = null,
 ) {
   const c = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false, retryOnMount: false } },
   });
   seedCatalogue(c, catalogue);
+  if (schedules !== null) {
+    c.setQueryData(
+      getListSchedulesQueryKey(),
+      Array.from({ length: schedules }, (_, i) => ({ id: `sch_${i}`, name: `Nightly ${i}` })),
+    );
+  }
   c.setQueryData(getMeQueryKey(), {
     user: {
       id: "u_ana",
@@ -176,6 +192,7 @@ async function at(
     catalogue = "unasked" as Catalogue,
     mustSubscribe = false,
     completed = false,
+    schedules = null as number | null,
   } = {},
 ) {
   vi.resetModules();
@@ -185,7 +202,9 @@ async function at(
     import("~/ui/orgs"),
   ]);
   return renderToStaticMarkup(
-    <QueryClientProvider client={cache(billingUrl, orgs, catalogue, mustSubscribe, completed)}>
+    <QueryClientProvider
+      client={cache(billingUrl, orgs, catalogue, mustSubscribe, completed, schedules)}
+    >
       <OrgProvider backendId={BACKEND.id} reach="live">
         <Gate backend={BACKEND} onForgot={() => {}}>
           <main data-testid="the-work">the work</main>
@@ -2066,6 +2085,59 @@ describe("an organisation that was never paid for", () => {
   });
 
   /**
+   * **And `/schedules` is left out too, which is the second address and the
+   * one that had to be argued for.**
+   *
+   * An organisation whose subscription lapsed keeps its schedules, and the
+   * clock refuses to fire them. The server opens exactly three routes for
+   * that person from behind the paywall — the list, one schedule and the
+   * delete, in `auth::a_schedule_route_while_unpaid` — and **those three
+   * reached nobody**, because this branch held them here on every path but
+   * `/account`. The capability existed and no human could get to it, which
+   * is a hole an API test cannot see.
+   *
+   * Asserted on the work being drawn rather than on the flow being absent:
+   * *not the buy flow* is also true of a blank screen, and a blank screen is
+   * what the hold in front of this branch produces.
+   */
+  it("leaves the schedules screen reachable", async () => {
+    for (const where of ["#/schedules", "#/schedules/s_1", "#/schedules/runs"]) {
+      const html = await at(where, { orgs: [ACME], mustSubscribe: true });
+      expect(html, `${where} drew the buy flow`).not.toContain('data-step="2"');
+      expect(html, `${where} drew nothing`).toContain('data-testid="the-work"');
+    }
+  });
+
+  /**
+   * **And nothing else moved with it.**
+   *
+   * The control this opens is one prefix, and a prefix is exactly the shape
+   * that quietly covers more than it was meant to. These are the addresses
+   * that must still be the buy flow, including the two that start with the
+   * same letters — so `/schedulesomething` cannot be reached by relaxing the
+   * match, and `/sessions` cannot be reached by relaxing the branch.
+   */
+  it("still draws the buy flow everywhere else", async () => {
+    for (const where of [
+      "#/",
+      "#/sessions/abc",
+      "#/configuration/machines",
+      "#/projects",
+      /* **The neighbour that shares the first ten letters.** This case was
+         claimed in a comment here and never run, and when QA ran it it
+         failed: the term was `startsWith("/schedules")`, which this
+         satisfies. Nothing was permitted by it — `Routes` matches the same
+         prefix and the server's allowlist is a separate decision — but a
+         sentence asserting a distinction that nothing checked is the shape
+         this whole change is about. */
+      "#/schedulesomething",
+    ]) {
+      const html = await at(where, { orgs: [ACME], mustSubscribe: true });
+      expect(html, `${where} escaped the paywall`).toContain('data-step="2"');
+    }
+  });
+
+  /**
    * **Step 1's answer is filled in.**
    *
    * Somebody who steps back from seats to the first screen finds the name of
@@ -2239,6 +2311,99 @@ describe("an organisation that was never paid for", () => {
    was written, so a client that drew the control could always call it.
    Only the drawing was missing, which is why this is the whole of the
    client-side fix. */
+
+/* ── the other thing they may still do with it ───────────────────────────
+ *
+ * Deleting the organisation is one exit. Taking the standing automation
+ * down and keeping it is the other, and until this control existed it was
+ * unreachable: `Gate` holds an unpaid administrator at this screen, and the
+ * three schedule routes the server opens from behind the paywall had no
+ * door in the interface. QA found it by driving a browser, which is the only
+ * instrument that could — every one of those routes answers correctly to
+ * `curl`. */
+
+describe("seeing the schedules that are still standing", () => {
+  const MEMBER = { id: "o_acme", name: "Acme Probe", role: "member" };
+
+  /**
+   * **The control is there, and it carries the count.**
+   *
+   * The count is the whole reason the label is not *See your schedules*:
+   * somebody on a payment screen does not know there is automation left in
+   * the organisation, and the number is the fact that makes the control
+   * worth pressing. `standing.ts` holds the argument.
+   */
+  it("offers the schedules, counted", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: true, schedules: 3 });
+    expect(html).toContain('data-testid="paywall-see-schedules"');
+    expect(html).toContain("See your 3 schedules");
+  });
+
+  /** One is not "1 schedules". */
+  it("says it in the singular for one", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: true, schedules: 1 });
+    expect(html).toContain("See your schedule");
+    expect(html).not.toContain("1 schedules");
+  });
+
+  /**
+   * **Not drawn for somebody with nothing standing**, which is most of the
+   * people who see this screen: they abandoned a purchase and never reached
+   * the product. A control promising a list of nothing is worse than no
+   * control.
+   *
+   * **This is the control on the two above**, and it is the one that makes
+   * them mean something. Without it, a build that drew the button
+   * unconditionally would pass every assertion in this block that matters.
+   */
+  it("is absent when there is nothing standing", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: true, schedules: 0 });
+    expect(html).not.toContain('data-testid="paywall-see-schedules"');
+    /* And the screen is otherwise unchanged — the delete exit is still
+       there, so this is the one control missing rather than the block. */
+    expect(html).toContain('data-testid="paywall-delete-organisation"');
+  });
+
+  /**
+   * **And absent when the read has not answered.**
+   *
+   * *Could not ask* is not *there are none*, and the safe direction for a
+   * read whose only job is to offer something extra is silence. A build
+   * that treated an unanswered read as zero would be indistinguishable from
+   * the one above; a build that treated it as *some* would draw *See your
+   * NaN schedules*.
+   */
+  it("is absent while the count is unknown", async () => {
+    const html = await at("#/", { orgs: [ACME], mustSubscribe: true, schedules: null });
+    expect(html).not.toContain('data-testid="paywall-see-schedules"');
+  });
+
+  /**
+   * **Nobody but the unpaid administrator sees it.**
+   *
+   * A member never reaches this screen — `unpaid` is null for anybody who
+   * cannot pay — and somebody buying their first organisation has none. The
+   * schedules are seeded in both cases, so what is being asserted is the
+   * guard rather than an empty cache.
+   */
+  it("is not drawn for a member, or for a first purchase", async () => {
+    for (const orgs of [[MEMBER], []]) {
+      const html = await at("#/", { orgs, mustSubscribe: true, schedules: 3 });
+      expect(html).not.toContain('data-testid="paywall-see-schedules"');
+    }
+  });
+
+  /**
+   * **It goes to the screen `Gate` opened**, and to no other address.
+   *
+   * Driven off the source, as the press paths in this file are: there is no
+   * DOM here. The address has to be the one the gate's prefix admits, or
+   * the control lands somebody back on this screen.
+   */
+  it("routes to the schedules screen", () => {
+    expect(source()).toContain('navigate("/schedules")');
+  });
+});
 
 describe("deleting the organisation from the paywall", () => {
   /* The same organisation, held by somebody who does not administer it.

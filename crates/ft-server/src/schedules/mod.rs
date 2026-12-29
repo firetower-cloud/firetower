@@ -409,13 +409,20 @@ async fn phases(state: &AppState, booted: DateTime<Utc>, tally: &mut Tally) -> a
 /// rule says so.
 async fn reconcile(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     let in_flight = launch::in_flight().await;
-    for run in state.db.live_runs().await? {
+    for run in state.db.live_runs_everywhere().await? {
         if run.state != "claimed" || in_flight.contains(run.id.as_str()) {
             continue;
         }
         if now - run.claimed_at < ORPHAN_AFTER {
             continue;
         }
+
+        // **The run's own organisation**, for [`due`]'s reason and with a
+        // sharper edge: `session_exists` and `session` are both filtered, so
+        // on the installation's handle a tenant's live session reads as
+        // absent and the reconciler settles a perfectly good run `lost`. See
+        // `db::Db::live_runs_everywhere`.
+        let state = &state.acting_in(&run.org);
 
         let started = match &run.session_id {
             Some(session) => state.db.session_exists(session).await?,
@@ -474,6 +481,27 @@ async fn reconcile(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
 }
 
 /// The due phase: one occurrence per trigger that wants one.
+///
+/// **Every step below this line happens in the schedule's own organisation**,
+/// and the two paragraphs that follow are the whole of why.
+///
+/// The list is the deployment's: [`crate::db::Db::schedules_due`] is
+/// unguarded and has to be, because a clock narrowed to one organisation
+/// stops every other organisation's schedules firing. What came out of it was
+/// a trigger and nothing saying whose it was, so the next line read the
+/// schedule back through `state.db` — the **installation's** handle —
+/// `org_isolation` answered a tenant's row with nothing, and the trigger was
+/// skipped *before* `set_next_fire_at`, so the clock did not even move. No
+/// cloud customer's schedule had ever fired.
+///
+/// **The repair is not `installation_org()`.** Resolving it that way makes
+/// the read succeed and files the tenant's session, its workspace and every
+/// write the launched agent makes in **our** organisation — the defect family
+/// that produced `03773a04`, `8ce929c7` and `2dace56a`, and a schedule that
+/// fires into the wrong organisation is worse than one that never fires. The
+/// organisation comes off the schedule's own row, through
+/// [`crate::org::of_schedule_row`], and `AppState::acting_in` carries it
+/// through the read, the claim, the launch and everything the launch starts.
 async fn due(
     state: &AppState,
     now: DateTime<Utc>,
@@ -490,6 +518,15 @@ async fn due(
         // this number is for is how much work the pass had — not how much of
         // it came to a run.
         tally.triggers += 1;
+
+        // **Whose schedule this is, before anything is read or written about
+        // it.** Shadowed rather than given a second name on purpose: every
+        // `state.` below is this one, so there is no line where the wrong
+        // handle is still in scope and could be reached for by habit. This is
+        // `delegate::acting_for`'s shape, with the organisation coming off the
+        // row the sweep already read instead of off the socket a frame
+        // arrived on.
+        let state = &state.acting_in(&trigger.org);
 
         let Some(schedule) = state.db.schedule(&trigger.schedule_id).await? else {
             continue;
@@ -511,6 +548,84 @@ async fn due(
         // row names the period instead of one row per occurrence.
         let (passed, next, capped) = clock.between(was_due - chrono::TimeDelta::seconds(1), now);
         state.db.set_next_fire_at(&trigger.trigger_id, next).await?;
+
+        // **Somebody has to be paying for this organisation.**
+        //
+        // The third door onto one gate. `auth::require` holds the browser and
+        // `delegate::acting_for` holds a session's agent; the clock had
+        // nothing, so an organisation whose subscription lapsed went on
+        // spending compute nobody was paying for — and the customer could not
+        // turn it off, because no schedule route was reachable from behind
+        // the paywall either. Gating the proposal and not the tick was the
+        // incoherent half, and it only became reachable at all once the
+        // organisation above was resolved, which is why both halves are one
+        // change.
+        //
+        // **After `set_next_fire_at` and not before, which is the whole of
+        // the ordering argument.** A trigger left standing at a due time is
+        // one the sweep re-examines every pass for ever, and [`AT_ONCE`] is
+        // twenty — so twenty lapsed triggers would fill the due list and
+        // starve every paying organisation's schedules. The clock moves
+        // first; the occurrence is then refused rather than lost.
+        //
+        // **Self-hosters reach none of it.** `Paywall::default` is
+        // `nothing_is_sold`, which answers `Allowed` before it reads a
+        // column — no query, no network, nothing in the log. The
+        // installation's own organisation is exempt inside `admits` on top of
+        // that.
+        match state.paywall.admits(&trigger.org).await {
+            Ok(crate::billing::paywall::Admission::Allowed) => {}
+            Ok(crate::billing::paywall::Admission::Unpaid) => {
+                tracing::debug!(
+                    organization = %trigger.org,
+                    schedule = %trigger.schedule_id,
+                    "refused: this organisation has no subscription"
+                );
+                // Recorded rather than silently omitted, for the reason the
+                // overlap skip below is: the history has to say a run was due
+                // and why it did not happen. `refused` is transparent to the
+                // pause rule (`pause::does`), so a shut gate never moves a
+                // schedule toward pausing and everything resumes on the pass
+                // after somebody subscribes.
+                let taken = state
+                    .db
+                    .claim_run(
+                        &ScheduleRunId::new(),
+                        &trigger.schedule_id,
+                        Some(&trigger.trigger_id),
+                        was_due,
+                        trigger.revision,
+                        source_of(&trigger.kind),
+                        "refused",
+                        Some(crate::billing::paywall::copy::NO_SCHEDULE_WHILE_UNPAID),
+                        false,
+                    )
+                    .await?;
+                if taken.is_some() {
+                    settle::after_terminal(state, &trigger.schedule_id).await?;
+                }
+                continue;
+            }
+            // **Not a payment refusal**, which is the line `auth::require`
+            // and `delegate::acting_for` both draw at this seam: this is our
+            // own database failing, and recording "you have not paid" because
+            // a disk filled up sends a customer to a payment page to fix a
+            // server fault.
+            //
+            // Logged and stepped over rather than `?`, which would end the
+            // pass: one organisation this process cannot ask about must not
+            // stop every other organisation's schedules firing. The
+            // occurrence is lost, loudly, which is what happens to any
+            // occurrence a pass could not process.
+            Err(e) => {
+                tracing::error!(
+                    organization = %trigger.org,
+                    schedule = %trigger.schedule_id,
+                    "could not check whether this organisation is subscribed: {e:#}"
+                );
+                continue;
+            }
+        }
 
         if capped {
             // One row, naming the period. A fifteen-minute schedule left alone

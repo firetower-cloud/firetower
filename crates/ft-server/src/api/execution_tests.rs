@@ -12436,6 +12436,775 @@ async fn armed(
     made
 }
 
+// ── two organisations, one clock ───────────────────────────────────────
+//
+// **Why no test above this line could ask these questions.** On an
+// installation holding one organisation, the installation's organisation and
+// every schedule's organisation are the same value — so a clock that resolves
+// the wrong one gets the right answer, and a session filed in the wrong one
+// lands where it was going anyway. Every schedules test above is in that
+// state, and all of them stayed green while no cloud customer's schedule had
+// ever fired.
+//
+// **And the assertion has to be positive and specific.** "The sweep did not
+// skip it" passes on the build that files the tenant's session in *our*
+// organisation, which is the worse of the two defects. So what is asserted is
+// where the session ended up, read outside the filter that would otherwise be
+// marking its own homework.
+
+/// A second organisation on this installation, with a machine of its own, an
+/// administrator who may run things on it, and a plan to spend.
+///
+/// `Accounts::create_organization` is the method `POST /api/v1/organizations`
+/// calls, so what sits beside the installation's own has the rows a real one
+/// has. The machine goes in through `Db::as_org`, which is `isolation::World`
+/// and `lib::a_machine_next_door`'s shape: planting data, not bypassing the
+/// thing under test — the sweep below is driven on the **process's** state,
+/// which is all the clock has.
+async fn a_tenant_with_a_machine(
+    state: &AppState,
+) -> (crate::org::Org, crate::auth::Principal, Host) {
+    let made = crate::accounts::Accounts::new(state.db.pool().unguarded())
+        .create_organization("Next Door", "admin.next-door", "admin@next-door.test")
+        .await
+        .expect("a second organisation, through the supported path");
+    let org = crate::org::Org::resolved(made.organization.id.as_str());
+    let theirs = state.acting_in(&org);
+
+    // The organisation is in the address for `Db::ensure_test_host`'s reason:
+    // two organisations reaching the same box is what `machine_held_elsewhere`
+    // refuses, and this fixture wants neither that refusal nor a name
+    // collision.
+    let host = theirs
+        .db
+        .ensure_host(
+            "fire-next-door",
+            Compute::Server {
+                host: format!("{org}.vm"),
+                user: Some("editor".into()),
+                port: None,
+                key: ft_core::SshKey::Default,
+                host_key: None,
+            },
+            made.administrator.id.as_str(),
+        )
+        .await
+        .expect("a machine next door");
+
+    // Supervised on the **process's** fleet, which is the one the sweep
+    // holds. `Fleet::as_org` keeps the supervised map, so a launch dispatched
+    // through a keyed handle reaches this same worker.
+    state
+        .fleet
+        .supervise(
+            host.id.clone(),
+            Arc::new(Worker {
+                ready: Arc::new(AtomicBool::new(true)),
+                probe: None,
+                launched: Default::default(),
+                // Present and roomy: a worker with no reading never
+                // acknowledges a workspace, and `launch::spawn` holds its
+                // permit until one is acknowledged or `CREATION_WAIT` runs
+                // out — three minutes of a process-wide permit parked on this
+                // test's behalf.
+                capacity: Some(ft_core::Capacity {
+                    disk_total_mb: 200_000,
+                    disk_used_mb: 10_000,
+                    ..Default::default()
+                }),
+                created: Default::default(),
+                sees: Arc::new(std::sync::Mutex::new(vec![nothing_outstanding()])),
+                destroyed: Default::default(),
+                before_answering: Default::default(),
+                acted: Default::default(),
+            }),
+        )
+        .await;
+    theirs
+        .db
+        .mark_host_online(
+            &host.id,
+            "test",
+            4,
+            8192,
+            &ft_core::DockerState::running("27.0.3"),
+        )
+        .await
+        .unwrap();
+    says_it_has(&theirs, &host, &[(Agent::ClaudeCode, true)]).await;
+
+    let principal = crate::auth::Principal {
+        subject: "admin.next-door".into(),
+        via: crate::auth::Via::Session,
+        user: state
+            .accounts
+            .user_by_name(&org, "admin.next-door")
+            .await
+            .unwrap(),
+        org: Some(org.clone()),
+    };
+
+    // **Audited outside both the filter and the guard, before anything is
+    // asserted.** A fixture that planted this machine in the installation's
+    // own organisation by accident would pass against the build this exists
+    // to fail — which is precisely the arrangement the defect makes work.
+    let plain = state.db.pool().unguarded();
+    let filed: String = sqlx::query_scalar("SELECT org_id FROM hosts WHERE id = $1")
+        .bind(host.id.as_str())
+        .fetch_one(&plain)
+        .await
+        .expect("the machine that was just planted");
+    assert_eq!(
+        filed,
+        org.as_str(),
+        "the machine is not next door, so nothing below is about two organisations"
+    );
+    assert_ne!(
+        org_of(state).await.as_str(),
+        org.as_str(),
+        "both tenants are the same organisation, which is the state every \
+         single-organisation installation is in and the one this test cannot run in"
+    );
+
+    (org, principal, host)
+}
+
+/// Where the session a schedule started was filed, read **unguarded**.
+///
+/// Outside the policy and outside every `WHERE org_id` in the product, for
+/// `World::audit`'s reason: a read held to one organisation cannot tell
+/// "filed next door" from "filed here", because it can only ever see one of
+/// them. The question is which organisation a row landed in, and only a read
+/// that can see both can answer it.
+///
+/// `None` after the wait, with whatever the run says, so a failure reports
+/// why nothing was started rather than only that nothing was.
+async fn where_the_session_was_filed(
+    state: &AppState,
+    schedule: &ft_core::ScheduleId,
+) -> Result<String, String> {
+    let plain = state.db.pool().unguarded();
+    for _ in 0..300 {
+        let found: Option<(String,)> = sqlx::query_as(
+            "SELECT s.org_id FROM schedule_runs r JOIN sessions s ON s.id = r.session_id
+              WHERE r.schedule_id = $1 AND r.session_id IS NOT NULL",
+        )
+        .bind(schedule.as_str())
+        .fetch_optional(&plain)
+        .await
+        .expect("reading where the session was filed");
+        if let Some((org,)) = found {
+            return Ok(org);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT state, detail FROM schedule_runs WHERE schedule_id = $1")
+            .bind(schedule.as_str())
+            .fetch_all(&plain)
+            .await
+            .expect("reading the history");
+    Err(format!("{rows:?}"))
+}
+
+/// **A schedule next door fires, and the session it starts is filed next
+/// door.**
+///
+/// The two halves of the defect, in one assertion each:
+///
+/// 1. it fires at all. The clock listed every organisation's due triggers and
+///    then read the schedule back through the installation's handle, where
+///    `org_isolation` answered a tenant's row with nothing — so every cloud
+///    customer's schedule was skipped, silently, from the first sweep this
+///    product ever ran;
+/// 2. **and it fires in the right organisation.** Resolving the tenant's
+///    organisation with `AppState::installation_org` makes the first
+///    assertion pass and files the customer's session, its workspace and
+///    every secret the run reads in the control plane's own organisation.
+///    That is the defect family `03773a04`, `8ce929c7` and `2dace56a` were
+///    each an instance of, and it is worse than the schedule never firing.
+///
+/// **The control is the installation's own schedule**, fired in the same
+/// sweep. Without it, both assertions here would hold on a build where every
+/// schedule was filed next door, and on one where the sweep had simply
+/// stopped running.
+///
+/// **And the clock moves for both**, which is the third thing the defect
+/// cost: the skip happened *before* `set_next_fire_at`, so a tenant's trigger
+/// stood at the same due time for ever and was re-examined by every pass
+/// against `AT_ONCE`.
+#[tokio::test]
+async fn a_schedule_next_door_fires_and_its_session_is_filed_next_door() {
+    let (state, principal, host, ready, _owner, _created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let here = org_of(&state).await;
+
+    let (there, their_admin, _their_host) = a_tenant_with_a_machine(&state).await;
+    let theirs = state.acting_in(&there);
+
+    // One each, approved and armed the ordinary way — through the handlers,
+    // as the state each person's request would be acting in.
+    let ours = armed(&state, &principal, "Ours").await;
+    let yours = armed(&theirs, &their_admin, "Theirs").await;
+
+    let was_due = Utc::now();
+    due_since(&state, &ours.id, was_due).await;
+    due_since(&state, &yours.id, was_due).await;
+    let stood_at = clock_at(&state, &yours.id).await.expect("armed");
+    assert_eq!(
+        clock_at(&state, &ours.id).await,
+        Some(stood_at),
+        "the two schedules share a cadence, so one `booted` covers both"
+    );
+    let booted = stood_at - chrono::TimeDelta::seconds(1);
+
+    // **The process's own state**, installation-keyed, which is all
+    // `schedules::watch` ever holds. A sweep driven on a keyed handle would
+    // route around the resolution this test is about.
+    crate::schedules::sweep(&state, booted).await.unwrap();
+
+    // 1 + 2. Next door's schedule started a session, and it is next door's.
+    let theirs_landed = where_the_session_was_filed(&state, &yours.id)
+        .await
+        .unwrap_or_else(|history| {
+            panic!(
+                "a schedule next door never started anything. Its history: \
+                 {history}. On the build this test was written for the clock \
+                 read it back through the installation's handle, found \
+                 nothing, and skipped it"
+            )
+        });
+    assert_eq!(
+        theirs_landed,
+        there.as_str(),
+        "a customer's scheduled run was filed in {here} — the organisation \
+         this control plane belongs to — rather than in their own. Their \
+         workspace, their conversation and every credential the run reads go \
+         with it"
+    );
+
+    // 3. The control. Our own schedule still fires, and is still filed with
+    //    us: without this, everything above holds on a build that files
+    //    every schedule next door.
+    let ours_landed = where_the_session_was_filed(&state, &ours.id)
+        .await
+        .unwrap_or_else(|history| {
+            panic!("the installation's own schedule stopped firing: {history}")
+        });
+    assert_eq!(
+        ours_landed,
+        here.as_str(),
+        "the installation's own scheduled run is no longer filed with the \
+         installation"
+    );
+    assert_ne!(
+        theirs_landed, ours_landed,
+        "both runs landed in one organisation, so this test is measuring a \
+         fixture with one tenant in it rather than a boundary"
+    );
+
+    // 4. And the clock advanced for both, so neither stands at the same
+    //    occurrence for ever and neither fires twice for it.
+    for (which, id) in [("next door's", &yours.id), ("the installation's", &ours.id)] {
+        let now_at = clock_at(&state, id)
+            .await
+            .expect("an active schedule keeps an armed clock");
+        assert!(
+            now_at > stood_at,
+            "{which} clock is still standing at {stood_at}, so every pass \
+             from now on re-examines it against AT_ONCE and it can fire \
+             again for the same occurrence"
+        );
+    }
+}
+
+/// **The launch acts in the schedule's organisation whatever the caller was
+/// holding.**
+///
+/// The sweep moves its state onto the schedule's organisation before it
+/// claims anything, so on the shipped path `launch::start` is already handed
+/// the right one — which means the line inside it that names the
+/// organisation is *correct by something two functions away*. That is
+/// precisely the arrangement `delegate::org_here` exists to warn about: a
+/// correct value under a wrong name survives a reading, and the next caller
+/// inherits an assumption nobody wrote down.
+///
+/// So this drives `launch::start` with the **process's own state** — the
+/// unmoved, installation-keyed one no caller holds today and every future
+/// caller might — and asserts the session still lands next door. Replace
+/// `schedule.org` with `AppState::installation_org()` anywhere on that path
+/// and this reddens while the sweep test beside it stays green, which is
+/// what makes the two separate assertions rather than one written twice.
+#[tokio::test]
+async fn a_schedule_next_door_launches_in_its_own_organisation_whatever_the_caller_held() {
+    let (state, _principal, host, ready, _owner, _created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let here = org_of(&state).await;
+
+    let (there, their_admin, _their_host) = a_tenant_with_a_machine(&state).await;
+    let theirs = state.acting_in(&there);
+    let made = armed(&theirs, &their_admin, "Theirs").await;
+
+    // Read through their handle, which is the only one it is visible to —
+    // and is what `schedules::due` would have.
+    let row = theirs
+        .db
+        .schedule(&made.id)
+        .await
+        .unwrap()
+        .expect("the schedule next door");
+    assert_eq!(
+        row.org.as_str(),
+        there.as_str(),
+        "the row does not know whose it is, so nothing below is about the \
+         organisation it carries"
+    );
+
+    let claim = ft_core::ScheduleRunId::new();
+    theirs
+        .db
+        .claim_run(
+            &claim,
+            &made.id,
+            None,
+            Utc::now(),
+            row.revision,
+            "cron",
+            "claimed",
+            None,
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("the occurrence");
+
+    // **The process's state**, unmoved. On the shipped path the sweep has
+    // already moved it; this is the caller that has not.
+    crate::schedules::launch::start(&state, &row, &claim, crate::schedules::launch::Why::Clock)
+        .await
+        .expect("it launches");
+
+    let landed = where_the_session_was_filed(&state, &made.id)
+        .await
+        .unwrap_or_else(|history| panic!("nothing was started: {history}"));
+    assert_eq!(
+        landed,
+        there.as_str(),
+        "the launch filed a customer's session in {here} — the organisation \
+         this control plane belongs to — because the state it was handed was \
+         keyed there and it took the organisation from the handle rather \
+         than from the schedule's row"
+    );
+}
+
+/// **And a run next door is settled by the sweep, not left running for
+/// ever.**
+///
+/// The other half of the clock, and it only became reachable once schedules
+/// next door started firing at all. `RUN_WORK` joins `schedules`, which
+/// carries `org_id` — so on the installation's handle the reconciler and
+/// every settle phase saw a strict subset they had no way to know was one.
+///
+/// **What that costs is not a delay.** A run nobody settles stays `running`;
+/// `schedules_due` computes `busy` from exactly that; and a `busy` schedule
+/// records its next occurrence `skipped`. So a tenant's schedule would fire
+/// once, in its whole life, and then record one skipped row a day for ever.
+/// A fix to the due phase alone would have shipped as *it works now* and
+/// been false by the second morning.
+///
+/// The control is the installation's own run, settled in the same pass.
+#[tokio::test]
+async fn a_run_next_door_is_settled_by_the_sweep() {
+    let (state, principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let here = org_of(&state).await;
+
+    let (there, their_admin, their_host) = a_tenant_with_a_machine(&state).await;
+    let theirs = state.acting_in(&there);
+    let their_owner = their_admin
+        .user
+        .as_ref()
+        .expect("their administrator")
+        .id
+        .as_str()
+        .to_string();
+    the_owners_subscription(&theirs, &their_owner).await;
+
+    // One schedule and one finished run on each side, built the same way.
+    let mut made = Vec::new();
+    for (label, state_of, org, host, owner, who) in [
+        ("ours", &state, &here, &host, owner.clone(), "admin"),
+        (
+            "theirs",
+            &theirs,
+            &there,
+            &their_host,
+            their_owner.clone(),
+            "admin.next-door",
+        ),
+    ] {
+        let principal = match label {
+            "ours" => principal.clone(),
+            _ => their_admin.clone(),
+        };
+        let schedule = armed(state_of, &principal, &format!("Finishes {label}")).await;
+        let session = super::sessions::create_session_as(
+            state_of.clone(),
+            org.clone(),
+            owner,
+            who.into(),
+            serde_json::from_value(serde_json::json!({
+                "prompt": "a run that finished",
+                "hostId": host.id.as_str(),
+            }))
+            .unwrap(),
+            super::sessions::Launch::default(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("a workspace for {label}'s run: {e:?}"));
+
+        let run = ft_core::ScheduleRunId::new();
+        state_of
+            .db
+            .claim_run(
+                &run,
+                &schedule.id,
+                None,
+                Utc::now(),
+                1,
+                "cron",
+                "claimed",
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(
+            state_of
+                .db
+                .run_launched(&run, &session.id, &host.name)
+                .await
+                .unwrap(),
+            "{label}'s run is running, which is the state the sweep settles from"
+        );
+        // The agent has stopped. Nothing else has happened, which is exactly
+        // the state `settle::pass` exists to notice.
+        state_of
+            .fleet
+            .set_status(&session.id, ft_core::SessionStatus::HandedBack, None)
+            .await;
+        made.push((label, run, schedule));
+    }
+
+    // **The process's own state**, which is all `schedules::watch` holds.
+    crate::schedules::settle::pass(&state, Utc::now())
+        .await
+        .unwrap();
+
+    // Read unguarded, outside the policy that decides what the sweep could
+    // see, for `World::audit`'s reason.
+    let plain = state.db.pool().unguarded();
+    for (label, run, _) in &made {
+        let (settled,): (String,) = sqlx::query_as("SELECT state FROM schedule_runs WHERE id = $1")
+            .bind(run.as_str())
+            .fetch_one(&plain)
+            .await
+            .expect("the run is there");
+        assert_eq!(
+            settled, "finished",
+            "{label} run is still {settled:?} after a sweep. A run nobody \
+             settles is one the overlap check reads as busy for ever, so that \
+             schedule fires once and then records a skipped row a day"
+        );
+    }
+}
+
+/// **An unpaid organisation's schedule does not fire, and a paid one's
+/// does.**
+///
+/// `propose_schedule` and `pause_schedule` were gated by the paywall and the
+/// clock was gated by nobody, so a lapsed subscription kept spending compute
+/// — on a path that only became reachable at all once the organisation above
+/// was resolved, which is why both halves are one change.
+///
+/// **The paid organisation is the control and it is not decoration.** Both
+/// sides are next door to the installation, both run on the same gate, and
+/// the only thing that differs is whether Firetower Cloud has been told they
+/// paid. Without it this test passes on a build where the clock stopped
+/// firing for everybody.
+///
+/// **The clock still advances for the refused one**, which is the ordering
+/// the gate is written to: a trigger left standing at its due time is
+/// re-examined by every pass against `AT_ONCE`, so twenty lapsed
+/// organisations would fill the due list and starve every paying one.
+#[tokio::test]
+async fn an_unpaid_organisations_schedule_does_not_fire_and_a_paid_ones_does() {
+    let (mut state, _principal, host, ready, _owner, _created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+
+    let (unpaid, unpaid_admin, _) = a_tenant_with_a_machine(&state).await;
+    let paid = a_second_tenant(&state, "Paid Up", "admin.paid", "admin@paid.test").await;
+
+    // The gate, built the way the shipped one is: a deployment that sells
+    // organisations, with Firetower Cloud at an address nothing answers on.
+    // Both organisations are then in the same state as far as the network is
+    // concerned, and the only thing that moves is the stored confirmation.
+    state.paywall = crate::billing::paywall::Paywall::selling(
+        Some(Arc::new(
+            crate::billing::cloud::Selling::new(
+                "http://127.0.0.1:1/unreachable-on-purpose",
+                "a-credential",
+            )
+            .expect("a client"),
+        )),
+        state.accounts.clone(),
+        state.db.clone(),
+    );
+    state
+        .accounts
+        .set_subscription_seen(&paid.0, true)
+        .await
+        .expect("Firetower Cloud confirmed the paid one");
+
+    let theirs = state.acting_in(&unpaid);
+    let ours = state.acting_in(&paid.0);
+    the_owners_subscription(&ours, paid.1.user.as_ref().unwrap().id.as_str()).await;
+
+    let refused = armed(&theirs, &unpaid_admin, "Lapsed").await;
+    let allowed = armed(&ours, &paid.1, "Paid up").await;
+
+    let was_due = Utc::now();
+    due_since(&state, &refused.id, was_due).await;
+    due_since(&state, &allowed.id, was_due).await;
+    let stood_at = clock_at(&state, &refused.id).await.expect("armed");
+    let booted = stood_at - chrono::TimeDelta::seconds(1);
+
+    crate::schedules::sweep(&state, booted).await.unwrap();
+
+    // The control first: the paid organisation's schedule started something.
+    let landed = where_the_session_was_filed(&state, &allowed.id)
+        .await
+        .unwrap_or_else(|history| {
+            panic!(
+                "a paid organisation's schedule did not fire, so the refusal \
+                 below says nothing about the paywall: {history}"
+            )
+        });
+    assert_eq!(landed, paid.0.as_str(), "and in their own organisation");
+
+    // And the unpaid one started nothing — recorded, with the reason, rather
+    // than silently omitted.
+    let plain = state.db.pool().unguarded();
+    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT state, detail, session_id FROM schedule_runs WHERE schedule_id = $1",
+    )
+    .bind(refused.id.as_str())
+    .fetch_all(&plain)
+    .await
+    .expect("the history");
+    assert_eq!(rows.len(), 1, "one line for the occurrence: {rows:?}");
+    assert_eq!(rows[0].0, "refused", "{rows:?}");
+    assert_eq!(
+        rows[0].2, None,
+        "a session was started in an organisation nobody is paying for: {rows:?}"
+    );
+    assert_eq!(
+        rows[0].1.as_deref(),
+        Some(crate::billing::paywall::copy::NO_SCHEDULE_WHILE_UNPAID),
+        "the history does not say why nothing happened, so the customer is \
+         left looking at a gap: {rows:?}"
+    );
+
+    // **The clock moved anyway.** Otherwise this trigger stands at its due
+    // time for ever and every pass re-reads it against AT_ONCE.
+    let now_at = clock_at(&state, &refused.id)
+        .await
+        .expect("a refused schedule keeps its clock");
+    assert!(
+        now_at > stood_at,
+        "the refused schedule's clock is still standing at {stood_at}, so it \
+         occupies a place in every due list from now on"
+    );
+
+    // And it is still theirs to look at: a refusal is transparent to the
+    // pause rule, so nothing here switched the schedule off behind them.
+    let row = theirs.db.schedule(&refused.id).await.unwrap().unwrap();
+    assert!(
+        row.active,
+        "the gate paused the schedule, so subscribing again would not bring \
+         it back"
+    );
+}
+
+/// A second organisation beside the first, for a test that needs two tenants
+/// rather than one.
+///
+/// No machine: its one use is the *paid* control above, which needs a
+/// schedule that fires, and `a_tenant_with_a_machine` already proved the
+/// machine half. Returns what a caller has to name — the organisation and
+/// somebody who administers it.
+async fn a_second_tenant(
+    state: &AppState,
+    name: &str,
+    admin: &str,
+    email: &str,
+) -> (crate::org::Org, crate::auth::Principal) {
+    let made = crate::accounts::Accounts::new(state.db.pool().unguarded())
+        .create_organization(name, admin, email)
+        .await
+        .expect("a third organisation");
+    let org = crate::org::Org::resolved(made.organization.id.as_str());
+    let theirs = state.acting_in(&org);
+    let host = theirs
+        .db
+        .ensure_host(
+            "fire-theirs",
+            Compute::Server {
+                host: format!("{org}.vm"),
+                user: Some("editor".into()),
+                port: None,
+                key: ft_core::SshKey::Default,
+                host_key: None,
+            },
+            made.administrator.id.as_str(),
+        )
+        .await
+        .expect("a machine of their own");
+    state
+        .fleet
+        .supervise(
+            host.id.clone(),
+            Arc::new(Worker {
+                ready: Arc::new(AtomicBool::new(true)),
+                probe: None,
+                launched: Default::default(),
+                capacity: Some(ft_core::Capacity {
+                    disk_total_mb: 200_000,
+                    disk_used_mb: 10_000,
+                    ..Default::default()
+                }),
+                created: Default::default(),
+                sees: Arc::new(std::sync::Mutex::new(vec![nothing_outstanding()])),
+                destroyed: Default::default(),
+                before_answering: Default::default(),
+                acted: Default::default(),
+            }),
+        )
+        .await;
+    theirs
+        .db
+        .mark_host_online(
+            &host.id,
+            "test",
+            4,
+            8192,
+            &ft_core::DockerState::running("27.0.3"),
+        )
+        .await
+        .unwrap();
+    says_it_has(&theirs, &host, &[(Agent::ClaudeCode, true)]).await;
+
+    let principal = crate::auth::Principal {
+        subject: admin.into(),
+        via: crate::auth::Via::Session,
+        user: state.accounts.user_by_name(&org, admin).await.unwrap(),
+        org: Some(org.clone()),
+    };
+    (org, principal)
+}
+
+/// **A self-hosted deployment fires its schedules exactly as it did.**
+///
+/// The hardest standing constraint on this programme, and it is held by
+/// construction rather than by this test being careful: `Paywall::default` is
+/// `nothing_is_sold`, which answers `Allowed` before it reads a column — no
+/// query, no network, nothing in the log. Every fixture in this file carries
+/// it, so what this asserts is that the gate the clock gained did not become
+/// reachable on a deployment with nothing to sell.
+///
+/// **The control is the same sweep with the gate on**, against the same
+/// organisation in the same state. Without it this passes on a build where
+/// `admits` always allowed, which is the shape of green this whole
+/// programme keeps finding.
+#[tokio::test]
+async fn a_self_hosted_deployment_fires_a_schedule_as_before() {
+    let (mut state, _principal, host, ready, _owner, _created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let here = org_of(&state).await;
+
+    // A second organisation, because the installation's own is exempt inside
+    // `admits` for a reason of its own — a test built on it would be green
+    // whatever the paywall did.
+    let (there, their_admin) = a_second_tenant(&state, "Next Door", "a.next", "a@next.test").await;
+    let theirs = state.acting_in(&there);
+    the_owners_subscription(&theirs, their_admin.user.as_ref().unwrap().id.as_str()).await;
+
+    assert!(
+        !state.paywall.sells_organisations(),
+        "the premise: a deployment that sets no FIRETOWER_CLOUD_URL sells \
+         nothing, which is almost every Firetower"
+    );
+
+    let made = armed(&theirs, &their_admin, "Self-hosted").await;
+    due_since(&state, &made.id, Utc::now()).await;
+    let booted = clock_at(&state, &made.id).await.expect("armed") - chrono::TimeDelta::seconds(1);
+    crate::schedules::sweep(&state, booted).await.unwrap();
+
+    let landed = where_the_session_was_filed(&state, &made.id)
+        .await
+        .unwrap_or_else(|history| {
+            panic!(
+                "a self-hosted deployment stopped firing a schedule. Nobody \
+                 on it can buy anything, so there is no screen this refusal \
+                 could send them to: {history}"
+            )
+        });
+    assert_eq!(landed, there.as_str());
+    assert_ne!(
+        landed,
+        here.as_str(),
+        "and in the organisation that owns it"
+    );
+
+    // **The control**: the same organisation, the same sweep, on a
+    // deployment that does sell. It is refused, which is what makes the
+    // assertion above a statement about `nothing_is_sold` rather than about
+    // there being no gate at all.
+    state.paywall = crate::billing::paywall::Paywall::selling(
+        Some(Arc::new(
+            crate::billing::cloud::Selling::new(
+                "http://127.0.0.1:1/unreachable-on-purpose",
+                "a-credential",
+            )
+            .expect("a client"),
+        )),
+        state.accounts.clone(),
+        state.db.clone(),
+    );
+    let second = armed(&theirs, &their_admin, "Would be refused").await;
+    due_since(&state, &second.id, Utc::now()).await;
+    let booted = clock_at(&state, &second.id).await.expect("armed") - chrono::TimeDelta::seconds(1);
+    crate::schedules::sweep(&state, booted).await.unwrap();
+
+    let refused: Vec<(String,)> =
+        sqlx::query_as("SELECT state FROM schedule_runs WHERE schedule_id = $1")
+            .bind(second.id.as_str())
+            .fetch_all(&state.db.pool().unguarded())
+            .await
+            .expect("the history");
+    assert_eq!(
+        refused,
+        vec![("refused".to_string(),)],
+        "the control: with a Firetower Cloud to ask, the same organisation is \
+         refused. Without this, the self-hosted assertion above would pass on \
+         a build with no gate in the clock at all"
+    );
+}
+
 /// **Criterion 20 and 21: the boundary is the process's start time.**
 ///
 /// Due before this process started is `missed` and is never run late. Due

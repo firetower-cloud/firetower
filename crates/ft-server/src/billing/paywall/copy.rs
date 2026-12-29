@@ -82,3 +82,47 @@ pub const NOT_SUBSCRIBED: &str = "This organisation does not have a subscription
 /// one would leave its first sentence stopped and its second not.
 pub const NO_TOOL_WHILE_UNPAID: &str = "This organisation does not have a subscription. \
      No Firetower tool will run until an administrator subscribes.";
+
+/// Refused for the same reason, written into a schedule's history.
+///
+/// **A third reader, and the quietest one.** [`NOT_SUBSCRIBED`] answers a
+/// browser that already has the code and draws the buy flow over it;
+/// [`NO_TOOL_WHILE_UNPAID`] answers an agent mid-conversation. This one is
+/// read later, by somebody opening the Schedules screen and finding a row
+/// where a run should have been. Nobody is mid-anything, and the question
+/// they have is *why did nothing happen this morning*.
+///
+/// So it carries the same two things the agent's does, for the same two
+/// reasons one layer over:
+///
+/// **The scope.** *No schedule will run* rather than *this one did not*.
+/// A person looking at one row would otherwise wait for tomorrow's, and
+/// tomorrow's is the same refusal. One sentence ends the waiting.
+///
+/// **The remedy, and the role that can act.** `Me::must_subscribe` routes
+/// `role == "admin"` to the buy flow and nobody else, so the administrator
+/// is who this names. A member reading it knows who to ask instead of
+/// pressing Run now against a door that is shut.
+///
+/// **What it deliberately does not say.** That the schedule is still there,
+/// still armed and will run again once somebody subscribes — all true, and
+/// all visible on the row beside the sentence, which draws the schedule, its
+/// cadence and its next occurrence. A refused run is transparent to the
+/// pause rule (`pause::does`), so nothing here stops itself while the gate
+/// is shut.
+///
+/// **It opens with [`NOT_SUBSCRIBED`] verbatim**, which is the same property
+/// [`NO_TOOL_WHILE_UNPAID`] holds and is pinned the same way, by
+/// `the_clocks_refusal_opens_with_the_browsers_and_says_what_ends_it`.
+/// Three doors
+/// onto one gate saying three things about one state is how a customer comes
+/// to believe the browser and the clock disagree about whether they have
+/// paid.
+///
+/// **No `"Refused. "` in front of it**, unlike the sentences `schedules`
+/// writes for its own refusals. The row already carries `refused` as its
+/// state and the screen draws that as a mark; prefixing the word would both
+/// repeat it and break the byte-for-byte opening above, which is the part a
+/// test can hold.
+pub const NO_SCHEDULE_WHILE_UNPAID: &str = "This organisation does not have a subscription. \
+     No schedule will run until an administrator subscribes.";

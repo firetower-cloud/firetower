@@ -2175,6 +2175,160 @@ async fn the_buy_flow_is_reachable_while_the_organisation_is_unpaid() {
     }
 }
 
+/// **An unpaid organisation can look at its schedules and remove them, and
+/// can do nothing else with them.**
+///
+/// The second half of the decision the clock's gate implements: *an unpaid
+/// organisation's schedules must not fire, and that organisation must still
+/// be able to see and delete them*. Firing is `schedules::due`, which this
+/// file cannot reach; this is the door.
+///
+/// **Why it needed a decision at all.** Until this, every schedule route was
+/// behind the paywall and the clock was in front of nobody — so a lapsed
+/// customer's schedules went on spending compute on their machines while
+/// they could neither see what was standing nor turn any of it off. Both
+/// halves were wrong in the same direction and only one of them was visible.
+///
+/// **The delete is asserted by its effect and not by its status**, because a
+/// 200 from a handler that removed nothing is the exact shape this
+/// programme keeps finding: the row is read back afterwards, unguarded, so
+/// the check cannot be satisfied by the same filter the delete ran under.
+#[tokio::test]
+async fn an_unpaid_organisation_can_see_and_delete_a_schedule_and_nothing_else() {
+    let fixture = fixture(Some(configured())).await;
+    let mine = fixture.an_organisation("Acme", "dana@example.com").await;
+    let token = fixture.session_in("dana@example.com", &mine).await;
+
+    // The control first. Without it every "not 402" below holds just as well
+    // on a build with no paywall in it at all.
+    let (status, _) = fixture.call("GET", THE_PRODUCT, Some(&token), None).await;
+    assert_eq!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "the control: this organisation is supposed to be unpaid and gated"
+    );
+
+    // A schedule standing in that organisation, from before the subscription
+    // lapsed. Planted rather than created through the API, because creating
+    // one is the act this gate is supposed to refuse — a fixture that could
+    // make one through the door would be proving the door was open.
+    let owner: String = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+        .bind("dana@example.com")
+        .fetch_one(fixture.db.pool())
+        .await
+        .expect("the administrator");
+    let id = ft_core::ScheduleId::new();
+    fixture
+        .db
+        .as_org(crate::org::Org::resolved(mine.as_str()))
+        .insert_schedule(
+            &id,
+            &owner,
+            &owner,
+            None,
+            "Dependency audit",
+            &serde_json::json!({ "prompt": "check every dependency" }),
+            &serde_json::json!({}),
+            false,
+        )
+        .await
+        .expect("a schedule left standing when the subscription lapsed");
+
+    // **Seeing them.** The list reaches the handler and holds the schedule,
+    // which is more than "not 402": a gate that let the request through to a
+    // handler answering an empty list would be the same silence by a longer
+    // route.
+    let (status, body) = fixture
+        .call("GET", "/api/v1/schedules", Some(&token), None)
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "an unpaid organisation cannot see the automation that is standing \
+         in it: {body}"
+    );
+    assert_eq!(
+        body.as_array().map(|rows| rows.len()),
+        Some(1),
+        "the list reached a handler and came back empty, so the customer \
+         still cannot see what is there: {body}"
+    );
+
+    // And one of them on its own, which is the screen the delete is pressed
+    // from.
+    let one = format!("/api/v1/schedules/{id}");
+    let (status, body) = fixture.call("GET", &one, Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "reading one schedule: {body}");
+
+    // **Everything that would change what the clock does stays shut**, and
+    // each of these is a separate line because they are separate decisions —
+    // see `auth::a_schedule_route_while_unpaid`, which holds the reasons.
+    let must_not_reach: Vec<(&str, String, Option<Value>)> = vec![
+        // Writing a new one into an organisation that cannot run it.
+        (
+            "POST",
+            "/api/v1/schedules".into(),
+            Some(json!({
+                "name": "Another", "prompt": "do a thing",
+                "cadence": { "kind": "weekdays", "at": "08:30" },
+                "timezone": "Europe/Paris",
+            })),
+        ),
+        // Editing one. Same path as the read above, which is why the method
+        // has to decide and not only the path.
+        (
+            "PATCH",
+            one.clone(),
+            Some(json!({
+                "name": "Edited", "prompt": "do a different thing",
+                "cadence": { "kind": "weekdays", "at": "09:30" },
+                "timezone": "Europe/Paris",
+            })),
+        ),
+        ("POST", format!("{one}/approve"), None),
+        ("POST", format!("{one}/pause"), None),
+        ("POST", format!("{one}/resume"), None),
+        // The one route here that would spend compute.
+        ("POST", format!("{one}/run"), None),
+        // A schedule's history, and every schedule's.
+        ("GET", format!("{one}/runs"), None),
+        ("GET", "/api/v1/schedule-runs".into(), None),
+    ];
+    for (method, path, body) in must_not_reach {
+        let (status, answer) = fixture.call(method, &path, Some(&token), body).await;
+        assert_eq!(
+            status,
+            StatusCode::PAYMENT_REQUIRED,
+            "{method} {path} reached a handler in an organisation nobody is \
+             paying for. Only reading a schedule and deleting one are open: \
+             {answer}"
+        );
+    }
+
+    // **Removing it**, which is the way out of standing automation somebody
+    // has decided not to pay for.
+    let (status, body) = fixture.call("DELETE", &one, Some(&token), None).await;
+    assert_ne!(
+        status,
+        StatusCode::PAYMENT_REQUIRED,
+        "an unpaid organisation cannot remove its own schedules, so the \
+         automation is permanent: {body}"
+    );
+
+    // And it is gone — read back **unguarded**, outside the policy the
+    // delete ran under, for `rows_of`'s reason. A delete that affected no
+    // rows and reported success is the shape this programme keeps finding.
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM schedules WHERE id = $1")
+        .bind(id.as_str())
+        .fetch_one(&fixture.db.pool().unguarded())
+        .await
+        .expect("counting what is left");
+    assert_eq!(
+        left, 0,
+        "the delete answered {status} and the schedule is still there"
+    );
+}
+
 /// **An unpaid organisation does not lock somebody out of a paid one.**
 ///
 /// Somebody in two organisations — one bought, one abandoned halfway — whose

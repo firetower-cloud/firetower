@@ -269,14 +269,25 @@ pub(super) const EXCUSED: &[Excused] = &[
         why: Why::Unproven,
         reason: "**The loudest entry here, and it was already written down.** \
                  `docs/org-scoping.md` records it: the table carries `org_id`, \
-                 set once by the insert, and *nothing in the crate filters on \
-                 it*. Every read goes by `owner_id` — a person's id — or by \
-                 the schedule's own id, so what holds a schedule to an \
-                 organisation today is that the person asking is in it, plus \
-                 slice D's policy underneath. `schedule_runs` and \
-                 `schedule_triggers` hang off it and carry no organisation at \
-                 all. A ticket of its own, and this is where it stops being \
-                 invisible.",
+                 set once by the insert, and every read on the request path \
+                 goes by `owner_id` — a person's id — or by the schedule's \
+                 own id. What holds a schedule to an organisation on that \
+                 path is that the person asking is in it, plus slice D's \
+                 policy underneath. `schedule_runs` and `schedule_triggers` \
+                 hang off it and carry no organisation at all. \
+                 **The clock is no longer part of the gap.** The sentence \
+                 here used to say *nothing in the crate filters on it*, and \
+                 that was exactly the defect: `schedules_due` listed every \
+                 organisation's due triggers and the tick then read each \
+                 schedule back through the installation's handle, found \
+                 nothing, and skipped it — so no tenant's schedule had ever \
+                 fired. `s.org_id` now comes out of that sweep on \
+                 `DueTrigger::org`, and `schedules::due` moves the whole \
+                 state onto it before it reads, claims or launches anything. \
+                 What is still unproven is the **surface**: no assertion in \
+                 `isolation::surfaces` asks these methods for the \
+                 organisation next door's schedules. A ticket of its own, and \
+                 this is where it stops being invisible.",
     },
     Excused {
         table: "session_acts",
@@ -488,11 +499,24 @@ pub(super) const INHERITED: &[Inherited] = &[
         reached: Reached::ByParentId,
         note: "Keyed by `schedule_id` or by its own id throughout, and joined \
                to `schedules` for the history page. **Its parent is a gap**: \
-               `schedules` carries `org_id` and nothing filters on it, so the \
-               inheritance here reaches a table that is itself unproven. Two \
-               statements are deliberately deployment-wide for \
-               `schedules_due`'s reason — the clock fires every \
-               organisation's.",
+               the request path's reads of `schedules` do not filter on \
+               `org_id`, so the inheritance here reaches a table whose \
+               surface is itself unproven. \
+               **Five statements are deliberately deployment-wide**, all of \
+               them the clock's and each on \
+               `isolation::rls::DELIBERATELY_UNGUARDED`: \
+               `forget_purged_workspaces`, `claim_teardown`, \
+               `live_runs_everywhere`, `runs_awaiting_a_summary` and \
+               `runs_awaiting_teardown`. The last three were added when the \
+               tick learned to fire a tenant's schedule, because the join to \
+               `schedules` meant the settle phases could see none of them — \
+               and a run nobody settles stays `running`, which the overlap \
+               check reads as busy for ever. Each row carries its own \
+               organisation and the sweep acts in it. `live_runs` is the \
+               guarded twin, reachable only through \
+               `schedules::launch::live_run_of`, which has no caller of its \
+               own today — kept guarded so that the day a page asks *is \
+               there a run in flight* it does not get the fleet's answer.",
     },
     Inherited {
         table: "schedule_triggers",
@@ -502,8 +526,10 @@ pub(super) const INHERITED: &[Inherited] = &[
         reached: Reached::ByParentId,
         note: "`WHERE schedule_id = $1` throughout. `schedules_due` joins it \
                to `schedules` deployment-wide on purpose and carries the \
-               reason at the call site. Same caveat as `schedule_runs`: the \
-               parent is a gap.",
+               reason at the call site — and now selects `s.org_id` out of \
+               that join, which is what tells the clock whose trigger each \
+               one is. Same caveat as `schedule_runs`: the parent's surface \
+               is a gap.",
     },
     Inherited {
         table: "skill_defaults",

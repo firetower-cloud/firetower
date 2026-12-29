@@ -48,13 +48,22 @@ const SWITCH_GRACE_SECS: i64 = 90;
 
 /// Everything the sweep still has something to do about.
 pub async fn pass(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
-    for run in state.db.live_runs().await? {
+    for run in state.db.live_runs_everywhere().await? {
         if run.state != "running" {
             continue;
         }
         let Some(session_id) = run.session_id.clone() else {
             continue;
         };
+
+        // **The run's own organisation.** Every read below is filtered —
+        // `session`, `user_by_id`, `host_by_id` — so on the installation's
+        // handle a tenant's live session reads as absent and the arm
+        // immediately below settles the run *Finished. The workspace was
+        // removed before this run could be read.* over an agent that is
+        // working. See `db::Db::live_runs_everywhere`, and
+        // `schedules::due` for the half of this the clock had.
+        let state = &state.acting_in(&run.org);
         let Some(session) = state.db.session(&session_id).await? else {
             // The workspace was removed before this run could be read — by a
             // person, or by `reclaim` after somebody ended it. Kept as a line
@@ -284,6 +293,9 @@ pub async fn owed(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
 /// anything, which is why it is the half with no fence around it.
 async fn words(state: &AppState, since: DateTime<Utc>) -> anyhow::Result<()> {
     for run in state.db.runs_awaiting_a_summary(since).await? {
+        // The run's own organisation, for `pass`'s reason one screen up.
+        let state = &state.acting_in(&run.org);
+
         let Some(session_id) = run.session_id.clone() else {
             continue;
         };
@@ -338,6 +350,11 @@ async fn teardowns(
     since: DateTime<Utc>,
 ) -> anyhow::Result<()> {
     for run in state.db.runs_awaiting_teardown(since).await? {
+        // The run's own organisation, for `pass`'s reason — and this is the
+        // loop where it costs the most to get wrong, because what it ends in
+        // is a workspace being deleted.
+        let state = &state.acting_in(&run.org);
+
         let Some(session_id) = run.session_id.clone() else {
             continue;
         };
@@ -801,13 +818,13 @@ async fn delete_workspace(
 
     crate::api::sessions::destroy_as(
         state.clone(),
-        // A scheduled run settling, so no principal: the installation's
-        // organisation, the same answer `launch` starts it with. See
-        // `AppState::installation_org`.
-        state
-            .installation_org()
-            .await
-            .map_err(|e| format!("{e:#}"))?,
+        // **The run's own organisation**, off the row, which is the same
+        // answer `launch` starts it with and for the same reason. This used
+        // to be `AppState::installation_org` — so a tenant's workspace was
+        // torn down as the control plane's organisation, through a `Removal`
+        // every statement of which is filtered. It would have reported
+        // success and removed nothing.
+        run.org.clone(),
         &me,
         session.id.clone(),
         crate::api::sessions::Removal::the_workspace(),

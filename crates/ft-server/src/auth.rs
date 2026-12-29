@@ -84,7 +84,7 @@ use crate::accounts::{Accounts, User};
 use anyhow::{bail, Context, Result};
 use axum::{
     extract::{ConnectInfo, Request, State},
-    http::{header, HeaderMap, HeaderName},
+    http::{header, HeaderMap, HeaderName, Method},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
@@ -1092,6 +1092,14 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
 ///   subscription exists. It is a price list rather than anybody's data.
 ///   Renting one is `POST /api/v1/machines` and is not here: that happens
 ///   after the subscription is recorded, when this gate is already open.
+/// * **seeing and deleting a schedule.** An organisation whose subscription
+///   lapsed keeps its schedules, and the clock now refuses to fire them
+///   (`schedules::due`). Without this the customer could neither look at
+///   what is there nor remove it: every schedule route was behind the gate,
+///   so the standing automation was invisible and permanent. Reading and
+///   deleting is the whole of what opens — see
+///   [`a_schedule_route_while_unpaid`], which is where the methods are
+///   decided.
 ///
 /// **Whole paths and one shape**, which is [`require`]'s own discipline one
 /// screen up: a prefix match over `/api/v1/organizations/` would open every
@@ -1106,6 +1114,81 @@ fn permitted_while_unpaid(request: &Request) -> bool {
             "/api/v1/auth/org/switch" | "/api/v1/machines/shapes" | "/api/v1/organizations/for-me"
         )
         || a_selling_route_for_one_organisation(path)
+        || a_schedule_route_while_unpaid(request)
+}
+
+/// Looking at a schedule, and removing one.
+///
+/// **The decision this implements**, which is not mine and is written down
+/// in the ticket rather than inferred here: *an unpaid organisation's
+/// schedules must not fire, and that organisation must still be able to see
+/// and delete them*. The first half is `schedules::due`. This is the second.
+///
+/// **The method decides as much as the path does**, which is new on this
+/// list and is the whole reason this is a function rather than two more arms
+/// on the `matches!` above. `/api/v1/schedules/{id}` is `GET`, `PATCH` and
+/// `DELETE` at one path: reading it and removing it are what the decision
+/// opens, and editing it is changing what the clock would do, which belongs
+/// behind the gate with approving, pausing, resuming and Run now. A
+/// path-only test would have opened the edit with the read.
+///
+/// **What is deliberately not here, each with its own reason:**
+///
+/// - `POST /api/v1/schedules` — writing a new one into an organisation that
+///   cannot run it. The buy flow is the way out, not a fourth schedule;
+/// - `PATCH`, `approve`, `pause`, `resume` — every one of them changes what
+///   the clock would do, and the clock is shut. `pause` in particular reads
+///   as the obvious kindness and is not one: an unpaid organisation's
+///   schedules already do not fire, so pausing changes nothing a customer
+///   can observe while adding a path that writes;
+/// - `POST /api/v1/schedules/{id}/run` — Run now is a launch. It is the one
+///   route here that would spend compute, and it is the one this gate most
+///   obviously exists to stop;
+/// - `/runs` — a schedule's history, and `/schedules/runs` across all of
+///   them. *See and delete them* is about the schedules; their past work is
+///   a second question, and opening a read because it would be convenient is
+///   how a short list stops being one.
+///
+/// **Whole paths and one shape**, the discipline `a_selling_route_for_one_
+/// organisation` keeps beside this: the schedule id is the only part taken
+/// as opaque, and nothing may follow it.
+///
+/// **The one collision, said out loud**, because the entry beside this one
+/// has the same property and says so: a future `GET /api/v1/schedules/<some
+/// word>` that is a *collection* rather than a schedule would be opened by
+/// this, since an id is opaque and a word is a valid id as far as a router
+/// is concerned. Nothing today is in that position — `all_runs` is at
+/// `/api/v1/schedule-runs`, a different prefix, and `cadence` is `POST` —
+/// and `api::selling::tests::an_unpaid_organisation_can_see_and_delete_a\
+/// _schedule_and_nothing_else` drives each of them by name through the real
+/// router, so moving one onto this prefix is a failing test rather than a
+/// quiet opening.
+fn a_schedule_route_while_unpaid(request: &Request) -> bool {
+    let path = request.uri().path();
+    let method = request.method();
+
+    // The list, which is what *seeing them* means. `POST` to the same path
+    // creates one and is not opened.
+    if path == "/api/v1/schedules" {
+        return method == Method::GET;
+    }
+
+    let Some(rest) = path.strip_prefix("/api/v1/schedules/") else {
+        return false;
+    };
+    let mut segments = rest.split('/');
+    // The schedule id, whatever it is. Nothing is authorised here: the
+    // handlers read and delete through `Db::schedule_of`, which answers
+    // `None` for somebody else's, and that is unchanged by this. All this
+    // decides is that the paywall is not the thing to refuse them with.
+    if segments.next().is_none_or(str::is_empty) {
+        return false;
+    }
+    if segments.next().is_some() {
+        // `/approve`, `/pause`, `/resume`, `/run`, `/runs` — all gated.
+        return false;
+    }
+    method == Method::GET || method == Method::DELETE
 }
 
 /// `/api/v1/organizations/{orgId}`, and the three things that may follow it.
