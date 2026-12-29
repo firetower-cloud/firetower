@@ -3797,6 +3797,80 @@ impl Skills {
         }))
     }
 
+    /// The tool list a connector last advertised, for a bundle this
+    /// organisation may see.
+    ///
+    /// **This read had no organisation in it at all.** `api::library`'s
+    /// cached half was `SELECT tools, fetched_at FROM connector_tools WHERE
+    /// skill_id = $1` straight against the pool: no join to `skills`, no
+    /// visibility check, and at the time no policy on the table either. It
+    /// sat *before* [`Skills::connector_of`] on purpose — a detail screen
+    /// must not wait on a round trip to somebody else's server — and so it
+    /// sat before the only check in the connector flow.
+    ///
+    /// **What that was worth is an existence oracle, not a disclosure.**
+    /// What a row holds is the server's own published tool list, which is
+    /// the same for everybody who connects to that server and is nothing a
+    /// tenant wrote. What it answered is whether a given `skills` id exists
+    /// *next door*: a bundle somebody had fetched the tools of came back
+    /// with a list, and an id naming nothing came back empty. Two answers to
+    /// a question that has to have one.
+    ///
+    /// So it joins `skills` and binds the organisation, which is
+    /// [`Skills::connector_of`]'s shape exactly — the two are now the same
+    /// question asked of two tables, and a bundle next door is `None` from
+    /// both. `20261229120000_connector_tools_org.sql` is the layer
+    /// underneath.
+    ///
+    /// `None` is "there is nothing cached for a bundle you may see", and it
+    /// deliberately does not distinguish a bundle that does not exist, one
+    /// next door, and one of yours nobody has asked the tools of yet. That
+    /// sameness is the fix.
+    pub async fn tools_of(
+        &self,
+        id: &str,
+    ) -> Result<Option<(serde_json::Value, chrono::DateTime<chrono::Utc>)>> {
+        let scoped = self.scoped().await?;
+        sqlx::query_as(
+            "SELECT t.tools, t.fetched_at \
+               FROM connector_tools t JOIN skills k ON k.id = t.skill_id AND k.org_id = t.org_id \
+              WHERE t.skill_id = $1 AND t.org_id = $2",
+        )
+        .bind(id)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
+        .await
+        .context("reading a connector's tools")
+    }
+
+    /// Remember what a server said it can do.
+    ///
+    /// Only for a bundle this organisation has, which the `SELECT … FROM
+    /// skills` makes the statement answer rather than the caller. Its one
+    /// caller has already resolved the bundle through
+    /// [`Skills::connector_of`] by the time it gets here, so this is the
+    /// second layer rather than the first — and it is what stops a row
+    /// being written with an organisation the bundle is not in, which is
+    /// the state `20261229120000_connector_tools_org.sql`'s `not null`
+    /// would otherwise have to be trusted alone for.
+    pub async fn remember_tools(&self, id: &str, names: &[String]) -> Result<()> {
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "INSERT INTO connector_tools (skill_id, org_id, tools, counted) \
+             SELECT k.id, k.org_id, $2, $3 FROM skills k WHERE k.id = $1 AND k.org_id = $4 \
+             ON CONFLICT (skill_id) DO UPDATE SET tools = excluded.tools, \
+               counted = excluded.counted, fetched_at = now()",
+        )
+        .bind(id)
+        .bind(serde_json::to_value(names).unwrap_or_default())
+        .bind(names.len() as i32)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await
+        .context("remembering a connector's tools")?;
+        Ok(())
+    }
+
     /// The connectors this session's plugins declare.
     ///
     /// Keyed on the plugin's folder name because that is what a bundle carries
@@ -4476,6 +4550,138 @@ mod tests {
             skills.always_on(zoe.id.as_str()).await.unwrap(),
             shipped,
             "a new account gets what Firetower ships"
+        );
+    }
+
+    /// **The existence oracle on bundle ids, closed.**
+    ///
+    /// `api::library::connector_tools` answered its cached half with
+    /// `SELECT tools, fetched_at FROM connector_tools WHERE skill_id = $1` —
+    /// no join to `skills`, no organisation, and at the time no policy on
+    /// the table either. It ran *ahead* of [`Skills::connector_of`], which
+    /// is deliberate (a detail screen must not wait on somebody else's
+    /// server) and which meant it ran ahead of the only check in the flow.
+    ///
+    /// What it leaked is not the content. The row holds a public MCP
+    /// server's own published tool list, the same for everybody who connects
+    /// to it. What it leaked is **whether a `skills` id exists next door**:
+    /// one somebody had fetched the tools of came back with a list, one
+    /// naming nothing came back empty. So the assertion is not "nothing of
+    /// theirs comes back" — it is that the two answers are the *same*
+    /// answer, which is the only shape that says the oracle is shut.
+    ///
+    /// **With the policies off, on both tables, and that is load-bearing in
+    /// two directions.** `connector_tools` gained an `org_isolation` policy
+    /// in `20261229120000_connector_tools_org.sql`, so with it on this would
+    /// pass against a read with no predicate at all — `surfaces.rs`'s rule.
+    /// And `skills` has carried one for longer, so leaving *that* on would
+    /// have emptied the join by itself and made `AND t.org_id = $2`
+    /// unfalsifiable. Both layers go, the statement answers alone.
+    #[tokio::test]
+    async fn a_bundle_next_door_has_no_tools_and_neither_has_one_that_does_not_exist() {
+        let (db, _admin) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let plain = db.pool().unguarded();
+        let here = crate::org::Org::resolved(db.org().await.unwrap());
+
+        // The supported path, so the organisation next door is one
+        // production can make rather than a row this test invented.
+        let made = crate::accounts::Accounts::new(plain.clone())
+            .create_organization("Next Door", "admin.next-door", "admin@next-door.test")
+            .await
+            .expect("an organisation next door");
+        let next = crate::org::Org::resolved(made.organization.id.as_str().to_string());
+
+        let skills = Skills::new(db.pool().clone());
+        let ours = skills.as_org(&here);
+        let theirs = skills.as_org(&next);
+
+        // A plugin in each. Planted directly, because what is under test is
+        // a read and `skills` is already covered by its own surface.
+        for (org, id, slug) in [(&here, "sk_ours", "ours"), (&next, "sk_theirs", "theirs")] {
+            sqlx::query(
+                "INSERT INTO skills (id, org_id, path, name, slug, description, kind) \
+                 VALUES ($1, $2, $3::ltree, $4, $5, 'A plugin.', 'plugin')",
+            )
+            .bind(id)
+            .bind(org.as_str())
+            .bind(format!("d.{slug}"))
+            .bind(slug)
+            .bind(slug)
+            .execute(&plain)
+            .await
+            .unwrap_or_else(|e| panic!("planting {id}: {e}"));
+        }
+
+        ours.remember_tools("sk_ours", &["ours.read".to_string()])
+            .await
+            .expect("caching our own plugin's tools");
+        theirs
+            .remember_tools("sk_theirs", &["theirs.read".to_string()])
+            .await
+            .expect("caching the tools of the plugin next door");
+
+        // **Both rows are really there**, counted with every guard off. A
+        // negative assertion over an empty table is the failure this
+        // programme keeps producing: without this, everything below holds
+        // on a build where `remember_tools` writes nothing.
+        let planted: i64 = sqlx::query_scalar("SELECT count(*) FROM connector_tools")
+            .fetch_one(&plain)
+            .await
+            .unwrap();
+        assert_eq!(
+            planted, 2,
+            "the fixture meant to cache a tool list in each organisation and \
+             wrote {planted}, so the answers below are about an empty table"
+        );
+
+        crate::isolation::without_the_policy_on(&db, "connector_tools").await;
+        crate::isolation::without_the_policy_on(&db, "skills").await;
+
+        // The control first, so an empty answer below cannot be "the read is
+        // broken for everybody".
+        let mine = ours.tools_of("sk_ours").await.expect("reading our own");
+        assert_eq!(
+            mine.map(|(tools, _)| tools),
+            Some(serde_json::json!(["ours.read"])),
+            "our own plugin's tools still come back"
+        );
+
+        // And the oracle: these two have to agree.
+        let next_door = ours
+            .tools_of("sk_theirs")
+            .await
+            .expect("asking about a plugin next door");
+        let never_existed = ours
+            .tools_of("sk_no_such_plugin")
+            .await
+            .expect("asking about a plugin that does not exist");
+        assert!(
+            next_door.is_none() && never_existed.is_none(),
+            "a plugin next door answered {next_door:?} and one that does not \
+             exist answered {never_existed:?}. They have to be the same \
+             answer: anything that tells them apart is an existence oracle \
+             on another organisation's bundle ids, which is what this read \
+             was before the organisation went into it"
+        );
+
+        // The same question from the other side, so the claim is not
+        // one-sided — a filter bound to the wrong organisation would answer
+        // nothing for everybody and pass everything above.
+        assert!(
+            theirs
+                .tools_of("sk_theirs")
+                .await
+                .expect("their own")
+                .is_some(),
+            "the organisation next door still reads its own plugin's tools"
+        );
+        assert!(
+            theirs
+                .tools_of("sk_ours")
+                .await
+                .expect("ours, from next door")
+                .is_none(),
+            "and cannot read ours"
         );
     }
 

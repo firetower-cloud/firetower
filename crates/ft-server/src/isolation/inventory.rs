@@ -176,6 +176,38 @@ pub(super) const EXCUSED: &[Excused] = &[
                  organisation could ask for.",
     },
     Excused {
+        table: "connector_tools",
+        why: Why::Elsewhere,
+        reason: "The tool list a connector advertised, cached with when it \
+                 was fetched. **It was on `INHERITED` and gained an \
+                 organisation of its own in \
+                 `20261229120000_connector_tools_org.sql`**, which is the \
+                 decision that file says the inherited list is the input to \
+                 — taken for this one because it is `connectors`' twin: both \
+                 are `primary key references skills (id) on delete cascade`, \
+                 both hold one row per bundle, and \
+                 `20261207120000_connectors_org.sql` already made the same \
+                 call for the other. `connector_clients` is deliberately \
+                 left where it is, because its row is filed under the shared \
+                 credential key and an organisation on it would be a column \
+                 with two answers. \
+                 \
+                 What the entry was excusing before was a read with **no \
+                 check of any kind**: `api::library`'s cached half was \
+                 `WHERE skill_id = $1` with no join to `skills`, running \
+                 ahead of the `connector_of` the rest of that flow is held \
+                 by. What that was worth was not disclosure — the content is \
+                 a public server's own published list — but an **existence \
+                 oracle on bundle ids**, which answered differently for a \
+                 bundle next door and a bundle that never existed. \
+                 \
+                 Covered by \
+                 `skills::tests::a_bundle_next_door_has_no_tools_and_neither_has_one_that_does_not_exist`, \
+                 which asserts the two now give the same answer and runs \
+                 with the policy off so that it is the predicate under test \
+                 rather than the layer this migration added.",
+    },
+    Excused {
         table: "consumption_tasks",
         why: Why::Carried,
         reason: "The URL and title of a task seen in the ledger, cached so \
@@ -383,17 +415,6 @@ pub(super) const INHERITED: &[Inherited] = &[
                rather than under the bundle's own id, so it moves with \
                `connectors::credential_key` — which is why that key being a \
                tenant's matters here as well.",
-    },
-    Inherited {
-        table: "connector_tools",
-        parent: "skills",
-        hops: 1,
-        holds: "The tool list a connector advertised, cached with when it was \
-                fetched.",
-        reached: Reached::ByParentId,
-        note: "`api::library` reads and writes it as `WHERE skill_id = $1`. \
-               What it holds is the server's own published list, which is the \
-               same for everybody who connects to that server.",
     },
     Inherited {
         table: "git_identities",

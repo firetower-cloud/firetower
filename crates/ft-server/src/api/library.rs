@@ -90,7 +90,6 @@ pub(super) async fn connector_tools(
     Query(ask_again): Query<Again>,
 ) -> ApiResult<Json<Tools>> {
     let me = whoever(&principal)?;
-    let pool = state.skills.pool();
 
     // Cached first. A detail screen must not wait on somebody else's server,
     // and the answer is stable between their releases.
@@ -99,18 +98,21 @@ pub(super) async fn connector_tools(
     // a "Refresh tools list" that only re-requested this route would get the
     // same stored row back and change nothing on screen — a control that
     // looks like it worked and did not.
+    //
+    // **The check is in `Skills::tools_of` and it used to be nowhere.** This
+    // was a bare `SELECT … FROM connector_tools WHERE skill_id = $1` on the
+    // pool, with no join to `skills` and no organisation — reached here,
+    // ahead of the `connector_of` below, which is the resolution every other
+    // route in this flow is held by. Sitting in front of the cache is the
+    // point of the cache; sitting in front of the only check was the defect.
+    // What it was worth was an existence oracle on bundle ids rather than
+    // anything a tenant wrote, and that is what closes: a bundle next door
+    // and a bundle that was never there are the same `None` now.
     if !ask_again.refresh.unwrap_or(false) {
-        if let Ok(Some(row)) =
-            sqlx::query_as::<_, (serde_json::Value, chrono::DateTime<chrono::Utc>)>(
-                "SELECT tools, fetched_at FROM connector_tools WHERE skill_id = $1",
-            )
-            .bind(&id)
-            .fetch_optional(pool)
-            .await
-        {
+        if let Ok(Some((tools, fetched_at))) = state.skills.tools_of(&id).await {
             return Ok(Json(Tools {
-                names: serde_json::from_value(row.0).unwrap_or_default(),
-                fetched_at: Some(row.1),
+                names: serde_json::from_value(tools).unwrap_or_default(),
+                fetched_at: Some(fetched_at),
                 why: None,
             }));
         }
@@ -145,16 +147,9 @@ pub(super) async fn connector_tools(
 
     match ask(&found.url, &token).await {
         Ok(names) => {
-            let _ = sqlx::query(
-                "INSERT INTO connector_tools (skill_id, tools, counted) VALUES ($1,$2,$3) \
-                 ON CONFLICT (skill_id) DO UPDATE SET tools = excluded.tools, \
-                   counted = excluded.counted, fetched_at = now()",
-            )
-            .bind(&id)
-            .bind(serde_json::to_value(&names).unwrap_or_default())
-            .bind(names.len() as i32)
-            .execute(pool)
-            .await;
+            // Best effort, as it was: a tool list that came back and could
+            // not be cached is still the answer to this request.
+            let _ = state.skills.remember_tools(&id, &names).await;
             Ok(Json(Tools {
                 names,
                 fetched_at: Some(chrono::Utc::now()),
