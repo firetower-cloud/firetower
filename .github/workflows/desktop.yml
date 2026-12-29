@@ -28,6 +28,13 @@ on:
     branches-ignore:
       - "release-please--branches--**"
     paths:
+      # Still the whole of `desktop/`, including `src-tauri/`, and that is a
+      # deliberate choice with a cost attached. **A green check here says
+      # nothing about `src-tauri/`** — this job type-checks and tests
+      # `desktop/src`, and nothing in CI compiles the shell. The directory is
+      # kept in the filter because most changes under it touch `src/` or
+      # `scripts/` too, and narrowing it would mean a mixed change ran no
+      # check at all. Do not read this check as cover for the native shell.
       - "desktop/**"
       - "api/openapi.json"
       - ".github/workflows/desktop.yml"
