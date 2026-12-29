@@ -1,0 +1,81 @@
+# TEMPORARY. Delete before this branch is reviewed.
+#
+# `release.yml`'s `worker` job only runs on a tag release-please cuts, so a
+# branch cannot exercise it. This runs its two macOS legs — same runner label,
+# same toolchain, same build line — so the fix is proved on the runner that
+# breaks rather than on a laptop.
+name: worker-macos-proof
+
+on:
+  push:
+    branches: [agent/run-delivery-firetower-multi-2-eng-macos-worker]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            asset: firetower-worker-darwin-arm64.tar.gz
+          - target: x86_64-apple-darwin
+            asset: firetower-worker-darwin-x86_64.tar.gz
+    runs-on: depot-macos-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: what this runner is
+        run: |
+          sw_vers
+          uname -a
+          xcodebuild -version || true
+          xcrun --show-sdk-version || true
+          ld -v 2>&1 | head -3 || true
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: worker-${{ matrix.target }}
+
+      - name: build
+        run: cargo build --release -p ft-cli --no-default-features --bin firetower-worker --target ${{ matrix.target }}
+
+      # The build above already proves it — rustc `dlopen`s each of these to
+      # expand a macro and fails if dyld refuses one. This says why in one
+      # line instead of leaving the next person to infer it.
+      - name: every host proc-macro dylib has an 8-byte aligned string pool
+        run: |
+          python3 - <<'PY'
+          import glob, re, subprocess, sys
+          bad = []
+          for f in sorted(glob.glob('target/release/deps/*.dylib')):
+              out = subprocess.run(['otool', '-l', f], capture_output=True, text=True).stdout
+              cmd = re.search(r'cmd LC_SYMTAB\n(.*?)(?=\n *cmd )', out, re.S).group(1)
+              stroff = int(re.search(r'stroff\s+(\d+)', cmd).group(1))
+              nsyms = int(re.search(r'nsyms\s+(\d+)', cmd).group(1))
+              if stroff % 8:
+                  bad.append(f)
+              print(f"{'MISALIGNED' if stroff % 8 else 'ok':11} stroff=0x{stroff:08x} "
+                    f"mod8={stroff % 8} nsyms={nsyms:<7} {f.split('/')[-1]}")
+          print(f"\n{len(bad)} mis-aligned of {len(glob.glob('target/release/deps/*.dylib'))}")
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: the binary agrees with version.txt
+        run: |
+          want="$(cat version.txt)"
+          said="$(target/${{ matrix.target }}/release/firetower-worker --version || true)"
+          case "$said" in *"$want"*) echo "ok: $said" ;; *) echo "built $said, version.txt says $want" >&2; exit 1 ;; esac
+      - name: the shipped binary is still stripped
+        run: |
+          n="$(nm -a "target/${{ matrix.target }}/release/firetower-worker" | wc -l | tr -d ' ')"
+          echo "$n symbols"
+          [ "$n" -lt 1000 ] || { echo "not stripped: $n symbols" >&2; exit 1; }
+      - name: pack
+        run: |
+          mkdir -p dist
+          tar -czf "dist/${{ matrix.asset }}" -C "target/${{ matrix.target }}/release" firetower-worker
+          ls -la dist
