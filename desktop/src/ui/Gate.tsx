@@ -362,12 +362,41 @@ export function Gate({
     }
   }
 
+  /* **The two addresses an unpaid administrator is let through to**, and
+     they are a pair rather than a list.
+   *
+   * `/account` has always been here: signing out and forgetting the server
+   * live there, and both are legitimate answers to being stuck.
+   *
+   * `/schedules` is the second, and it is owed rather than offered. An
+   * organisation whose subscription lapsed keeps its schedules, and the
+   * clock refuses to fire them (`schedules::due`) — so the automation is
+   * standing, costing nothing, and invisible. The server opens exactly three
+   * routes from behind the paywall for it: the list, one schedule, and the
+   * delete (`auth::a_schedule_route_while_unpaid`). **Those three reached
+   * nobody**, because this branch held the person at `BuyOrganisation` on
+   * every path but one: the capability existed and no human could get to it.
+   *
+   * **It is this condition and not a new screen.** Letting the path through
+   * draws the ordinary shell — rail, sheet and all — which is exactly what
+   * `/account` has been doing for an unpaid administrator since this branch
+   * was written. The rail's other destinations refuse, as they already do
+   * there; `BuyOrganisation` carries the control that points here, so
+   * nobody arrives by guessing the address.
+   *
+   * **And it opens nothing the server has not.** `/schedules/<id>/runs` and
+   * `/schedule-runs` are still refused, and the history panel says so
+   * rather than drawing an empty list — see `ScheduleDetail`'s `History`.
+   * Widening this prefix does not widen the paywall: the routes are the
+   * server's decision and this is only which screen is drawn over them. */
+  const seeingSchedulesWhileUnpaid = path.startsWith("/schedules");
+
   if (
     ready &&
     boot.data?.billingUrl &&
     (payingForAnOrganisation ||
       (memberless && buyingAnOrganisation) ||
-      (unpaid && !path.startsWith("/account")))
+      (unpaid && !path.startsWith("/account") && !seeingSchedulesWhileUnpaid))
   ) {
     return (
       <BuyOrganisation

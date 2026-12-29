@@ -749,19 +749,51 @@ it, and what moves if somebody else's row goes away?
 
 ## The clock, which is also the deployment's
 
-Three queries in `db.rs` touch `sessions` and do not filter: `schedules_due`,
-`forget_purged_workspaces` and `claim_teardown`. All three are the scheduler,
-all three carry the reason above them, and the reason is the same one: the
-clock fires every organisation's schedules, so narrowing it to one would stop
-the others running.
+Six queries in `db.rs` are the clock's and do not filter: `schedules_due`,
+`forget_purged_workspaces`, `claim_teardown`, `live_runs_everywhere`,
+`runs_awaiting_a_summary` and `runs_awaiting_teardown`. All six are the
+scheduler, all six carry the reason above them, and the reason is the same
+one: the clock fires every organisation's schedules, so narrowing it to one
+would stop the others running.
 
 Be exact about what is available there, because **a written reason that is
 wrong is worse than none** — B3 found `vault::names()` claiming it was "never
 reachable from a request" when two handlers called it. `schedule_runs` and
-`schedule_triggers` carry no `org_id`. `schedules` **does**, and nothing in
-the crate filters on it: that surface is unscoped end to end and is a ticket
-of its own. What those three ask of `sessions` is a status or an existence
-collapsed into a boolean, and no session row leaves any of them.
+`schedule_triggers` carry no `org_id`. `schedules` **does**. What those
+queries ask of `sessions` is a status or an existence collapsed into a
+boolean, and no session row leaves any of them.
+
+### What this section said, and what it cost
+
+It said `schedules` carried `org_id` and **nothing in the crate filtered on
+it** — *that surface is unscoped end to end and is a ticket of its own*. That
+was true when it was written and it was the whole of a defect that had been
+shipping since the feature did.
+
+`schedules_due` is unguarded and listed here. The tick then read each schedule
+back through `Db::schedule` on the **installation's** handle, where the
+`org_isolation` policy answered a tenant's row with nothing — so every cloud
+customer's trigger was skipped, and skipped *before* `set_next_fire_at`, so
+the clock never moved either. No tenant's schedule had ever fired. The same
+join to `schedules` inside `RUN_WORK` hid every tenant's runs from the
+reconciler and the three settle phases, which is why a run that did start
+would never have been settled.
+
+What fixed it is **not** a filter on the sweep, and that is the point worth
+keeping. The sweep must stay deployment-wide. What changed is that `s.org_id`
+is now *selected* out of it and carried — `DueTrigger::org`, `LiveRun::org`,
+`ScheduleRow::org`, all three through `org::of_schedule_row` — and
+`AppState::acting_in` moves the whole state onto it before anything is read,
+claimed, launched or settled. The organisation comes off the schedule's own
+row; resolving it with `installation_org()` would have made every read
+succeed and filed each tenant's session in the control plane's organisation,
+which is the worse half of this defect family.
+
+The **surface** is still the ticket this section described: the request path's
+reads of `schedules` go by `owner_id` or by the schedule's own id, held to an
+organisation by slice D's policy rather than by a `WHERE`, and
+`isolation::inventory` still carries `schedules` as `Why::Unproven` for that
+reason. The clock is no longer part of it.
 
 ## Sweeps that are the deployment's, not a tenant's
 
@@ -936,7 +968,7 @@ Three shapes qualify and nothing else should:
 
 | shape | why | examples |
 |---|---|---|
-| a sweep that is the clock's | narrowing it stops the other organisations' work running | `schedules_due`, `forget_purged_workspaces`, `claim_teardown`, the start-up sweep over `agent_account_switches` |
+| a sweep that is the clock's | narrowing it stops the other organisations' work running | `schedules_due`, `forget_purged_workspaces`, `claim_teardown`, `live_runs_everywhere`, `runs_awaiting_a_summary`, `runs_awaiting_teardown`, the start-up sweep over `agent_account_switches`. Each of the clock's carries its organisation out on the row and the sweep acts in it — see *The clock, which is also the deployment's* |
 | a question *about* the deployment | the answer is only meaningful across organisations, or is asked before there is one | `deployment_claimed`, `create_first_admin`, `accounts::organization`, `deployment_setting`, `Db::ping`, `org::of_installation`, `backfill`'s `WHERE org_id IS NULL` |
 | a deliberate look at another organisation | the filter is the inverse of the policy | `Db::machine_held_elsewhere`, whose `WHERE h.org_id <> $1` and the policy together match nothing |
 | a question about a **person** | the answer is the organisations that are *not* the one the connection is set to, and the filter is something the request proved — the user id on their session, or an address a code has just reached | `accounts::memberships_of`, `org::of_membership`, `org::at_home`, `invitations::complete_for` — added by M2 and M4, argued in full above |
@@ -2046,7 +2078,7 @@ store has moved from the second table to the first.
 
 | | |
 |---|---|
-| background work on its sessions | `delegate`, `schedules::launch` and `schedules::settle` resolve `installation_org()` from the process's state. Recorded already under *what a request's organisation does not reach yet* |
+| ~~background work on its sessions~~ | **this moved to "what works", in three steps, and the row is struck through rather than deleted for the switcher's reason one line down.** It said `delegate`, `schedules::launch` and `schedules::settle` resolve `installation_org()` from the process's state, and each was fixed by the defect it caused. `delegate::acting_for` resolves from the machine the call arrived on (`org::of_host`); the schedule tick and both settle phases resolve from the schedule's own row (`org::of_schedule_row`) and move the state onto it. What is left on the process's state is the upgrade run, which has no tenant to be wrong about |
 | preview hostnames | `preview::Names` derives one key at start-up, for the installation's organisation. `AppState::acting_in` has carried that note since M3 and slice E deliberately did not move it: changing the derivation invalidates every hostname in flight |
 | ~~the organisation switcher~~ | **this moved to "what works".** It drew nothing while one person was in one organisation; `desktop/src/ui/orgs.tsx` hides it below two, and a person can now be in several. Left in the table struck through rather than deleted, because a reader who remembers this limitation should find out it is gone rather than find the row missing |
 

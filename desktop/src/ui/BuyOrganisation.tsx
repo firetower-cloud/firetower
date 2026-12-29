@@ -163,6 +163,13 @@ import * as machines from "~/ui/config/machines-copy";
    Aliased because this file already has a `copy`. */
 import { copy as removing } from "~/ui/config/delete-organisation";
 import { useDeleteOrganisation } from "~/ui/config/use-delete-organisation";
+/* **The other thing an unpaid administrator may still do with their
+   organisation**, beside deleting it. `Gate` lets `/schedules` through for
+   exactly this person; without a control here the address was reachable only
+   by typing it. */
+import { useListSchedules } from "~/api/generated/schedules/schedules";
+import { navigate } from "~/shims/next-navigation";
+import { seeSchedules } from "~/ui/schedules/standing";
 
 /**
  * The seat ceiling, which is `Subscribe.seats`' maximum on the far side.
@@ -706,6 +713,29 @@ export function BuyOrganisation({
    * recorded; a delete control on that screen is a control that destroys an
    * organisation somebody has this minute paid for.
    */
+  /**
+   * **What is still set up in the organisation they are not paying for.**
+   *
+   * `GET /api/v1/schedules` is one of the three routes
+   * `auth::a_schedule_route_while_unpaid` opens, so this read is answered
+   * rather than refused — and it is the only read on this screen that is.
+   *
+   * **Only for the unpaid administrator**, which is the whole population
+   * this control is for. Somebody buying their first organisation has none,
+   * and somebody coming back from the provider has paid; firing an
+   * organisation-scoped read for either would be a refusal on a screen whose
+   * job is to take money.
+   *
+   * A failure is silence. If this cannot be read the control is simply not
+   * drawn, which leaves the screen exactly as it was before this existed —
+   * the safe direction for a read whose only job is to offer something
+   * extra.
+   */
+  const standing = useListSchedules({
+    query: { enabled: !!unpaid && !returning, staleTime: 60_000, retry: false },
+  });
+  const schedulesStanding = standing.data?.length ?? 0;
+
   const leaving = useDeleteOrganisation(
     unpaid && !returning ? { id: unpaid.orgId, name: unpaid.name } : null,
   );
@@ -1350,6 +1380,28 @@ export function BuyOrganisation({
             press — but it is named with the organisation, because a bare
             *Delete* under a payment form is the one word somebody should
             never press by accident. The confirmation carries the rest. */}
+        {/* **Before the delete, because it is the lesser act.** Somebody who
+            came here to stop paying may want to take the automation down and
+            keep the organisation, and an exit that only offered *delete
+            everything* made that the first thing they were shown. The order
+            is cheapest-first for the same reason step 1's *Back* is last:
+            the destructive one goes at the bottom.
+
+            **Drawn only when there is something to see.** Most people on
+            this screen abandoned a purchase and never reached the product,
+            and a control promising them a list of nothing is worse than no
+            control. `standing.ts` has the argument. */}
+        {unpaid && !returning && schedulesStanding > 0 && (
+          <button
+            type="button"
+            data-testid="paywall-see-schedules"
+            onClick={() => navigate("/schedules")}
+            className="alt block w-full bg-transparent hover:text-ink"
+          >
+            {seeSchedules(schedulesStanding)}
+          </button>
+        )}
+
         {unpaid && !returning && (
           <>
             <button
