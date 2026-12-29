@@ -39,6 +39,19 @@
 # nothing. If the job is renamed or its `build` step is, this fails saying so
 # rather than quietly proving something else.
 #
+# **It reads them once, in `read`, on Linux.** The first version ran the script
+# on every leg, which put `import yaml` on `depot-macos-latest` — where there
+# is no PyYAML — and both Apple legs of #832 went red at the extraction step.
+# Red *as the macOS worker guard*, which is the one alarm this exists to
+# raise: it cried wolf about the thing it is watching.
+#
+# Two things keep that from coming back. The legs need no Python, no YAML and
+# no network — they are handed a string. And a failure to read `release.yml`
+# fails `read`, which builds nothing, so the Apple legs **skip** rather than
+# going red: "this guard could not read the release job" and "the macOS worker
+# is broken again" are now a skipped matrix and a red one, not two identical
+# red ones.
+#
 # Nothing here publishes. `worker-release` and `worker-complete` are what
 # decide whether a release has a worker in it, and this changes neither.
 name: worker build
@@ -70,25 +83,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The shapes a release builds, read off the job that builds them.
-  shapes:
+  # The shapes a release builds and the command it builds them with, read off
+  # the job that does it — once, here, on the one runner this repository has
+  # evidence about. The Linux legs of #832 ran this fine and the Apple legs
+  # could not; nothing below runs it at all.
+  read:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.read.outputs.matrix }}
+      matrix: ${{ steps.worker.outputs.matrix }}
+      build: ${{ steps.worker.outputs.build }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - id: read
-        run: python3 .github/scripts/worker-shapes.py --matrix >> "$GITHUB_OUTPUT"
-      - run: echo '${{ steps.read.outputs.matrix }}'
+      - id: worker
+        name: the worker job, read out of release.yml
+        run: python3 .github/scripts/worker-shapes.py --github-output "$GITHUB_OUTPUT"
 
   build:
-    needs: shapes
+    needs: read
     # `fail-fast: false` for `release.yml`'s reason: one shape failing must not
     # hide whether the others still build. Finding out that only x86_64 Darwin
     # is broken is a different morning from finding out that something is.
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.shapes.outputs.matrix) }}
+      matrix: ${{ fromJson(needs.read.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -105,16 +122,29 @@ jobs:
         with:
           key: worker-build-${{ matrix.target }}
 
-      # **Written out and then run**, rather than interpolated into this
-      # `run:`. What executes is then the command that was read out of
-      # `release.yml` — not a copy of it that a reviewer has to compare by
-      # eye — and `set -x` puts it in the log either way.
-      - name: the build a release runs
+      # **Handed the command rather than working it out**, so this leg needs
+      # no Python and no YAML — see the header. It arrives through the
+      # environment and is written out with `printf` rather than pasted into
+      # this `run:`, so what executes is the command that was read out of
+      # `release.yml` and nothing this file says about it.
+      #
+      # **The empty check is the one that matters.** An extraction that
+      # produced nothing would write an empty script, `sh` would exit 0, and
+      # this leg would go green having built nothing — a check that passes
+      # while checking nothing, which is the shape this whole branch is about.
+      # `read` failing already skips this job; this is the second lock.
+      - name: build
         env:
           TARGET: ${{ matrix.target }}
+          BUILD: ${{ needs.read.outputs.build }}
         run: |
-          python3 .github/scripts/worker-shapes.py --build > "$RUNNER_TEMP/build.sh"
-          sh "$RUNNER_TEMP/build.sh"
+          set -eu
+          if [ -z "$(printf '%s' "$BUILD" | tr -d '[:space:]')" ]; then
+            echo "::error title=Nothing to build::The read job produced no build command, so this leg would have passed without compiling anything. Nothing is wrong with the macOS worker build."
+            exit 1
+          fi
+          printf '%s\n' "$BUILD" > "$RUNNER_TEMP/build.sh"
+          sh -eux "$RUNNER_TEMP/build.sh"
 
       # It compiled; it also has to be a binary. `--version` only on a leg
       # whose target the runner can execute — a cross-built x86_64 binary on
