@@ -8,8 +8,9 @@
 #
 # ## The outcomes, which are not interchangeable
 #
-# Inherited from `desktop-release.yml`'s publish job, and binding on everything
-# that touches this document:
+# Inherited from the desktop release's publish job, which reached these three
+# first and is no longer in the repository. They are binding on everything that
+# touches this document:
 #
 #   * **no release at all, or a release carrying nothing** — absence. There is
 #     nothing to go backwards past and this run is the one that creates it.

@@ -41,10 +41,12 @@ that key base64-encoded a second time. Written out, it is:
 RWQN3dDhlYmi8ewYeJJYCM5cBnPKJ1ldT1WOB9DXgB8lRC0w24UReAsL
 ```
 
-The private half is a repository secret, referenced only by
-`.github/workflows/desktop-release.yml`. So a signature that checks out
-against the key above was made by a release of this project, and not by
-whoever served you the file.
+The private half is a repository secret. No workflow reads it any more: the
+desktop app is no longer built or released, so no new signature will be made.
+A signature that checks out against the key above was made by a release of this
+project, and not by whoever served you the file.
+
+This page is kept for anyone still holding a download from before then.
 
 **The macOS `.dmg` has no `.sig`.** The signed macOS artifact is the
 `.app.tar.gz`, which is what the updater installs; the disk image is the

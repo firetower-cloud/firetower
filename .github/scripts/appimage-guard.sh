@@ -4,6 +4,13 @@
 #
 #   LDAI_RUNTIME_FILE=<pinned runtime> appimage-guard.sh <Firetower_x.y.z_amd64.AppImage>
 #
+# **Nothing calls this today.** The desktop installers were taken out of CI —
+# `desktop-release.yml` is deleted and `desktop.yml` builds nothing native — so
+# no AppImage is packaged anywhere. This is kept rather than deleted because it
+# is the whole record of what that packaging chain has to be told not to
+# download, which took a spike to find and would have to be found again.
+# Reinstating the build means reinstating both of these scripts together.
+#
 # `appimage-tools.sh` exports that variable; this needs it to have anything to
 # compare the embedded runtime against.
 #

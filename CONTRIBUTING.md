@@ -194,14 +194,22 @@ Three more things worth knowing about the release:
 
 * **An empty commit is not a way to fix a missed one.** release-please reads a
   commit's *files* to decide which package it belongs to, and the root package
-  carries `exclude-paths: [desktop, mobile]` — a commit with no files is
-  excluded from every package and silently ignored. A recovery commit has to
-  touch something.
-* **Three packages, split by path, not by scope.** `.`, `desktop` and `mobile`
-  version and tag separately, and a commit is attributed by the files it
-  touches. A `fix(desktop):` that edits nothing under `desktop/` does not reach
-  the desktop's release, and work under `desktop/` never ships until a
-  `desktop-v*` tag is cut.
+  carries `exclude-paths: ["desktop/src-tauri", "mobile"]`. A commit with no
+  files is excluded from every package and silently ignored. A recovery commit
+  has to touch something.
+* **Two packages, split by path, not by scope.** `.` and `mobile` version and
+  tag separately, and a commit is attributed by the files it touches. A
+  `fix(mobile):` that edits nothing under `mobile/` does not reach the phone's
+  release.
+* **`desktop/` is two things, and the exclusion above is what tells them
+  apart.** `desktop/src` is the web application the control plane compiles into
+  its binary, so a change to it belongs to the root package and bumps the
+  server's version. `desktop/src-tauri` is the native shell, which the server
+  does not ship and nothing in CI builds; it is excluded, so a change to it
+  cuts no release at all. Deleting either half of that is a silent fault in one
+  direction or the other, so both are asserted in
+  `.github/scripts/release-please-shape.test.mjs`. The desktop had a package of
+  its own until its installers were taken out of CI.
 * **`Release-As: 1.2.3`** in a commit footer forces a version when you need
   one.
 

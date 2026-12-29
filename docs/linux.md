@@ -84,9 +84,9 @@ it from: that is what makes `apt upgrade` the update mechanism, which is the
 right one on a machine where you already have a package manager. Until then,
 one download.
 
-The per-pull-request builds still produce a `.deb` and still will — see
-[`desktop.yml`](../.github/workflows/desktop.yml) and the *Artifacts* box on
-any run of it — so a branch can still be tried that way.
+**No Linux download is built any more.** The per-pull-request build used to
+produce a `.deb` and an AppImage as run artifacts, and it no longer does;
+neither does any release. Firetower in a browser is the same application.
 
 ## If something is wrong
 

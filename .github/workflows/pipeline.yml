@@ -7,15 +7,20 @@
 # promotion workflow is exercised a few times a month, by hand, on the one
 # occasion when being wrong is least recoverable.
 #
+# `release-please-shape.test.mjs` is here for the same reason and is read the
+# same way: release-please's configuration decides which versions move, and it
+# is JSON with nowhere to write down why it says what it says. The decisions
+# are asserted instead.
+#
 # A workflow of its own, and not a job in `backend-ci` or `contract`, for the
 # reason `compose.yml` gives: `paths:` is per workflow and not per job, so
 # folding this in would mean every `crates/**` change also ran it, and every
 # edit here ran a Rust build. The filter these tests need is this narrow one,
 # so it needs a file.
 #
-# Node's own runner rather than a package: these are four `.mjs` files with no
-# dependencies, and a `package.json` at the repository root purely to run them
-# would be read by every tool that looks for one.
+# Node's own runner rather than a package: these are a handful of `.mjs` files
+# with no dependencies, and a `package.json` at the repository root purely to
+# run them would be read by every tool that looks for one.
 name: pipeline
 
 on:
@@ -28,8 +33,11 @@ on:
       - ".github/workflows/promote.yml"
       - ".github/workflows/release.yml"
       - ".github/workflows/images.yml"
-      - ".github/workflows/desktop-release.yml"
       - ".github/workflows/pipeline.yml"
+      # The two files `release-please-shape.test.mjs` reads. A check that does
+      # not run on the change it is checking is not a check.
+      - "release-please-config.json"
+      - ".release-please-manifest.json"
       - "api/**"
 
 permissions:

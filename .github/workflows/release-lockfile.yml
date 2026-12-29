@@ -34,21 +34,34 @@ jobs:
       # third-party releases, which is a change nobody asked for arriving inside
       # a commit that claims to be a version bump.
       #
-      # Two lockfiles: the desktop's shell is its own Cargo workspace, on
-      # purpose, and the release bumps its version the same way.
+      # **There used to be a second invocation, in `desktop/src-tauri`, and it
+      # is dead now rather than merely unused.** That shell is its own Cargo
+      # workspace on purpose — the root `Cargo.toml` is `members = ["crates/*"]`
+      # — and it holds exactly one local crate, `firetower-desktop`, with no
+      # path dependency on anything in the root workspace. So the only entry
+      # `cargo update --workspace` could ever rewrite in
+      # `desktop/src-tauri/Cargo.lock` is `firetower-desktop`'s own version,
+      # and the only thing that ever moved that version was release-please,
+      # through the `desktop` package's `extra-files: ["src-tauri/Cargo.toml"]`.
+      # With that package removed from `release-please-config.json` the version
+      # has no writer, the lock cannot fall out of step with it, and the run
+      # was a `cargo update` that could only ever report "already in step".
+      #
+      # The pre-condition, written down because that is what makes this
+      # reversible: **put the invocation back the moment anything bumps
+      # `desktop/src-tauri/Cargo.toml`'s version again**, which in practice
+      # means the moment the `desktop` package comes back.
       - run: cargo update --workspace --quiet
-      - run: cargo update --workspace --quiet
-        working-directory: desktop/src-tauri
 
-      - name: commit them if they moved
+      - name: commit it if it moved
         run: |
-          if git diff --quiet -- Cargo.lock desktop/src-tauri/Cargo.lock; then
+          if git diff --quiet -- Cargo.lock; then
             echo "already in step"
             exit 0
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.lock desktop/src-tauri/Cargo.lock
+          git add Cargo.lock
           git commit -m "chore: refresh Cargo.lock"
           git push

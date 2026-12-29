@@ -28,10 +28,12 @@ well written — ships no release at all, and the work is invisible until
 somebody restates it by hand. `.github/workflows/commits.yml` fails a pull
 request that carries one, so this is checked rather than hoped for.
 
-Three packages version separately — `.`, `desktop` and `mobile` — and a commit
-is attributed to one by **the files it touches**, not by its scope. See
-`release-please-config.json`, and the Commit messages section of
-CONTRIBUTING.md for the rest.
+Two packages version separately — `.` and `mobile` — and a commit is
+attributed to one by **the files it touches**, not by its scope. `desktop/src`
+belongs to the root package, because the control plane compiles it into its
+binary; `desktop/src-tauri` belongs to neither and cuts no release, because
+nothing ships it. See `release-please-config.json`, and the Commit messages
+section of CONTRIBUTING.md for the rest.
 
 ## Knowing is not enforcing
 
