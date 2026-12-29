@@ -3450,7 +3450,7 @@
           "events"
         ],
         "summary": "The live feed.",
-        "description": "Server-sent events rather than a socket: the data only ever flows down, and\nthe browser then supplies reconnection and replay for free. Each event\ncarries its sequence number as the SSE id, so a client that drops picks up\nexactly where it left off via `Last-Event-ID` — the resume cursor is the\nplatform's problem, not ours.",
+        "description": "Server-sent events rather than a socket: the data only ever flows down, and\nthe browser then supplies reconnection and replay for free. Each event\ncarries its sequence number as the SSE id, so a client that drops picks up\nexactly where it left off via `Last-Event-ID` — the resume cursor is the\nplatform's problem, not ours.\n\nCarries the sessions you can see in the organisation you are acting in:\nyour own, and any filed where you hold at least a viewer grant. The same\nset `GET /api/v1/events` replays, so a client resuming from\n`Last-Event-ID` is shown the feed it dropped.",
         "operationId": "stream_events",
         "responses": {
           "200": {

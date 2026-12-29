@@ -405,6 +405,25 @@ async fn follow_conversation(
 /// One lookup per event is more than it needs to be; the bus does not carry an
 /// owner, and inventing a cache here would be a second place for "whose is
 /// this" to be wrong. Worth revisiting when the bus does carry it.
-async fn owns(state: &AppState, owner: &str, id: &SessionId) -> bool {
+///
+/// **Both subscribers to the bus come here**, and that is the whole of why
+/// this is `pub(super)` rather than private. `api::events::stream_events` is
+/// the other one, and for four releases it was the same subscription with no
+/// filter at all — one door checked, its twin not, which is the shape of
+/// defect this programme keeps finding. A second copy of the predicate next
+/// door would be the same bug waiting to be reintroduced by whichever of the
+/// two somebody edits.
+///
+/// **It asks two questions at once, and both are load-bearing.**
+/// `Db::session_of` runs through the request's own handle, so the statement
+/// is held to the organisation `Acting` resolved — that is the half that
+/// stops one customer reading another's. The `access::filed_where` predicate
+/// inside it is the other half: theirs, or filed somewhere they hold at least
+/// a look in. `Db::events_since_for` — the replay behind `GET /api/v1/events`,
+/// which is this stream's own backfill and shares its cursor — asks exactly
+/// the same two, so a client reconnecting through either door is shown the
+/// same set. It is the same predicate deliberately: a live feed wider than
+/// its own replay is a cursor that lies.
+pub(super) async fn owns(state: &AppState, owner: &str, id: &SessionId) -> bool {
     matches!(state.db.session_of(owner, id).await, Ok(Some(_)))
 }

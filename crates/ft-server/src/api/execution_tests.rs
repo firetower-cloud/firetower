@@ -18424,3 +18424,405 @@ async fn switching_without_a_session_says_there_is_no_session() {
 
     state.fleet.stop_supervising(&host.id).await;
 }
+
+// ── the live event stream, and whose events reach it ──────────────────────
+
+/// What organisation A's session is told to say, and what B's is.
+///
+/// Distinct sentences rather than ids, so that a failure message shows the
+/// leaked frame in words rather than as a ULID somebody has to go and look
+/// up. Both reach the wire inside `StatusChanged { note }`.
+const A_NOTE: &str = "the organisation this request is acting in";
+const B_NOTE: &str = "the organisation next door";
+
+/// The state a handler is actually handed, through the extractor the router
+/// uses.
+///
+/// **Not `state.acting_in(org)`**, which would be the test choosing the
+/// organisation and then checking its own answer. `Acting` reads the
+/// principal out of the request extensions where `auth::require` puts it and
+/// resolves the organisation from there, which is the shipped path and the
+/// one a handler's `state.db` is keyed by.
+async fn handed_to(state: &AppState, person: &crate::auth::Principal) -> AppState {
+    use axum::extract::FromRequestParts as _;
+
+    let (mut parts, ()) = axum::http::Request::builder()
+        .uri("/api/v1/events/stream")
+        .body(())
+        .expect("a request")
+        .into_parts();
+    parts.extensions.insert(person.clone());
+    let Acting(handed) = crate::api::Acting::<AppState>::from_request_parts(&mut parts, state)
+        .await
+        .expect("a request acting in an organisation");
+    handed
+}
+
+/// A session, its workspace and its machine, in one organisation.
+///
+/// Planted through `Db::as_org` rather than through `POST /sessions`, which
+/// is planting data and not bypassing anything under test: what is under
+/// test is which of these a *subscriber* is handed, and the row a launch
+/// writes is the same row either way. `surfaces::a_session` does this
+/// identically, one directory over.
+async fn a_session_in(
+    db: &crate::db::Db,
+    owner: &str,
+    machine: &str,
+    title: &str,
+) -> ft_core::SessionId {
+    let host = db
+        .ensure_test_host(machine, owner)
+        .await
+        .unwrap_or_else(|e| panic!("a machine called {machine}: {e}"));
+    let id = ft_core::SessionId::new();
+    db.insert_session(
+        &id,
+        &host.id,
+        owner,
+        Some("acme/web"),
+        title,
+        "the prompt the customer typed",
+        Some("ledger"),
+        Some("main"),
+        "ClaudeCode",
+        ft_core::WorkspaceSize::Medium,
+        ft_core::Share::Equal,
+        &[],
+        Some(title),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("a session called {title}: {e}"));
+    id
+}
+
+/// Every byte the stream writes within `grace`, as text.
+///
+/// Read frame by frame with a deadline rather than to the end, because there
+/// is no end: an event stream is held open for as long as the browser wants
+/// it, and `axum::body::to_bytes` on one never returns.
+async fn written_within(mut body: axum::body::Body, grace: std::time::Duration) -> String {
+    use http_body_util::BodyExt as _;
+
+    let deadline = tokio::time::Instant::now() + grace;
+    let mut text = String::new();
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, body.frame()).await {
+        if let Some(chunk) = frame.data_ref() {
+            text.push_str(&String::from_utf8_lossy(chunk));
+        }
+    }
+    text
+}
+
+/// **The live event stream must carry nothing from the organisation next
+/// door.**
+///
+/// `GET /api/v1/events/stream` subscribes to the fleet's bus, which is one
+/// process-wide channel carrying frames from every supervised machine
+/// whatever organisation it belongs to. That design is right and is not what
+/// this is about: `api::stream::follow_sessions` subscribes to the very same
+/// channel and filters it through `owns()`, with a comment saying why —
+/// *authorising the connection is not authorising what it receives*. This
+/// endpoint never got that filter, so every signed-in member of every
+/// organisation received every other customer's session ids, repository and
+/// branch names, setup output, and the prompt they typed.
+///
+/// ## Why the same person is in both organisations
+///
+/// Because that is the only arrangement that can tell a correct filter from
+/// one that is right by coincidence. `kevin` owns both sessions and is a
+/// member of both organisations, so a filter that asked only *is this
+/// person's?* would answer yes to the frame next door and this test would
+/// still be green. The question that has to be asked is *is this theirs **in
+/// the organisation this request resolved***, and `owns()` asks it by going
+/// through the request's own `Db` handle, whose every statement is held to
+/// that organisation.
+///
+/// ## Why B's event is published first
+///
+/// Both events are on the bus before a single byte is read, and a
+/// `broadcast` delivers in order. So A's frame arriving is proof that B's
+/// was already dealt with — delivered or dropped — rather than merely slow,
+/// which is what would otherwise make the negative assertion below a race
+/// that passes on a fast machine.
+///
+/// ## The control
+///
+/// A still receives A's own event, asserted on the frame's **content**. A
+/// filter that dropped everything would satisfy "B's event did not arrive"
+/// perfectly well, and that is the shape this suite exists to refuse.
+///
+/// The filter is on `Event::session_id`, which sits on the envelope rather
+/// than in the payload, so it is the same filter for every `EventKind` —
+/// including `SessionCreated { repo, prompt }`, which is the worst of them
+/// and carries the customer's prompt verbatim.
+#[tokio::test]
+async fn the_event_stream_carries_nothing_from_the_organisation_next_door() {
+    use axum::response::IntoResponse as _;
+
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let (person, _token, here, next_door) = in_two_organisations(&state).await;
+    let next_door = crate::org::Org::resolved(next_door.as_str());
+    let kevin = person.user.clone().expect("a signed-in person").id;
+
+    // One session of kevin's in each organisation. Both are his, so the
+    // organisation is the only thing telling them apart.
+    let mine = a_session_in(
+        &state.db.as_org(here.clone()),
+        kevin.as_str(),
+        "mine",
+        "Ledger",
+    )
+    .await;
+    let theirs = a_session_in(
+        &state.db.as_org(next_door.clone()),
+        kevin.as_str(),
+        "theirs",
+        "Rounding",
+    )
+    .await;
+
+    // Subscribed before anything is published, the way a browser is.
+    let handed = handed_to(&state, &person).await;
+    let response = super::events::stream_events(
+        Acting(handed),
+        Extension(person.clone()),
+        axum::http::HeaderMap::new(),
+    )
+    .await
+    .into_response();
+
+    // Next door first — see the doc comment. Each through a fleet acting in
+    // its own organisation, because that is what supervises its machines;
+    // both share the one process-wide bus.
+    state
+        .fleet
+        .as_org(&next_door)
+        .set_status(&theirs, ft_core::SessionStatus::Working, Some(B_NOTE))
+        .await;
+    state
+        .fleet
+        .set_status(&mine, ft_core::SessionStatus::Working, Some(A_NOTE))
+        .await;
+
+    let written = written_within(response.into_body(), std::time::Duration::from_secs(5)).await;
+
+    // The control, on the content rather than on a count: this stream still
+    // delivers what it is for.
+    assert!(
+        written.contains(A_NOTE),
+        "a subscriber stopped receiving their own organisation's events. \
+         The filter is not allowed to cost them that: {written}"
+    );
+    assert!(
+        written.contains(mine.as_str()),
+        "and the frame names their own session: {written}"
+    );
+
+    // The leak.
+    assert!(
+        !written.contains(B_NOTE),
+        "organisation A's event stream delivered organisation B's event \
+         verbatim. The bus is the whole fleet's; the filter at the door is \
+         what makes a subscription one organisation's: {written}"
+    );
+    assert!(
+        !written.contains(theirs.as_str()),
+        "and it named another organisation's session: {written}"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **On a one-organisation installation the stream and its own replay agree.**
+///
+/// This is the self-hosters' test, and it is about the one thing applying
+/// `owns()` here actually changes for them.
+///
+/// `GET /api/v1/events/stream` and `GET /api/v1/events` are two halves of one
+/// feature: the module header above them says so, and they **share a
+/// sequence number** — a browser that loses the stream asks the replay for
+/// everything since the last id it saw and carries on. For that cursor to
+/// mean anything the two have to be answering about the same set of events.
+/// They were not. The replay has asked `access::filed_where` since it was
+/// written; the stream asked nothing, so a self-hoster with colleagues saw a
+/// colleague's sessions scroll past live and then watched them vanish on a
+/// hard refresh.
+///
+/// So the assertion is a **comparison** rather than a count: whatever the
+/// replay says about a colleague's session, the stream says the same. That
+/// is a stronger claim than "the stream filters", it cannot be satisfied by
+/// a filter that drops everything — the first two assertions are the control
+/// and both are positive — and it is the shape that stays true if somebody
+/// later widens what a colleague may see, because widening it moves both
+/// sides at once.
+///
+/// Dana's session is in **the same organisation** as kevin's, so the
+/// organisation half of `owns()` is a no-op here by construction and what is
+/// being measured is only the other half.
+#[tokio::test]
+async fn the_stream_shows_a_colleague_exactly_what_the_replay_does() {
+    use axum::response::IntoResponse as _;
+
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let kevin = colleague(&state, "kevin").await;
+    let dana = colleague(&state, "dana").await;
+    let kevins = kevin.user.clone().expect("kevin").id;
+    let danas = dana.user.clone().expect("dana").id;
+
+    let mine = a_session_in(&state.db, kevins.as_str(), "kevins-laptop", "Ledger").await;
+    let hers = a_session_in(&state.db, danas.as_str(), "danas-laptop", "Rounding").await;
+
+    // What the replay already says, today and before this change: kevin's
+    // own, and nothing of dana's. The control for everything below.
+    state
+        .fleet
+        .set_status(&mine, ft_core::SessionStatus::Working, Some(A_NOTE))
+        .await;
+    state
+        .fleet
+        .set_status(&hers, ft_core::SessionStatus::Working, Some(B_NOTE))
+        .await;
+
+    let Json(replayed) = super::events::list_events(
+        Acting(handed_to(&state, &kevin).await),
+        Extension(kevin.clone()),
+        Query(super::events::Replay {
+            since: 0,
+            session_id: None,
+        }),
+    )
+    .await
+    .expect("the replay answered");
+    let replayed: Vec<&str> = replayed.iter().map(|e| e.session_id.as_str()).collect();
+
+    assert!(
+        replayed.contains(&mine.as_str()),
+        "the replay must still carry kevin's own session, or every \
+         comparison below is between two empty sets: {replayed:?}"
+    );
+    assert!(
+        !replayed.contains(&hers.as_str()),
+        "the replay has never carried a colleague's session nobody filed \
+         where kevin can see it. If this fails, `filed_where` moved and the \
+         premise of this test with it: {replayed:?}"
+    );
+
+    // And now the stream, over the same two sessions, from the same person.
+    let response = super::events::stream_events(
+        Acting(handed_to(&state, &kevin).await),
+        Extension(kevin.clone()),
+        axum::http::HeaderMap::new(),
+    )
+    .await
+    .into_response();
+
+    state
+        .fleet
+        .set_status(&hers, ft_core::SessionStatus::Ended, Some(B_NOTE))
+        .await;
+    state
+        .fleet
+        .set_status(&mine, ft_core::SessionStatus::Ended, Some(A_NOTE))
+        .await;
+
+    let written = written_within(response.into_body(), std::time::Duration::from_secs(5)).await;
+
+    assert_eq!(
+        written.contains(mine.as_str()),
+        replayed.contains(&mine.as_str()),
+        "the stream and the replay disagree about kevin's own session. They \
+         share a cursor, so they are not allowed to: {written}"
+    );
+    assert_eq!(
+        written.contains(hers.as_str()),
+        replayed.contains(&hers.as_str()),
+        "the stream and the replay disagree about dana's. A client resuming \
+         from `Last-Event-ID` would be shown a different feed than the one it \
+         dropped: {written}"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **And the half of the response that a reconnect replays is filtered too.**
+///
+/// A browser reconnecting an `EventSource` sends `Last-Event-ID` without
+/// being asked, so this is not an edge: it is what the endpoint does every
+/// time a laptop closes its lid. The resume reads `Db::events_since`, which
+/// is the control plane's own query — "every event since a cursor, whoever
+/// they belong to" — and until this change the handler took it at its word.
+///
+/// The organisation is held off it by the row-level-security policy on
+/// `events`, so this half was never the cross-tenant leak the live half was,
+/// and a two-organisation fixture here would pass against the unfixed code
+/// and prove nothing. What it was missing is `access::filed_where` — *may
+/// this person see it* — which is why the colleague next desk is the right
+/// shape for this one and the organisation next door was the right shape for
+/// the other.
+///
+/// A filter on one half and not the other would be the same defect at a
+/// smaller scale: two paths onto one response, one of them checked.
+#[tokio::test]
+async fn resuming_the_stream_replays_only_what_the_subscriber_may_see() {
+    use axum::response::IntoResponse as _;
+
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let kevin = colleague(&state, "kevin").await;
+    let dana = colleague(&state, "dana").await;
+    let kevins = kevin.user.clone().expect("kevin").id;
+    let danas = dana.user.clone().expect("dana").id;
+
+    let mine = a_session_in(&state.db, kevins.as_str(), "kevins-laptop", "Ledger").await;
+    let hers = a_session_in(&state.db, danas.as_str(), "danas-laptop", "Rounding").await;
+
+    // Written down *before* anybody subscribes, so the only way either can
+    // reach the response is the backlog.
+    state
+        .fleet
+        .set_status(&mine, ft_core::SessionStatus::Working, Some(A_NOTE))
+        .await;
+    state
+        .fleet
+        .set_status(&hers, ft_core::SessionStatus::Working, Some(B_NOTE))
+        .await;
+
+    // `0`, the way a browser resumes from the first id it ever saw.
+    let mut resuming = axum::http::HeaderMap::new();
+    resuming.insert("last-event-id", "0".parse().expect("a header value"));
+
+    let response = super::events::stream_events(
+        Acting(handed_to(&state, &kevin).await),
+        Extension(kevin.clone()),
+        resuming,
+    )
+    .await
+    .into_response();
+
+    let written = written_within(response.into_body(), std::time::Duration::from_secs(5)).await;
+
+    // The control. A resume that replayed nothing would satisfy the
+    // assertion below and would also be the bug this endpoint exists to not
+    // have — a browser that reconnects and loses its own history.
+    assert!(
+        written.contains(mine.as_str()),
+        "a resume must still replay the subscriber's own missed events: {written}"
+    );
+    assert!(
+        written.contains(A_NOTE),
+        "and carry what they said: {written}"
+    );
+
+    assert!(
+        !written.contains(hers.as_str()),
+        "the resume replayed a session this person holds nothing on. \
+         `Db::events_since` answers for the whole installation and the \
+         handler is what narrows it: {written}"
+    );
+    assert!(
+        !written.contains(B_NOTE),
+        "and what was said in it: {written}"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
