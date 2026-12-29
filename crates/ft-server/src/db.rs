@@ -1466,20 +1466,80 @@ impl Db {
         .and_then(skip_unreadable_host))
     }
 
-    /// Every host in the fleet, whoever may run on it: skipping the retired
-    /// ([`in_the_fleet`]) and any row this build cannot understand
-    /// ([`skip_unreadable_host`]).
+    /// Every host in the fleet **of the organisation this handle is acting
+    /// in**, whoever may run on it: skipping the retired ([`in_the_fleet`])
+    /// and any row this build cannot understand ([`skip_unreadable_host`]).
     ///
-    /// Unfiltered on purpose. What asks is the fleet: a supervisor keeping a
-    /// machine connected, a reclaim sweep, a start-up that has to know what to
-    /// reach for. None of them is acting for a person, so there is nobody to
-    /// check against. [`Db::hosts_for`] is what a request asks.
+    /// **Unfiltered by *person*. Filtered by *organisation*.** There is no
+    /// `WHERE org_id` in the statement and it does not need one: it runs on
+    /// `self.pool`, which is guarded, so the `org_isolation` policy on
+    /// `hosts` holds it to the organisation that handle is keyed to.
+    /// `AppState::acting_in` keys the handle a request handler is given to
+    /// the request's own organisation, so for a handler this answers *every
+    /// machine in the organisation acting*, which is what each of them
+    /// wants. [`Db::hosts_for`] is the narrower one that also asks who may
+    /// see it.
+    ///
+    /// **This comment used to open "Unfiltered on purpose", and that was
+    /// false.** The sentence outlived `hosts` gaining an `org_id` and
+    /// outlived slice D putting a policy on the table, and the thing it
+    /// misled was start-up: `crate::run` read this for the machines to
+    /// reconnect to, got back the installation's own and nobody else's, and
+    /// left every other organisation's machines with nothing dialling them
+    /// from the restart onwards. [`Db::hosts_in_every_organisation`] is what
+    /// start-up asks now, and its name is the promise this one could not
+    /// keep.
     pub async fn hosts(&self) -> Result<Vec<Host>> {
         Ok(sqlx::query(&format!(
             "SELECT {HOST_COLUMNS} FROM hosts h WHERE {fleet} ORDER BY h.created_at",
             fleet = in_the_fleet("h")
         ))
         .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .filter_map(skip_unreadable_host)
+        .collect())
+    }
+
+    /// The same list, **across every organisation on this installation**.
+    ///
+    /// **One caller, and it is start-up.** `crate::supervise_every_machine`
+    /// has to reconnect to the machines this control plane is responsible
+    /// for, and it is responsible for all of them. The question is the
+    /// deployment's, not a tenant's: there is no request in front of it and
+    /// no organisation it *could* be held to that would be the right one.
+    ///
+    /// **What narrowing it costs, which is why this is not a style
+    /// preference.** Nothing re-attaches a machine by itself. The control
+    /// plane opens the connection and the worker does not dial in;
+    /// `POST /api/v1/hosts/{id}/connect` answers *nothing is keeping that
+    /// host connected* for a host no supervisor holds, because `try_now`
+    /// has nobody to tell; and `POST /api/v1/hosts` refuses a machine that
+    /// is already added. So a machine this read skips is a machine that
+    /// stays dark until the process is restarted again — which on a build
+    /// where this read is the narrow one is not a fix either.
+    ///
+    /// **Unguarded, for [`crate::org::of_host`]'s reason, one row at a
+    /// time rather than one row.** `hosts` carries `org_id` and therefore an
+    /// `org_isolation` policy, the policy is set from the pool key, and at
+    /// start-up that key is the installation's because that is the only
+    /// organisation a process with no request can resolve. A guarded read
+    /// could only ever return the installation's own machines, which is the
+    /// defect. Listed and counted in
+    /// `isolation::rls::DELIBERATELY_UNGUARDED`.
+    ///
+    /// **A row from here entitles nothing.** It is not on any handler's
+    /// path — no request can reach it — and start-up does not treat the rows
+    /// as permission: the organisation each machine is then dialled as is
+    /// resolved from that machine's own row through
+    /// [`crate::org::of_host`], the same function a tool call arriving off
+    /// the machine's socket goes through.
+    pub async fn hosts_in_every_organisation(&self) -> Result<Vec<Host>> {
+        Ok(sqlx::query(&format!(
+            "SELECT {HOST_COLUMNS} FROM hosts h WHERE {fleet} ORDER BY h.created_at",
+            fleet = in_the_fleet("h")
+        ))
+        .fetch_all(&self.pool.unguarded())
         .await?
         .into_iter()
         .filter_map(skip_unreadable_host)

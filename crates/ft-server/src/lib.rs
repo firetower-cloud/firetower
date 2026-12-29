@@ -690,25 +690,10 @@ pub async fn run(config: Config) -> Result<()> {
     // its database credentials. A fresh install now has an empty fleet, and the
     // first thing to do is add a machine over ssh.
     //
-    // Every host, every time. A control plane that only reconnected to the
-    // machines added since the last restart would silently lose the rest — and
-    // restarting is meant to cost nothing.
-    for host in db.hosts().await? {
-        let transport = match Fleet::transport_for(&host, &config.home, Some(&org_vault)) {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::error!(host = %host.name, "no transport: {e:#}");
-                continue;
-            }
-        };
-
-        // A host we can't reach isn't fatal: its sessions stay visible, marked
-        // unreachable, and the interface still works. The supervisor keeps
-        // trying in the background, so start-up waits for one attempt and no
-        // more.
-        fleet.supervise(host.id.clone(), transport).await;
-        tracing::info!(host = %host.name, kind = host.compute.label(), "supervised");
-    }
+    // Every host, every time, in every organisation. See
+    // [`supervise_every_machine`], which is a function rather than a loop
+    // here so that a test can drive the thing start-up actually does.
+    supervise_every_machine(&db, &fleet, &vault, &config.home).await?;
 
     // Before `vault` is moved into the state below.
     //
@@ -978,6 +963,89 @@ pub async fn run(config: Config) -> Result<()> {
     )
     .await
     .context("serving")?;
+    Ok(())
+}
+
+/// Reconnect to every machine this control plane is responsible for.
+///
+/// **Every host, every time.** A control plane that only reconnected to the
+/// machines added since the last restart would silently lose the rest, and
+/// restarting is meant to cost nothing.
+///
+/// **And in every organisation**, which is the same sentence one axis over
+/// and is the one this had wrong. It read [`Db::hosts`] — a guarded read, so
+/// the `org_isolation` policy on `hosts` held it to the pool's organisation,
+/// which at start-up is the installation's because that is the only
+/// organisation a process with no request in front of it can resolve. On an
+/// installation holding one organisation that is the right answer by
+/// coincidence; on one holding two it returned the installation's machines
+/// and nobody else's, and every tenant's fleet went dark at the restart.
+///
+/// **Nothing brings one back on its own**, which is what makes the narrow
+/// read cost what it costs rather than merely delay something. The control
+/// plane dials out and the worker does not dial in — it is a child process
+/// started over ssh, so between connections it is not running and has
+/// nothing to re-register with. `POST /api/v1/hosts/{id}/connect` answers
+/// *nothing is keeping that host connected* for a host no supervisor holds,
+/// `POST /api/v1/hosts/{id}/install-worker` installs and then nudges nobody,
+/// and `POST /api/v1/hosts` refuses a machine that is already added. The
+/// only other way to [`Fleet::supervise`] an existing machine is to remove
+/// it and add it again, and removing it takes its sessions with it.
+///
+/// **Which organisation each machine is dialled as** comes from that
+/// machine's own row, through [`org::of_host`] — the same function a tool
+/// call arriving off the machine's socket resolves its organisation with. So
+/// the thing that connects a machine and the thing that serves its agent
+/// agree about whose machine it is, rather than agreeing by coincidence on
+/// an installation that holds one organisation.
+///
+/// **Self-hosters see no change.** With one organisation every machine is in
+/// it, so the unguarded read returns what the guarded one did and `of_host`
+/// resolves what [`org::Home`] resolved — the same values, not a parallel
+/// path. `with_one_organisation_start_up_supervises_its_machine_as_before`
+/// is the control.
+async fn supervise_every_machine(
+    db: &Db,
+    fleet: &Fleet,
+    vault: &Arc<Vault>,
+    home: &std::path::Path,
+) -> Result<()> {
+    for host in db.hosts_in_every_organisation().await? {
+        // One extra single-row read by primary key, per machine, once per
+        // boot — against an ssh dial each that this loop already waits for.
+        // Carrying the column out of the enumeration instead would mean
+        // minting an `Org` outside `org`'s resolution paths, which is the one
+        // thing that type exists to stop.
+        let Some(org) = org::of_host(db.pool(), host.id.as_str()).await? else {
+            // Removed between the enumeration and here. Nothing to dial, and
+            // nothing to say: whoever removed it is not waiting on start-up.
+            continue;
+        };
+
+        // **The organisation's own vault, not the installation's.** A
+        // machine added with the managed key authenticates with the pair
+        // `sshkey` holds for the organisation that machine is in — one pair
+        // per organisation, so dialling a tenant's machine with the
+        // installation's key offers a key its worker has never been told
+        // about. Supervising a machine we then cannot authenticate to would
+        // be this bug fixed in the list and not on the wire.
+        let org_vault = vault::OrgVault::new(vault.clone(), org);
+
+        let transport = match Fleet::transport_for(&host, home, Some(&org_vault)) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::error!(host = %host.name, "no transport: {e:#}");
+                continue;
+            }
+        };
+
+        // A host we can't reach isn't fatal: its sessions stay visible, marked
+        // unreachable, and the interface still works. The supervisor keeps
+        // trying in the background, so start-up waits for one attempt and no
+        // more.
+        fleet.supervise(host.id.clone(), transport).await;
+        tracing::info!(host = %host.name, kind = host.compute.label(), "supervised");
+    }
     Ok(())
 }
 
@@ -1590,6 +1658,218 @@ mod tests {
         assert!(
             db.host_by_name("localhost").await.unwrap().is_none(),
             "and nothing is written under the old name either"
+        );
+    }
+
+    // ── two organisations, one installation ──────────────────────────────
+    //
+    // **Why a one-organisation test cannot ask this.** On an installation
+    // holding one organisation, the installation's organisation and every
+    // machine's organisation are the same value, so a start-up that resolves
+    // the wrong one gets the right answer. Every test above this line is in
+    // that state, and all of them stayed green while start-up reconnected to
+    // exactly one organisation's machines on an installation holding two.
+    //
+    // **And the assertion has to be a positive one.** The defect is not a
+    // leak: nothing read a row it should not have. It is a machine that was
+    // *not* picked up, so the only shape that catches it is "this machine is
+    // supervised" — which is the opposite of what `isolation/` is allowed to
+    // assert, and why this lives here beside the code it is about.
+
+    /// A second organisation with a machine in it, planted the way
+    /// production makes one.
+    ///
+    /// `Accounts::create_organization` is the method
+    /// `POST /api/v1/organizations` calls, so what sits beside the
+    /// installation's own has the rows a real one has. The host goes in
+    /// through `Db::as_org`, which is `isolation::World`'s shape: planting
+    /// data, not bypassing the thing under test — the assertion below drives
+    /// the start-up function on the **process's** handle, which is all
+    /// start-up has.
+    async fn a_machine_next_door(db: &Db, key: ft_core::SshKey) -> (org::Org, ft_core::HostId) {
+        let made = accounts::Accounts::new(db.pool().unguarded())
+            .create_organization("Next Door", "admin.next-door", "admin@next-door.test")
+            .await
+            .expect("a second organisation, through the supported path");
+        let org = org::Org::resolved(made.organization.id.as_str());
+        // The organisation is in the address for `Db::ensure_test_host`'s
+        // reason: two organisations reaching the same box is what
+        // `machine_held_elsewhere` refuses, and this fixture wants neither
+        // that refusal nor a name collision.
+        let compute = ft_core::Compute::Server {
+            host: format!("{}.fire-next-door", org.as_str()),
+            user: Some("deploy".to_string()),
+            port: None,
+            key,
+            host_key: None,
+        };
+        let host = db
+            .as_org(org.clone())
+            .ensure_host("fire-next-door", compute, made.administrator.id.as_str())
+            .await
+            .expect("a machine next door");
+
+        // **Audited outside both the filter and the guard**, before anything
+        // is asserted. A test that planted the machine in the installation's
+        // own organisation by accident would pass against the build this
+        // exists to fail — which is precisely the arrangement the defect
+        // makes work.
+        let plain = db.pool().unguarded();
+        let filed: String = sqlx::query_scalar("SELECT org_id FROM hosts WHERE id = $1")
+            .bind(host.id.as_str())
+            .fetch_one(&plain)
+            .await
+            .expect("the machine that was just planted");
+        assert_eq!(
+            filed,
+            org.as_str(),
+            "the machine is not next door, so nothing below is about two organisations"
+        );
+        assert_ne!(
+            db.org().await.expect("the installation's organisation"),
+            org.as_str(),
+            "both tenants are the same organisation, which is the state every \
+             single-organisation installation is in and the one this test cannot run in"
+        );
+
+        (org, host.id)
+    }
+
+    /// What start-up holds when it reconnects: a fleet and a vault on the
+    /// **installation's** organisation, because there is no request to take
+    /// one from.
+    fn as_start_up_holds_it(db: &Db, org: &org::Org) -> (Fleet, Arc<Vault>) {
+        let vault = Arc::new(Vault::new(
+            db.pool().clone(),
+            vault::crypto::RootKey::generate(),
+        ));
+        let fleet = Fleet::new(db.clone()).holding(vault.clone(), org.clone());
+        (fleet, vault)
+    }
+
+    /// **A restart reconnects to every organisation's machines, not only the
+    /// installation's own.**
+    ///
+    /// The control plane dials out and the worker does not, so a machine no
+    /// supervisor holds has nothing coming for it: `POST
+    /// /api/v1/hosts/{id}/connect` answers *nothing is keeping that host
+    /// connected*, and `POST /api/v1/hosts` refuses a machine that is
+    /// already added. On a build where this fails, every tenant's fleet is
+    /// dark from the restart until somebody restarts the process again.
+    #[tokio::test]
+    async fn start_up_supervises_a_machine_next_door_as_well_as_one_here() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let here = db.ensure_test_host("fire-here", &owner).await.unwrap();
+        let (_their_org, next_door) = a_machine_next_door(&db, ft_core::SshKey::Default).await;
+
+        let home = tempfile::tempdir().unwrap();
+        let installation = db.scoped().await.unwrap().org().clone();
+        let (fleet, vault) = as_start_up_holds_it(&db, &installation);
+
+        supervise_every_machine(&db, &fleet, &vault, home.path())
+            .await
+            .unwrap();
+
+        // The control, and it is not decoration: it is what tells "start-up
+        // supervised the wrong set" apart from "start-up supervised nothing",
+        // which a fixture that never planted a reachable row would also show.
+        assert!(
+            fleet.is_supervised(&here.id).await,
+            "the installation's own machine is not supervised, so this test is \
+             measuring a broken fixture rather than the organisation boundary"
+        );
+        assert!(
+            fleet.is_supervised(&next_door).await,
+            "start-up left the machine next door with nothing dialling it. \
+             Nothing re-attaches one by itself, so that fleet is dark until a \
+             person restarts the control plane"
+        );
+    }
+
+    /// **And it dials that machine with that organisation's own key.**
+    ///
+    /// `sshkey` holds one pair per organisation — its module documentation
+    /// says why, and says what the per-installation shape it replaced would
+    /// have meant — so a tenant's worker has never been told the
+    /// installation's public half. A start-up that supervised a tenant's
+    /// machine and then offered it the installation's key would be this bug
+    /// fixed in the list and not on the wire: the host would come up
+    /// `Unreachable` with an authentication failure and stay there.
+    ///
+    /// **Measured where the key is actually read**, not where it is chosen.
+    /// `SshTransport::command` resolves `-i` through `sshkey::materialise`
+    /// while it assembles the ssh invocation, which happens on the first
+    /// attempt `supervise` waits for, and every read of a vault row is
+    /// recorded against the organisation that row belongs to. So the audit
+    /// log is the end of the wire, and asking it is asking what start-up
+    /// actually opened rather than what this test built.
+    #[tokio::test]
+    async fn a_machine_next_door_is_dialled_with_its_own_organisations_key() {
+        let (db, _owner) = Db::open_for_test_owned().await.unwrap();
+        let (their_org, _next_door) = a_machine_next_door(&db, ft_core::SshKey::Managed).await;
+
+        let home = tempfile::tempdir().unwrap();
+        let installation = db.scoped().await.unwrap().org().clone();
+        let (fleet, vault) = as_start_up_holds_it(&db, &installation);
+
+        // A pair each: start-up makes the installation's, and the
+        // add-a-machine sheet makes a tenant's the first time it is asked for
+        // the key to put on a machine.
+        let ours = sshkey::ensure(&vault, &installation).await.unwrap();
+        let theirs = sshkey::ensure(&vault, &their_org).await.unwrap();
+        assert_ne!(
+            ours.fingerprint, theirs.fingerprint,
+            "one pair per organisation is the premise, and without it nothing \
+             below distinguishes anything"
+        );
+
+        supervise_every_machine(&db, &fleet, &vault, home.path())
+            .await
+            .unwrap();
+
+        let dialling = |entries: Vec<vault::Access>| {
+            entries
+                .iter()
+                .any(|e| e.name == "ssh-identity" && e.reason.contains("connecting to"))
+        };
+        assert!(
+            dialling(vault.access(&their_org, 50).await.unwrap()),
+            "start-up never opened the vault next door, so whatever it offered \
+             that machine was not the key its worker was told about"
+        );
+        assert!(
+            !dialling(vault.access(&installation, 50).await.unwrap()),
+            "start-up read the installation's own ssh key to dial a machine \
+             next door, which is the key that machine will refuse"
+        );
+    }
+
+    /// **And a self-hoster sees exactly what they saw before.**
+    ///
+    /// The standing constraint on this programme. One organisation, one
+    /// machine, supervised — asserted rather than assumed, because the fix
+    /// above changes which read start-up uses and which organisation's key
+    /// it dials with, and both of those have to come out at the same value
+    /// when there is only one organisation to come out at.
+    #[tokio::test]
+    async fn with_one_organisation_start_up_supervises_its_machine_as_before() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let only = db.ensure_test_host("fire-01", &owner).await.unwrap();
+
+        let home = tempfile::tempdir().unwrap();
+        let installation = db.scoped().await.unwrap().org().clone();
+        let (fleet, vault) = as_start_up_holds_it(&db, &installation);
+
+        supervise_every_machine(&db, &fleet, &vault, home.path())
+            .await
+            .unwrap();
+
+        assert!(fleet.is_supervised(&only.id).await);
+        // And the organisation start-up would dial it as is the one it is
+        // filed in, which on this installation is the installation's own.
+        assert_eq!(
+            org::of_host(db.pool(), only.id.as_str()).await.unwrap(),
+            Some(installation)
         );
     }
 
