@@ -328,10 +328,26 @@ pub async fn registered_here(pool: &Pool, id: &str) -> Result<Option<Org>> {
 /// `api::connectors::claim_pending` is unguarded for, one table over.
 ///
 /// It reads **one column of one row, by an id no caller chose**, and returns
-/// an organisation rather than any of that organisation's data. There is
-/// nothing to enumerate: a host id that names nothing and a host id in
-/// another organisation are the same `None`, because this query never reads
-/// `organizations` and never compares against the installation's.
+/// an organisation rather than any of that organisation's data.
+///
+/// ## It is not [`of_membership`]'s kind of answer
+///
+/// This one *does* tell a host that does not exist from a host next door:
+/// nothing reads `None`, a machine in another organisation reads `Some`
+/// carrying that organisation's id. That is the behaviour this function is
+/// for — a start-up or a tool call that could not tell those apart could not
+/// act in a tenant's organisation at all — and it is the opposite of
+/// `of_membership`, whose two answers must stay indistinguishable.
+///
+/// This paragraph used to claim they were the same `None` here too, which a
+/// two-organisation fixture disproves in one call. **What makes it safe is
+/// not that the answers agree but that no caller can choose the id.**
+/// `of_membership`'s `wanted` arrives in a request body, so the sameness of
+/// its `None` is load-bearing and has to be structural. `host` here is the
+/// control plane's own name for a connection it opened: [`crate::delegate`]
+/// takes it from the socket the frame arrived on, never from anything in the
+/// frame. There is no position from which to ask this with an id of your
+/// choosing, so there is no enumeration to prevent.
 pub async fn of_host(pool: &Pool, host: &str) -> Result<Option<Org>> {
     let found: Option<(String,)> = sqlx::query_as("SELECT org_id FROM hosts WHERE id = $1")
         .bind(host)

@@ -342,6 +342,27 @@ impl OrgVault {
         &self.vault
     }
 
+    /// The same credential store, for an organisation somebody has resolved.
+    ///
+    /// One store per installation and one *scope* per organisation, so this
+    /// is a re-key and not a second vault — the `Arc` is shared, which is
+    /// what keeps one copy of the root key in memory.
+    ///
+    /// It exists so [`crate::fleet::Fleet::as_org`] can move the vault with
+    /// the database handle. A component keyed to one organisation holding a
+    /// vault scoped to another is two answers to one question, and the two
+    /// disagreeing is how a credential gets read out of the wrong tenant or
+    /// written into one.
+    ///
+    /// Taking an [`Org`] is the whole of the check, as everywhere else here:
+    /// it has no public constructor.
+    pub fn in_org(&self, org: Org) -> Self {
+        Self {
+            vault: self.vault.clone(),
+            org,
+        }
+    }
+
     pub fn org(&self) -> &Org {
         &self.org
     }

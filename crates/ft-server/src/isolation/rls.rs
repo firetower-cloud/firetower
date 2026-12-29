@@ -947,11 +947,44 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "db.rs",
-        5,
+        6,
         "machine_held_elsewhere, whose filter is org_id <> $1; the three \
-         scheduler sweeps, which are the deployment's clock; and ping(), which \
+         scheduler sweeps, which are the deployment's clock; ping(), which \
          answers /readyz before an administrator exists and would otherwise be \
-         refused on a brand-new installation",
+         refused on a brand-new installation; and \
+         hosts_in_every_organisation, which slice A found. It is the start-up \
+         enumeration: the machines this control plane has to reconnect to when \
+         the process comes back, in every organisation on it. **The guarded \
+         read was not a narrower answer, it was a wrong one.** `hosts` carries \
+         org_id and therefore an org_isolation policy, the policy is set from \
+         the pool key, and at start-up that key is the installation's because \
+         a process with no request in front of it can resolve no other \
+         organisation — so `Db::hosts` returned the installation's machines \
+         and nobody else's, measured at one row against a two-organisation \
+         fixture, and every tenant's fleet went dark at the restart. It is \
+         org::of_host's circularity in the plural, one query over: these rows \
+         are what *say* which organisations the read should have covered, and \
+         its doc comment said \"unfiltered on purpose\" throughout, which is \
+         what let it hide. **And nothing re-attaches a machine by itself**, \
+         which is what makes a missed row cost what it costs rather than \
+         merely delay something. The control plane dials out and the worker \
+         does not dial in — the worker is a child process started over ssh, so \
+         between connections it is not running and has nothing to re-register \
+         with; `POST /api/v1/hosts/{id}/connect` answers *nothing is keeping \
+         that host connected* for a host no supervisor holds; `install-worker` \
+         installs and then nudges nobody; and `POST /api/v1/hosts` refuses a \
+         machine that is already added. The only other route to \
+         `Fleet::supervise` for an existing machine is removing it and adding \
+         it again, and removing it takes its sessions with it. **There is \
+         nothing to enumerate.** Its one caller is \
+         `crate::supervise_every_machine`, which no request reaches, and it \
+         returns no organisation's data — the organisation each machine is \
+         then dialled as is resolved from that machine's own row through \
+         org::of_host, the same function a tool call off its socket goes \
+         through, rather than from the fact that this read could see it. \
+         `start_up_supervises_a_machine_next_door_as_well_as_one_here` is what \
+         pins it rather than only this list: put `Db::hosts` back and it \
+         reddens on the machine next door while its here-control stays green",
     ),
     (
         "lib.rs",
@@ -1016,11 +1049,28 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          arrives over a worker's socket with no principal and no \
          `user_sessions` row, and the machine the frame came in on is the \
          only thing about that call the control plane established rather \
-         than was told. It reads one column of one row by an id no caller \
-         chose and returns an organisation, never any of that \
-         organisation's data; a host id naming nothing and a host id next \
-         door are the same `None`, because it never reads `organizations` \
-         and never compares against the installation's",
+         than was told. It reads one column of one row and returns an \
+         organisation, never any of that organisation's data. \
+         **It is not of_membership's kind of answer and must not be read as \
+         one.** This one does tell a host that does not exist from a host \
+         next door: nothing reads `None`, a machine in another organisation \
+         reads `Some` carrying that organisation's id. The wording here used \
+         to claim the two were the same `None`, and a two-organisation \
+         fixture disproves that in one call — the behaviour is right and \
+         wanted, because a start-up that could not tell those apart could \
+         not dial a tenant's machine as its own organisation; it was the \
+         justification that was wrong. **What makes it safe is that no \
+         caller can choose the id.** of_membership's `wanted` arrives in a \
+         request body, so the sameness of its `None` is load-bearing and \
+         structural; of_host's `host` is the control plane's own name for a \
+         connection it opened — delegate::acting_for takes it from the \
+         socket the frame arrived on, never from anything in the frame — so \
+         there is no position from which to ask this with an id of your \
+         choosing, and therefore no enumeration to prevent. What the answer \
+         is used for is the other half of it: the session is looked up \
+         *inside* the organisation this names, so a worker reaches only \
+         sessions in its own machine's organisation and a claimed session id \
+         next door finds nothing",
     ),
     (
         "vault.rs",

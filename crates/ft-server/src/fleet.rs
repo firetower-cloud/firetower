@@ -1667,15 +1667,32 @@ impl Fleet {
     /// what the agent last said. Left on the installation's handle those run
     /// for somebody acting elsewhere and are held to the wrong organisation.
     ///
-    /// **The vault does not move**, deliberately. [`crate::vault::OrgVault`]
-    /// is set at start-up for the long-lived things that hold it — a
-    /// supervised host, an ssh connection — and what it seals is derived from
-    /// the root key per organisation. Moving it is the same open question
-    /// [`crate::AppState::names`] already carries, and it is not this
-    /// ticket's.
+    /// **The vault moves with it**, and it did not used to.
+    ///
+    /// This read "the vault does not move, deliberately", on the grounds that
+    /// an [`crate::vault::OrgVault`] is set at start-up for the long-lived
+    /// things that hold it and that moving it was somebody else's ticket. A
+    /// security review agreed and filed it as fail-closed. It is not
+    /// somebody else's ticket: a fleet keyed to another organisation carried
+    /// the **installation's** vault into every credential read the
+    /// connection makes, so `describe` read the agent credential out of the
+    /// wrong organisation and `crate::api::accounts::rotated` — on the frame
+    /// loop, re-sealing a credential an agent rotated mid-session — wrote
+    /// into it. Both failed closed, which is why neither was noticed, and
+    /// "failed closed" for the second one means a rotated credential going
+    /// nowhere.
+    ///
+    /// A handle keyed to an organisation whose vault is another's is two
+    /// answers to one question, which is the defect family this whole
+    /// programme is about. There is one organisation here now, and both
+    /// halves take it.
+    ///
+    /// `None` stays `None`: a fleet that was never given a vault has nothing
+    /// to re-key, and start-up gives it one through [`Fleet::holding`].
     pub fn as_org(&self, org: &crate::org::Org) -> Self {
         Self {
             db: self.db.as_org(org.clone()),
+            vault: self.vault.as_ref().map(|held| held.in_org(org.clone())),
             ..self.clone()
         }
     }
@@ -2164,6 +2181,35 @@ impl Fleet {
     /// Returns once the first attempt has been made, so a host added by hand
     /// can report what happened while someone is still looking at the form.
     /// Retrying carries on in the background either way.
+    ///
+    /// **It runs in the machine's own organisation**, resolved here from the
+    /// machine's own row and held for the life of the supervisor. That is one
+    /// decision covering the whole connection path rather than a `WHERE`
+    /// added to each of its eighteen database calls, because the failure is
+    /// an absence and the next call added would not have one.
+    ///
+    /// **What it was before.** The supervisor ran on whatever handle the
+    /// caller's fleet had, which at start-up is the installation's. Every
+    /// write the connection makes then ran against the wrong organisation,
+    /// and the writes are `UPDATE … WHERE id = $1`: the `org_isolation`
+    /// policy hid the row, the statement matched nothing and reported
+    /// success. A machine next door completed its handshake, `worker online`
+    /// went in the log, `mark_host_online` silently did nothing, and the next
+    /// read — `last_seq`, a `fetch_one` against the same hidden row — errored
+    /// and tore the connection down. The row stayed `Unreachable` with no
+    /// diagnosis, because `record_diagnosis` is the same shape and was
+    /// swallowed too. The machine was dialled, answered, and was thrown away,
+    /// for as long as anyone cared to watch.
+    ///
+    /// **Resolved from the row, not taken from the caller.** Every caller has
+    /// *an* organisation in hand and for every one of them it is the right
+    /// one today — which is exactly the coincidence this programme keeps
+    /// finding. The machine's row is what the question is about, and
+    /// [`crate::org::of_host`] is the one function that answers it, the same
+    /// one a tool call arriving off this machine's socket goes through.
+    ///
+    /// A machine with no row is not supervised: there is nothing to dial and
+    /// nothing a write about it could land on.
     pub async fn supervise(&self, host_id: HostId, transport: Arc<dyn Transport>) {
         // Already ours. Two supervisors on one host would be two connections
         // racing to register in the same slot.
@@ -2176,6 +2222,27 @@ impl Fleet {
             return;
         }
 
+        let fleet = match crate::org::of_host(self.db.pool(), host_id.as_str()).await {
+            Ok(Some(org)) => self.as_org(&org),
+            // Removed between whatever listed it and here. Nothing to
+            // supervise, and nothing to say: whoever removed it is not
+            // waiting to be told.
+            Ok(None) => return,
+            // The database is unreachable, which the supervisor cannot work
+            // around: carrying on would mean running every write of this
+            // connection against whichever organisation this handle happens
+            // to carry, which is the defect this resolution exists to end.
+            // Loud, because a machine that is never dialled again until the
+            // next restart is worth a line.
+            Err(e) => {
+                tracing::error!(
+                    host = %host_id,
+                    "not supervising: cannot resolve which organisation this machine is in: {e:#}"
+                );
+                return;
+            }
+        };
+
         let (nudge, mut nudged) = mpsc::channel::<Nudge>(1);
         self.supervised
             .write()
@@ -2183,7 +2250,6 @@ impl Fleet {
             .insert(host_id.to_string(), nudge);
 
         let (first, waited) = oneshot::channel::<()>();
-        let fleet = self.clone();
 
         tokio::spawn(async move {
             let mut first = Some(first);
@@ -3344,7 +3410,14 @@ impl Fleet {
                     }
                 }
             }
-            let _ = db.mark_host_unreachable(&host_id).await;
+            // Not fatal — the connection is already over — but no longer
+            // silent. A write here that lands nowhere leaves the row claiming
+            // `Online` for a machine nothing is talking to, and it landing
+            // nowhere is the same organisation question as everything else on
+            // this path.
+            if let Err(e) = db.mark_host_unreachable(&host_id).await {
+                tracing::warn!(host = %host_id, "recording that a host stopped answering: {e:#}");
+            }
         }
 
         Ok(())
@@ -6526,6 +6599,84 @@ mod tests {
         assert!(
             began.elapsed() < std::time::Duration::from_secs(1),
             "it should not have waited out the whole grace period"
+        );
+    }
+
+    /// **A fleet keyed to an organisation takes its vault with it.**
+    ///
+    /// `as_org` used to move only `db` (`..self.clone()`), and the comment
+    /// above it said so deliberately. It is not a tidiness point: the fleet's
+    /// vault is what `describe` reads a session's agent credential through
+    /// and what `api::accounts::rotated` re-seals a rotated one into, both on
+    /// the supervised connection path. A handle keyed to one organisation
+    /// holding a vault scoped to another is two answers to one question.
+    ///
+    /// Asserted on both halves at once, because either alone passes over the
+    /// bug: the database handle always moved.
+    #[tokio::test]
+    async fn a_fleet_keyed_to_an_organisation_takes_its_vault_with_it() {
+        let (db, _owner) = Db::open_for_test_owned().await.unwrap();
+        let vault = Arc::new(crate::vault::Vault::new(
+            db.pool().clone(),
+            crate::vault::crypto::RootKey::generate(),
+        ));
+        let here = crate::org::Org::resolved(db.org().await.unwrap());
+        let fleet = Fleet::new(db).holding(vault, here.clone());
+
+        let next_door = crate::org::Org::resolved("o_next_door");
+        let theirs = fleet.as_org(&next_door);
+
+        assert_eq!(
+            theirs.db().org().await.unwrap(),
+            next_door.as_str(),
+            "the database handle did not move, which was never the broken half"
+        );
+        assert_eq!(
+            theirs.vault.as_ref().expect("a fleet given a vault").org(),
+            &next_door,
+            "the fleet is keyed next door and still reads credentials out of \
+             the installation's vault"
+        );
+
+        // And the one it came from is untouched, so this is a view and not a
+        // mutation of the fleet every other organisation is using.
+        assert_eq!(fleet.vault.as_ref().unwrap().org(), &here);
+    }
+
+    /// A fleet that was never given a vault has none to re-key.
+    ///
+    /// The `None` arm of the above, which is every `Fleet::new` in this file
+    /// and a control plane still being built.
+    #[tokio::test]
+    async fn a_fleet_with_no_vault_keys_without_one() {
+        let (fleet, _host) = fleet().await;
+        assert!(fleet
+            .as_org(&crate::org::Org::resolved("o_next_door"))
+            .vault
+            .is_none());
+    }
+
+    /// **A machine with no row is not supervised.**
+    ///
+    /// `supervise` resolves which organisation to act in from the machine's
+    /// own row, so a machine that has none has no organisation its writes
+    /// could land in. Supervising it anyway would mean a connection whose
+    /// every write is swallowed — which is the defect this resolution was
+    /// added to end, arrived at from the other direction.
+    ///
+    /// Asserted rather than left implicit because it is a behaviour change:
+    /// before, any `HostId` could be supervised.
+    #[tokio::test]
+    async fn a_machine_with_no_row_is_not_supervised() {
+        let (fleet, _host) = fleet().await;
+        let ghost = HostId::from_stored("h_never_existed".to_string());
+
+        fleet.supervise(ghost.clone(), Arc::new(Never)).await;
+
+        assert!(
+            !fleet.is_supervised(&ghost).await,
+            "a machine with no row is being dialled, and every write that \
+             connection makes has nothing to land on"
         );
     }
 
