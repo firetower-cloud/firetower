@@ -2575,43 +2575,163 @@ async fn every_path_outside_the_gate_carries_only_the_operations_it_declares() {
 /// Where in the **product** a method is called, and how often.
 ///
 /// Fixtures are excluded by the crate's own convention: everything from
-/// `mod tests {` down is test code, and the files that are test modules
-/// *entire* are listed, so a product call site added to one of them still
-/// counts.
+/// `mod tests {` down is test code, and a file that is a test module
+/// *entire* is skipped — see [`test_only_paths`], which works that out from
+/// the crate's own `#[cfg(test)] mod …;` declarations rather than from a
+/// list somebody maintains.
 ///
 /// Takes the method written as it is called — `.create_organization(` — so
 /// that the definition in `accounts.rs` is not counted as one of its own
 /// callers.
-fn product_call_sites(method: &str) -> std::collections::BTreeMap<String, usize> {
-    /// Files that are `#[cfg(test)]` in their entirety, so there is no line
-    /// where their product code stops. `isolation/` is gated in `lib.rs`;
-    /// the `tests.rs` files are test modules by their name, each declared
-    /// `#[cfg(test)] mod tests;` by the module beside them.
-    ///
-    /// **`api/selling/tests.rs` was missing rather than excluded.** It met
-    /// this criterion from the day it was written and was simply not on the
-    /// list, because nothing in it called either of the two methods pinned
-    /// below — so the omission could not show. The first fixture there to
-    /// make an organisation counted as a third product door and failed
-    /// `adopting_an_organisation_has_two_product_call_sites` with a message
-    /// about a handler, which is the wrong thing to be told.
-    ///
-    /// Adding it is not a widening of what is pinned: a `#[cfg(test)]`
-    /// module is not a door, and a build of the product contains none of it.
-    const FIXTURES: &[&str] = &[
-        "api/execution_tests.rs",
-        "api/invitations/tests.rs",
-        "api/organizations/tests.rs",
-        "api/selling/tests.rs",
-        "isolation.rs",
-        "isolation/resolution.rs",
-        "isolation/rls.rs",
-    ];
-    const TESTS_START_AT: &str = "\nmod tests {";
-
+/// Every file this crate gates behind `#[cfg(test)]`, **computed from the
+/// module declarations** rather than listed.
+///
+/// A path is here when the source says so: some file declares
+/// `#[cfg(test)] mod X;`, which makes `X.rs` and everything under `X/` test
+/// code. `lib.rs` gates `isolation` and `upgrade` that way; `api.rs` gates
+/// `execution_tests`; and each `tests.rs` is gated by the module beside it.
+/// Nesting needs no extra rule — a child of a gated module is under its
+/// directory.
+///
+/// **This used to be a hand-written list, and the list is what kept being
+/// wrong.** The comment on it stated the criterion correctly — "files that
+/// are `#[cfg(test)]` in their entirety… `isolation/` is gated in `lib.rs`"
+/// — and then enumerated some of the files meeting it. So the criterion was
+/// never the thing being applied, and a file could meet it and be counted as
+/// a product door anyway. That had already happened once: the comment
+/// records `api/selling/tests.rs` as "missing rather than excluded", found
+/// only when a fixture there first called one of the pinned methods. It
+/// happened a second time when `isolation/door.rs` was added — two of the
+/// seven files in `isolation/` were listed and five were not.
+///
+/// **Counted rather than estimated, at the moment this replaced it: 20 files
+/// meet the criterion and the list named 7.** The 13 it had drifted past
+/// were `api/mail/tests.rs`, `billing/paywall/tests.rs`,
+/// `db/tx_overhead.rs`, `invitations/tests.rs`, `isolation/binds.rs`,
+/// `isolation/door.rs`, `isolation/inventory.rs`, `isolation/joins.rs`,
+/// `isolation/surfaces.rs`, `machines/no_provider.rs`, `mail/sink.rs`,
+/// `mail/tests.rs` and `upgrade.rs`. Nothing on the list was *wrong* — every
+/// entry was genuinely gated — so it failed in only one direction, which is
+/// the direction that hands somebody a false failure about a tenant-facing
+/// door for a fixture. Each of those 13 was one waiting for whoever next
+/// wrote a test that made an organisation.
+///
+/// **It is not a widening, and that is structural rather than a promise.**
+/// A file is excluded only where the crate's own source gates it, so the
+/// way to make something invisible here is to put `#[cfg(test)]` on it — at
+/// which point it is not in the shipped binary and is not a door. Take the
+/// attribute off `mod isolation;` and every file under it becomes countable
+/// again on the next run.
+/// [`the_test_only_rule_excludes_tests_and_nothing_else`] holds both
+/// directions, including that the pinned doors can never land in here.
+fn test_only_paths() -> std::collections::BTreeSet<String> {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut found: std::collections::BTreeMap<String, usize> = Default::default();
-    let mut stack = vec![src.clone()];
+    let mut gated: std::collections::BTreeSet<String> = Default::default();
+
+    for (name, body) in sources(&src) {
+        gated.extend(gated_by(&name, &body));
+    }
+
+    gated
+}
+
+/// What one file gates: for each `#[cfg(test)] mod X;` in it, the file `X.rs`
+/// and the directory `X/`, both relative to `src`.
+///
+/// Pure, and separated from the walk for exactly one reason: the claim that
+/// **the attribute is the only thing doing the work** is the load-bearing
+/// one, and against the real tree it cannot be tested — taking `#[cfg(test)]`
+/// off `mod isolation;` does not compile, so no assertion could run.
+/// [`the_attribute_is_what_gates_a_module`] asks it of a string instead.
+///
+/// An inline `mod tests { … }` is deliberately not matched: it has no
+/// semicolon, and its body is in a file [`product_call_sites`] already cuts
+/// at `TESTS_START_AT`.
+fn gated_by(name: &str, body: &str) -> Vec<String> {
+    // Where this file's child modules live: `lib.rs` owns the root, `a/b.rs`
+    // owns `a/b/`.
+    let under = match name {
+        "lib.rs" => String::new(),
+        other => format!("{}/", other.trim_end_matches(".rs")),
+    };
+
+    let mut gated = Vec::new();
+    for (at, _) in body.match_indices("#[cfg(test)]") {
+        let after = &body[at + "#[cfg(test)]".len()..];
+        let Some(line) = after.lines().map(str::trim).find(|l| !l.is_empty()) else {
+            continue;
+        };
+        let Some(declared) = line
+            .trim_start_matches("pub ")
+            .trim_start_matches("pub(crate) ")
+            .trim_start_matches("pub(super) ")
+            .strip_prefix("mod ")
+            .and_then(|rest| rest.strip_suffix(';'))
+        else {
+            continue;
+        };
+        gated.push(format!("{under}{declared}.rs"));
+        gated.push(format!("{under}{declared}/"));
+    }
+    gated
+}
+
+/// **The attribute is the only thing that excludes a file**, asked of a
+/// string because it cannot be asked of the tree.
+///
+/// This is what makes the rule above not a widening: there is no way to make
+/// a file invisible to the guard except to gate it out of the shipped
+/// binary. Asserted on a literal, since removing `#[cfg(test)]` from
+/// `mod isolation;` for real would stop the crate compiling and no test
+/// would get to run.
+#[test]
+fn the_attribute_is_what_gates_a_module() {
+    assert_eq!(
+        gated_by("lib.rs", "#[cfg(test)]\nmod isolation;\n"),
+        vec!["isolation.rs".to_string(), "isolation/".to_string()],
+    );
+
+    // The same declaration without the attribute gates nothing, so every
+    // file under `isolation/` would be counted as product again.
+    assert!(gated_by("lib.rs", "mod isolation;\n").is_empty());
+
+    // Nested: `api.rs` owns `api/`.
+    assert_eq!(
+        gated_by("api.rs", "#[cfg(test)]\nmod execution_tests;\n"),
+        vec![
+            "api/execution_tests.rs".to_string(),
+            "api/execution_tests/".to_string()
+        ],
+    );
+
+    // A visibility in front changes nothing — `mail.rs` writes
+    // `pub(crate) mod sink;`.
+    assert_eq!(
+        gated_by("mail.rs", "#[cfg(test)]\npub(crate) mod sink;\n"),
+        vec!["mail/sink.rs".to_string(), "mail/sink/".to_string()],
+    );
+
+    // An inline block is not a declaration and must not gate a whole file:
+    // a product file ending in `mod tests { … }` is cut at that line
+    // instead, which is the behaviour this guard already had.
+    assert!(gated_by("accounts.rs", "#[cfg(test)]\nmod tests {\n").is_empty());
+
+    // And an unrelated `#[cfg(test)]` — on a helper, say — gates nothing.
+    assert!(gated_by("accounts.rs", "#[cfg(test)]\nfn helper() {}\n").is_empty());
+}
+
+/// Whether this path is inside something the crate gates behind
+/// `#[cfg(test)]`.
+fn is_test_only(name: &str, gated: &std::collections::BTreeSet<String>) -> bool {
+    gated
+        .iter()
+        .any(|entry| name == entry || entry.ends_with('/') && name.starts_with(entry))
+}
+
+/// Every `.rs` file under `src`, as (path relative to `src`, contents).
+fn sources(src: &std::path::Path) -> Vec<(String, String)> {
+    let mut all = Vec::new();
+    let mut stack = vec![src.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).expect("the crate's own source") {
             let path = entry.expect("a directory entry").path();
@@ -2623,22 +2743,101 @@ fn product_call_sites(method: &str) -> std::collections::BTreeMap<String, usize>
                 continue;
             }
             let name = path
-                .strip_prefix(&src)
+                .strip_prefix(src)
                 .expect("under src")
                 .to_string_lossy()
                 .replace('\\', "/");
-            let body = std::fs::read_to_string(&path).expect("a source file");
-            if FIXTURES.contains(&name.as_str()) {
-                continue;
-            }
-            let product = match body.find(TESTS_START_AT) {
-                Some(at) => &body[..at],
-                None => body.as_str(),
-            };
-            let calls = product.matches(method).count();
-            if calls > 0 {
-                found.insert(name, calls);
-            }
+            all.push((name, std::fs::read_to_string(&path).expect("a source file")));
+        }
+    }
+    all.sort();
+    all
+}
+
+/// **The rule above finds the tests and leaves the doors alone.**
+///
+/// Both directions, because either on its own is weak. A rule that excluded
+/// nothing would put this file's own fixtures back among the doors; a rule
+/// that excluded too much would quietly let a real caller of
+/// `create_organization` stop being counted, which is the guard failing
+/// open and is the worse of the two by a long way.
+#[test]
+fn the_test_only_rule_excludes_tests_and_nothing_else() {
+    let gated = test_only_paths();
+    assert!(
+        !gated.is_empty(),
+        "the rule found nothing the crate gates behind `#[cfg(test)]`, so          every assertion below is vacuous"
+    );
+
+    // What the hand-written list used to name, which this has to keep.
+    for named in [
+        "api/execution_tests.rs",
+        "api/invitations/tests.rs",
+        "api/organizations/tests.rs",
+        "api/selling/tests.rs",
+        "isolation.rs",
+        "isolation/resolution.rs",
+        "isolation/rls.rs",
+    ] {
+        assert!(
+            is_test_only(named, &gated),
+            "{named} was excluded by the list this replaced and is not              excluded now, so the change lost something"
+        );
+    }
+
+    // And what it had drifted past. Each of these is a file the old list
+    // would have counted as a product call site the moment a fixture in it
+    // made an organisation.
+    for missed in [
+        "isolation/door.rs",
+        "isolation/surfaces.rs",
+        "isolation/inventory.rs",
+        "api/mail/tests.rs",
+        "mail/tests.rs",
+        "upgrade.rs",
+    ] {
+        assert!(
+            is_test_only(missed, &gated),
+            "{missed} is gated behind `#[cfg(test)]` and this rule does not              say so"
+        );
+    }
+
+    // **The direction that matters.** These are the doors the two tests
+    // below pin, plus the module the method is defined in. If any of them
+    // could be excluded, the guard would pass on a build that had moved
+    // tenant creation somewhere nobody authorised.
+    for door in [
+        "api/organizations.rs",
+        "api/selling.rs",
+        "accounts.rs",
+        "lib.rs",
+        "provisioning.rs",
+    ] {
+        assert!(
+            !is_test_only(door, &gated),
+            "{door} is being treated as test code. It is product, it is              where this guard's whole subject lives, and excluding it would              make the guard pass on a build with a tenant-facing way to              create organisations in it"
+        );
+    }
+}
+
+fn product_call_sites(method: &str) -> std::collections::BTreeMap<String, usize> {
+    const TESTS_START_AT: &str = "\nmod tests {";
+
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let gated = test_only_paths();
+    let mut found: std::collections::BTreeMap<String, usize> = Default::default();
+
+    for (name, body) in sources(&src) {
+        if is_test_only(&name, &gated) {
+            continue;
+        }
+        let product = match body.find(TESTS_START_AT) {
+            Some(at) => &body[..at],
+            None => body.as_str(),
+        };
+        let calls = product.matches(method).count();
+        if calls > 0 {
+            found.insert(name, calls);
         }
     }
     found
