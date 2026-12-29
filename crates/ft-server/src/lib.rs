@@ -225,6 +225,31 @@ pub struct AppState {
     /// installation holds one organisation; when a request can act in another,
     /// this field is one of the sites that has to learn whose preview it is
     /// signing, and the key it would need already exists per organisation.
+    ///
+    /// **It is not [`fleet::Fleet::as_org`]'s vault, and the follow-up to
+    /// 0.97.4 looked.** That comment used to say moving the vault was "the
+    /// same open question `AppState::names` already carries"; the vault's
+    /// half turned out to be one line, and this half is not, because the two
+    /// ends of a signed hostname are reached from different states:
+    ///
+    ///   * **Minting** happens in a handler, on an [`AppState::acting_in`]
+    ///     copy — `api::forwards` for a preview URL, `api::artifacts` for an
+    ///     artifact URL and a poster path.
+    ///   * **Verifying** happens at the door, on the **process's** state:
+    ///     `preview_first` is middleware outside the authentication gate and
+    ///     `posters` is a route outside it, and all either has is a hostname
+    ///     or a path. There is no organisation to resolve one by, which is
+    ///     the circularity — the name is what *says* whose preview it is, and
+    ///     reading it needs the key.
+    ///
+    /// So keying this here and not there would sign every tenant's address
+    /// with that tenant's key and check it against the installation's, and
+    /// `preview::tests::a_preview_hostname_does_not_verify_for_another_organisation`
+    /// is what that resolves to: nothing. Every preview and every artifact
+    /// address outside the installation's own organisation would 404 — a
+    /// regression, not a narrowing. Moving it needs the door to answer
+    /// *whose name is this* first, which is a design slice E owns and not a
+    /// line in `acting_in`.
     pub names: preview::Names,
     /// Public UI address used to connect annotations from directly opened previews.
     pub public_url: Arc<str>,
@@ -385,10 +410,14 @@ impl AppState {
 
             // Derived from the root key for **one** organisation, at
             // start-up, and the installation's is the only answer there is
-            // until a preview knows whose it is. The field's own
-            // documentation names it as a site slice E has to revisit; this
-            // does not quietly change what signs a hostname that is already
-            // in flight.
+            // until a preview knows whose it is.
+            //
+            // **Still cloned after the vault stopped being**, which the
+            // field's own documentation now gives the reason for rather than
+            // leaving as an open question: the door that verifies a signed
+            // hostname runs on the process's state and has no organisation
+            // to key by, so keying only this side would sign tenant
+            // addresses nothing can read back.
             names: self.names.clone(),
 
             // `git_connections` carries no `org_id` — a registered OAuth
@@ -2022,6 +2051,575 @@ mod tests {
             )
             .await
             .expect("the machine's own organisation can write its own machine");
+    }
+
+    // ── the rest of the connection path ──────────────────────────────────
+    //
+    // **`host_write_landed` covers three writes, and the connection makes
+    // more than three.** The shape it exists for is not specific to
+    // `hosts`: every write a supervisor makes is keyed by an id with no
+    // `org_id` in the predicate, because the policy is what holds it to
+    // one — so a handle keyed elsewhere matches nothing and `execute`
+    // reports success. `record_event`, `record_agent_line`, `mark_cleaned`
+    // and `record_presence` are the four the review named.
+    //
+    // **They do not all want a guard, and that is the whole of the work
+    // here.** Two of them are *expected* to match no rows on an ordinary
+    // day: a replayed event and a replayed line are both nothing-written,
+    // and a teardown collected after the workspace was reclaimed has no
+    // workspace left to mark. A guard that fires on a normal reconnect is
+    // one somebody deletes, and then the loud case goes with it.
+    //
+    // So each one is asked two questions, and both are asserted below:
+    // *does it stay quiet when it is right to?* and *is it loud when the
+    // row was hidden from it?* What is guarded, and what is deliberately
+    // not, is written on the methods themselves in `db.rs`.
+
+    /// The administrator `a_machine_next_door` planted.
+    ///
+    /// Read outside the guard, because a handle keyed here cannot see a
+    /// membership next door — which is the thing these tests are about.
+    async fn the_administrator_next_door(db: &Db, org: &org::Org) -> String {
+        sqlx::query_scalar::<_, String>(
+            "SELECT user_id FROM memberships WHERE org_id = $1 ORDER BY created_at LIMIT 1",
+        )
+        .bind(org.as_str())
+        .fetch_one(&db.pool().unguarded())
+        .await
+        .expect("the organisation next door has an administrator")
+    }
+
+    /// A session on a machine next door, planted through `Db::as_org` the
+    /// way the machine itself is — data, not the thing under test.
+    ///
+    /// Audited outside both the filter and the guard before it is returned,
+    /// for `a_machine_next_door`'s reason: a session that landed in the
+    /// installation's own organisation by accident would make every
+    /// assertion below pass against the build they exist to fail.
+    async fn a_session_next_door(
+        db: &Db,
+        org: &org::Org,
+        host: &ft_core::HostId,
+    ) -> ft_core::SessionId {
+        let owner = the_administrator_next_door(db, org).await;
+        let id = ft_core::SessionId::new();
+        db.as_org(org.clone())
+            .insert_session(
+                &id,
+                host,
+                &owner,
+                None,
+                "Next door's work",
+                "next door's work",
+                None,
+                None,
+                "ClaudeCode",
+                ft_core::session::WorkspaceSize::Medium,
+                ft_core::Share::Equal,
+                &[],
+                None,
+            )
+            .await
+            .expect("a session next door");
+
+        let filed: String = sqlx::query_scalar("SELECT org_id FROM sessions WHERE id = $1")
+            .bind(id.as_str())
+            .fetch_one(&db.pool().unguarded())
+            .await
+            .expect("the session that was just planted");
+        assert_eq!(
+            filed,
+            org.as_str(),
+            "the session is not next door, so nothing below is about two \
+             organisations"
+        );
+        id
+    }
+
+    /// One agent, reported.
+    fn an_agent_was_found() -> Vec<ft_core::AgentPresence> {
+        vec![ft_core::AgentPresence {
+            kind: ft_core::Agent::ClaudeCode,
+            installed: true,
+            version: Some("2.0.0".to_string()),
+            logged_in: Some(true),
+            account: None,
+        }]
+    }
+
+    /// **What a machine reports it has is not recorded in silence.**
+    ///
+    /// `record_presence` is the first thing a connection does after the
+    /// handshake — `connect` spawns `probe_agents` and writes the answer —
+    /// so on the supervisor's own path it runs in exactly the state
+    /// `mark_host_online` ran in. The statement is an upsert keyed by the
+    /// host, `ON CONFLICT … DO UPDATE`, so it affects a row whenever the
+    /// host row is visible and none at all when the policy hides it. There
+    /// is no third case and nothing legitimate in the zero: this is
+    /// `host_write_landed`'s shape exactly, which is why it is that
+    /// function and not a second one.
+    ///
+    /// Silently, the machine's agents page stays empty for ever and reads
+    /// as "nothing is installed on this box".
+    #[tokio::test]
+    async fn the_agents_a_machine_reports_are_not_recorded_in_silence() {
+        let (db, _owner) = Db::open_for_test_owned().await.unwrap();
+        let (_their_org, next_door) = a_machine_next_door(&db, ft_core::SshKey::Default).await;
+        let installation = db.org().await.unwrap();
+
+        let refused = db
+            .record_presence(&next_door, &an_agent_was_found())
+            .await
+            .expect_err("a report the policy hid reported success");
+
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains(next_door.as_str()),
+            "the message does not name the machine: {said}"
+        );
+        assert!(
+            said.contains(&installation),
+            "the message does not name the organisation it acted in, which is \
+             the one fact that tells a hidden row from a removed machine: {said}"
+        );
+
+        // And nothing landed next door either, which is the half a message
+        // cannot tell you.
+        let rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM agent_presence WHERE host_id = $1")
+                .bind(next_door.as_str())
+                .fetch_one(&db.pool().unguarded())
+                .await
+                .unwrap();
+        assert_eq!(rows, 0, "the report was refused and written anyway");
+    }
+
+    /// The control: the same report, in the organisation the machine is in.
+    ///
+    /// Without it, a guard that errored on every call would pass the test
+    /// above, and the thing being measured would be `record_presence`
+    /// rather than the organisation.
+    #[tokio::test]
+    async fn the_agents_a_machine_here_reports_are_recorded_without_complaint() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let here = db.ensure_test_host("fire-here", &owner).await.unwrap();
+
+        db.record_presence(&here.id, &an_agent_was_found())
+            .await
+            .expect("a machine's own organisation records what it reports");
+
+        // Twice, because the second time is the `DO UPDATE` arm and a guard
+        // reading `rows_affected` wrongly would see nothing on it.
+        db.record_presence(&here.id, &an_agent_was_found())
+            .await
+            .expect("reporting again is an update, not a write that matched nothing");
+
+        // And a machine that reports nothing at all reports nothing at all:
+        // a fresh box with no agents on it is an empty slice, and a guard
+        // that fired on it would fire on every first connection.
+        db.record_presence(&here.id, &[])
+            .await
+            .expect("a machine with no agents installed is not an error");
+    }
+
+    /// **A line written into the organisation next door is not mistaken
+    /// for a replay.**
+    ///
+    /// This is the one with a legitimate zero in it, and the reason it
+    /// needed more than `rows_affected() == 0`. `record_agent_line` answers
+    /// `false` for a line we already had — a worker replays from its cursor
+    /// after every reconnect, so that is ordinary and must stay quiet. The
+    /// production caller reads exactly that `false` and `continue`s.
+    ///
+    /// So a session the policy hides came back as `false` too, and the
+    /// frame loop logged `a line arrived twice` at debug and dropped it.
+    /// Every word an agent said, for the life of the connection, filed
+    /// under "we already had this". The distinction the statement now
+    /// draws is between *the session is not this organisation's* and
+    /// *the line is already in it*, which are two different answers that
+    /// used to be one.
+    #[tokio::test]
+    async fn a_line_written_into_the_organisation_next_door_is_not_mistaken_for_a_replay() {
+        let (db, _owner) = Db::open_for_test_owned().await.unwrap();
+        let (their_org, next_door) = a_machine_next_door(&db, ft_core::SshKey::Default).await;
+        let theirs = a_session_next_door(&db, &their_org, &next_door).await;
+        let installation = db.org().await.unwrap();
+
+        let refused = db
+            .record_agent_line(&theirs, 1, "the agent said something")
+            .await
+            .expect_err("a line the policy hid was reported as one we already had");
+
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains(theirs.as_str()),
+            "the message does not name the session: {said}"
+        );
+        assert!(
+            said.contains(&installation),
+            "the message does not name the organisation it acted in: {said}"
+        );
+
+        let rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM agent_lines WHERE session_id = $1")
+                .bind(theirs.as_str())
+                .fetch_one(&db.pool().unguarded())
+                .await
+                .unwrap();
+        assert_eq!(
+            rows, 0,
+            "refused is not the same as nothing landed, and something landed"
+        );
+    }
+
+    /// The control, and the half that stops the guard above crying wolf:
+    /// **a line this organisation already has is still a quiet `false`.**
+    ///
+    /// If this went red, the guard would fire on every reconnect of every
+    /// worker in the product — which is the state in which somebody deletes
+    /// it, and the loud case goes with it.
+    #[tokio::test]
+    async fn a_line_the_organisation_already_has_is_still_a_quiet_replay() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let here = db.ensure_test_host("fire-here", &owner).await.unwrap();
+        let mine = ft_core::SessionId::new();
+        db.insert_session(
+            &mine,
+            &here.id,
+            &owner,
+            None,
+            "My work",
+            "my work",
+            None,
+            None,
+            "ClaudeCode",
+            ft_core::session::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            db.record_agent_line(&mine, 1, "the agent said something")
+                .await
+                .expect("a session's own organisation can write its own transcript"),
+            "the first write of a line is a new line"
+        );
+        assert!(
+            !db.record_agent_line(&mine, 1, "the agent said something")
+                .await
+                .expect("a replayed line is ordinary and must not be an error"),
+            "the same line again is a replay, which the caller reads as \
+             'do not announce this twice' and not as a failure"
+        );
+    }
+
+    /// **An event in the wrong organisation already cannot be written, and
+    /// that is why `record_event` is not guarded.**
+    ///
+    /// It is the one of the four that needs nothing added, and asserting
+    /// that is the point: a guard here would have to live beside a
+    /// legitimate zero — `None` is a replay, which every reconnect produces
+    /// — and it would never fire, because the statement cannot get that
+    /// far. `write_event` derives `org_id` with a `COALESCE` over the host
+    /// and the session, both read through the policy, so a handle keyed
+    /// elsewhere resolves null; `org_isolation` declares no separate
+    /// `WITH CHECK`, so Postgres applies its `USING` clause to the new row
+    /// and refuses it outright.
+    ///
+    /// **Measured, because the first version of this test asserted the
+    /// wrong mechanism.** It expected the `NOT NULL` on `events.org_id` to
+    /// be what refused the row, which is what `write_event`'s own comment
+    /// describes. The policy gets there first:
+    ///
+    ///   new row violates row-level security policy for table "events"
+    ///
+    /// Either would be loud, so the decision is unchanged — but the
+    /// assertion names what actually happens, so that a build which drops
+    /// the policy and keeps the column fails here rather than passing on a
+    /// sentence that was never exercised.
+    ///
+    /// This test is what holds that claim. If somebody passes the
+    /// organisation in rather than deriving it, this goes red and the
+    /// "no guard needed" note on `record_event` stops being true.
+    #[tokio::test]
+    async fn an_event_recorded_in_the_wrong_organisation_cannot_be_written_at_all() {
+        let (db, _owner) = Db::open_for_test_owned().await.unwrap();
+        let (their_org, next_door) = a_machine_next_door(&db, ft_core::SshKey::Default).await;
+        let theirs = a_session_next_door(&db, &their_org, &next_door).await;
+
+        let refused = db
+            .record_event(
+                &next_door,
+                1,
+                &theirs,
+                &ft_core::EventKind::StatusChanged {
+                    status: ft_core::SessionStatus::Working,
+                    note: None,
+                },
+                chrono::Utc::now(),
+            )
+            .await
+            .expect_err(
+                "an event for a session next door was accepted by a handle \
+                 keyed to the installation",
+            );
+
+        // Named so a reader can tell this from a guard of ours: it is the
+        // database refusing the row, not a `rows_affected` check.
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("row-level security") && said.contains("events"),
+            "the insert failed for some reason other than the organisation it \
+             could not derive, so this test is no longer about that: {said}"
+        );
+
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM events WHERE session_id = $1")
+            .bind(theirs.as_str())
+            .fetch_one(&db.pool().unguarded())
+            .await
+            .unwrap();
+        assert_eq!(rows, 0, "the event was refused and written anyway");
+    }
+
+    /// The control, and the legitimate zero: **a replayed event is `None`
+    /// and is not an error.**
+    ///
+    /// A worker resends anything we might have missed, so this is the
+    /// ordinary case on every reconnect in the product. It is the reason
+    /// `record_event` could not simply be wrapped the way the host writes
+    /// were.
+    #[tokio::test]
+    async fn an_event_the_organisation_already_has_is_a_quiet_replay() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let here = db.ensure_test_host("fire-here", &owner).await.unwrap();
+        let mine = ft_core::SessionId::new();
+        db.insert_session(
+            &mine,
+            &here.id,
+            &owner,
+            None,
+            "My work",
+            "my work",
+            None,
+            None,
+            "ClaudeCode",
+            ft_core::session::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+
+        let kind = ft_core::EventKind::StatusChanged {
+            status: ft_core::SessionStatus::Working,
+            note: None,
+        };
+        let at = chrono::Utc::now();
+
+        assert!(
+            db.record_event(&here.id, 7, &mine, &kind, at)
+                .await
+                .expect("a session's own organisation can record its events")
+                .is_some(),
+            "the first event is a new row"
+        );
+        assert_eq!(
+            db.record_event(&here.id, 7, &mine, &kind, at)
+                .await
+                .expect("a replayed event is ordinary and must not be an error"),
+            None,
+            "the same (host, seq) again is a replay, which the caller reads as \
+             'do not announce this twice'"
+        );
+    }
+
+    /// **A teardown owed next door is never handed to `mark_cleaned`
+    /// here, which is why `mark_cleaned` is not guarded.**
+    ///
+    /// Its one caller in the product is the cleanup task `connect` spawns,
+    /// and the list it walks comes from `Db::owed_cleanup_on` — a read on
+    /// the same handle, with `org_id = $2` in it. A handle keyed to the
+    /// wrong organisation gets an empty list and the loop body never runs,
+    /// so a guard inside `mark_cleaned` would be a check on a path the
+    /// failure cannot take: the recurring defect in this repository, added
+    /// deliberately.
+    ///
+    /// Asserted rather than read off the source, because "the only caller"
+    /// is a claim that goes stale.
+    #[tokio::test]
+    async fn a_teardown_owed_next_door_is_never_handed_to_mark_cleaned_here() {
+        let (db, _owner) = Db::open_for_test_owned().await.unwrap();
+        let (their_org, next_door) = a_machine_next_door(&db, ft_core::SshKey::Default).await;
+        let theirs = a_session_next_door(&db, &their_org, &next_door).await;
+
+        // A real debt, planted the way production makes one: removed here
+        // while the machine was away.
+        db.as_org(their_org.clone())
+            .forget_session(&theirs)
+            .await
+            .expect("removing a session next door");
+        assert_eq!(
+            db.as_org(their_org)
+                .owed_cleanup_on(&next_door)
+                .await
+                .expect("the debt next door"),
+            vec![theirs.clone()],
+            "there is no debt next door, so the assertion below is about an \
+             empty table rather than about the organisation"
+        );
+
+        assert!(
+            db.owed_cleanup_on(&next_door)
+                .await
+                .expect("asking is not an error")
+                .is_empty(),
+            "the installation's handle was handed a session next door to tear \
+             down. `mark_cleaned` is reached only through this list, so if it \
+             is ever non-empty across the boundary the guard this test excuses \
+             has to be written"
+        );
+    }
+
+    /// **And the legitimate zero that would make a guard there cry wolf:
+    /// a teardown collected after the workspace is gone matches no row.**
+    ///
+    /// `reclaim` takes a workspace within the minute of its last session
+    /// ending and takes the sessions with it; the debt in `owed_teardowns`
+    /// outlives both on purpose, because a machine that was away may not
+    /// answer again for days. So by the time the debt is collected the
+    /// `UPDATE workspaces … WHERE id = (SELECT workspace_id FROM sessions
+    /// …)` has nothing to find, and that is the designed path rather than
+    /// an accident.
+    #[tokio::test]
+    async fn a_teardown_collected_after_the_workspace_is_gone_is_not_an_error() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let here = db.ensure_test_host("fire-here", &owner).await.unwrap();
+        let mine = ft_core::SessionId::new();
+        db.insert_session(
+            &mine,
+            &here.id,
+            &owner,
+            None,
+            "My work",
+            "my work",
+            None,
+            None,
+            "ClaudeCode",
+            ft_core::session::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        db.forget_session(&mine).await.unwrap();
+        assert_eq!(
+            db.owed_cleanup_on(&here.id).await.unwrap(),
+            vec![mine.clone()],
+            "nothing is owed, so what follows is not the case this describes"
+        );
+
+        // What `reclaim` does to a workspace whose work is over, and it
+        // takes the session row with it.
+        sqlx::query(
+            "DELETE FROM workspaces WHERE id IN (SELECT workspace_id FROM sessions WHERE id = $1)",
+        )
+        .bind(mine.as_str())
+        .execute(&db.pool().unguarded())
+        .await
+        .expect("reclaiming the workspace");
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE id = $1")
+            .bind(mine.as_str())
+            .fetch_one(&db.pool().unguarded())
+            .await
+            .unwrap();
+        assert_eq!(
+            left, 0,
+            "the session outlived its workspace, so this test is \
+             not about a debt collected after a reclaim"
+        );
+
+        db.mark_cleaned(&mine).await.expect(
+            "collecting a debt whose workspace has been reclaimed is \
+                     the ordinary case and must not be an error",
+        );
+        assert!(
+            db.owed_cleanup_on(&here.id).await.unwrap().is_empty(),
+            "the debt was not cleared, so the machine will be told to tear the \
+             same session down again"
+        );
+    }
+
+    /// **And a self-hoster sees exactly what they saw before.**
+    ///
+    /// The standing constraint, asserted against every write above rather
+    /// than argued. One organisation, one machine, one session: the
+    /// installation's organisation and the machine's are the same value, so
+    /// every guard added here has to come out a no-op — and the only way to
+    /// know that is to drive all four on an installation that has never had
+    /// a second organisation in it.
+    #[tokio::test]
+    async fn with_one_organisation_the_connection_path_writes_are_all_quiet() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let only = db.ensure_test_host("fire-01", &owner).await.unwrap();
+        let session = ft_core::SessionId::new();
+        db.insert_session(
+            &session,
+            &only.id,
+            &owner,
+            None,
+            "The only work",
+            "the only work",
+            None,
+            None,
+            "ClaudeCode",
+            ft_core::session::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+
+        let orgs: i64 = sqlx::query_scalar("SELECT count(*) FROM organizations")
+            .fetch_one(&db.pool().unguarded())
+            .await
+            .unwrap();
+        assert_eq!(
+            orgs, 1,
+            "this installation has more than one organisation, which is the \
+             state a self-hoster is never in and the one this test cannot run in"
+        );
+
+        db.record_presence(&only.id, &an_agent_was_found())
+            .await
+            .expect("recording what the machine reports");
+        assert!(db
+            .record_agent_line(&session, 1, "the agent said something")
+            .await
+            .expect("recording a line"));
+        assert!(db
+            .record_event(
+                &only.id,
+                1,
+                &session,
+                &ft_core::EventKind::StatusChanged {
+                    status: ft_core::SessionStatus::Working,
+                    note: None,
+                },
+                chrono::Utc::now(),
+            )
+            .await
+            .expect("recording an event")
+            .is_some());
+        db.forget_session(&session).await.unwrap();
+        db.mark_cleaned(&session)
+            .await
+            .expect("recording a teardown");
     }
 
     /// Ask until it answers or the patience runs out.

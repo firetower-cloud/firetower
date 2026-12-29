@@ -1223,6 +1223,32 @@ impl Db {
     }
 
     /// The machine has been told to tear this one down, so stop asking.
+    ///
+    /// **Deliberately not given a [`Db::host_write_landed`] guard**, and the
+    /// two statements below have two different reasons, both of which would
+    /// have to be wrong before one is worth adding:
+    ///
+    ///   * *The `UPDATE` is expected to match nothing.* `reclaim` takes a
+    ///     workspace within the minute of its last session ending and takes
+    ///     the `sessions` row with it, while the debt in `owed_teardowns`
+    ///     outlives both on purpose — a machine that was away may not answer
+    ///     for days. So by the time a debt is collected the subselect
+    ///     usually finds no session, and the statement marks nothing. That
+    ///     is the designed path, not a hidden row, and a guard on it would
+    ///     fire on the ordinary case.
+    ///   * *The wrong organisation cannot reach either statement.* The one
+    ///     caller in the product is the cleanup task `connect` spawns, and
+    ///     the list it walks comes from [`Db::owed_cleanup_on`] — a read on
+    ///     this same handle with `org_id` in it. A handle keyed elsewhere
+    ///     gets an empty list and the loop body never runs. A guard here
+    ///     would be a check on a path the failure cannot take.
+    ///
+    /// `a_teardown_collected_after_the_workspace_is_gone_is_not_an_error`
+    /// holds the first and
+    /// `a_teardown_owed_next_door_is_never_handed_to_mark_cleaned_here` the
+    /// second. The second is the one that goes stale: give this a caller
+    /// that does not read `owed_cleanup_on` first, and the reasoning above
+    /// is gone and the guard has to be written.
     pub async fn mark_cleaned(&self, id: &SessionId) -> Result<()> {
         let scoped = self.scoped().await?;
         sqlx::query(
@@ -1903,6 +1929,22 @@ impl Db {
     }
 
     /// Remember what a host said, so the screen renders before we can ask again.
+    ///
+    /// **Guarded by [`Db::host_write_landed`], and it is the same write in a
+    /// different table.** `connect` spawns `probe_agents` immediately after
+    /// the handshake and writes the answer here, so this runs in exactly the
+    /// state `mark_host_online` ran in when a supervisor was keyed to the
+    /// installation — and the statement below is keyed by the host with no
+    /// `org_id` of the caller's in the predicate, because the `WHERE` reads
+    /// one off the row the policy is already hiding.
+    ///
+    /// There is no legitimate zero to weigh against it. The insert is an
+    /// upsert: a host row this handle can see affects a row on the `DO
+    /// UPDATE` arm just as it does on the first write, so the only way to
+    /// match nothing is for the host row not to be here. A machine with no
+    /// agents on it reports an empty slice, the loop never runs, and nothing
+    /// is asserted about it — which is the first connection of every fresh
+    /// install.
     pub async fn record_presence(&self, host: &HostId, found: &[AgentPresence]) -> Result<()> {
         // Reported by a worker rather than by a person, so there is no request
         // to take the organisation from — it comes from the machine's own row,
@@ -1911,7 +1953,7 @@ impl Db {
         let scoped = self.scoped().await?;
         let now = chrono::Utc::now();
         for a in found {
-            sqlx::query(
+            let done = sqlx::query(
                 "INSERT INTO agent_presence
                      (host_id, org_id, kind, installed, version, logged_in, account, checked_at)
                  SELECT h.id, h.org_id, $2, $3, $4, $5, $6, $7 FROM hosts h
@@ -1932,6 +1974,8 @@ impl Db {
             .bind(scoped.org_id())
             .execute(scoped.pool())
             .await?;
+            self.host_write_landed(done.rows_affected(), host, "recording a host's agents")
+                .await?;
         }
         Ok(())
     }
@@ -3496,6 +3540,29 @@ impl Db {
     /// replay endpoint reads, so a client resuming from a live frame asked for
     /// the wrong place in the log. `None` also stops a replay being announced
     /// twice.
+    ///
+    /// **Deliberately not given a [`Db::host_write_landed`] guard, and this
+    /// is where that decision is written down.** It was one of the four the
+    /// review named after 0.97.4, and it is the one that needs nothing:
+    ///
+    ///   * *Zero rows is ordinary here.* `None` is a replay, and a worker
+    ///     resends anything we might have missed on every single reconnect.
+    ///     A guard on it would fire constantly, and a guard that fires on
+    ///     normal operation is one somebody deletes — taking the case it was
+    ///     written for with it.
+    ///   * *The wrong organisation is already refused, one layer down.*
+    ///     [`Db::write_event`] derives `org_id` with a `COALESCE` over the
+    ///     host and the session, both read through the policy, so a handle
+    ///     keyed elsewhere resolves null — and the `org_isolation` policy
+    ///     declares no separate `WITH CHECK`, so Postgres applies its
+    ///     `USING` clause to the new row and refuses it. Not silence: an
+    ///     error, with the table named, before anything is broadcast.
+    ///
+    /// `an_event_recorded_in_the_wrong_organisation_cannot_be_written_at_all`
+    /// is what holds the second claim, and
+    /// `an_event_the_organisation_already_has_is_a_quiet_replay` the first.
+    /// If the derivation is ever replaced by an organisation passed in, the
+    /// first of those goes red and this note stops being true.
     pub async fn record_event(
         &self,
         host_id: &HostId,
@@ -3712,6 +3779,13 @@ impl Db {
     /// that a line arrived twice — two forwarders on one session store one row
     /// and would otherwise announce it twice, which reaches a browser as every
     /// word written twice.
+    ///
+    /// **`false` means that and nothing else.** A session this handle cannot
+    /// see is an error now rather than a third thing wearing the same answer;
+    /// the statement below says why, and
+    /// `a_line_written_into_the_organisation_next_door_is_not_mistaken_for_a_replay`
+    /// holds it apart from
+    /// `a_line_the_organisation_already_has_is_still_a_quiet_replay`.
     pub async fn record_agent_line(
         &self,
         session_id: &SessionId,
@@ -3730,20 +3804,59 @@ impl Db {
         // `s.org_id` rather than the old hop through `users`: it is one join
         // fewer and `sessions.org_id` has been `NOT NULL` since the migration
         // that added it (`20261204120000_sessions_org.sql`).
+        //
+        // **Two different zeroes, which used to be one.** `rows_affected()
+        // == 0` meant either *we already had this line* — ordinary, and what
+        // `false` is for — or *that session is not this organisation's*,
+        // which is the defect `host_write_landed` was written for arriving
+        // in a table where the obvious guard would have cried wolf on every
+        // reconnect in the product. The frame loop reads `false` and logs
+        // `a line arrived twice` at debug, so a supervisor keyed to the
+        // wrong organisation dropped every word an agent said and left that
+        // line as the only trace.
+        //
+        // So the statement answers both questions at once. `mine` is the
+        // session this organisation can see; `written` is what the insert
+        // did with it. `matched = 0` is the hidden row and is loud below;
+        // `matched = 1, stored = 0` is the replay and stays quiet.
         let scoped = self.scoped().await?;
-        let stored = sqlx::query(
-            "INSERT INTO agent_lines (session_id, line_no, line, org_id)
-             SELECT s.id, $2, $3, s.org_id FROM sessions s
-              WHERE s.id = $1 AND s.org_id = $4
-             ON CONFLICT (session_id, line_no) DO NOTHING",
+        let (matched, stored): (i64, i64) = sqlx::query_as(
+            "WITH mine AS (
+                 SELECT s.id, s.org_id FROM sessions s
+                  WHERE s.id = $1 AND s.org_id = $4
+             ), written AS (
+                 INSERT INTO agent_lines (session_id, line_no, line, org_id)
+                 SELECT mine.id, $2, $3, mine.org_id FROM mine
+                 ON CONFLICT (session_id, line_no) DO NOTHING
+                 RETURNING 1
+             )
+             SELECT (SELECT count(*) FROM mine), (SELECT count(*) FROM written)",
         )
         .bind(session_id.as_str())
         .bind(line_no)
         .bind(line)
         .bind(scoped.org_id())
-        .execute(scoped.pool())
+        .fetch_one(scoped.pool())
         .await?;
-        Ok(stored.rows_affected() > 0)
+
+        // [`Db::host_write_landed`]'s sentence, keyed by a session instead of
+        // a machine, and naming the organisation the statement acted in for
+        // the same reason: without it "no such session" reads as one somebody
+        // removed and sends an operator to look at the wrong thing. An
+        // operator's line, in a log or a frame loop, reaching no interface.
+        if matched == 0 {
+            let acting = self
+                .org()
+                .await
+                .unwrap_or_else(|_| "an organisation it could not resolve".to_string());
+            anyhow::bail!(
+                "keeping a line of session {session_id} found no such session, \
+                 acting in {acting}. Either the session has been removed, or \
+                 this handle is keyed to an organisation the session is not in \
+                 and row-level security is hiding its row"
+            )
+        }
+        Ok(stored > 0)
     }
 
     /// Keep the plan an agent set through `firetower:plan`.
@@ -5085,6 +5198,13 @@ impl Db {
 /// new event and a replayed one. A replay still has to move it: it is what the
 /// host is told to resume from, and a cursor left behind the log we already
 /// hold means the same stretch arrives again on every reconnect.
+///
+/// **`last_seq < $3` is why this matches no row most of the time, and why it
+/// gets no guard.** "Never back" is spelled as a predicate, so a frame that
+/// does not move the cursor forward is one the `WHERE` declines — which is
+/// every replayed frame. It is also unreachable in the wrong organisation:
+/// the insert above it is refused by the policy before the transaction gets
+/// this far. See [`Db::record_event`] for the decision and the tests on it.
 async fn advance(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     host_id: &HostId,

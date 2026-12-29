@@ -942,10 +942,18 @@ narration {
         // derived the organisation from the session it was handed, so a
         // caller naming another tenant's session wrote a correctly-filed row
         // into that tenant's transcript — text the conversation there replays
-        // as its own agent's words. Refused now, and refused rather than
-        // silently ineffective: `false` is what the one production caller
-        // reads to decide whether to announce the line.
-        w.denied(
+        // as its own agent's words.
+        //
+        // **`refused`, and it was `denied` until the follow-up to 0.97.4.**
+        // `denied` asks for `Ok(false)`, and `false` is also what a replayed
+        // line answers — so this held while the one production caller read
+        // the two as the same thing and dropped every word an agent said
+        // behind a `a line arrived twice` at debug. The row never landed,
+        // which is what this file is for and why it was green; what was
+        // missing is that nothing said so. `Err` now, and the `w.nothing`
+        // below still asks whether anything landed, because refused and
+        // nothing-written are two claims.
+        w.refused(
             "db::record_agent_line — a line appended to the session next door",
             w.a.db
                 .record_agent_line(&w.b.session(), 99, "written by the wrong organisation")
