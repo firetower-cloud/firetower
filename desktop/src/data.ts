@@ -449,6 +449,21 @@ export function useGate(): {
    * `onboarding/resume.ts`.
    */
   paid: { orgId: string; name: string } | null;
+  /**
+   * **Whether this organisation's onboarding is on the own-machine path.**
+   *
+   * `GET /api/v1/setup`'s `ownMachine`, written at the hand-off to the
+   * payment provider. Read here beside [`paid`] because it answers the other
+   * half of the same question — *where is this person in the flow* — for the
+   * same person: somebody reloading the provider's return address, whose
+   * held purchase has been spent. `own` decides whether `computer` sits
+   * between `pay` and `agent`, and guessing it sent everybody who had chosen
+   * a computer of their own past the step that connects one.
+   *
+   * `false` wherever `/setup` has not answered, which is the state the
+   * absence has always meant. See `onboarding/resume.ts`.
+   */
+  ownMachine: boolean;
   email: string;
   ready: boolean;
 } {
@@ -584,6 +599,10 @@ export function useGate(): {
     memberless,
     unpaid,
     paid,
+    /* Read off the same answer `setup` and `completed` come from, so a
+       resumed flow and the wizard cannot disagree about which organisation
+       they are describing. */
+    ownMachine: !!setup.data?.ownMachine,
     /* The address on this account, which both of the door's sentences name.
        Empty where there is none — `create_first_admin` is the one path in the
        product that makes an account without one. */

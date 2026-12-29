@@ -32,6 +32,16 @@
  *
  * ## Three states, and the order is the precedence
  *
+ * **And a fourth fact, which arrived late and is the second half of this.**
+ * Which of the two step orders the flow is on — `own` — rode across the
+ * provider in the same single-use blob, so a reload had the same problem a
+ * step further on: the address was true, the organisation was paid for, and
+ * nothing left could say whether `computer` belonged between `pay` and
+ * `agent`. It was assumed away as *the rented order, which is the default
+ * everywhere else*, which sent everybody who had chosen a computer of their
+ * own to the step after the one that connects it. The server records the
+ * choice now; [`openingAt`]'s `ownMachine` is where it comes in.
+ *
  * `BuyOrganisation` opens on the same shape of decision and in the same
  * order, which is not a coincidence — this is that rule, for a flow that
  * has somewhere to be afterwards.
@@ -63,6 +73,7 @@ export function openingAt({
   returned,
   held,
   paid,
+  ownMachine,
 }: {
   /** Where a flow with nothing behind it opens. `Flow`'s own default is `where`. */
   start: Step;
@@ -76,6 +87,20 @@ export function openingAt({
    * subscription.
    */
   paid: Organisation | null;
+  /**
+   * **Whether this organisation's flow is on the own-machine path**, from
+   * the server — `GET /api/v1/setup`'s `ownMachine`, written at the hand-off
+   * to the provider by `POST /api/v1/setup/machine`.
+   *
+   * The fourth fact, and the one that was missing. `own` decides how long the
+   * flow is and which step follows `pay`; it rode in the blob, and the blob
+   * is spent. So a reload had no way to ask and the answer was assumed. See
+   * the section below.
+   *
+   * `false` for an organisation nobody recorded a choice against, which is
+   * the state the absence has always meant.
+   */
+  ownMachine: boolean;
 }): Opening {
   /* **1 · A purchase to finish, which beats everything.** They have been
      charged and the record has not been written; nothing may come between
@@ -94,7 +119,13 @@ export function openingAt({
         seats: held.seats,
         shape: held.shape ?? "",
         size: held.size ?? "",
-        own: held.own ?? NOTHING.own,
+        /* **The blob first, the server behind it.** The blob is what they
+           answered a moment ago on this browser, and the two are written at
+           the same hand-off, so they agree. Where they cannot — a blob from
+           a build before `own` existed — the organisation's own answer is
+           what is left, and `NOTHING.own` was a third thing that is neither.
+           `heldFrom` drops a non-boolean to absent for exactly this. */
+        own: held.own ?? ownMachine,
       },
       recording: true,
     };
@@ -113,15 +144,25 @@ export function openingAt({
      machine is named from the fleet a render later, and `where`'s row
      appears when it is. */
   if (returned && paid) {
-    const answers = { ...NOTHING, orgId: paid.orgId, org: paid.name };
-    /* **The step after `pay`, on the order the answers give.** `own` is
-       not among the things that survived — it rode in the blob and the
-       blob is spent — so this is the rented order, which is both the
-       default everywhere else and the path a recorded subscription has
-       actually taken. Somebody who chose a computer of their own lands on
-       `agent` rather than `computer`; they are still past `pay`, still
-       moving, and `Configuration → Machines` is where a computer is
-       connected with every control that step leaves out. */
+    /* **The step after `pay`, on the order the answers give — and `own` is
+       now one of the answers.**
+
+       It rode in the blob and the blob is spent, so nothing here could ask
+       and this read `NOTHING.own`: `false`, the rented order, for everybody.
+       Somebody who had chosen a computer of their own and reloaded was put on
+       `agent` — past the step that connects the machine `agent` then sits
+       waiting for. It was written up as *still past `pay`, still moving*,
+       with `Configuration → Machines` as the way to finish by hand. That is a
+       description of the defect rather than a reason for it: the step they
+       were sent past is the one the flow exists to walk them through.
+
+       The organisation answers it now. `POST /api/v1/setup/machine` records
+       the choice at the hand-off to the provider, where it is final and where
+       the browser is about to leave this origin, and `GET /api/v1/setup`
+       carries it back. Nothing is guessed, and nothing else about the
+       purchase is invented: the machine is still named from the fleet a
+       render later, and `where`'s row still appears when it is. */
+    const answers = { ...NOTHING, orgId: paid.orgId, org: paid.name, own: ownMachine };
     return { step: next("pay", answers.own), answers, recording: false };
   }
 

@@ -36,8 +36,12 @@ const HELD: Held = {
 };
 const PAID: Organisation = { orgId: "o_acme", name: "Kevin's Firetower" };
 
-const open = (returned: boolean, held: Held | null, paid: Organisation | null) =>
-  openingAt({ start: "where", returned, held, paid });
+const open = (
+  returned: boolean,
+  held: Held | null,
+  paid: Organisation | null,
+  ownMachine = false,
+) => openingAt({ start: "where", returned, held, paid, ownMachine });
 
 describe("where the flow opens", () => {
   /**
@@ -137,9 +141,10 @@ describe("what the first render knows", () => {
   /** A first-time signup opens on nothing at all. */
   it("opens a fresh flow on nothing", () => {
     expect(open(false, null, null).answers).toEqual(NOTHING);
-    expect(openingAt({ start: "code", returned: false, held: null, paid: null }).step).toBe(
-      "code",
-    );
+    expect(
+      openingAt({ start: "code", returned: false, held: null, paid: null, ownMachine: false })
+        .step,
+    ).toBe("code");
   });
 });
 
@@ -189,5 +194,68 @@ describe("the reload is past pay", () => {
    */
   it("leaves an unpaid organisation at the top of the flow", () => {
     expect(open(true, null, null).step).toBe("where");
+  });
+});
+
+/**
+ * **Which of the two orders a reload comes back onto.**
+ *
+ * `own` decides whether `computer` sits between `pay` and `agent`, and it
+ * rode across the provider in the held blob. The blob is spent by the time
+ * anybody reloads — `recordAndRent` clears it, which must stay — so this
+ * read `NOTHING.own`, which is `false`, and answered the rented order to
+ * everybody. Somebody who chose a computer of their own and reloaded was put
+ * on `agent`: past the step that connects the machine `agent` then waits for.
+ *
+ * It is a guess in both directions and only one of them was ever noticed. The
+ * table below is both, from the same cold state, which is the shape that
+ * catches a fix that simply flipped the default.
+ */
+describe("a reload lands on the order the flow is actually on", () => {
+  it("comes back to the machine step when a computer of their own was chosen", () => {
+    expect(open(true, null, PAID, true).step).toBe("computer");
+  });
+
+  it("comes back to the agent step when a Firetower machine was rented", () => {
+    expect(open(true, null, PAID, false).step).toBe("agent");
+  });
+
+  /**
+   * **And the answer is in what the first render knows, not only in the
+   * step.** `own` is what `orderFor` reads, so a resume that moved the step
+   * and left `own` false would draw *3 of 4* over a five-step flow, offer the
+   * wrong Back, and send the step after `computer` back to `agent` twice.
+   */
+  it("opens knowing which order it is on, not just which step", () => {
+    expect(open(true, null, PAID, true).answers).toEqual({
+      ...NOTHING,
+      orgId: "o_acme",
+      org: "Kevin's Firetower",
+      own: true,
+    });
+    expect(open(true, null, PAID, false).answers.own).toBe(false);
+  });
+
+  /**
+   * **The held blob still wins while it exists**, and that is not a
+   * duplication: it is what they answered a moment ago on this browser, and
+   * the server's copy is written at the same hand-off. They agree, and when
+   * they cannot — a blob written by a build before `own` existed — the
+   * server's answer is what is left.
+   */
+  it("prefers the blob it is handed, and falls back to the server for an older one", () => {
+    expect(open(true, { ...HELD, own: true }, PAID, false).answers.own).toBe(true);
+    const old = { orgId: "o_acme", name: "Acme", seats: 1 } as Held;
+    expect(open(true, old, PAID, true).answers.own).toBe(true);
+  });
+
+  /**
+   * **A fresh flow is not moved by it.** Somebody at the top of the flow
+   * answers the question on the screen; a stale answer from an organisation
+   * they are already in must not pre-empt it.
+   */
+  it("does not move somebody who has not been anywhere", () => {
+    expect(open(false, null, null, true).step).toBe("where");
+    expect(open(false, null, null, true).answers).toEqual(NOTHING);
   });
 });
