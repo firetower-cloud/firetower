@@ -3853,9 +3853,31 @@ impl Skills {
     /// being written with an organisation the bundle is not in, which is
     /// the state `20261229120000_connector_tools_org.sql`'s `not null`
     /// would otherwise have to be trusted alone for.
+    ///
+    /// `a_tool_list_cannot_be_written_onto_a_bundle_next_door` is what
+    /// holds that predicate rather than only this sentence. It was written
+    /// a review late: the read beside this one was proved in both
+    /// directions and this one inherited its filter without inheriting any
+    /// test, so the predicate could be deleted and the suite stayed green.
+    ///
+    /// **A write that lands nowhere says so, and says so in the log rather
+    /// than by failing.** Zero rows here means the bundle went away between
+    /// `connector_of` resolving it and this statement, or that the
+    /// predicate refused it. Neither leaves anything broken — the caller
+    /// already has the tool list it just fetched, and the next request
+    /// fetches again — so this is not [`crate::db::Db::host_write_landed`]'s
+    /// case, where the row left behind says the wrong thing, nor
+    /// [`Skills::remember_connector`]'s, where somebody is left looking at
+    /// a plugin whose server was never set up.
+    ///
+    /// Returning an `Err` would be *worse* than this, which is the part
+    /// worth writing down. The one call site is deliberately best effort
+    /// and discards the result, so an error would be dropped on the floor
+    /// and the zero rows would go back to being silent. A log line is the
+    /// thing that actually makes it visible.
     pub async fn remember_tools(&self, id: &str, names: &[String]) -> Result<()> {
         let scoped = self.scoped().await?;
-        sqlx::query(
+        let wrote = sqlx::query(
             "INSERT INTO connector_tools (skill_id, org_id, tools, counted) \
              SELECT k.id, k.org_id, $2, $3 FROM skills k WHERE k.id = $1 AND k.org_id = $4 \
              ON CONFLICT (skill_id) DO UPDATE SET tools = excluded.tools, \
@@ -3868,6 +3890,13 @@ impl Skills {
         .execute(scoped.pool())
         .await
         .context("remembering a connector's tools")?;
+        if wrote.rows_affected() == 0 {
+            tracing::warn!(
+                plugin = %id,
+                org = %scoped.org_id(),
+                "no plugin here to cache a tool list for"
+            );
+        }
         Ok(())
     }
 
@@ -4577,8 +4606,39 @@ mod tests {
     /// And `skills` has carried one for longer, so leaving *that* on would
     /// have emptied the join by itself and made `AND t.org_id = $2`
     /// unfalsifiable. Both layers go, the statement answers alone.
-    #[tokio::test]
-    async fn a_bundle_next_door_has_no_tools_and_neither_has_one_that_does_not_exist() {
+    /// Our plugin, the one next door, and one next door nobody has fetched
+    /// the tools of.
+    ///
+    /// The third exists because the write has two ways to go wrong and they
+    /// are different damage: `remember_tools` is
+    /// `ON CONFLICT (skill_id) DO UPDATE`, so against a bundle that already
+    /// has a row it **overwrites** one, and against a bundle that has none
+    /// it **inserts** one — filed under the organisation its `SELECT k.id,
+    /// k.org_id` read off the `skills` row, which is the neighbour's.
+    const OUR_PLUGIN: &str = "sk_ours";
+    const THEIR_PLUGIN: &str = "sk_theirs";
+    const THEIR_UNCACHED_PLUGIN: &str = "sk_theirs_uncached";
+
+    /// One installation, two organisations, and `Skills` acting as each.
+    struct TwoOrganisations {
+        db: crate::db::Db,
+        /// Unguarded, for reading what really landed. Every control below
+        /// counts through this rather than through a scoped read, for
+        /// `World::audit`'s reason: a filtered read checking a filter is
+        /// marking its own homework.
+        plain: crate::db::Pool,
+        here: crate::org::Org,
+        next: crate::org::Org,
+        ours: Skills,
+        theirs: Skills,
+    }
+
+    /// Two organisations with the three plugins above planted in them.
+    ///
+    /// Shared by the read and the write test so that both ask about the
+    /// same fixture, and so that the write test cannot quietly be given an
+    /// easier one.
+    async fn two_organisations_with_plugins() -> TwoOrganisations {
         let (db, _admin) = crate::db::Db::open_for_test_owned().await.unwrap();
         let plain = db.pool().unguarded();
         let here = crate::org::Org::resolved(db.org().await.unwrap());
@@ -4595,28 +4655,67 @@ mod tests {
         let ours = skills.as_org(&here);
         let theirs = skills.as_org(&next);
 
-        // A plugin in each. Planted directly, because what is under test is
-        // a read and `skills` is already covered by its own surface.
-        for (org, id, slug) in [(&here, "sk_ours", "ours"), (&next, "sk_theirs", "theirs")] {
+        // Planted directly, because what is under test is `connector_tools`
+        // and `skills` is already covered by its own surface.
+        for (org, id, slug) in [
+            (&here, OUR_PLUGIN, "ours"),
+            (&next, THEIR_PLUGIN, "theirs"),
+            (&next, THEIR_UNCACHED_PLUGIN, "theirs-uncached"),
+        ] {
             sqlx::query(
                 "INSERT INTO skills (id, org_id, path, name, slug, description, kind) \
                  VALUES ($1, $2, $3::ltree, $4, $5, 'A plugin.', 'plugin')",
             )
             .bind(id)
             .bind(org.as_str())
-            .bind(format!("d.{slug}"))
+            .bind(format!("d.{}", slug.replace('-', "_")))
             .bind(slug)
-            .bind(slug)
+            .bind(slug.replace('-', "_"))
             .execute(&plain)
             .await
             .unwrap_or_else(|e| panic!("planting {id}: {e}"));
         }
 
-        ours.remember_tools("sk_ours", &["ours.read".to_string()])
+        TwoOrganisations {
+            db,
+            plain,
+            here,
+            next,
+            ours,
+            theirs,
+        }
+    }
+
+    /// The cached row as it really is: what it holds and whose it is.
+    ///
+    /// Read unguarded and unscoped, so that an assertion about a row next
+    /// door is answered by the row rather than by the filter under test.
+    async fn cached_row(
+        plain: &crate::db::Pool,
+        plugin: &str,
+    ) -> Option<(serde_json::Value, String)> {
+        sqlx::query_as("SELECT tools, org_id FROM connector_tools WHERE skill_id = $1")
+            .bind(plugin)
+            .fetch_optional(plain)
+            .await
+            .unwrap_or_else(|e| panic!("reading the cached row for {plugin}: {e}"))
+    }
+
+    #[tokio::test]
+    async fn a_bundle_next_door_has_no_tools_and_neither_has_one_that_does_not_exist() {
+        let TwoOrganisations {
+            db,
+            plain,
+            ours,
+            theirs,
+            ..
+        } = two_organisations_with_plugins().await;
+
+        ours.remember_tools(OUR_PLUGIN, &["ours.read".to_string()])
             .await
             .expect("caching our own plugin's tools");
         theirs
-            .remember_tools("sk_theirs", &["theirs.read".to_string()])
+            .remember_tools(THEIR_PLUGIN, &["theirs.read".to_string()])
             .await
             .expect("caching the tools of the plugin next door");
 
@@ -4639,7 +4738,7 @@ mod tests {
 
         // The control first, so an empty answer below cannot be "the read is
         // broken for everybody".
-        let mine = ours.tools_of("sk_ours").await.expect("reading our own");
+        let mine = ours.tools_of(OUR_PLUGIN).await.expect("reading our own");
         assert_eq!(
             mine.map(|(tools, _)| tools),
             Some(serde_json::json!(["ours.read"])),
@@ -4648,7 +4747,7 @@ mod tests {
 
         // And the oracle: these two have to agree.
         let next_door = ours
-            .tools_of("sk_theirs")
+            .tools_of(THEIR_PLUGIN)
             .await
             .expect("asking about a plugin next door");
         let never_existed = ours
@@ -4669,7 +4768,7 @@ mod tests {
         // nothing for everybody and pass everything above.
         assert!(
             theirs
-                .tools_of("sk_theirs")
+                .tools_of(THEIR_PLUGIN)
                 .await
                 .expect("their own")
                 .is_some(),
@@ -4677,11 +4776,141 @@ mod tests {
         );
         assert!(
             theirs
-                .tools_of("sk_ours")
+                .tools_of(OUR_PLUGIN)
                 .await
                 .expect("ours, from next door")
                 .is_none(),
             "and cannot read ours"
+        );
+    }
+
+    /// **The other half, and it had no test at all.**
+    ///
+    /// [`Skills::tools_of`] was proved in both directions above and
+    /// [`Skills::remember_tools`] inherited its `AND k.org_id = $4` without
+    /// inheriting any proof of it: the predicate could be deleted and the
+    /// whole suite stayed green. That is the defect class this branch
+    /// exists to close — a check that passes while checking nothing —
+    /// sitting inside the change that closes two instances of it.
+    ///
+    /// **Two ways for the write to go wrong, and they are different
+    /// damage.** The statement is `INSERT … SELECT k.id, k.org_id FROM
+    /// skills k WHERE k.id = $1 AND k.org_id = $4 ON CONFLICT (skill_id) DO
+    /// UPDATE`, so without the predicate:
+    ///
+    ///   * against a bundle next door that **has** a cached row it takes
+    ///     the `DO UPDATE` branch and replaces that row's `tools` with
+    ///     ours. `org_id` is not in the `SET`, so the row stays filed under
+    ///     the neighbour — their row, our content, and nothing anywhere
+    ///     saying so;
+    ///   * against a bundle next door with **no** cached row it inserts
+    ///     one, and `SELECT k.id, k.org_id` takes the organisation off
+    ///     *their* `skills` row — so the write plants a row inside another
+    ///     tenant.
+    ///
+    /// One assertion each, because a test that only covered the first would
+    /// stay green on a statement that could still do the second.
+    ///
+    /// Policies off on both tables for the read test's reason, and here it
+    /// is sharper. `org_isolation` declares no separate `WITH CHECK`, so
+    /// Postgres applies its `USING` to the new row and would **refuse** the
+    /// insert outright; `skills`' policy would empty the `SELECT` before
+    /// that. With either in force the predicate is unfalsifiable and this
+    /// test would pass against a statement that had none — which is exactly
+    /// the state it was written to end.
+    #[tokio::test]
+    async fn a_tool_list_cannot_be_written_onto_a_bundle_next_door() {
+        let TwoOrganisations {
+            db,
+            plain,
+            here,
+            next,
+            ours,
+            theirs,
+        } = two_organisations_with_plugins().await;
+
+        crate::isolation::without_the_policy_on(&db, "connector_tools").await;
+        crate::isolation::without_the_policy_on(&db, "skills").await;
+
+        // **The controls first.** Each organisation caches its own, so that
+        // everything below is about the organisation and not about a
+        // `remember_tools` that writes nothing for anybody.
+        ours.remember_tools(OUR_PLUGIN, &["ours.read".to_string()])
+            .await
+            .expect("caching our own plugin's tools");
+        theirs
+            .remember_tools(THEIR_PLUGIN, &["theirs.read".to_string()])
+            .await
+            .expect("caching the tools of the plugin next door");
+        assert_eq!(
+            cached_row(&plain, OUR_PLUGIN).await,
+            Some((serde_json::json!(["ours.read"]), here.as_str().to_string())),
+            "our own write landed, filed under us"
+        );
+        assert_eq!(
+            cached_row(&plain, THEIR_PLUGIN).await,
+            Some((
+                serde_json::json!(["theirs.read"]),
+                next.as_str().to_string()
+            )),
+            "and theirs landed, filed under them"
+        );
+
+        // **One: overwriting a row next door.** `Ok` is the right answer —
+        // there is nothing for this caller to be told — so what is asserted
+        // is the row, not the result.
+        ours.remember_tools(THEIR_PLUGIN, &["ours.injected".to_string()])
+            .await
+            .expect("a write aimed next door is not an error, it is a no-op");
+        assert_eq!(
+            cached_row(&plain, THEIR_PLUGIN).await,
+            Some((
+                serde_json::json!(["theirs.read"]),
+                next.as_str().to_string()
+            )),
+            "a tool list written from this organisation onto a bundle next \
+             door replaced theirs. The `ON CONFLICT … DO UPDATE` does not \
+             set `org_id`, so the row is still filed under them and now \
+             holds our content — their cache, our contents, and nothing \
+             anywhere saying so"
+        );
+
+        // **Two: planting a row next door.** The one a `DO UPDATE` cannot
+        // catch, because there is nothing to conflict with.
+        ours.remember_tools(THEIR_UNCACHED_PLUGIN, &["ours.injected".to_string()])
+            .await
+            .expect("a write aimed next door is not an error, it is a no-op");
+        assert_eq!(
+            cached_row(&plain, THEIR_UNCACHED_PLUGIN).await,
+            None,
+            "a tool list written from this organisation onto a bundle next \
+             door that had no cached row created one. `SELECT k.id, \
+             k.org_id` takes the organisation off *their* `skills` row, so \
+             the row this wrote is inside their tenant"
+        );
+
+        // And not one-sided: a predicate bound to the wrong organisation
+        // would refuse everybody and pass everything above.
+        theirs
+            .remember_tools(OUR_PLUGIN, &["theirs.injected".to_string()])
+            .await
+            .expect("and the same from their side");
+        assert_eq!(
+            cached_row(&plain, OUR_PLUGIN).await,
+            Some((serde_json::json!(["ours.read"]), here.as_str().to_string())),
+            "the organisation next door cannot write onto our bundle either"
+        );
+
+        // Nothing was created anywhere by the three refused writes.
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM connector_tools")
+            .fetch_one(&plain)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows, 2,
+            "the two organisations cached one plugin each and the table \
+             holds {rows} rows, so a write aimed across the boundary left \
+             something behind"
         );
     }
 
