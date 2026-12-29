@@ -344,6 +344,25 @@ pub(crate) async fn start(
     run: &ScheduleRunId,
     why: Why,
 ) -> anyhow::Result<Option<SessionId>> {
+    // **This schedule's organisation, whatever the caller was holding.**
+    //
+    // Both callers already act in it — `schedules::due` moves the state onto
+    // `DueTrigger::org` before it claims anything, and `run_now` is reached
+    // from a handler the request's organisation was resolved for — so this
+    // changes nothing today. What it buys is that the launch path does not
+    // *depend* on either of them having remembered. The third caller is the
+    // one this is for, and `8ce929c7` is why that is worth a line: its first
+    // fix supervised every tenant's machine and then threw the connections
+    // away, because one write went through a handle keyed to the wrong
+    // organisation and `org_isolation` swallowed it while returning `Ok`.
+    //
+    // `ScheduleRow::org` comes off the row this schedule was read from, so
+    // the only way for it to be wrong is for the row to have come from
+    // somewhere it could not have. `a_schedule_next_door_launches_in_its_own\
+    // _organisation_whatever_the_caller_held` drives this with the process's
+    // own state, which is the shape no caller has and every future one might.
+    let state = &state.acting_in(&schedule.org);
+
     match gate(state, schedule, why).await {
         Err(stopped) => {
             let settled = state
@@ -380,9 +399,26 @@ pub(crate) async fn start(
 
             let launched = create_session_as(
                 state.clone(),
-                // A scheduled run has no principal: the installation's
-                // organisation. See `AppState::installation_org`.
-                state.installation_org().await?,
+                // **The schedule's organisation, off the schedule's own
+                // row.**
+                //
+                // A scheduled run has no principal, and the line here used to
+                // conclude from that *so: the installation's*, through
+                // `AppState::installation_org`. That is the defect family
+                // `delegate::acting_for` writes up at length — right on every
+                // installation holding one organisation, and on Firetower
+                // Cloud it files a customer's session, its workspace, its
+                // conversation and every secret the run reads in the control
+                // plane's own organisation.
+                //
+                // Taken from `ScheduleRow::org` rather than from this state,
+                // which already acts in it: a value read off the row is a
+                // value a reviewer can check against the row, and
+                // `installation_org()` would be correct here *by* the move
+                // that `schedules::due` makes two functions away. A correct
+                // value under a wrong name is how this survives a reading —
+                // `delegate::org_here` is the same lesson.
+                schedule.org.clone(),
                 schedule.owner_id.clone(),
                 whose(state, &schedule.owner_id).await,
                 spec,
@@ -607,17 +643,17 @@ async fn gate(
             // actually carries it: git asks our helper, and the identity on
             // the wire is the one this gate chose.
             crate::providers::Transport::Web => {
-                // A scheduled launch has no request behind it, so the
-                // organisation is the installation's.
-                let org = state.installation_org().await.map_err(|e| Stopped {
-                    state: "failed",
-                    detail: format!("Firetower could not tell which organisation this schedule belongs to: {e:#}"),
-                    code: ErrorCode::Internal,
-                    and_stop: None,
-                })?;
+                // **The schedule's organisation**, for the reason written at
+                // the `create_session_as` call site. This decides which
+                // organisation's vault is opened to check the owner's git
+                // authorization, so the installation's answer here reads one
+                // tenant's credentials against another tenant's repository —
+                // and `secret_access` records the read against the wrong
+                // organisation's log, which is the only record this product
+                // keeps of a credential being touched.
                 if crate::api::credential_for_repo(
                     state,
-                    &org,
+                    &schedule.org,
                     &theirs,
                     &schedule.owner_id,
                     &format!("checking authorization for {}", theirs.slug),

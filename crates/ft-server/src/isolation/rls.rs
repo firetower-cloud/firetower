@@ -947,8 +947,8 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "db.rs",
-        6,
-        "machine_held_elsewhere, whose filter is org_id <> $1; the three \
+        9,
+        "machine_held_elsewhere, whose filter is org_id <> $1; the six \
          scheduler sweeps, which are the deployment's clock; ping(), which \
          answers /readyz before an administrator exists and would otherwise be \
          refused on a brand-new installation; and \
@@ -984,7 +984,47 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          through, rather than from the fact that this read could see it. \
          `start_up_supervises_a_machine_next_door_as_well_as_one_here` is what \
          pins it rather than only this list: put `Db::hosts` back and it \
-         reddens on the machine next door while its here-control stays green",
+         reddens on the machine next door while its here-control stays green. \
+         \
+         **Three were added by the schedules ticket and they are the clock's \
+         other half**: live_runs_everywhere, runs_awaiting_a_summary and \
+         runs_awaiting_teardown. They are `hosts_in_every_organisation`'s \
+         shape one table over, and the sweep that already had an opt-out — \
+         schedules_due — is what makes them necessary rather than merely \
+         consistent. `schedule_runs` carries no `org_id`, but the `RUN_WORK` \
+         projection joins `schedules`, which does, so on the installation's \
+         handle `org_isolation` dropped every tenant's run and the \
+         reconciler, the settle pass, the summary pass and the teardown pass \
+         each saw a strict subset they had no way to know was one. The cost \
+         is not a delay: a run nobody settles stays `running`, the overlap \
+         check in schedules_due reads it as busy for ever, and that tenant's \
+         schedule fires exactly once in its life — and a clean run nobody \
+         tears down holds a worktree on the customer's machine against a \
+         `delete_clean_runs` they asked for. **What replaces the guard is \
+         that each row carries its own organisation.** `LiveRun::org` comes \
+         off the joined `schedules` row through org::of_schedule_row, and \
+         every one of the four loops opens by moving its whole state onto it \
+         with `AppState::acting_in` — so the deployment-wide read returns the \
+         run's own bookkeeping and the schedule's owner id, and every \
+         statement after it is held to one organisation again. \
+         **live_runs is deliberately not on this list and must not join \
+         them.** It is the same projection on the guarded path, kept for \
+         `schedules::launch::live_run_of` — the question *does the schedule \
+         in front of somebody have a run in flight*, which is a request's \
+         and not the clock's. Two methods rather than one with a flag, so \
+         neither caller can be given the other's answer by a default. \
+         To be exact, because a justification that overstates is the thing \
+         this list is for: **`live_run_of` has no caller today**, so the \
+         guarded twin's whole live chain is one `pub` function nothing \
+         reaches. It is kept for `vault::names`' reason — removing a `pub` \
+         method is a separate decision from keying it — and because the \
+         shape it is kept in decides what the day a page asks that question \
+         gets. A deployment-wide `live_runs` wired to a handler would answer \
+         with every organisation's runs, filtered by nothing but a schedule \
+         id. \
+         `a_schedule_next_door_fires_and_its_session_is_filed_next_door` and \
+         `a_run_next_door_is_settled_by_the_sweep` are what pin these rather \
+         than only this list",
     ),
     (
         "lib.rs",

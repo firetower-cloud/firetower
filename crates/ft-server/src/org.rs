@@ -52,6 +52,18 @@
 //! The row the name points at is what says whose it is. The id is inside what
 //! was signed and the signature is checked before either of these is called;
 //! that order is the whole of what makes them safe, and it is argued on each.
+//! [`of_schedule_row`] is the eighth, and it is the only one that runs **no
+//! query of its own**. The clock has no request and no worker behind it: the
+//! deployment-wide sweep `Db::schedules_due` lists every organisation's due
+//! triggers, and the organisation is on the `schedules` row it is already
+//! joined to. So the sweep carries that column out and this is where it
+//! becomes an [`Org`]. Taking it off the row the sweep already read, rather
+//! than going back for it, is what means no second opt-out from the guard is
+//! needed and no window exists in which the schedule could be deleted and
+//! re-made elsewhere between the two reads. Its callers are the three row
+//! mappings in `crate::db` that build a `DueTrigger`, a `LiveRun` or a
+//! `ScheduleRow` — the clock's three ways of holding a schedule — and
+//! `crate::schedules` is what does the holding.
 //!
 //! **Who asks, and how often.** [`Home`] is what a component holding an
 //! org-bearing table asks. It answers the `installation` row once and keeps
@@ -458,6 +470,54 @@ pub async fn of_session(pool: &Pool, session: &ft_core::SessionId) -> Result<Opt
         .fetch_optional(&pool.unguarded())
         .await?;
     Ok(found.map(|(org,)| Org::resolved(org)))
+}
+
+/// The organisation a **schedule** belongs to, off the row the clock already
+/// read.
+///
+/// **What this exists for.** A schedule firing has no request, no principal,
+/// no worker socket and no signed hostname, so none of the seven sources
+/// above can answer it.
+/// What the clock does have is the row. [`crate::db::Db::schedules_due`] is
+/// the deployment's sweep — it must see every organisation's due triggers or
+/// every tenant but the first simply never fires — and it joins `schedules`,
+/// which carries `org_id`. The sweep selects that column and this turns it
+/// into an [`Org`].
+///
+/// **The defect it replaced.** The clock listed every organisation's due
+/// triggers and then read the schedule back through `Db::schedule`, which is
+/// the *installation's* handle: `org_isolation` answered a tenant's row with
+/// nothing, the trigger was skipped, and the skip came before
+/// `set_next_fire_at`, so the clock did not even move. No tenant's schedule
+/// had ever fired. The obvious repair — resolving the organisation with
+/// `AppState::installation_org` — files the tenant's session in **our**
+/// organisation instead, which is worse: a schedule that fires into the wrong
+/// organisation beats one that never fires only from a distance.
+///
+/// **Why it is here rather than an `Org::resolved` at the call site.** This
+/// module is where resolution is written down, and one that lived in `db.rs`
+/// would be invisible to the next reader of this header. There is deliberately
+/// no second way for the clock to work out whose work it is doing.
+///
+/// **No query, which is why `org.rs` gained no entry on
+/// `crate::isolation::rls::DELIBERATELY_UNGUARDED` for this.** Going back to
+/// `schedules` for the organisation would be [`of_host`]'s circularity one
+/// table over — `schedules` carries `org_id` and therefore an `org_isolation`
+/// policy, the policy is set from the pool key, and the row is what *answers*
+/// which organisation that key should be — so it would need the guard off,
+/// and it would open a window in which the schedule could be gone or re-made
+/// elsewhere between the two reads. Carrying the column out of the statement
+/// that already decided the trigger was due closes both.
+///
+/// **It is not [`of_membership`]'s kind of answer, and cannot be asked to
+/// be.** Nothing a caller sends reaches this, and nothing *asks* it anything:
+/// it takes no key and performs no lookup. What it is handed is the `org_id`
+/// column of a `schedules` row a sweep in `crate::db` already selected, so
+/// there is no position from which to pose it a question with an id of your
+/// choosing and nothing to enumerate. [`of_host`], which does take an id,
+/// holds the same argument at more length and needs it.
+pub(crate) fn of_schedule_row(org_id: impl Into<Arc<str>>) -> Org {
+    Org::resolved(org_id)
 }
 
 /// Which organisation a component is acting in when there is no request in

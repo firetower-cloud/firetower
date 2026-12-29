@@ -874,3 +874,57 @@ fn the_two_refusals_say_the_same_thing_about_the_same_state() {
         );
     }
 }
+
+/// **And so does the clock, which is the third door.**
+///
+/// A separate test rather than a third arm on the one above, for the rule
+/// this repository keeps paying for: two assertions no single mutation can
+/// tell apart are one assertion written twice. Editing
+/// `NO_SCHEDULE_WHILE_UNPAID` must redden this and not its neighbour, and
+/// editing `NO_TOOL_WHILE_UNPAID` the other way round.
+///
+/// The reader here is the quietest of the three: somebody opening the
+/// Schedules screen later and finding a row where a run should have been.
+/// They get no code and no buy flow drawn over them, so the sentence carries
+/// the scope and the remedy exactly as the agent's does.
+#[test]
+fn the_clocks_refusal_opens_with_the_browsers_and_says_what_ends_it() {
+    assert!(
+        copy::NO_SCHEDULE_WHILE_UNPAID.starts_with(copy::NOT_SUBSCRIBED),
+        "a run's history line says {:?} and the browser {:?}, which is one \
+         gate giving a customer two accounts of one organisation",
+        copy::NO_SCHEDULE_WHILE_UNPAID,
+        copy::NOT_SUBSCRIBED
+    );
+
+    // The scope, because somebody reading one row would otherwise wait for
+    // tomorrow's run, which is the same refusal.
+    assert!(
+        copy::NO_SCHEDULE_WHILE_UNPAID.contains("No schedule will run"),
+        "the line does not say the refusal covers every schedule: {:?}",
+        copy::NO_SCHEDULE_WHILE_UNPAID
+    );
+    // And the remedy, with the role that can act — `Me::must_subscribe`
+    // routes `admin` to the buy flow and nobody else.
+    assert!(
+        copy::NO_SCHEDULE_WHILE_UNPAID.contains("administrator subscribes"),
+        "the line says what is wrong and not what ends it: {:?}",
+        copy::NO_SCHEDULE_WHILE_UNPAID
+    );
+
+    // **It is about schedules and not about tools**, which is the one thing
+    // that distinguishes it from the sentence next to it. Without this, the
+    // whole constant could be replaced by `NO_TOOL_WHILE_UNPAID` and every
+    // assertion above would still hold while a customer read that no
+    // Firetower *tool* would run, on a screen with no tools on it.
+    assert_ne!(
+        copy::NO_SCHEDULE_WHILE_UNPAID,
+        copy::NO_TOOL_WHILE_UNPAID,
+        "the clock and the agent are giving one reader the other's sentence"
+    );
+    assert!(
+        !copy::NO_SCHEDULE_WHILE_UNPAID.contains("Firetower tool"),
+        "a schedule's history line talks about tools: {:?}",
+        copy::NO_SCHEDULE_WHILE_UNPAID
+    );
+}
