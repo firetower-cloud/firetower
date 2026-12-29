@@ -851,13 +851,25 @@ impl Allowance {
             return;
         }
 
+        // Counted, and said once — by [`Allowance::report`], when the
+        // window turns over or the connection closes.
+        //
+        // **There used to be a second record here**, on the frame that
+        // crossed the line, bought for promptness. It carried the same
+        // `unrecorded` field as the summary and meant something different
+        // by it — *one so far* against *this many in total* — so a reader
+        // summing the two got six for five suppressed subscriptions. That
+        // is the defect this module exists to stop, in the module that
+        // stops it: one field answering two questions it only happened to
+        // agree with on the first frame.
+        //
+        // Dropped rather than told apart by a third field, because what it
+        // bought is no longer worth having. Promptness mattered while a
+        // connection could write megabytes a second; [`Minted`] caps a
+        // record at under 300 bytes and this caps a connection at
+        // [`SUBSCRIPTIONS`] of them a [`WINDOW`], so there is no fast
+        // damage left to be prompt about. One message, one meaning.
         self.unrecorded += 1;
-        // Once, on the frame that crosses the line, so the attack is visible
-        // while it is happening rather than at the end of the minute. The
-        // total follows from `report`.
-        if self.unrecorded == 1 {
-            self.over(who, 1);
-        }
     }
 
     /// Say how many went unrecorded, if any did, and start the count again.
@@ -866,8 +878,12 @@ impl Allowance {
     /// Both, deliberately: a socket held open for an hour would otherwise
     /// report nothing for an hour, and one closed inside the minute would
     /// report nothing at all.
+    ///
+    /// **`unrecorded` is a total for the window and this is the only record
+    /// that carries it**, so nothing has to be summed and nothing can be
+    /// summed wrongly.
     pub fn report(&mut self, who: &Principal) {
-        if self.unrecorded > 1 {
+        if self.unrecorded > 0 {
             self.over(who, self.unrecorded);
         }
         self.unrecorded = 0;
@@ -2424,32 +2440,38 @@ mod tests {
                 .expect("the frame went out");
         }
 
+        // Every record the budget allows, and not one more.
         let over = r#""message":"over budget""#;
-        awaited_in(&said, "the budget running out", over).await;
-
-        let recorded = said
-            .records()
-            .iter()
-            .filter(|l| l.contains(&format!(r#""door":"{}""#, door::SOCKET_SESSIONS)))
-            .count();
+        let door = format!(r#""door":"{}""#, door::SOCKET_SESSIONS);
+        awaited_count(&said, SUBSCRIPTIONS, &door).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let recorded = said.records().iter().filter(|l| l.contains(&door)).count();
         assert_eq!(
             recorded, SUBSCRIPTIONS,
             "{frames} frames produced {recorded} records; the budget is \
              {SUBSCRIPTIONS}"
         );
 
-        // Closing the socket is what reports the total, so the number of
-        // subscriptions is never lost — only the detail of each one.
+        // **Closing the socket is what reports the total**, so the number
+        // of subscriptions is never lost — only the detail of each one.
         drop(socket);
-        let total = awaited_in(
-            &said,
-            "the total on close",
-            &format!(r#""unrecorded":{PAST}"#),
-        )
-        .await;
+        let total = awaited_in(&said, "the total on close", over).await;
         assert!(
-            total.contains(over),
-            "the total came on some other record: {total}"
+            total.contains(&format!(r#""unrecorded":{PAST}"#)),
+            "the record does not carry the number that went unrecorded: \
+             {total}"
+        );
+
+        // **One `over budget` record, not two.** There used to be a second
+        // at the moment the budget ran out, carrying the same `unrecorded`
+        // field with a running count rather than a total — so a reader
+        // summing them got {PAST} + 1. One field, one question.
+        assert_eq!(
+            said.records().iter().filter(|l| l.contains(over)).count(),
+            1,
+            "two records carry `unrecorded`, and a reader cannot tell a \
+             running count from a total: {:#?}",
+            said.records()
         );
     }
 
