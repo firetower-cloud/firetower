@@ -924,6 +924,30 @@ fn named(via: Via) -> &'static str {
 
 /// **What this process recorded, read back under the filter that ships.**
 ///
+/// # If you are mutation-testing this module
+///
+/// Two things have to be true before a mutation run is evidence, and both
+/// were learned by getting them wrong on the change that added this file.
+///
+/// **The run must prove it ran.** The first harness here reported fifteen
+/// of fifteen mutations green. `cargo` had rejected its command outright —
+/// two package flags and two filters — and the detector only looked for
+/// `error[`, so every row scored *no failures* when it had executed no
+/// tests. A harness needs a no-mutation baseline row and a check that the
+/// expected number of tests actually ran, for the same reason
+/// [`tests::the_filter_is_doing_something`] exists: a healthy tree and a
+/// broken instrument report the same thing.
+///
+/// **The tree has to be yours for the whole run.** A mutation harness
+/// rewrites a specific checkout, so one left in a world-writable path under
+/// a generic name is one somebody else's shell can pick up — which happened:
+/// a second session on the same machine ran this module's harness against
+/// this worktree for thirteen minutes, and two suites that passed inside
+/// that window were passing against a tree carrying somebody else's
+/// mutation. **A green from a window you did not own is worth nothing.**
+/// Keep the script out of shared paths, and have a run report the state of
+/// the tree before and after so a pass attests to its own conditions.
+///
 /// Deliberately *not* `schedules::testing::Logged`, which is the nearest
 /// thing and would be the obvious reuse. That one installs a bare registry
 /// with no filter on it, so it collects a `DEBUG` event as happily as an
