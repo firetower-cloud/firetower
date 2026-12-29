@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.46.1](https://github.com/firetower-cloud/firetower/compare/mobile-v0.46.0...mobile-v0.46.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **server:** the event stream carries one organisation's events, not the fleet's ([#833](https://github.com/firetower-cloud/firetower/issues/833)) ([2dace56](https://github.com/firetower-cloud/firetower/commit/2dace56aac7673f659373401689385671e333f07))
+* three unrelated defects — a readiness panel that guessed, a keyboard that threw, and a resume that landed wrong ([#830](https://github.com/firetower-cloud/firetower/issues/830)) ([13b166b](https://github.com/firetower-cloud/firetower/commit/13b166b765649763e941c1ded933ebafc5d524c8))
+
 ## [0.46.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.45.0...mobile-v0.46.0) (2026-12-28)
 
 

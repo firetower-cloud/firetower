@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.97.5](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.4...firetower-v0.97.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* **server:** a session's tool call is refused when nobody is paying for its organisation ([#829](https://github.com/firetower-cloud/firetower/issues/829)) ([ab69f98](https://github.com/firetower-cloud/firetower/commit/ab69f98d52dcd0337970ef0753141b285843ced5))
+* **server:** the event stream carries one organisation's events, not the fleet's ([#833](https://github.com/firetower-cloud/firetower/issues/833)) ([2dace56](https://github.com/firetower-cloud/firetower/commit/2dace56aac7673f659373401689385671e333f07))
+* **server:** the rest of the connection path says so when a write lands nowhere ([#832](https://github.com/firetower-cloud/firetower/issues/832)) ([93a1f7c](https://github.com/firetower-cloud/firetower/commit/93a1f7ca6e27bd9d65595566ca3b20f841e47405))
+* three unrelated defects — a readiness panel that guessed, a keyboard that threw, and a resume that landed wrong ([#830](https://github.com/firetower-cloud/firetower/issues/830)) ([13b166b](https://github.com/firetower-cloud/firetower/commit/13b166b765649763e941c1ded933ebafc5d524c8))
+
 ## [0.97.4](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.3...firetower-v0.97.4) (2026-12-29)
 
 
