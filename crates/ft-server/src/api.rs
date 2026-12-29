@@ -1030,6 +1030,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(setup::setup_state))
         .routes(routes!(setup::name_organization))
         .routes(routes!(setup::complete_setup))
+        .routes(routes!(setup::choose_machine))
         .routes(routes!(users::rename_organization))
         .routes(routes!(users::list_users, users::create_user))
         .routes(routes!(invitations::list_invitations, invitations::invite))

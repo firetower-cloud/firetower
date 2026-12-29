@@ -78,12 +78,41 @@ pub struct SetupState {
     /// handler: a signed-in account with no membership must not be told what
     /// somebody else's organisation is called.
     pub organization: Option<crate::accounts::Organization>,
+    /// Whether this organisation's onboarding is on the **own-machine** path:
+    /// *a computer I own* was chosen at its first step, rather than a
+    /// Firetower machine.
+    ///
+    /// **Here because nothing else could answer it, and somebody reloading a
+    /// paid-for signup needs it answered.** The choice rode across the
+    /// payment provider in a `sessionStorage` blob, and that blob is
+    /// single-use — cleared the moment the subscription is recorded, which
+    /// must stay, because a stale held purchase is how somebody gets charged
+    /// twice. A reload after that has the provider's return address, no blob,
+    /// and a flow that has to decide which of two step orders it is on.
+    /// Without this it guessed *rented*, and everybody who had chosen their
+    /// own computer was returned to the step after the one that connects it.
+    ///
+    /// `false` for every organisation nobody has said otherwise about, which
+    /// is every one made before this field existed and every one made outside
+    /// the signup flow. Renting is what the flow does unless asked, so that is
+    /// the state the absence means. `POST /api/v1/setup/machine` is what says
+    /// otherwise.
+    pub own_machine: bool,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NameOrganization {
     pub name: String,
+}
+
+/// Which of the two machines the onboarding is setting this organisation up
+/// with.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineChoice {
+    /// `true` for *a computer I own*, `false` for a Firetower machine.
+    pub own_machine: bool,
 }
 
 #[utoipa::path(
@@ -141,9 +170,53 @@ pub(super) async fn setup_state(
             // onboarded.
             None => false,
         },
+        // Per organisation and off the request, for `completed`'s reason —
+        // and `false` where there is no organisation, because a flow with no
+        // organisation behind it has not reached the step that records this.
+        own_machine: match &principal.org {
+            Some(org) => state.accounts.chose_own_machine(org).await?,
+            None => false,
+        },
         public_url: state.public_url.to_string(),
         organization,
     }))
+}
+
+/// Record which machine the onboarding is setting this organisation up with.
+///
+/// Called at the hand-off to the payment provider, where the answer is final
+/// and where the browser is about to leave this origin. **Overwritable**: the
+/// flow has a Back from its payment step to the step that asks, so this is
+/// the answer as of the last hand-off rather than the first one.
+///
+/// Nothing is charged, nothing is rented and no machine is created. All this
+/// writes is which of two step orders a resumed flow belongs on.
+#[utoipa::path(
+    post, path = "/api/v1/setup/machine", tag = "setup",
+    request_body = MachineChoice,
+    responses(
+        (status = 204, description = "Recorded. A resumed flow will come back to the right step"),
+        (status = 400, body = ApiError, description = "There is no organisation to record it against yet"),
+    ),
+)]
+pub(super) async fn choose_machine(
+    Acting(state): Acting<AppState>,
+    Extension(principal): Extension<Principal>,
+    Json(request): Json<MachineChoice>,
+) -> ApiResult<axum::http::StatusCode> {
+    // The organisation off the request, as `complete_setup` next door takes
+    // it: this is a write about one organisation and has to know which.
+    let org = principal.org.as_ref().ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::InvalidRequest,
+            "there is no organisation to set a machine up for yet",
+        )
+    })?;
+    state
+        .accounts
+        .record_machine_choice(org, request.own_machine)
+        .await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
@@ -497,5 +570,84 @@ mod tests {
         )
         .await
         .is_ok());
+    }
+
+    /* ── Which machine the onboarding is on ──────────────────────────────── */
+
+    impl Fresh {
+        async fn chose(&self, own: bool) {
+            let answered = choose_machine(
+                crate::api::Acting(self.state.clone()),
+                Extension(self.admin.clone()),
+                Json(MachineChoice { own_machine: own }),
+            )
+            .await
+            .expect("recording which machine");
+            assert_eq!(answered, axum::http::StatusCode::NO_CONTENT);
+        }
+    }
+
+    /// **The question the resume could not ask, now asked and answered.**
+    ///
+    /// Both values, and the default underneath them. A handler that recorded
+    /// nothing and answered `false` passes a test that only checks the rented
+    /// path, which is also the state everybody was wrongly resumed into.
+    #[tokio::test]
+    async fn an_organisation_remembers_which_machine_was_chosen() {
+        let f = fresh().await;
+
+        assert!(
+            !f.asked_by(&f.admin).await.own_machine,
+            "nobody has said otherwise, and renting is what the flow does \
+             unless asked"
+        );
+
+        f.chose(true).await;
+        assert!(
+            f.asked_by(&f.admin).await.own_machine,
+            "a computer of their own was chosen and the server forgot"
+        );
+
+        // **And it can be changed back**, because the flow has a Back from
+        // the payment step to the step that asks. A write-once setting would
+        // leave somebody who changed their mind resumed onto the order they
+        // abandoned.
+        f.chose(false).await;
+        assert!(!f.asked_by(&f.admin).await.own_machine);
+    }
+
+    /// It is one organisation's answer, not the installation's.
+    ///
+    /// `setup.completed` beside it is per organisation for this reason, and a
+    /// setting read off the deployment would put the first signup's choice in
+    /// front of the second one's.
+    #[tokio::test]
+    async fn the_choice_belongs_to_one_organisation() {
+        let f = fresh().await;
+        f.chose(true).await;
+
+        let stranger = f.with_nobody_s_membership("ana@acme.com").await;
+        assert!(
+            !f.asked_by(&stranger).await.own_machine,
+            "somebody else's choice was answered to an account in no \
+             organisation at all"
+        );
+    }
+
+    /// And there is nothing to record it against before there is an
+    /// organisation, which is `complete_setup`'s refusal next door.
+    #[tokio::test]
+    async fn choosing_a_machine_refuses_a_request_acting_in_no_organisation() {
+        let f = fresh().await;
+        let stranger = f.with_nobody_s_membership("ana@acme.com").await;
+
+        let refused = choose_machine(
+            crate::api::Acting(f.state.clone()),
+            Extension(stranger),
+            Json(MachineChoice { own_machine: true }),
+        )
+        .await
+        .expect_err("there is no organisation to record it against");
+        assert_eq!(refused.code, ErrorCode::InvalidRequest);
     }
 }
