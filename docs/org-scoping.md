@@ -595,7 +595,7 @@ sequential test in the crate — which is why
 asserts the exact run `1..=8`. A test that creates sessions one after another
 proves nothing here.
 
-## A key that is a tenant's, not the deployment's
+## A key that is a tenant's, not the deployment's — half done, and say which half
 
 **Not every tenant boundary is a `WHERE` clause.** A preview is reached at
 `<session>-<port>-<signature>.<domain>`, and the hostname *is* the
@@ -617,9 +617,43 @@ meant keeping the un-scoped key alive, which is the thing being removed; an
 open preview tab gets one failure and opening it again from the session
 gives a working address.
 
+### What this section claimed, and what is actually true
+
+The paragraphs above read as a finished boundary and they are not one. **The
+derivation is per organisation; the product derives exactly one, and it is
+the installation's.** `preview::Names::from_vault` is called once at
+start-up with the organisation `org::Home` answers, and `AppState::acting_in`
+clones the result rather than re-deriving it — so one key still signs every
+hostname on the deployment, which is the thing the first paragraph describes
+as the defect.
+
+That is worth being blunt about, because this page is where the next person
+checks whether a boundary is done. The machinery landed and the call site did
+not, and nothing failed, because `isolation::surfaces`' `signing_keys` block
+asks `Names::for_org` for two organisations and gets two signers — a true
+answer about a function nothing reaches with a second organisation.
+
+**Whose *rows* a signed name reaches is a different question and it is
+answered.** `org::of_artifact` and `org::of_session` read the organisation
+off the row the verified name points at, after the signature has been
+checked, and the state is keyed to that before anything is read. Until that
+landed, the door served every request as the installation — so every
+artifact, preview and poster on a multi-tenant deployment but the
+installation's own answered "That artifact is not here any more." about a row
+that was sitting there. `isolation::door` is the suite.
+
+**Why the key was not moved with it**, in one line each, with the argument in
+full on `preview::Names::from_vault`: choosing a key per tenant means knowing
+the tenant *before* the signature can be checked, which inverts the order the
+unguarded resolution depends on; the organisation cannot go in the name
+instead because a DNS label is 63 characters and it would take the two shapes
+to 70 and 76; and minting and verification have to move in one commit or
+every address 404s.
+
 The general form is worth carrying: **anything derived from the root key is a
 tenant's.** Ask of the next one what this asked — whose is it, and what does
-one leak reach?
+one leak reach? And then ask the question this section had to be corrected
+for: *does anything in the product actually call it that way?*
 
 ## A name that is a tenant's, not the deployment's
 

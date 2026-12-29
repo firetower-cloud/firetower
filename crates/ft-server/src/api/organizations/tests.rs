@@ -2625,24 +2625,26 @@ async fn every_path_outside_the_gate_carries_only_the_operations_it_declares() {
 /// [`the_test_only_rule_excludes_tests_and_nothing_else`] holds both
 /// directions, including that the pinned doors can never land in here.
 fn test_only_paths() -> std::collections::BTreeSet<String> {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut gated: std::collections::BTreeSet<String> = Default::default();
+    gated_under(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+}
 
-    for (name, body) in sources(&src) {
+/// The same, over any tree — which is what lets the rule be *measured*
+/// rather than argued. See [`the_attribute_is_what_gates_a_module`].
+fn gated_under(src: &std::path::Path) -> std::collections::BTreeSet<String> {
+    let mut gated: std::collections::BTreeSet<String> = Default::default();
+    for (name, body) in sources(src) {
         gated.extend(gated_by(&name, &body));
     }
-
     gated
 }
 
 /// What one file gates: for each `#[cfg(test)] mod X;` in it, the file `X.rs`
 /// and the directory `X/`, both relative to `src`.
 ///
-/// Pure, and separated from the walk for exactly one reason: the claim that
-/// **the attribute is the only thing doing the work** is the load-bearing
-/// one, and against the real tree it cannot be tested — taking `#[cfg(test)]`
-/// off `mod isolation;` does not compile, so no assertion could run.
-/// [`the_attribute_is_what_gates_a_module`] asks it of a string instead.
+/// Pure, and separated from the walk so that the load-bearing claim — **the
+/// attribute is the only thing doing the work** — can be asked of a tree
+/// rather than reasoned about. [`the_attribute_is_what_gates_a_module`]
+/// builds one both ways and runs the whole rule over it.
 ///
 /// An inline `mod tests { … }` is deliberately not matched: it has no
 /// semicolon, and its body is in a file [`product_call_sites`] already cuts
@@ -2674,50 +2676,6 @@ fn gated_by(name: &str, body: &str) -> Vec<String> {
         gated.push(format!("{under}{declared}/"));
     }
     gated
-}
-
-/// **The attribute is the only thing that excludes a file**, asked of a
-/// string because it cannot be asked of the tree.
-///
-/// This is what makes the rule above not a widening: there is no way to make
-/// a file invisible to the guard except to gate it out of the shipped
-/// binary. Asserted on a literal, since removing `#[cfg(test)]` from
-/// `mod isolation;` for real would stop the crate compiling and no test
-/// would get to run.
-#[test]
-fn the_attribute_is_what_gates_a_module() {
-    assert_eq!(
-        gated_by("lib.rs", "#[cfg(test)]\nmod isolation;\n"),
-        vec!["isolation.rs".to_string(), "isolation/".to_string()],
-    );
-
-    // The same declaration without the attribute gates nothing, so every
-    // file under `isolation/` would be counted as product again.
-    assert!(gated_by("lib.rs", "mod isolation;\n").is_empty());
-
-    // Nested: `api.rs` owns `api/`.
-    assert_eq!(
-        gated_by("api.rs", "#[cfg(test)]\nmod execution_tests;\n"),
-        vec![
-            "api/execution_tests.rs".to_string(),
-            "api/execution_tests/".to_string()
-        ],
-    );
-
-    // A visibility in front changes nothing — `mail.rs` writes
-    // `pub(crate) mod sink;`.
-    assert_eq!(
-        gated_by("mail.rs", "#[cfg(test)]\npub(crate) mod sink;\n"),
-        vec!["mail/sink.rs".to_string(), "mail/sink/".to_string()],
-    );
-
-    // An inline block is not a declaration and must not gate a whole file:
-    // a product file ending in `mod tests { … }` is cut at that line
-    // instead, which is the behaviour this guard already had.
-    assert!(gated_by("accounts.rs", "#[cfg(test)]\nmod tests {\n").is_empty());
-
-    // And an unrelated `#[cfg(test)]` — on a helper, say — gates nothing.
-    assert!(gated_by("accounts.rs", "#[cfg(test)]\nfn helper() {}\n").is_empty());
 }
 
 /// Whether this path is inside something the crate gates behind
@@ -2754,7 +2712,8 @@ fn sources(src: &std::path::Path) -> Vec<(String, String)> {
     all
 }
 
-/// **The rule above finds the tests and leaves the doors alone.**
+/// **The rule above finds the tests and leaves the doors alone**, asked of
+/// the crate's own tree.
 ///
 /// Both directions, because either on its own is weak. A rule that excluded
 /// nothing would put this file's own fixtures back among the doors; a rule
@@ -2766,7 +2725,8 @@ fn the_test_only_rule_excludes_tests_and_nothing_else() {
     let gated = test_only_paths();
     assert!(
         !gated.is_empty(),
-        "the rule found nothing the crate gates behind `#[cfg(test)]`, so          every assertion below is vacuous"
+        "the rule found nothing the crate gates behind `#[cfg(test)]`, so \
+         every assertion below is vacuous"
     );
 
     // What the hand-written list used to name, which this has to keep.
@@ -2781,7 +2741,8 @@ fn the_test_only_rule_excludes_tests_and_nothing_else() {
     ] {
         assert!(
             is_test_only(named, &gated),
-            "{named} was excluded by the list this replaced and is not              excluded now, so the change lost something"
+            "{named} was excluded by the list this replaced and is not \
+             excluded now, so the change lost something"
         );
     }
 
@@ -2798,7 +2759,8 @@ fn the_test_only_rule_excludes_tests_and_nothing_else() {
     ] {
         assert!(
             is_test_only(missed, &gated),
-            "{missed} is gated behind `#[cfg(test)]` and this rule does not              say so"
+            "{missed} is gated behind `#[cfg(test)]` and this rule does not \
+             say so"
         );
     }
 
@@ -2815,9 +2777,129 @@ fn the_test_only_rule_excludes_tests_and_nothing_else() {
     ] {
         assert!(
             !is_test_only(door, &gated),
-            "{door} is being treated as test code. It is product, it is              where this guard's whole subject lives, and excluding it would              make the guard pass on a build with a tenant-facing way to              create organisations in it"
+            "{door} is being treated as test code. It is product, it is \
+             where this guard's whole subject lives, and excluding it would \
+             make the guard pass on a build with a tenant-facing way to \
+             create organisations in it"
         );
     }
+}
+
+/// **The attribute is the only thing that excludes a file**, measured by
+/// running the whole rule over a tree built both ways.
+///
+/// This is what makes the rule above not a widening: there is no way to make
+/// a file invisible to the guard except to gate it out of the shipped
+/// binary.
+///
+/// **An earlier version of this asserted the parser alone and said the tree
+/// could not be asked, because removing `#[cfg(test)]` from `mod isolation;`
+/// "does not compile".** That was wrong and nobody had measured it — under
+/// `cargo test` the crate builds fine without the attribute and the rule
+/// reddens correctly; it is `cargo build` that fails. Writing an unmeasured
+/// reason into the commit whose whole subject is an unmeasured reason is the
+/// thing this programme keeps doing, so the test was made stronger rather
+/// than the sentence patched.
+///
+/// It is still a built tree rather than the crate's own, and that reason is
+/// true: observing the other arm means *varying* the source, and a test must
+/// not rewrite the crate it is running from.
+#[test]
+fn the_attribute_is_what_gates_a_module() {
+    let tree = tempfile::tempdir().expect("a directory");
+    let src = tree.path();
+
+    let write = |at: &str, body: &str| {
+        let path = src.join(at);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+        std::fs::write(path, body).expect("a file");
+    };
+
+    // A crate shaped like this one: a gated module with files under it, a
+    // product module with an inline test block, and a sibling `tests.rs`.
+    write(
+        "lib.rs",
+        "#[cfg(test)]\nmod isolation;\nmod accounts;\nmod api;\n",
+    );
+    write("isolation.rs", "mod door;\nmod rls;\n");
+    write("isolation/door.rs", "// a fixture\n");
+    write("isolation/rls.rs", "// a fixture\n");
+    write("accounts.rs", "fn create() {}\n#[cfg(test)]\nmod tests {\n");
+    write(
+        "api.rs",
+        "#[cfg(test)]\nmod execution_tests;\npub mod organizations;\n",
+    );
+    write("api/execution_tests.rs", "// a fixture\n");
+    write("api/organizations.rs", "#[cfg(test)]\nmod tests;\n");
+    write("api/organizations/tests.rs", "// a fixture\n");
+
+    let gated = gated_under(src);
+    for test_code in [
+        "isolation.rs",
+        "isolation/door.rs",
+        "isolation/rls.rs",
+        "api/execution_tests.rs",
+        "api/organizations/tests.rs",
+    ] {
+        assert!(
+            is_test_only(test_code, &gated),
+            "{test_code} is gated behind `#[cfg(test)]` and the rule does not \
+             say so"
+        );
+    }
+    for product in ["lib.rs", "accounts.rs", "api.rs", "api/organizations.rs"] {
+        assert!(
+            !is_test_only(product, &gated),
+            "{product} is product code and the rule excluded it"
+        );
+    }
+
+    // **The whole claim, in one edit.** Take the attribute off that one
+    // declaration and every file under `isolation/` is countable again —
+    // which is why a fixture cannot hide from this guard without leaving the
+    // shipped binary.
+    write("lib.rs", "mod isolation;\nmod accounts;\nmod api;\n");
+    let ungated = gated_under(src);
+    for back in ["isolation.rs", "isolation/door.rs", "isolation/rls.rs"] {
+        assert!(
+            !is_test_only(back, &ungated),
+            "{back} is still excluded with `#[cfg(test)]` taken off \
+             `mod isolation;`, so something other than the attribute is \
+             doing the work"
+        );
+    }
+    // And the declarations that still carry it are untouched, so the edit
+    // above moved one module rather than switching the rule off.
+    assert!(is_test_only("api/execution_tests.rs", &ungated));
+    assert!(is_test_only("api/organizations/tests.rs", &ungated));
+}
+
+/// The parser itself, on the shapes a declaration can take.
+///
+/// Kept beside the tree test rather than folded into it: that one is about
+/// the rule end to end, this is about the four spellings `gated_by` has to
+/// tell apart, and a failure should say which.
+#[test]
+fn a_declaration_is_matched_and_a_block_is_not() {
+    assert_eq!(
+        gated_by("lib.rs", "#[cfg(test)]\nmod isolation;\n"),
+        vec!["isolation.rs".to_string(), "isolation/".to_string()],
+    );
+
+    // A visibility in front changes nothing — `mail.rs` writes
+    // `pub(crate) mod sink;`.
+    assert_eq!(
+        gated_by("mail.rs", "#[cfg(test)]\npub(crate) mod sink;\n"),
+        vec!["mail/sink.rs".to_string(), "mail/sink/".to_string()],
+    );
+
+    // An inline block is not a declaration and must not gate a whole file:
+    // a product file ending in `mod tests { … }` is cut at that line
+    // instead, which is the behaviour this guard already had.
+    assert!(gated_by("accounts.rs", "#[cfg(test)]\nmod tests {\n").is_empty());
+
+    // And an unrelated `#[cfg(test)]` — on a helper, say — gates nothing.
+    assert!(gated_by("accounts.rs", "#[cfg(test)]\nfn helper() {}\n").is_empty());
 }
 
 fn product_call_sites(method: &str) -> std::collections::BTreeMap<String, usize> {

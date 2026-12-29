@@ -1606,6 +1606,37 @@ pub(crate) async fn door_for_test(
         .expect("a router is infallible")
 }
 
+/// The poster route, built the way the product builds it, for a test to ask.
+///
+/// **It exists because the first version of that test did not have it.** The
+/// poster test called `artifact::serve_poster` after resolving the path with
+/// `names.poster_of` itself — which is a copy of the route's three lines, and
+/// a copy cannot fail when the original changes. QA measured it: deleting the
+/// signature check from [`posters`] entirely, making any organisation's
+/// poster fetchable by id with no credential, left all four suites green.
+///
+/// That matters more since the door started resolving organisations.
+/// `artifact::serve_poster` now re-keys the state to whoever owns the id, so
+/// an unsigned fetch would re-key to the victim's organisation and serve
+/// their picture. The signature is the only thing in front of it.
+///
+/// So this hands over [`posters`]' own router. The fallback stands in for the
+/// rest of the application, which is what a path this does not match would
+/// otherwise reach.
+#[cfg(test)]
+pub(crate) async fn poster_door_for_test(
+    state: AppState,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use tower::ServiceExt as _;
+
+    posters(state)
+        .fallback(|| async { axum::http::StatusCode::NOT_FOUND })
+        .oneshot(request)
+        .await
+        .expect("a router is infallible")
+}
+
 /// Liveness and readiness, deliberately outside the API contract.
 ///
 /// They are for whatever restarts containers, not for the interface, and

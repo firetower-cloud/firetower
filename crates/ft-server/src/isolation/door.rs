@@ -69,7 +69,6 @@
 //! that only ever gets exercised against two.
 
 use crate::accounts::Accounts;
-use crate::artifact;
 use crate::auth::Policy;
 use crate::db::Db;
 use crate::org::Org;
@@ -105,6 +104,10 @@ struct Tenant {
     admin: String,
     artifact: ArtifactId,
     session: SessionId,
+    /// The machine the session is on. Kept because a preview is a *live
+    /// port*: proving one works means giving the fleet a worker to reach,
+    /// and `proxy::connect` asks for it by the host id on the session row.
+    host: HostId,
 }
 
 /// One installation, and whatever is standing beside it.
@@ -320,15 +323,53 @@ impl Standing {
 
     /// The same, for the poster path, which is on the interface's own origin
     /// rather than on a hostname of its own.
+    ///
+    /// **Through `crate::posters`' own router**, not through a copy of what
+    /// it does. The first version of this resolved the path with
+    /// `names.poster_of` here and called `artifact::serve_poster` directly —
+    /// three lines of the route, reimplemented in the test — and QA measured
+    /// what that costs: with the signature check deleted from the route
+    /// outright, so that any organisation's poster could be fetched by id
+    /// with no credential at all, every assertion in this file still passed.
+    /// A test that rebuilds the thing it is testing cannot fail when the
+    /// thing changes.
     async fn poster(&self, path: &str) -> (StatusCode, String) {
-        let Some(artifact) = self.names.poster_of(path) else {
-            return (StatusCode::NOT_FOUND, String::new());
-        };
         let request = Request::builder()
             .uri(path)
             .body(Body::empty())
             .expect("a request");
-        read(artifact::serve_poster(self.state.clone(), artifact, request).await).await
+
+        read(crate::poster_door_for_test(self.state.clone(), request).await).await
+    }
+}
+
+impl Standing {
+    /// Hang a picture on this tenant's artifact, and refuse to carry on if it
+    /// did not land.
+    ///
+    /// **Every poster assertion needs this and one of them did not have it.**
+    /// `serve_poster` answers 404 for a version nothing has rendered, which
+    /// is its ordinary state — so "the forged path was refused" passed in a
+    /// test where no poster existed, for a reason that had nothing to do with
+    /// the signature. QA found it by deleting the signature check from the
+    /// route and watching every suite stay green.
+    async fn hang_a_poster(&self, tenant: &Tenant) {
+        let version: String =
+            sqlx::query_scalar("SELECT current_version_id FROM artifacts WHERE id = $1")
+                .bind(tenant.artifact.as_str())
+                .fetch_one(&self.state.db.pool().unguarded())
+                .await
+                .expect("the current version");
+        assert!(
+            tenant
+                .db
+                .set_artifact_poster(&version, b"not really a png")
+                .await
+                .expect("keeping a picture"),
+            "{}'s poster did not land, so an assertion about fetching one \
+             proves nothing",
+            tenant.org
+        );
     }
 }
 
@@ -398,8 +439,62 @@ impl Tenant {
             admin,
             artifact,
             session,
+            host: HostId::from_stored(host.id.as_str().to_string()),
         }
     }
+
+    /// Start an application in this organisation's session and return the
+    /// address of it.
+    ///
+    /// The fleet is the **installation's** — `Fleet::as_org` keeps the
+    /// supervised hosts, because they are one process's open connections and
+    /// not an organisation's rows — so this supervises on the state's own
+    /// copy and the door's re-keyed copy reaches the same worker. Which is
+    /// the arrangement a real deployment has.
+    async fn running(&self, says: &'static str, fleet: &crate::fleet::Fleet) -> preview::Preview {
+        let port = a_dev_server(says).await;
+        fleet
+            .supervise(self.host.clone(), crate::forward::testing::worker())
+            .await;
+        preview::Preview {
+            session: self.session.clone(),
+            port,
+        }
+    }
+}
+
+/// A dev server, as a session would be running one.
+///
+/// Answers one fixed body and closes, which is all a preview needs to prove
+/// it reached the application rather than a page of ours. Same shape as
+/// `preview::proxy::end_to_end`'s, and it is a real socket for the same
+/// reason: `forward::testing::worker` uses the real `ft_worker::tunnel`, so
+/// what this proves is the tunnel and not a stand-in.
+async fn a_dev_server(body: &'static str) -> u16 {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut seen = [0u8; 2048];
+                let _ = socket.read(&mut seen).await;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    port
 }
 
 // ── the customer's bug ────────────────────────────────────────────────
@@ -457,45 +552,105 @@ async fn the_installations_own_artifact_is_still_served() {
     );
 }
 
-/// The other half of the same door. A preview is a live port rather than
-/// stored bytes, so there is no worker here to answer — what is asserted is
-/// the step that was broken: whether `Db::session` found the session at all.
+/// The other half of the same door, and it serves the customer's
+/// application.
 ///
-/// Before the fix the customer's running session reads as torn down, which is
-/// the `Ok`-with-zero-rows shape again: `sessions` carries `org_id`, the
-/// scoped read is held to the installation's organisation, and an empty
-/// result is reported as "it has ended".
+/// **This test used to assert an absence** — that the body did not say "has
+/// been torn down" — which QA measured as worthless: with `org::of_session`
+/// returning `Err` on every call, so that the preview door was
+/// comprehensively broken, all ten tests in this file still passed. An
+/// assertion about a sentence not appearing passes on every response that
+/// is not that sentence, including every other kind of failure.
+///
+/// So it runs a dev server on a real port, supervises the tenant's machine
+/// with `forward::testing::worker` — which uses the real `ft_worker::tunnel`
+/// rather than a stand-in — and asks for the customer's application's own
+/// bytes back through the signed hostname. That is the same strength as the
+/// artifact test: a body only the right organisation could have produced.
 #[tokio::test]
-async fn a_preview_next_door_resolves_its_session() {
+async fn a_preview_next_door_serves_the_customers_application() {
     let it = Standing::with_a_customer().await;
     let theirs = it.customer();
 
-    let preview = preview::Preview {
-        session: theirs.session.clone(),
-        port: 3000,
-    };
-    let (_, body) = it.knock(&it.names.host(&preview), "/").await;
+    let here = it
+        .here
+        .running("hello from the installation", &it.state.fleet)
+        .await;
+    let next_door = theirs
+        .running("hello from the customer", &it.state.fleet)
+        .await;
 
-    assert!(
-        !body.contains("has been torn down"),
-        "a customer's running session reads as torn down at its own preview \
-         hostname, which is the scoped lookup being held to the wrong \
-         organisation:\n{body}"
+    // **The customer's, which is the one that was broken.**
+    let (status, body) = it.knock(&it.names.host(&next_door), "/").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a customer's running preview answered {status} at its own signed \
+         hostname.\n\n{body}"
+    );
+    assert_eq!(
+        body, "hello from the customer",
+        "the customer's preview hostname did not reach their application"
     );
 
-    // The control, said the same way: the installation's own session gets no
-    // further than the customer's does. Neither can reach a port — there is
-    // no worker in this fixture — so what both must agree on is having got
-    // past the lookup.
-    let ours = preview::Preview {
-        session: it.here.session.clone(),
-        port: 3000,
-    };
-    let (_, here) = it.knock(&it.names.host(&ours), "/").await;
-    assert!(
-        !here.contains("has been torn down"),
-        "the installation's own preview regressed:\n{here}"
+    // And the installation's own, unchanged.
+    let (status, body) = it.knock(&it.names.host(&here), "/").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "hello from the installation");
+}
+
+/// A preview hostname nobody signed reaches no port.
+///
+/// Beside the test above rather than inside it, because the two want
+/// opposite set-ups and a reader should be able to see which is which: that
+/// one proves a tunnel opens, this one proves the signature is what opens
+/// it.
+#[tokio::test]
+async fn a_preview_hostname_nobody_signed_reaches_no_port() {
+    let it = Standing::with_a_customer().await;
+    let theirs = it.customer();
+    let running = theirs
+        .running("hello from the customer", &it.state.fleet)
+        .await;
+
+    // The control: this preview is reachable, so a refusal below is the
+    // signature and not a port with nothing on it.
+    let (status, body) = it.knock(&it.names.host(&running), "/").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "hello from the customer");
+
+    // The same session and port, with sixteen characters of invention where
+    // the signature goes.
+    let label = running
+        .session
+        .as_str()
+        .strip_prefix("s_")
+        .expect("a session id");
+    let (status, body) = it
+        .knock(
+            &format!("{label}-{}-aaaaaaaaaaaaaaaa.{DOMAIN}", running.port),
+            "/",
+        )
+        .await;
+    assert_ne!(
+        status,
+        StatusCode::OK,
+        "an invented signature reached a customer's port:\n{body}"
     );
+    assert!(
+        !body.contains("hello from the customer"),
+        "an invented signature reached the application:\n{body}"
+    );
+
+    // And the real name with the port moved, which is the sharper attack:
+    // one preview must not be a key to every port in the workspace.
+    let moved = it
+        .names
+        .host(&running)
+        .replacen(&format!("-{}-", running.port), "-8000-", 1);
+    let (status, body) = it.knock(&moved, "/").await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("hello from the customer"), "{body}");
 }
 
 /// And the third door, which is a path rather than a hostname and is read by
@@ -512,21 +667,7 @@ async fn a_poster_next_door_is_served() {
     // A picture for each, written through the product's own setter on a
     // handle keyed to its own organisation.
     for tenant in it.tenants() {
-        let version: String =
-            sqlx::query_scalar("SELECT current_version_id FROM artifacts WHERE id = $1")
-                .bind(tenant.artifact.as_str())
-                .fetch_one(&it.state.db.pool().unguarded())
-                .await
-                .expect("the current version");
-        assert!(
-            tenant
-                .db
-                .set_artifact_poster(&version, b"not really a png")
-                .await
-                .expect("keeping a picture"),
-            "{}'s poster did not land, so the assertion below proves nothing",
-            tenant.org
-        );
+        it.hang_a_poster(tenant).await;
     }
 
     let (status, _) = it.poster(&it.names.poster_path(&theirs.artifact)).await;
@@ -608,14 +749,86 @@ async fn a_hostname_nobody_signed_is_refused() {
     );
     assert!(!body.contains("a customer's page"), "{body}");
 
-    // And the poster path, which is a different parser on the same key.
-    let forged = format!("{}{label}-aaaaaaaaaaaaaaaa.png", preview::POSTER_PREFIX);
-    let (status, _) = it.poster(&forged).await;
+    // The poster path is a different parser on the same key, and it is
+    // asserted in `a_forged_poster_path_reaches_no_picture` rather than here.
+    // It used to be here and it passed for the wrong reason: no poster had
+    // been hung in this test, so the 404 it checked for was "nothing has
+    // rendered this version" and would have appeared with no signature check
+    // at all.
+}
+
+/// **The poster path's signature, asked where there is a picture to steal.**
+///
+/// The route is outside the authentication gate — an `<img>` cannot carry a
+/// token — so the signature is the whole of what stands in front of it. And
+/// it matters more since the door started resolving organisations:
+/// `serve_poster` now re-keys the state to whoever owns the id, so an
+/// unsigned fetch would re-key to the victim's organisation and hand back
+/// their picture. The safety of that re-key is this assertion.
+#[tokio::test]
+async fn a_forged_poster_path_reaches_no_picture() {
+    let it = Standing::with_a_customer().await;
+    let theirs = it.customer();
+    it.hang_a_poster(theirs).await;
+
+    // The control, and the thing the old version of this was missing: there
+    // is a picture here, and the signed path reaches it. Without this, every
+    // 404 below is "nothing has rendered this version".
+    let (status, _) = it.poster(&it.names.poster_path(&theirs.artifact)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the customer has no poster to be refused, so this test proves nothing"
+    );
+
+    let label = theirs
+        .artifact
+        .as_str()
+        .strip_prefix("ar_")
+        .expect("an artifact id");
+
+    // Sixteen characters of invention where the signature goes.
+    let (status, _) = it
+        .poster(&format!(
+            "{}{label}-aaaaaaaaaaaaaaaa.png",
+            preview::POSTER_PREFIX
+        ))
+        .await;
     assert_eq!(
         status,
         StatusCode::NOT_FOUND,
         "a forged poster path reached a customer's picture"
     );
+
+    // The artifact hostname's signature for the same artifact, lifted into
+    // the path parser. `POSTER_TAG` is what refuses this, and it is the
+    // reason the tag exists at all.
+    let from_host = it
+        .names
+        .artifact_host(&theirs.artifact)
+        .split('.')
+        .next()
+        .expect("a label")
+        .rsplit_once('-')
+        .expect("a signature")
+        .1
+        .to_string();
+    let (status, _) = it
+        .poster(&format!(
+            "{}{label}-{from_host}.png",
+            preview::POSTER_PREFIX
+        ))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a hostname signature was accepted by the poster parser"
+    );
+
+    // And a poster path minted by another installation.
+    let elsewhere = Names::new([9u8; 32], DOMAIN);
+    let (status, _) = it.poster(&elsewhere.poster_path(&theirs.artifact)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "another installation's key");
 }
 
 /// **Resolving the organisation from the id did not become a way to ask for
@@ -653,13 +866,34 @@ async fn asking_by_id_without_a_signature_reaches_nothing() {
         );
     }
 
-    // And the hostname shape with the signature simply removed, which is the
-    // closest thing to "ask by id" the door has.
     let label = theirs
         .artifact
         .as_str()
         .strip_prefix("ar_")
         .expect("an artifact id");
+
+    // **The id with the signature where a signature goes, and nothing behind
+    // it.** This is the probe the test is named for, and the first version of
+    // it was not: that one asked for `<id>.localhost`, which has no hyphen,
+    // so `Names::resolve` gives up at `rsplit_once('-')` and the signature is
+    // never reached. QA measured the cost — with the signature check removed
+    // from the artifact arm entirely, this test stayed green while the other
+    // two refusals went red, so it claimed a sensitivity it did not have.
+    // Sixteen characters of base32 is the shape `resolve` parses, so what
+    // refuses this is the comparison rather than the parser.
+    let (_, body) = it
+        .knock(&format!("{label}-aaaaaaaaaaaaaaaa.{DOMAIN}"), "/")
+        .await;
+    assert!(
+        !body.contains("a customer's page"),
+        "an artifact id with an invented signature reached a customer's \
+         artifact, so resolving the organisation has become a way to ask by \
+         id:\n{body}"
+    );
+
+    // And the shape with no signature at all, which the parser refuses one
+    // step earlier. Kept beside the one above because they are two different
+    // doors and only one of them is the signature.
     let (_, body) = it.knock(&format!("{label}.{DOMAIN}"), "/").await;
     assert!(
         !body.contains("a customer's page"),
@@ -719,30 +953,17 @@ async fn a_single_organisation_installation_is_unchanged() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("the installation's own page"), "{body}");
 
-    let version: String =
-        sqlx::query_scalar("SELECT current_version_id FROM artifacts WHERE id = $1")
-            .bind(it.here.artifact.as_str())
-            .fetch_one(&it.state.db.pool().unguarded())
-            .await
-            .expect("the current version");
-    assert!(it
-        .here
-        .db
-        .set_artifact_poster(&version, b"not really a png")
-        .await
-        .expect("keeping a picture"));
+    it.hang_a_poster(&it.here).await;
     let (status, _) = it.poster(&it.names.poster_path(&it.here.artifact)).await;
     assert_eq!(status, StatusCode::OK, "a self-hoster's poster");
 
-    let preview = preview::Preview {
-        session: it.here.session.clone(),
-        port: 3000,
-    };
-    let (_, body) = it.knock(&it.names.host(&preview), "/").await;
-    assert!(
-        !body.contains("has been torn down"),
-        "a self-hoster's running session reads as torn down:\n{body}"
-    );
+    let running = it
+        .here
+        .running("hello from the self-hoster", &it.state.fleet)
+        .await;
+    let (status, body) = it.knock(&it.names.host(&running), "/").await;
+    assert_eq!(status, StatusCode::OK, "a self-hoster's preview:\n{body}");
+    assert_eq!(body, "hello from the self-hoster");
 
     // And the refusals, which a self-hoster depends on just as much: one
     // organisation is not no organisation.
