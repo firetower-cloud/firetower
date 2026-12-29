@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.97.6](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.5...firetower-v0.97.6) (2026-12-29)
+
+
+### Bug Fixes
+
+* **server:** a schedule fires in its own organisation, and not while nobody is paying for it ([#836](https://github.com/firetower-cloud/firetower/issues/836)) ([1d05cb7](https://github.com/firetower-cloud/firetower/commit/1d05cb73c7b514f44a9309f47c1f5e4551de177a))
+* **server:** an artifact is served to the organisation that owns it, not the installation's ([#834](https://github.com/firetower-cloud/firetower/issues/834)) ([48fc36e](https://github.com/firetower-cloud/firetower/commit/48fc36e8f0787f05addc6a74c330cc797eb0a55f))
+* **server:** close two isolation gaps — a host delete with no organisation, and a connector tool cache with no check ([#835](https://github.com/firetower-cloud/firetower/issues/835)) ([c2a152e](https://github.com/firetower-cloud/firetower/commit/c2a152ea6de9c278617f50170eaaa3751a678ebb))
+
 ## [0.97.5](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.4...firetower-v0.97.5) (2026-12-29)
 
 
