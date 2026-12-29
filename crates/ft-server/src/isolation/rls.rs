@@ -1016,7 +1016,7 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "org.rs",
-        5,
+        7,
         "of_installation, which reads the row that says which organisation this \
          is — it cannot go through a guard that refuses what it cannot resolve, \
          and `installation` carries no policy for the same reason; \
@@ -1070,7 +1070,51 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          is used for is the other half of it: the session is looked up \
          *inside* the organisation this names, so a worker reaches only \
          sessions in its own machine's organisation and a claimed session id \
-         next door finds nothing",
+         next door finds nothing; \
+         and of_artifact and of_session, the sixth and seventh, which are one \
+         source said twice: the **signed hostname**. They are of_host's \
+         circularity two tables over — `artifacts` and `sessions` both carry \
+         `org_id` and therefore a policy, the policy is set from the pool key, \
+         and these rows are what *answer* which organisation that key should \
+         be. The guarded read was not a narrower answer, it was a wrong one, \
+         and it was the whole of the defect: an artifact or a preview is \
+         reached at `<id>-<signature>.<domain>`, a door with no authenticated \
+         caller **by design** — the hostname is the credential — so \
+         `preview_first` ran on the process's own state, whose `Db` is keyed \
+         to the installation's organisation because a process with no request \
+         in front of it can resolve no other. `artifact_current` was then \
+         filtered by `org_isolation` to an organisation the row is not in and \
+         came back `Ok(None)`, which `artifact::serve` reports as **\"That \
+         artifact is not here any more.\"** — the Ok-with-zero-rows shape, \
+         read as absence, said to the customer. Every artifact and every \
+         preview on a multi-tenant deployment but the installation's own: \
+         measured against a two-organisation fixture, and the control for the \
+         installation's own stayed green throughout, which is why nothing \
+         self-hosted ever noticed. Each reads **one column of one row** and \
+         returns an organisation, never any of that organisation's data. \
+         **What makes them safe is the order, and it is the only thing that \
+         does.** The id is inside what was signed — `Names::sign_artifact` is \
+         an HMAC over `(ARTIFACT_TAG, artifact_id)` and `sign_preview` over \
+         `(PREVIEW_TAG, session_id, port)` — and `Names::resolve` recomputes \
+         it from the parsed label and compares in constant time, so these are \
+         reached only by a caller who already held a valid 80-bit signature \
+         **for this id**. `preview_first` and the poster route are the only \
+         ways in and both verify before they call. So there is no position \
+         from which to ask with an id of your choosing, which is of_host's \
+         property reached by a signature rather than by a socket, and there is \
+         no enumeration to prevent. **What would make them unsafe**, said \
+         plainly because it is one line's worth of mistake: moving either call \
+         above the signature check, or reaching it from a door that does not \
+         verify one. Either turns it into *which organisation owns id X*, \
+         asked by anybody. It is also why the verifying key cannot become \
+         per-organisation without this being reopened — choosing a \
+         per-organisation key requires knowing the organisation first, which \
+         inverts exactly this order; that is written up on \
+         `preview::Names::from_vault` and is a ticket of its own. \
+         `isolation::door` is what pins both rather than only this list: put \
+         either `unguarded()` back to the guarded pool and the organisation \
+         next door's artifact and preview go dark while the installation's \
+         own controls stay green",
     ),
     (
         "vault.rs",
@@ -1166,6 +1210,28 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
 /// to all three — a test about a filter that checks itself through the
 /// filter is marking its own homework.
 ///
+/// **`isolation/door.rs` joined with the signed-hostname door**, and it is
+/// the same shape once more: a whole file of tests, declared `mod door;`
+/// beside the directory it belongs to, so there is no line where product
+/// code stops.
+///
+/// What it turns the guard off for is three things, each of which no request
+/// can do. Planting the second organisation, through
+/// `Accounts::create_organization`, which turns the guard off itself for the
+/// reason argued on it. Counting what was planted — `artifacts`, their bytes
+/// and `sessions`, read back **unscoped** before any assertion runs — which
+/// is `World::audit`'s reason exactly: every refusal in that file is a
+/// negative, and a negative passes against an empty table. And reading
+/// `artifacts.current_version_id` for an artifact in *each* organisation in
+/// one statement, to hang a poster on it, which is one installation
+/// addressing two tenants and is not a thing any door does.
+///
+/// **`isolation/surfaces.rs`'s preview block does not cover this file's
+/// subject**, which is worth saying because the two look adjacent. That
+/// block asks whether one organisation's *key* verifies another's hostname,
+/// which is `Names` on its own and reads no table. This one asks what the
+/// door does with a hostname that verifies, which is where the defect was.
+///
 /// **`api/selling/tests.rs` joined when an organisation became something a
 /// test could delete**, and it is the same shape a third time: a whole file
 /// of `#[cfg(test)]`, declared `mod tests;` beside the module it belongs to.
@@ -1186,6 +1252,7 @@ const FIXTURES: &[&str] = &[
     "db/tx_overhead.rs",
     "invitations/tests.rs",
     "isolation.rs",
+    "isolation/door.rs",
     "isolation/resolution.rs",
     "isolation/rls.rs",
     "isolation/surfaces.rs",

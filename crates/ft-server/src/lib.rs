@@ -250,6 +250,18 @@ pub struct AppState {
     /// regression, not a narrowing. Moving it needs the door to answer
     /// *whose name is this* first, which is a design slice E owns and not a
     /// line in `acting_in`.
+    ///
+    /// **It is not what decides whose rows a signed name reaches**, and that
+    /// distinction is what the artifact-door ticket turned out to be. The
+    /// paragraph above is right that the door cannot pick a *key* per tenant
+    /// — and it does not have to, because the organisation it needs is not
+    /// the one that signed the name but the one that owns the row the name
+    /// points at. [`org::of_artifact`] and [`org::of_session`] read it off
+    /// that row, after the signature has been checked, and the handlers key
+    /// the state to it before anything else is read. So the two halves come
+    /// apart cleanly: this field stays the installation's and the rows stop
+    /// being. [`preview::Names::from_vault`] carries what moving the key as
+    /// well would still cost.
     pub names: preview::Names,
     /// Public UI address used to connect annotations from directly opened previews.
     pub public_url: Arc<str>,
@@ -418,6 +430,13 @@ impl AppState {
             // hostname runs on the process's state and has no organisation
             // to key by, so keying only this side would sign tenant
             // addresses nothing can read back.
+            //
+            // **And cloning it is what makes minting and verification
+            // agree**, which is worth saying as a property rather than only
+            // as a consequence: `isolation::door`'s
+            // `the_address_a_handler_mints_is_the_address_this_door_verifies`
+            // holds the pair together, so half of a per-organisation key
+            // cannot land quietly.
             names: self.names.clone(),
 
             // `git_connections` carries no `org_id` — a registered OAuth
@@ -1496,6 +1515,23 @@ pub const CLIENT_ORIGINS: &[&str] = &[
 /// is read out of storage. Sharing the door is deliberate — one wildcard
 /// certificate, one parser, one place that decides what a `Host` means — and
 /// sharing anything below it is not.
+///
+/// **The state here is the process's, and it stays that way.** This is
+/// middleware: there is no principal to extract and no caller to resolve an
+/// organisation from, which is the design — the name *is* the credential. So
+/// what `State<AppState>` hands over is keyed to the installation, and both
+/// handlers below re-key it themselves from the row the verified name points
+/// at ([`org::of_artifact`], [`org::of_session`]).
+///
+/// **It is done down there rather than up here, and the order is why.** Each
+/// handler has work that must happen before any row is read — the annotation
+/// runtime answers on `artifact::serve`'s first line, for a path the artifact
+/// may have no file for — and resolving an organisation at this level would
+/// put a database read in front of it. What must not move is the other
+/// direction: the resolution has to stay *after*
+/// `preview::proxy::addressed_to`, which is where the signature is checked.
+/// `org::of_artifact` holds that argument, and `isolation::door` holds the
+/// tests.
 async fn preview_first(
     axum::extract::State(state): axum::extract::State<AppState>,
     request: axum::extract::Request,
@@ -1542,6 +1578,32 @@ fn posters(state: AppState) -> axum::Router {
             ),
         )
         .with_state(state)
+}
+
+/// The signed-hostname door, with nothing behind it, for a test to knock on.
+///
+/// `preview_first` is middleware, so it cannot be called directly —
+/// `axum::middleware::Next` has no public constructor. This is the smallest
+/// router that layers it: a fallback that answers 404 stands in for the rest
+/// of the application, so what a test sees is either what the door served or
+/// the fact that it declined to.
+///
+/// **The real middleware, not a copy of it.** A test that reimplemented the
+/// `match` would pass against a build where `preview_first` had been changed
+/// underneath it, which is the whole of what `isolation::door` is for.
+#[cfg(test)]
+pub(crate) async fn door_for_test(
+    state: AppState,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use tower::ServiceExt as _;
+
+    axum::Router::new()
+        .fallback(|| async { axum::http::StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_fn_with_state(state, preview_first))
+        .oneshot(request)
+        .await
+        .expect("a router is infallible")
 }
 
 /// Liveness and readiness, deliberately outside the API contract.

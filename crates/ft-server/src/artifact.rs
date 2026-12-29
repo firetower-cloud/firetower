@@ -36,6 +36,31 @@ pub async fn serve(state: AppState, artifact: ArtifactId, request: Request) -> R
         return crate::preview::annotations::runtime();
     }
 
+    // **Whose artifact this is, before anything is read as somebody.**
+    //
+    // There is no authenticated caller here and there is not meant to be: the
+    // signature in the hostname is the credential, and `preview_first` has
+    // already checked it against this id. What that leaves is a state keyed to
+    // the *installation's* organisation, because that is the only one a
+    // process with no request in front of it can resolve — so on a multi-tenant
+    // deployment every read below was filtered by `org_isolation` to an
+    // organisation the row is not in, came back `Ok(None)`, and a customer was
+    // told their artifact was gone. See `org::of_artifact`, which carries the
+    // argument for why this one read is unguarded and what order it has to
+    // happen in.
+    let state = match crate::org::of_artifact(state.db.pool(), &artifact).await {
+        Ok(Some(org)) => state.acting_in(&org),
+        // No row with that id anywhere on this installation. The same answer
+        // the read below gives for a version that has gone, and deliberately
+        // the same sentence: which of the two noticed is not the asker's
+        // business.
+        Ok(None) => return gone("That artifact is not here any more."),
+        Err(e) => {
+            tracing::error!("resolving an artifact's organisation: {e:#}");
+            return gone("Firetower could not read that artifact.");
+        }
+    };
+
     let Ok(Some(current)) = state.db.artifact_current(&artifact).await else {
         return gone("That artifact is not here any more.");
     };
@@ -167,6 +192,16 @@ fn asked_for(headers: &axum::http::HeaderMap, tag: &str) -> bool {
 /// interface's own origin rather than the artifact's so that a library of
 /// twenty tiles is twenty images on one connection instead of twenty origins.
 pub async fn serve_poster(state: AppState, artifact: ArtifactId, request: Request) -> Response {
+    // `serve`'s first act, for `serve`'s reason: the poster path is signed
+    // rather than authenticated, so the organisation has to come off the row
+    // the signature names. `artifact_poster` joins `artifacts`, which carries
+    // the policy, so without this a tenant's library drew placeholders for
+    // every tile that had a picture.
+    let Ok(Some(org)) = crate::org::of_artifact(state.db.pool(), &artifact).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let state = state.acting_in(&org);
+
     let Ok(Some((version, png))) = state.db.artifact_poster(&artifact).await else {
         // No picture yet is the ordinary state of a version nothing has
         // rendered, and the client already draws a placeholder for it. 404 so

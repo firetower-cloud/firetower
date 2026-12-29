@@ -44,6 +44,15 @@
 //! says whose organisation the call is acting in. See [`crate::delegate`],
 //! which is its one caller.
 //!
+//! [`of_artifact`] and [`of_session`] are the sixth and seventh, and they are
+//! one source said twice: the **signed hostname**. An artifact and a preview
+//! share a door that has no authenticated caller by design — the name is the
+//! credential — so neither of the five above can answer it, and what the door
+//! did instead was use the process's own state, which is the installation's.
+//! The row the name points at is what says whose it is. The id is inside what
+//! was signed and the signature is checked before either of these is called;
+//! that order is the whole of what makes them safe, and it is argued on each.
+//!
 //! **Who asks, and how often.** [`Home`] is what a component holding an
 //! org-bearing table asks. It answers the `installation` row once and keeps
 //! the answer — a control plane belongs to one organisation for the life of
@@ -351,6 +360,101 @@ pub async fn registered_here(pool: &Pool, id: &str) -> Result<Option<Org>> {
 pub async fn of_host(pool: &Pool, host: &str) -> Result<Option<Org>> {
     let found: Option<(String,)> = sqlx::query_as("SELECT org_id FROM hosts WHERE id = $1")
         .bind(host)
+        .fetch_optional(&pool.unguarded())
+        .await?;
+    Ok(found.map(|(org,)| Org::resolved(org)))
+}
+
+/// The organisation a **signed hostname** turns out to be about: the artifact.
+///
+/// **What this exists for.** An artifact is served at
+/// `<artifact>-<signature>.<domain>`, outside the authentication gate, and
+/// there is no caller to read an organisation off — the hostname *is* the
+/// credential and there is deliberately nobody signed in. So `artifact::serve`
+/// did the only thing available to it and used the process's own state, whose
+/// `Db` is keyed to the **installation's** organisation. On an installation
+/// holding one, right by coincidence; on `cloud.usefiretower.com`, where every
+/// customer is a second organisation, `artifact_current` is filtered by
+/// `org_isolation` to an organisation the row is not in, comes back `Ok(None)`,
+/// and the customer is told their artifact is not here any more. Every
+/// artifact on the deployment but the installation's own.
+///
+/// `None` for an artifact that has been deleted outright, which is the honest
+/// answer and is what the caller turns into the same sentence it already had
+/// for a row it could not find.
+///
+/// ## Unguarded, for [`of_host`]'s reason exactly
+///
+/// `artifacts` carries `org_id` and therefore an `org_isolation` policy, the
+/// policy is set from the pool key, and this row is what *answers* which
+/// organisation that key should be. A guarded read could only ever find
+/// artifacts belonging to the organisation the connection is already set to —
+/// which is the installation's, which is the defect. It is the same
+/// circularity, one table over.
+///
+/// It reads **one column of one row** and returns an organisation, never any
+/// of that organisation's data.
+///
+/// ## What makes it safe, and what would make it unsafe
+///
+/// **The id was inside what was signed, and the signature is checked first.**
+/// `Names::sign_artifact` is an HMAC over `(ARTIFACT_TAG, artifact_id)` and
+/// `Names::resolve` recomputes it from the parsed label and compares in
+/// constant time, so a hostname reaches this function only when the caller
+/// already held a valid 80-bit signature *for this id*. `lib.rs`'s
+/// `preview_first` is the only route here and it has already verified that
+/// before it calls: resolution happens after the credential, never instead of
+/// it. There is therefore no position from which to ask this with an id of
+/// your choosing, and no enumeration to prevent — the same property
+/// [`of_host`] has, reached by a signature rather than by a socket.
+///
+/// **What would make it unsafe**, said plainly because the order is the whole
+/// of it: moving this call above the signature check, or reaching it from any
+/// door that does not verify one. Either turns it into *tell me which
+/// organisation owns artifact X*, asked by anybody, for any id. It is also
+/// why the key that verifies the hostname cannot become per-organisation
+/// without this being revisited — a per-organisation key has to be chosen
+/// before the signature can be checked, which inverts this order. See
+/// `preview::Names::from_vault`.
+pub async fn of_artifact(pool: &Pool, artifact: &ft_core::ArtifactId) -> Result<Option<Org>> {
+    let found: Option<(String,)> = sqlx::query_as("SELECT org_id FROM artifacts WHERE id = $1")
+        .bind(artifact.as_str())
+        .fetch_optional(&pool.unguarded())
+        .await?;
+    // Read back out of the row rather than taken from the argument, for
+    // `of_membership`'s reason: that is what makes the `Org` a thing that was
+    // found rather than a string that was in scope.
+    Ok(found.map(|(org,)| Org::resolved(org)))
+}
+
+/// The same question for the other half of the same door: the **session**
+/// behind a preview hostname.
+///
+/// `<session>-<port>-<signature>.<domain>` is the live-port shape, and it has
+/// [`of_artifact`]'s defect for [`of_artifact`]'s reason: `proxy::serve`
+/// reaches `Db::session`, which is `Scoped` and therefore held to the
+/// installation's organisation, so a tenant's preview answers "that session
+/// has been torn down" for a session that is running.
+///
+/// ## Why the session here, when [`of_host`] deliberately refuses to
+///
+/// `of_host`'s header argues that resolving from a session id would mean
+/// believing the caller about which tenant it is — and it is right, there.
+/// What arrives at `delegate::acting_for` is a `session_id` a worker put in a
+/// frame, chosen freely. What arrives here is a session id that an HMAC over
+/// `(PREVIEW_TAG, session_id, port)` has already been verified against. The
+/// difference is not the table, it is whether anything proved the id, and at
+/// this door something did.
+///
+/// `None` for a session that has been torn down — the ordinary end of a
+/// preview, and the sentence `proxy::serve` already has for it.
+///
+/// Unguarded for the reason one function up: `sessions` carries `org_id`, the
+/// policy is set from the pool key, and this row is what answers what that key
+/// should be.
+pub async fn of_session(pool: &Pool, session: &ft_core::SessionId) -> Result<Option<Org>> {
+    let found: Option<(String,)> = sqlx::query_as("SELECT org_id FROM sessions WHERE id = $1")
+        .bind(session.as_str())
         .fetch_optional(&pool.unguarded())
         .await?;
     Ok(found.map(|(org,)| Org::resolved(org)))
