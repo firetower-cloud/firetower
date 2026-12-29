@@ -258,9 +258,46 @@ MUTATIONS = [
         f"{SERVER}/reached.rs",
         "the query string reaches the record, and with it the session token "
         "`EventSource` and `WebSocket` send as `?t=`",
-        "        .get::<axum::extract::MatchedPath>()\n        .cloned();",
-        "        .get::<axum::extract::MatchedPath>()\n        .cloned();\n"
-        "    let whole = request.uri().to_string();",
+        # **One anchor spanning the capture and the field**, because the
+        # two are twenty lines apart with `next.run` between them and the
+        # request is moved by the second. The first version of this arm
+        # edited only the first half — it added an unused `let whole` and
+        # changed nothing — so the product was untouched, both tests
+        # rightly passed, and it reported MISSED. A broken mutation and a
+        # worthless assertion report identically, which is why a MISSED is
+        # a thing to go and read rather than a thing to believe.
+        "    let method = method_of(request.method());\n"
+        "    let matched = request\n"
+        "        .extensions()\n"
+        "        .get::<axum::extract::MatchedPath>()\n"
+        "        .cloned();\n"
+        "\n"
+        "    let noted = Noted::default();\n"
+        "    request.extensions_mut().insert(noted.clone());\n"
+        "\n"
+        "    let response = next.run(request).await;\n"
+        "\n"
+        "    let note = noted.read();\n"
+        "    tracing::info!(\n"
+        "        target: TARGET,\n"
+        "        method,\n"
+        "        route = matched\n"
+        "            .as_ref()\n"
+        "            .map(axum::extract::MatchedPath::as_str)\n"
+        "            .unwrap_or(NO_ROUTE),",
+        "    let method = method_of(request.method());\n"
+        "    let whole = request.uri().to_string();\n"
+        "\n"
+        "    let noted = Noted::default();\n"
+        "    request.extensions_mut().insert(noted.clone());\n"
+        "\n"
+        "    let response = next.run(request).await;\n"
+        "\n"
+        "    let note = noted.read();\n"
+        "    tracing::info!(\n"
+        "        target: TARGET,\n"
+        "        method,\n"
+        "        route = whole.as_str(),",
         srv(
             "the_route_is_the_template_and_not_the_path_the_caller_sent",
             "nothing_secret_reaches_the_record",
