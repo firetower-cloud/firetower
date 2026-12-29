@@ -876,6 +876,7 @@ async fn an_invited_person_gets_in_with_no_credential_through_anybody_else() {
 
     let inside = crate::api::auth::choose_first_password(
         axum::extract::State(f.state.clone()),
+        Default::default(),
         Json(crate::api::auth::FirstPasswordChoice {
             setup: accepted.setup,
             password: "a-password-nobody-else-knows".into(),

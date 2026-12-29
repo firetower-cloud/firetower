@@ -226,6 +226,7 @@ pub struct NewEmail {
 )]
 pub(super) async fn login(
     State(state): State<AppState>,
+    noted: crate::reached::Noted,
     Json(credentials): Json<Credentials>,
 ) -> ApiResult<Json<SignedIn>> {
     let username = credentials.username.trim().to_string();
@@ -390,6 +391,15 @@ pub(super) async fn login(
     }
 
     let token = state.accounts.open_session(&user.id, home.as_ref()).await?;
+
+    // **The record of who this is**, because the gate could not say. This
+    // path is one of the sixteen `auth::require` returns out of before it
+    // decides who anybody is, so without this line a successful sign-in is
+    // recorded as `principal=-` — and on a `code+password` or Google
+    // installation that is every sign-in there is. See
+    // `reached::Noted::signed_in`, and `tests::every_sign_in_says_who_signed_in`,
+    // which is what stops these five drifting apart.
+    noted.signed_in(&user, home.as_ref());
 
     tracing::info!(user = %user.username, "signed in");
     Ok(Json(SignedIn { token, user }))
@@ -1295,6 +1305,7 @@ pub(super) async fn open_challenge(
 )]
 pub(super) async fn answer_challenge(
     State(state): State<AppState>,
+    noted: crate::reached::Noted,
     Json(answer): Json<CodeAnswer>,
 ) -> ApiResult<Json<SignedIn>> {
     let answered = challenge::answer(&answer.challenge, &answer.code).map_err(|why| {
@@ -1375,6 +1386,15 @@ pub(super) async fn answer_challenge(
         );
     }
     let token = state.accounts.open_session(&who, home.as_ref()).await?;
+
+    // **The record of who this is**, because the gate could not say. This
+    // path is one of the sixteen `auth::require` returns out of before it
+    // decides who anybody is, so without this line a successful sign-in is
+    // recorded as `principal=-` — and on a `code+password` or Google
+    // installation that is every sign-in there is. See
+    // `reached::Noted::signed_in`, and `tests::every_sign_in_says_who_signed_in`,
+    // which is what stops these five drifting apart.
+    noted.signed_in(&user, home.as_ref());
 
     // The password lockout is keyed by username and is a different counter
     // from the challenge's. Somebody who has just signed in should not be
@@ -1814,6 +1834,7 @@ pub(super) async fn answer_first_code(
 )]
 pub(super) async fn choose_first_password(
     State(state): State<AppState>,
+    noted: crate::reached::Noted,
     Json(request): Json<FirstPasswordChoice>,
 ) -> ApiResult<Json<SignedIn>> {
     let there = Reachable::of(&state).await;
@@ -1881,6 +1902,15 @@ pub(super) async fn choose_first_password(
         );
     }
     let token = state.accounts.open_session(&who, home.as_ref()).await?;
+
+    // **The record of who this is**, because the gate could not say. This
+    // path is one of the sixteen `auth::require` returns out of before it
+    // decides who anybody is, so without this line a successful sign-in is
+    // recorded as `principal=-` — and on a `code+password` or Google
+    // installation that is every sign-in there is. See
+    // `reached::Noted::signed_in`, and `tests::every_sign_in_says_who_signed_in`,
+    // which is what stops these five drifting apart.
+    noted.signed_in(&user, home.as_ref());
 
     tracing::info!(user = %user.username, "signed in for the first time");
     Ok(Json(SignedIn { token, user }))
@@ -2414,6 +2444,7 @@ async fn who_to_send_to(state: &AppState, email: &str) -> Option<(ft_core::UserI
 )]
 pub(super) async fn answer_code_signin(
     State(state): State<AppState>,
+    noted: crate::reached::Noted,
     Json(answer): Json<CodeSignInAnswer>,
 ) -> ApiResult<Json<SignedIn>> {
     let there = Reachable::of(&state).await;
@@ -2477,6 +2508,15 @@ pub(super) async fn answer_code_signin(
         );
     }
     let token = state.accounts.open_session(&who, home.as_ref()).await?;
+
+    // **The record of who this is**, because the gate could not say. This
+    // path is one of the sixteen `auth::require` returns out of before it
+    // decides who anybody is, so without this line a successful sign-in is
+    // recorded as `principal=-` — and on a `code+password` or Google
+    // installation that is every sign-in there is. See
+    // `reached::Noted::signed_in`, and `tests::every_sign_in_says_who_signed_in`,
+    // which is what stops these five drifting apart.
+    noted.signed_in(&user, home.as_ref());
 
     tracing::info!(user = %user.username, "signed in with a code");
     Ok(Json(SignedIn { token, user }))
@@ -2709,6 +2749,7 @@ pub(super) async fn google_callback(
 )]
 pub(super) async fn claim_google(
     State(state): State<AppState>,
+    noted: crate::reached::Noted,
     Json(request): Json<GoogleClaim>,
 ) -> ApiResult<Json<SignedIn>> {
     let there = Reachable::of(&state).await;
@@ -2743,6 +2784,15 @@ pub(super) async fn claim_google(
         );
     }
     let token = state.accounts.open_session(&who, home.as_ref()).await?;
+
+    // **The record of who this is**, because the gate could not say. This
+    // path is one of the sixteen `auth::require` returns out of before it
+    // decides who anybody is, so without this line a successful sign-in is
+    // recorded as `principal=-` — and on a `code+password` or Google
+    // installation that is every sign-in there is. See
+    // `reached::Noted::signed_in`, and `tests::every_sign_in_says_who_signed_in`,
+    // which is what stops these five drifting apart.
+    noted.signed_in(&user, home.as_ref());
 
     tracing::info!(user = %user.username, "signed in with Google");
     Ok(Json(SignedIn { token, user }))
@@ -3124,6 +3174,7 @@ mod tests {
         async fn sign_in(&self, username: &str, password: &str) -> ApiResult<SignedIn> {
             login(
                 State(self.state.clone()),
+                Default::default(),
                 Json(Credentials {
                     username: username.into(),
                     password: password.into(),
@@ -3193,6 +3244,7 @@ mod tests {
         async fn choose(&self, setup: &str, password: &str) -> ApiResult<SignedIn> {
             choose_first_password(
                 State(self.state.clone()),
+                Default::default(),
                 Json(FirstPasswordChoice {
                     setup: setup.into(),
                     password: password.into(),
@@ -3206,6 +3258,7 @@ mod tests {
         async fn answer(&self, challenge: &str, code: &str) -> ApiResult<SignedIn> {
             answer_challenge(
                 State(self.state.clone()),
+                Default::default(),
                 Json(CodeAnswer {
                     challenge: challenge.into(),
                     code: code.into(),
@@ -7177,6 +7230,7 @@ mod tests {
     async fn answer_a_code(f: &Fixture, email: &str, code: &str) -> ApiResult<SignedIn> {
         answer_code_signin(
             State(f.state.clone()),
+            Default::default(),
             Json(CodeSignInAnswer {
                 email: email.into(),
                 code: code.into(),

@@ -194,15 +194,24 @@ pub(super) async fn stream(
     upgrade.on_upgrade(move |socket| drive(socket, state, principal, owner))
 }
 
-/// Which door a topic on this socket is, in an access record.
+/// Which door a topic on this socket is, and whether its `id` means
+/// anything.
+///
+/// **Both answers in one `match`, because they are one decision.**
+/// `ClientFrame::Sub::id` "names the session for a per-session topic and is
+/// ignored otherwise" — so on `sessions` it is a string the client may put
+/// anything in and the server never reads. Recording it would be a field
+/// answering a question nobody asked, filled in by whoever is asking, which
+/// is the shape of defect this module keeps finding. `follow_sessions`
+/// takes no id; neither does its record.
 ///
 /// Exhaustive on purpose — no wildcard arm — so a third [`Topic`] does not
-/// quietly inherit one of these two names. The compiler is the guard;
-/// nothing else could be.
-fn door_of(topic: Topic) -> &'static str {
+/// quietly inherit one of these two names or one of these two decisions
+/// about its id. The compiler is the guard; nothing else could be.
+fn door_of(topic: Topic, id: Option<&str>) -> (&'static str, Option<&str>) {
     match topic {
-        Topic::Sessions => crate::reached::door::SOCKET_SESSIONS,
-        Topic::Conversation => crate::reached::door::SOCKET_CONVERSATION,
+        Topic::Sessions => (crate::reached::door::SOCKET_SESSIONS, None),
+        Topic::Conversation => (crate::reached::door::SOCKET_CONVERSATION, id),
     }
 }
 
@@ -237,6 +246,13 @@ async fn drive(socket: WebSocket, state: AppState, who: Principal, owner: String
     });
 
     let _ = out.send(ServerFrame::Ready).await;
+
+    // **What this connection may write to the access record.** On the socket
+    // rather than global, and the argument is in `reached::Allowance`: a
+    // `sub` in a loop was an unbounded number of records from one
+    // authenticated act, which made the facility that preserves evidence of
+    // an incident a way to destroy it.
+    let mut allowance = crate::reached::Allowance::default();
 
     // Keyed by topic and session, so `unsub` can stop exactly one and dropping
     // the map at the end stops them all.
@@ -274,12 +290,8 @@ async fn drive(socket: WebSocket, state: AppState, who: Principal, owner: String
                 // a client asked us to go, and the difference between a tab
                 // reconnecting and somebody sweeping a session's history is
                 // nowhere else.
-                crate::reached::subscribed(
-                    &who,
-                    door_of(topic),
-                    id.as_deref(),
-                    crate::reached::Cursor::from_client(from),
-                );
+                let (door, names) = door_of(topic, id.as_deref());
+                allowance.subscribed(&who, door, names, crate::reached::Cursor::from_client(from));
 
                 let key = (topic, id.clone());
                 // Resubscribing replaces rather than doubles: a reconnect
@@ -318,6 +330,10 @@ async fn drive(socket: WebSocket, state: AppState, who: Principal, owner: String
     // The socket is gone: every pump goes with it.
     drop(running);
     writing.abort();
+
+    // And anything this connection subscribed to past its budget is counted
+    // here, so a flood leaves a number behind rather than a silence.
+    allowance.report(&who);
 }
 
 /// Every session event of this person's, from `from` if they said where.

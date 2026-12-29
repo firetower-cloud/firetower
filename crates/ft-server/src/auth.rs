@@ -743,7 +743,7 @@ impl Caller {
     /// A request that did not come through the gate — a handler called
     /// directly by a test, a tower stack assembled without it — falls back to
     /// the peer, which is what this always was.
-    fn of(extensions: &axum::http::Extensions) -> Self {
+    pub(crate) fn of(extensions: &axum::http::Extensions) -> Self {
         extensions
             .get::<Caller>()
             .copied()

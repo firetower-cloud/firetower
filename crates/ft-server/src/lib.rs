@@ -1424,7 +1424,17 @@ fn build_router(
         // above: the shell has to load before it can present the token, and
         // there is nothing in it worth protecting — every byte it shows comes
         // from an API call that is protected.
-        app = app.fallback(web::serve);
+        //
+        // **Wrapped, so that probing for routes this deployment does not have
+        // leaves a record.** Everything unmatched arrives here rather than at
+        // the API router, so `/api/v1/admin/secrets` produced nothing at all
+        // until this — and that is the request an incident most wants to
+        // count. `reached::probe` records `/api/` and leaves the web
+        // application alone; it changes no response. See its header for why
+        // it names an address and not a person.
+        app = app.fallback_service(
+            axum::routing::any(web::serve).layer(axum::middleware::from_fn(reached::probe)),
+        );
     }
 
     app = app.layer(cors(dev));
