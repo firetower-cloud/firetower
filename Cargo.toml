@@ -189,7 +189,7 @@ strip = true
 # lays the LINKEDIT string pool straight after the 4-byte indirect symbol
 # table with no padding, so when that table has an odd entry count the pool
 # lands 4-byte aligned. Apple's linker never emits that; dyld used to tolerate
-# it, and the dyld on current macOS does not:
+# it, and the dyld on macOS 27 does not:
 #
 #   error: .../target/release/deps/libsqlx_macros-770e63f365438c84.dylib:
 #   dlopen(...): (mis-aligned LINKEDIT string pool, fileOffset=0x009D0474)
@@ -201,7 +201,8 @@ strip = true
 # rust-lang/rust#157750, fixed in 1.97 by way of llvm/llvm-project#203678. We
 # pin 1.90 in `rust-toolchain.toml`, so until that pin moves past 1.97 the way
 # out is to not strip the host half. Nothing we publish changes: these objects
-# exist only inside `target/release/deps` on the machine doing the build.
+# exist only inside `target/release/deps` on the machine doing the build, and
+# the binaries that leave it are stripped exactly as before.
 [profile.release.build-override]
 strip = "none"
 

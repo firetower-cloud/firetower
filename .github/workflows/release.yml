@@ -259,9 +259,9 @@ jobs:
       # by those host `.dylib`s, and on Apple targets rustc strips by
       # rewriting the image with its bundled `rust-objcopy`, which through
       # 1.96 can leave the LINKEDIT string pool 4-byte aligned — 0x9D0474 is
-      # 4 mod 8. dyld used to load such an image and the one on the macOS
-      # `depot-macos-latest` moved to between v0.93.0 (23 December, green)
-      # and v0.94.0 (26 December) does not. `Cargo.toml` now holds
+      # 4 mod 8. dyld used to load such an image; the dyld on macOS 27, which
+      # is what `depot-macos-latest` became between v0.93.0 (23 December,
+      # green) and v0.94.0 (26 December), does not. `Cargo.toml` now holds
       # `[profile.release.build-override] strip = "none"`, which takes the
       # strip off the host half and leaves the shipped binary stripped as
       # before; the comment there has the detail and the upstream issue.
