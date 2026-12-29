@@ -152,6 +152,15 @@ jobs:
   # access and is moved by `promote.yml` alone — see the `worker` job there,
   # and #459 for why a pointer meaning "newest" became wrong the moment there
   # were two channels.
+  #
+  # **This job can be run without cutting a release**, which is what the
+  # macOS breakage below cost 13 releases for want of. `worker-build.yml`
+  # reads this job's matrix and its `build` step and runs them on dispatch,
+  # weekly, and on a pull request touching `Cargo.toml` or
+  # `rust-toolchain.toml`. It reads them rather than copying them, so
+  # renaming this job or that step fails it with a message saying so.
+  # Nothing there publishes anything; `worker-release` and `worker-complete`
+  # below are still the only things that decide what a release carries.
   worker:
     needs: please
     if: needs.please.outputs.released == 'true'

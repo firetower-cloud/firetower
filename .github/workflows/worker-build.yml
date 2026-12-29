@@ -1,0 +1,132 @@
+# **The `worker` job in `release.yml`, run without cutting a release.**
+#
+# That job only runs when release-please merges, so a break in it is invisible
+# until the release it breaks. Both macOS legs failed on 26 jobs across 13
+# releases before anybody noticed, and firetower-v0.94.0 through v0.95.2 were
+# cut with no worker tarball for *any* platform — a Mac that did not compile
+# took Linux off the release with it. Four days in which no customer could put
+# a worker on a machine.
+#
+# The fix for that break is `[profile.release.build-override] strip = "none"`
+# in `Cargo.toml`, and what protected it afterwards was a comment. This is the
+# assertion behind the comment.
+#
+# ## Two guards, and this is the slower half
+#
+# `crates/ft-cli/tests/release_profile.rs` asserts the stanza is *there*, on
+# every pull request that touches `Cargo.toml`, for nothing, on Linux, inside
+# a suite that already runs. That is what makes somebody who deletes it find
+# out on their own pull request rather than at the next release.
+#
+# This proves the stanza still *works*, and that the rest of the job does
+# too — a toolchain bump, a new proc macro, a runner image moving to macOS 28.
+# A string match cannot see any of that; only a real Apple build can.
+#
+# ## Why it is not on every pull request
+#
+# The failure it guards against is rare and catastrophic rather than frequent,
+# so it is dispatchable, weekly, and on changes to the two files whose edit can
+# bring it back — the manifest holding the stanza and the toolchain pin the
+# stanza's own comment names as the condition for removing it. A macOS runner
+# on every pull request would be paying continuously for a fault that has
+# happened once.
+#
+# ## It reads the matrix rather than keeping one
+#
+# `worker-shapes.py` takes the shapes and the build command out of the `worker`
+# job itself. A second copy of the matrix would drift, and a guard that builds
+# something other than what ships is a check that passes while checking
+# nothing. If the job is renamed or its `build` step is, this fails saying so
+# rather than quietly proving something else.
+#
+# Nothing here publishes. `worker-release` and `worker-complete` are what
+# decide whether a release has a worker in it, and this changes neither.
+name: worker build
+
+on:
+  # By hand, against any branch or tag — the entry point the follow-up asked
+  # for. Use it before merging anything that touches the release profile.
+  workflow_dispatch:
+  # Weekly, so a break that arrives from outside the repository — a runner
+  # image, a toolchain — is found within a week rather than at a release.
+  # Early Monday UTC: a working week to fix it in.
+  schedule:
+    - cron: "17 5 * * 1"
+  # And on the two files that can reintroduce this specific fault. Not
+  # `crates/**` and not `Cargo.lock`: those change constantly, and the thing
+  # being protected is a four-line stanza and the pin its comment turns on.
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - ".github/workflows/worker-build.yml"
+      - ".github/scripts/worker-shapes.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The shapes a release builds, read off the job that builds them.
+  shapes:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.read.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - id: read
+        run: python3 .github/scripts/worker-shapes.py --matrix >> "$GITHUB_OUTPUT"
+      - run: echo '${{ steps.read.outputs.matrix }}'
+
+  build:
+    needs: shapes
+    # `fail-fast: false` for `release.yml`'s reason: one shape failing must not
+    # hide whether the others still build. Finding out that only x86_64 Darwin
+    # is broken is a different morning from finding out that something is.
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.shapes.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      # To the toolchain rust-toolchain.toml names, which is the one cargo
+      # will use — the action only knows about the one it installed.
+      - run: rustup target add ${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # A key of its own. Sharing `worker-${{ matrix.target }}` with the
+      # release job would let this workflow's cache decide what a release
+      # builds from, which is a larger blast radius than this is worth.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: worker-build-${{ matrix.target }}
+
+      # **Written out and then run**, rather than interpolated into this
+      # `run:`. What executes is then the command that was read out of
+      # `release.yml` — not a copy of it that a reviewer has to compare by
+      # eye — and `set -x` puts it in the log either way.
+      - name: the build a release runs
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          python3 .github/scripts/worker-shapes.py --build > "$RUNNER_TEMP/build.sh"
+          sh "$RUNNER_TEMP/build.sh"
+
+      # It compiled; it also has to be a binary. `--version` only on a leg
+      # whose target the runner can execute — a cross-built x86_64 binary on
+      # an arm runner is Rosetta's business and not this guard's.
+      - name: and it is a worker
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          built="target/$TARGET/release/firetower-worker"
+          test -x "$built" || { echo "$built is not there" >&2; exit 1; }
+          case "$TARGET" in
+            "$(rustc -vV | sed -n 's/^host: //p')") "$built" --version ;;
+            *) echo "cross-built for $TARGET; not run here" ;;
+          esac
