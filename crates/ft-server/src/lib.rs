@@ -994,8 +994,19 @@ pub async fn run(config: Config) -> Result<()> {
 ///
 /// **Which organisation each machine is dialled as** comes from that
 /// machine's own row, through [`org::of_host`] — the same function a tool
-/// call arriving off the machine's socket resolves its organisation with. So
-/// the thing that connects a machine and the thing that serves its agent
+/// call arriving off the machine's socket resolves its organisation with.
+///
+/// That is the vault half, and it is only half. The other half is
+/// [`Fleet::supervise`], which resolves the same row through the same
+/// function and keys the supervisor's whole fleet — database handle and
+/// vault — to the answer, so the writes the connection makes land in the
+/// machine's organisation rather than in whichever one the caller's fleet
+/// happened to carry. **Both halves had to move**; an earlier revision of
+/// this function moved only the vault and claimed the agreement below on
+/// the strength of it, which was not true and is written up on `supervise`.
+///
+/// With both of them keyed from the same row through the same function, the
+/// thing that connects a machine and the thing that serves its agent now do
 /// agree about whose machine it is, rather than agreeing by coincidence on
 /// an installation that holds one organisation.
 ///
@@ -1842,6 +1853,195 @@ mod tests {
             "start-up read the installation's own ssh key to dial a machine \
              next door, which is the key that machine will refuse"
         );
+    }
+
+    /// **The machine next door answers, and the control plane believes
+    /// it.**
+    ///
+    /// This is the assertion the two above stop one step short of. They ask
+    /// whether start-up *started* a supervisor, and a supervisor that starts,
+    /// dials, completes the handshake and then throws the connection away
+    /// passes both of them while the machine is as unusable as it was before.
+    ///
+    /// **What that looked like.** `Fleet::as_org` moves only `db`
+    /// (`..self.clone()`), and nothing keyed the supervisor's handle to the
+    /// machine's organisation at all — so every write the connection makes
+    /// ran on the installation's. `mark_host_online` is an `UPDATE … WHERE id
+    /// = $6`: the `org_isolation` policy hid the row, it matched nothing,
+    /// and it reported success. The next statement, `last_seq`, is a
+    /// `fetch_one` against the same hidden row, so it errored, the connection
+    /// was torn down, and the machine was left `Unreachable` with no
+    /// diagnosis — because `record_diagnosis` is the same shape and was
+    /// swallowed too.
+    ///
+    /// So the assertion has to be the state of the row, read from outside
+    /// the policy that was hiding it. A real worker over an in-memory pipe —
+    /// `forward::testing::worker` runs the actual `ft_worker` tunnel — so the
+    /// handshake it completes is the one production completes.
+    #[tokio::test]
+    async fn a_machine_next_door_that_answers_comes_up_online() {
+        let (db, _owner) = Db::open_for_test_owned().await.unwrap();
+        let (their_org, next_door) = a_machine_next_door(&db, ft_core::SshKey::Default).await;
+
+        let installation = db.scoped().await.unwrap().org().clone();
+        let (fleet, _vault) = as_start_up_holds_it(&db, &installation);
+
+        fleet
+            .supervise(next_door.clone(), forward::testing::worker())
+            .await;
+
+        // **Read outside the guard**, because the guard is what hid it: a
+        // `Db::host_by_id` on the process's handle answers `None` here
+        // whether the machine came up or not, so it cannot tell the two
+        // apart.
+        let plain = db.pool().unguarded();
+        let state = poll_until(|| async {
+            sqlx::query_scalar::<_, String>("SELECT state FROM hosts WHERE id = $1")
+                .bind(next_door.as_str())
+                .fetch_one(&plain)
+                .await
+                .ok()
+                .filter(|s| s != "Unreachable")
+        })
+        .await;
+
+        assert_eq!(
+            state.as_deref(),
+            Some("Online"),
+            "the worker next door answered and the control plane did not record \
+             it. Its writes ran in the installation's organisation, where the \
+             policy hides that row, so the machine stays unusable however many \
+             times it is dialled"
+        );
+
+        // And the organisation is untouched by the fix: the row is still
+        // filed next door, not moved to the installation's.
+        let filed: String = sqlx::query_scalar("SELECT org_id FROM hosts WHERE id = $1")
+            .bind(next_door.as_str())
+            .fetch_one(&plain)
+            .await
+            .unwrap();
+        assert_eq!(filed, their_org.as_str());
+    }
+
+    /// The same machine, here rather than next door, and the control for
+    /// the test above.
+    ///
+    /// Without it, a fixture whose in-memory worker never completed a
+    /// handshake at all would look exactly like the organisation bug —
+    /// `None` either way — and the assertion next door would be measuring a
+    /// broken harness. This one is green before the fix as well as after,
+    /// which is the whole point of it: the only thing that differs between
+    /// the two tests is which organisation the machine is filed in.
+    #[tokio::test]
+    async fn a_machine_here_that_answers_comes_up_online() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let here = db.ensure_test_host("fire-here", &owner).await.unwrap();
+
+        let installation = db.scoped().await.unwrap().org().clone();
+        let (fleet, _vault) = as_start_up_holds_it(&db, &installation);
+
+        fleet
+            .supervise(here.id.clone(), forward::testing::worker())
+            .await;
+
+        let plain = db.pool().unguarded();
+        let state = poll_until(|| async {
+            sqlx::query_scalar::<_, String>("SELECT state FROM hosts WHERE id = $1")
+                .bind(here.id.as_str())
+                .fetch_one(&plain)
+                .await
+                .ok()
+                .filter(|s| s != "Unreachable")
+        })
+        .await;
+
+        assert_eq!(
+            state.as_deref(),
+            Some("Online"),
+            "a machine in the installation's own organisation did not come up, \
+             so the harness is what is broken and nothing next door is being \
+             measured"
+        );
+    }
+
+    /// **A host write the policy swallows says so.**
+    ///
+    /// The failure mode was as bad as the bug and is why it went unnoticed
+    /// for a release: `mark_host_online` is `UPDATE hosts SET … WHERE id =
+    /// $6`, so a handle keyed to the wrong organisation does not get an
+    /// error — the policy hides the row, nothing matches, and `execute`
+    /// reports success. The machine was dialled, answered, `worker online`
+    /// went in the log, and the row stayed `Unreachable` with no diagnosis,
+    /// because `record_diagnosis` was swallowed the same way. There was
+    /// nothing anywhere to find it by.
+    ///
+    /// The message has to name the organisation the statement acted in.
+    /// Without it, "changed no rows" reads as a machine somebody removed and
+    /// sends an operator to look at the wrong thing.
+    #[tokio::test]
+    async fn a_host_write_that_the_policy_swallows_is_not_silent() {
+        let (db, _owner) = Db::open_for_test_owned().await.unwrap();
+        let (their_org, next_door) = a_machine_next_door(&db, ft_core::SshKey::Default).await;
+        let installation = db.org().await.unwrap();
+
+        // `db` is the process's handle, which is the installation's — which
+        // is exactly what a supervisor used to run on.
+        let refused = db
+            .mark_host_online(
+                &next_door,
+                "0.97.2",
+                4,
+                8192,
+                &ft_core::DockerState::absent(),
+            )
+            .await
+            .expect_err("a write the policy hid reported success");
+
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains(next_door.as_str()),
+            "the message does not name the machine: {said}"
+        );
+        assert!(
+            said.contains(&installation),
+            "the message does not name the organisation it acted in, which is \
+             the one fact that tells a hidden row from a removed machine: {said}"
+        );
+
+        // And the same handle keyed to where the machine actually is writes
+        // it, so what is being asserted is the organisation and not some
+        // other reason the row would not take an update.
+        db.as_org(their_org)
+            .mark_host_online(
+                &next_door,
+                "0.97.2",
+                4,
+                8192,
+                &ft_core::DockerState::absent(),
+            )
+            .await
+            .expect("the machine's own organisation can write its own machine");
+    }
+
+    /// Ask until it answers or the patience runs out.
+    ///
+    /// A connection crosses two tasks — `supervise` returns when the first
+    /// attempt has *reported*, and the handshake's writes land on the
+    /// supervisor's own task — so the row is a moment behind the call.
+    /// Bounded so a build where it never lands fails rather than hangs.
+    async fn poll_until<T, F, Fut>(mut ask: F) -> Option<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Option<T>>,
+    {
+        for _ in 0..100 {
+            if let Some(got) = ask().await {
+                return Some(got);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        None
     }
 
     /// **And a self-hoster sees exactly what they saw before.**
