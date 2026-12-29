@@ -3080,6 +3080,19 @@ fn a_published_migration_is_never_edited() {
             "c1fdba3097c27667deafb4ed67e9719c7c65521c58566dbd89ab817e2ccd87bb\
              c0ea66aa774bac365b749b4a34d5a41c",
         ),
+        // **0.97.6, which gave `connector_tools` an organisation.** The
+        // cached tool list a connector advertises gained `org_id`, a
+        // foreign key and the `org_isolation` policy, so that the read
+        // behind `GET /api/v1/connectors/{id}/tools` answers only for a
+        // bundle the caller may see. Written against 0.97.5 and carried
+        // out by the next release, which is the ordinary case this list's
+        // note describes rather than anything unusual about the file.
+        (
+            20261229120000,
+            "firetower-v0.97.6",
+            "0f61cef1af89b97c0f0ce4903bd4fa6580a3a79f92f3c4ccb93b18df71ec47a7\
+             5b63a465ef2f339af3879bacbef84933",
+        ),
     ];
 
     /// The programme's migrations that have **not** shipped, and so are still
@@ -3132,18 +3145,17 @@ fn a_published_migration_is_never_edited() {
     // carried by a release. It moves to `PUBLISHED` with its checksum and
     // the tag that ships it — by whoever merges that release, which is the
     // arrangement the note above argues for.
-    const UNPUBLISHED: &[(i64, &str)] = &[
-        // The repair for grants, directories and invitations naming a
-        // principal next door. Written against 0.92.1 and not yet carried by
-        // a release; it moves to `PUBLISHED` with its checksum and the tag
-        // that ships it, by whoever merges that release.
-        //
-        // `connector_tools` gaining an organisation, written against 0.97.5
-        // and not yet carried by a release. Same arrangement: it moves to
-        // `PUBLISHED` with its checksum and the tag that ships it, by
-        // whoever merges that release.
-        (20261229120000, "0.97.5"),
-    ];
+    //
+    // **Empty is the ordinary state between releases, not a list that was
+    // lost.** Everything in the programme has shipped and is pinned above.
+    // A migration merged from here on goes in here with the `version.txt`
+    // it was written against, and moves across when a release carries it.
+    //
+    // The two comments that used to sit here described
+    // `20261223120000` and `20261229120000`, both of which are now in
+    // `PUBLISHED` — a note for an entry that has moved reads as an entry,
+    // which is the way this list rots.
+    const UNPUBLISHED: &[(i64, &str)] = &[];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
     // is the released version — `0.76.0` beside the tag `firetower-v0.76.0`.
