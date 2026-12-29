@@ -1659,8 +1659,23 @@ impl Db {
     /// **So zero rows is an error, and it names the organisation the
     /// statement ran in** — that is the one fact that tells a policy hiding
     /// the row from a machine somebody removed, and without it the message
-    /// would send an operator to look at the wrong thing. It is an operator's
-    /// line, in a log or a supervisor's retry, and reaches no interface.
+    /// would send an operator to look at the wrong thing.
+    ///
+    /// **It can reach an interface, and this sentence used to say it could
+    /// not.** That was true of the three host-state writes, whose only
+    /// callers are the connection path. [`Db::record_presence`] joined them
+    /// and is also called from `api::agents` and `api::hosts` behind `?`, so
+    /// the text can come back as an `ErrorCode::Internal` body.
+    ///
+    /// Left as an operator's line anyway, and the narrow case is why. Those
+    /// handlers resolve the machine through [`Db::host_by_id`] on the
+    /// request's own scoped handle, so a machine in another organisation is
+    /// `None` and they answer `404` before reaching this — the
+    /// cross-organisation case, the one this exists for, cannot get here
+    /// from HTTP at all. What can is a machine removed between that read and
+    /// this write, where the organisation named is the caller's own and is
+    /// an opaque id. Rewording it for a browser would cost the organisation
+    /// and the policy, which are what the outage went a release without.
     async fn host_write_landed(&self, rows: u64, id: &HostId, what: &str) -> Result<()> {
         if rows > 0 {
             return Ok(());

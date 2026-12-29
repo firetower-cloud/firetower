@@ -36,8 +36,16 @@
 # `worker-shapes.py` takes the shapes and the build command out of the `worker`
 # job itself. A second copy of the matrix would drift, and a guard that builds
 # something other than what ships is a check that passes while checking
-# nothing. If the job is renamed or its `build` step is, this fails saying so
-# rather than quietly proving something else.
+# nothing.
+#
+# **What it refuses is asserted, not described.** Renaming the job, renaming
+# its `build` step, putting an `env:` or a `working-directory:` on that step,
+# or adding an axis or an `exclude` beside `include` all fail saying which —
+# and `worker-shapes.test.mjs` holds each of those to exiting non-zero, to
+# annotating, and to writing nothing a build leg could act on. The last four
+# used to be read and silently dropped, so this built a different thing from
+# the release and reported success. `pipeline.yml` runs that file on every
+# change to `.github/scripts/**` or to `release.yml`.
 #
 # **It reads them once, in `read`, on Linux.** The first version ran the script
 # on every leg, which put `import yaml` on `depot-macos-latest` — where there
@@ -65,13 +73,22 @@ on:
   # Early Monday UTC: a working week to fix it in.
   schedule:
     - cron: "17 5 * * 1"
-  # And on the two files that can reintroduce this specific fault. Not
+  # And on the files that can reintroduce this specific fault. Not
   # `crates/**` and not `Cargo.lock`: those change constantly, and the thing
-  # being protected is a four-line stanza and the pin its comment turns on.
+  # being protected is a four-line stanza, the pin its comment turns on, and
+  # the release job this reads.
+  #
+  # **`release.yml` was missing from this list and that made the header
+  # above a lie.** It says renaming the `worker` job or its `build` step
+  # "fails saying so". It could not: the rename merged green and the alarm
+  # arrived at the next Monday cron. A guard whose stated property is not
+  # enforced is the defect this pull request is about, sitting in the pull
+  # request about it.
   pull_request:
     paths:
       - "Cargo.toml"
       - "rust-toolchain.toml"
+      - ".github/workflows/release.yml"
       - ".github/workflows/worker-build.yml"
       - ".github/scripts/worker-shapes.py"
 

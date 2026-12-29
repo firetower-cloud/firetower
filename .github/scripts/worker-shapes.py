@@ -67,7 +67,8 @@ def job_of(workflow: dict) -> dict:
 
 
 def matrix_of(job: dict) -> str:
-    shapes = job.get("strategy", {}).get("matrix", {}).get("include")
+    matrix = job.get("strategy", {}).get("matrix", {})
+    shapes = matrix.get("include")
     if not shapes:
         give_up(
             f"`{JOB}` in {WORKFLOW} has no `strategy.matrix.include`",
@@ -75,6 +76,24 @@ def matrix_of(job: dict) -> str:
             "or the job stopped being a matrix. Both have to be taught here. "
             "Nothing is wrong with the macOS worker build; this guard could "
             "not find the shapes to run.",
+        )
+    # **Anything else in the matrix is refused rather than ignored.** An axis
+    # beside `include` multiplies the shapes, and `exclude` removes some; both
+    # were silently dropped, so this built a *different* set from the release
+    # and said it had built the same one. Honouring them would mean
+    # reimplementing GitHub's expansion, whose include-merging rules are
+    # subtle enough that getting them slightly wrong is the same defect again
+    # and harder to see. Refusing cannot be silently wrong.
+    beside = sorted(k for k in matrix if k != "include")
+    if beside:
+        give_up(
+            f"`{JOB}`'s matrix has more in it than `include`",
+            f"It also has: {', '.join(beside)}. An axis beside `include` "
+            f"multiplies the shapes and `exclude` removes some, so building "
+            f"`include` alone would build a different set from the release "
+            f"and report success. Teach this to expand them, or keep the "
+            f"matrix to `include`. Nothing is wrong with the macOS worker "
+            f"build.",
         )
     # The shapes carry an `asset` naming the tarball a release uploads.
     # Nothing here uploads one, and leaving it in would put a filename in
@@ -84,17 +103,37 @@ def matrix_of(job: dict) -> str:
 
 
 def build_of(job: dict) -> str:
-    command = next(
-        (s.get("run") for s in job.get("steps", []) if s.get("name") == STEP),
+    step = next(
+        (s for s in job.get("steps", []) if s.get("name") == STEP),
         None,
     )
-    if not command:
+    if step is None or not step.get("run"):
         give_up(
             f"`{JOB}` in {WORKFLOW} has no step named `{STEP}`",
             "That step is the command this has to run, and building something "
             "else would prove something else. Nothing is wrong with the macOS "
             "worker build; this guard could not find the command to run.",
         )
+    # **Everything on the step that changes what the command does is refused
+    # rather than ignored**, for the matrix's reason and one more. `env:` and
+    # `working-directory:` were read off the step and dropped, so a release
+    # that built with a `RUSTFLAGS` or from a subdirectory would be guarded by
+    # a build that did neither — passing, and proving nothing about what
+    # ships. Rendering them back into shell is where a guard acquires its own
+    # quoting bugs, and a guard that is subtly wrong while green is the thing
+    # this whole branch exists to stop. So: a sentence telling the next person
+    # what to teach it, and a matrix that skips until they do.
+    for key in ("env", "working-directory", "shell", "if", "continue-on-error"):
+        if key in step:
+            give_up(
+                f"`{JOB}`'s `{STEP}` step carries `{key}`, which this drops",
+                f"It is `{key}: {step[key]!r}`, and running the command "
+                f"without it would build something other than what a release "
+                f"builds while reporting success. Teach this to carry it, or "
+                f"move it off the step. Nothing is wrong with the macOS "
+                f"worker build.",
+            )
+    command = step["run"]
     for expression, shell in TRANSLATES.items():
         command = command.replace(expression, shell)
     if "${{" in command:
@@ -104,7 +143,8 @@ def build_of(job: dict) -> str:
             f"release:\n\n    {command.strip()}\n\nTeach it, in TRANSLATES, or "
             f"give the command a form that needs no context. Guessing would "
             f"run something other than what a release runs, which is the one "
-            f"thing this must not do.",
+            f"thing this must not do. Nothing is wrong with the macOS worker "
+            f"build.",
         )
     return command.strip()
 
