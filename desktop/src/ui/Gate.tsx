@@ -385,11 +385,49 @@ export function Gate({
    * nobody arrives by guessing the address.
    *
    * **And it opens nothing the server has not.** `/schedules/<id>/runs` and
-   * `/schedule-runs` are still refused, and the history panel says so
-   * rather than drawing an empty list — see `ScheduleDetail`'s `History`.
-   * Widening this prefix does not widen the paywall: the routes are the
-   * server's decision and this is only which screen is drawn over them. */
-  const seeingSchedulesWhileUnpaid = path.startsWith("/schedules");
+   * `/schedule-runs` are still refused, and both panels built on them say so
+   * rather than drawing an empty list — `ScheduleDetail`'s `History` and
+   * `SchedulesPage`'s `AllRuns`. Widening this prefix does not widen the
+   * paywall: the routes are the server's decision and this is only which
+   * screen is drawn over them.
+   *
+   * ## `/schedules/runs` is inside this, deliberately
+   *
+   * It is the one face of this screen whose whole content comes from a
+   * refused read, so *do not open a screen we cannot populate* is a real
+   * argument for leaving it out. It was not taken, for three reasons:
+   *
+   * **The panel had to be fixed either way.** `AllRuns` drew *Nothing has
+   * run yet.* for every failed read, which it has been doing for paying
+   * customers since it was written — a 500 or a dropped connection says it
+   * too. So the blank face is not a consequence of opening this address,
+   * and keeping the address shut would have left the defect in place for
+   * everybody else.
+   *
+   * **These are one screen, not three.** `Routes` matches `/schedules`,
+   * `/schedules/runs` and `/schedules/<id>` to a single `SchedulesPage`
+   * with three faces, and the control that moves between the first two is
+   * on the screen itself. A prefix that admitted two of the three would
+   * mean a tab on a page somebody is permitted to be on throws them onto a
+   * payment form — which is a worse answer to the same question, and a
+   * half-open door of exactly the kind this programme keeps paying for.
+   *
+   * **The decision was about schedules and this face is not one.** True,
+   * and it is why the face is *answered* rather than populated: it says the
+   * organisation has no subscription and shows nothing. What the decision
+   * refuses is the data, and the data is still refused — by the server,
+   * which is the only thing that can refuse it. */
+  /* **The path, or a path under it — not the prefix.** `startsWith` was
+     what this read, and the comment beside it claimed `/schedulesomething`
+     could not be reached while nothing ran that case. It could. Nothing was
+     permitted by it — the router matches the same prefix and the server's
+     allowlist is a separate decision — but a false sentence inside a change
+     about exactly this distinction is the thing that has cost this
+     repository days. `a_selling_route_for_one_organisation` writes its own
+     version of this down one file over, and it is the same mistake it
+     documents. */
+  const seeingSchedulesWhileUnpaid =
+    path === "/schedules" || path.startsWith("/schedules/");
 
   if (
     ready &&

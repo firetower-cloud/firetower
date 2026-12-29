@@ -23,6 +23,7 @@ import { Section } from "~/ui/config/bits";
 import { ContextMenu, useMenu, type MenuItem } from "~/ui/ContextMenu";
 import { useConfirm } from "~/ui/Confirm";
 import { navigate } from "~/shims/next-navigation";
+import { why } from "~/data";
 import {
   useListSchedules,
   useAllRuns,
@@ -449,7 +450,41 @@ function AllRuns() {
               </div>
             </section>
           ))}
-        {runs.length === 0 && <p className="note">Nothing has run yet.</p>}
+        {/**
+          * **A refused read is not an empty history**, which is the same
+          * defect this screen's detail panel had and is fixed the same way.
+          *
+          * `runs` is `feed.data ?? []`, so every way the read can fail
+          * arrived here as zero rows and drew *Nothing has run yet.* — a
+          * positive claim about a fleet whose history nobody had been able
+          * to ask about. A 500, a dropped connection and a revoked session
+          * all said it.
+          *
+          * It is routine for an unpaid organisation, because `Gate` now
+          * lets that administrator onto this screen while `/schedule-runs`
+          * stays refused — but the branch is on *the read failed* rather
+          * than on the status, because every other cause was already here
+          * and was already lying to paying customers.
+          *
+          * **Not `Section`'s own `trouble`**, which is the house mechanism
+          * and is the wrong one here: it draws *That did not load* over a
+          * **Try again** button, and a subscription refusal is neither a
+          * load failure nor a thing retrying can fix. Telling somebody to
+          * press a button that cannot work is a second falsehood replacing
+          * the first.
+          *
+          * **The words are the server's own**, through `why`, for the
+          * reason the detail panel takes them: there is one refusal on this
+          * path and a second phrasing of it is how a customer comes to
+          * believe two screens disagree about whether they have paid.
+          */}
+        {feed.isError ? (
+          <p className="note" data-testid="all-runs-unreadable">
+            {why(feed.error)}
+          </p>
+        ) : (
+          runs.length === 0 && <p className="note">Nothing has run yet.</p>
+        )}
       </Section>
     </div>
   );

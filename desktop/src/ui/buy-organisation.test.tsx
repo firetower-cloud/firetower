@@ -2118,7 +2118,20 @@ describe("an organisation that was never paid for", () => {
    * match, and `/sessions` cannot be reached by relaxing the branch.
    */
   it("still draws the buy flow everywhere else", async () => {
-    for (const where of ["#/", "#/sessions/abc", "#/configuration/machines", "#/projects"]) {
+    for (const where of [
+      "#/",
+      "#/sessions/abc",
+      "#/configuration/machines",
+      "#/projects",
+      /* **The neighbour that shares the first ten letters.** This case was
+         claimed in a comment here and never run, and when QA ran it it
+         failed: the term was `startsWith("/schedules")`, which this
+         satisfies. Nothing was permitted by it — `Routes` matches the same
+         prefix and the server's allowlist is a separate decision — but a
+         sentence asserting a distinction that nothing checked is the shape
+         this whole change is about. */
+      "#/schedulesomething",
+    ]) {
       const html = await at(where, { orgs: [ACME], mustSubscribe: true });
       expect(html, `${where} escaped the paywall`).toContain('data-step="2"');
     }
