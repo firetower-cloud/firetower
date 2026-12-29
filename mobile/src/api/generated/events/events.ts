@@ -190,6 +190,11 @@ export const getStreamEventsUrl = () => {
  * carries its sequence number as the SSE id, so a client that drops picks up
  * exactly where it left off via `Last-Event-ID` — the resume cursor is the
  * platform's problem, not ours.
+ *
+ * Carries the sessions you can see in the organisation you are acting in:
+ * your own, and any filed where you hold at least a viewer grant. The same
+ * set `GET /api/v1/events` replays, so a client resuming from
+ * `Last-Event-ID` is shown the feed it dropped.
  * @summary The live feed.
  */
 export const streamEvents = async ( options?: Parameters<typeof http>[1]): Promise<void> => {
