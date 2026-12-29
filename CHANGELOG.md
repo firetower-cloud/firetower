@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.98.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.6...firetower-v0.98.0) (2026-12-29)
+
+
+### Features
+
+* **server:** an access record that says who reached what, at the level that ships ([#837](https://github.com/firetower-cloud/firetower/issues/837)) ([61a0a21](https://github.com/firetower-cloud/firetower/commit/61a0a213a4cf439421801689a13f07821628b1a1))
+
 ## [0.97.6](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.5...firetower-v0.97.6) (2026-12-29)
 
 
