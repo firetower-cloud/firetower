@@ -1,17 +1,36 @@
-# The desktop app on every pull request that touches it, built where each
-# installer can be built: the .dmg on macOS, the .exe and .msi on Windows, the
-# .deb and the AppImage on Linux.
-# Types, tests and lints first, then the unsigned installers as artifacts on
-# the run, so a branch can be tried before it is merged. No secrets, so it is
-# safe for a pull request from a fork; the release workflow adds signing
-# behind a protected environment.
+# The web application under `desktop/src` on every pull request that touches
+# it: types and tests.
 #
-# **Both Linux packages are still built here, and only the AppImage is
-# released.** The release carries one Linux download so that it can update
-# itself; this one is for trying a branch, where a `.deb` costs nothing and is
-# the easier thing to install on a machine you already administer.
+# **No installer is built here any more, and none is built anywhere.** The
+# Tauri shell under `desktop/src-tauri` stays in the repository, and nothing in
+# CI compiles it, signs it or publishes it — `desktop-release.yml` is gone and
+# so is the `tauri-action` leg that used to run below.
 #
-# Run it by hand:  gh workflow run desktop.yml   then   gh run download
+# **The installers worked for a long time and then stopped dead; they did not
+# fade out.** Of 87 `desktop-v*` releases the oldest 59 all carried
+# installers, with no gaps, and the 28 most recent carry none. The last upload
+# was on 14 December 2026, onto `desktop-v0.52.0`. Two days later
+# `desktop-v0.53.0` reached the signing jobs and stopped at the `release`
+# environment's manual approval, which nobody gave — that run is still sitting
+# there unapproved. `desktop-release.yml` held a `desktop-release` concurrency
+# group with `cancel-in-progress: false`, so the 27 releases after it queued
+# behind that approval and never started. That is 28 release runs which have
+# never completed: the one waiting, and the 27 queued behind it.
+#
+# So this is not a feature nobody used being tidied away. It is a fortnight
+# of releases going out with no installer on them, and nobody
+# approving the gate that would have produced one. Anybody who already
+# installed the application keeps the version they have.
+#
+# What `desktop/` still is, and why this workflow still matters: `desktop/src`
+# is the interface `cloud.usefiretower.com` serves. The `Dockerfile`'s
+# `renderer` stage copies `index.html`, `vite.config.ts`, `tsconfig*.json`,
+# `src` and `public` and runs `pnpm build`, and `crates/ft-server/src/web.rs`
+# embeds the `desktop/dist` that comes out with `RustEmbed`. So this is the
+# check that stands in front of the control plane's own interface, and the
+# paths below are the ones whose contents this suite quotes.
+#
+# Run it by hand:  gh workflow run desktop.yml
 name: desktop
 
 on:
@@ -22,16 +41,16 @@ on:
     branches-ignore:
       - "release-please--branches--**"
     paths:
+      # Still the whole of `desktop/`, including `src-tauri/`, and that is a
+      # deliberate choice with a cost attached. **A green check here says
+      # nothing about `src-tauri/`** — this job type-checks and tests
+      # `desktop/src`, and nothing in CI compiles the shell. The directory is
+      # kept in the filter because most changes under it touch `src/` or
+      # `scripts/` too, and narrowing it would mean a mixed change ran no
+      # check at all. Do not read this check as cover for the native shell.
       - "desktop/**"
       - "api/openapi.json"
       - ".github/workflows/desktop.yml"
-      # The release workflow and the AppImage scripts, because `pnpm test`
-      # below asserts their shape — that the Linux leg is given no Apple or
-      # Azure credentials, that the release carries no `.deb`, and that no
-      # build leg writes `latest.json`. A check that does not run on the
-      # change it is checking is not a check.
-      - ".github/workflows/desktop-release.yml"
-      - ".github/scripts/appimage-*.sh"
       # The sign-in path's copy and its guess limit, because
       # `signin-copy-port.test.ts` holds this client's quoted sentences to
       # them. The client tells four refusals apart by their words and counts
@@ -83,74 +102,41 @@ jobs:
     # changelogs, nothing a build would catch. `branches-ignore` above filters
     # the *target* branch, so this is the check that actually skips it.
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # **macOS and Windows are not built here any more.** Firetower ships
-          # to the browser. `desktop/` stays, because it is how the web
-          # application is wrapped — but no installer comes out of it.
-          #
-          # This removes two jobs that had already stopped producing anything.
-          # `desktop-v0.53.0` through `desktop-v0.63.0` carry no assets at all;
-          # the last tag with installers on it is `desktop-v0.52.0`, on 14
-          # December, and general access still serves 0.46.0 from 4 December.
-          # The signing legs sit behind a manual approval nobody has given for
-          # eleven releases. So no one loses an update they were getting.
-          #
-          # The macOS leg was also red, and the cause is recorded here because
-          # it is not this repository's fault and the next person should not
-          # re-diagnose it. A restored `target/release/deps` held proc-macro
-          # `.dylib`s the runner could no longer load — *mis-aligned LINKEDIT
-          # string pool* out of `dlopen`, failing `darling`, then `zerofrom`.
-          # `cargo clippy` and `cargo test` passed in the same job because they
-          # build into `target/debug`; the corruption was only in `release`,
-          # which the job never wrote and could only have restored. Bumping
-          # `prefix-key` did not clear it, which places the bad objects in the
-          # runner's own volume cache rather than in the one the action keys.
-          #
-          # Linux stays, and that matters more than it looks: `desktop/src-tauri`
-          # is **not** in the Cargo workspace (`Cargo.toml` is `members =
-          # ["crates/*"]`), so the clippy and test steps below are the only
-          # thing that lints it anywhere. Deleting the Linux leg too would
-          # leave that crate with no CI at all.
-          #
-          # 22.04 and not 24.04 on purpose. glibc is forward- but not
-          # backward-compatible, so the oldest distribution we build on is the
-          # oldest one the `.deb` installs on — building on 24.04 would refuse
-          # to install on everything older than it.
-          - os: depot-ubuntu-22.04
-            platform: linux
-            args: --bundles deb,appimage --config src-tauri/unsigned.conf.json
-            artifact: firetower-linux
-            glob: |
-              desktop/src-tauri/target/release/bundle/deb/*.deb
-              desktop/src-tauri/target/release/bundle/appimage/*.AppImage
-    runs-on: ${{ matrix.os }}
+    # **No matrix at all now, and `runs-on:` is a literal.** This was already
+    # a one-entry matrix before this change — macOS and Windows came out of it
+    # earlier, leaving a single `depot-ubuntu-22.04` leg — so what happens here
+    # is one leg going to none, not three going to one. What the matrix still
+    # carried was that leg's installer build: the `args`, `artifact` and `glob`
+    # that `tauri-action` and the artifact upload read. With no installer
+    # coming out of this workflow there is nothing left for it to carry.
+    # `tsc --noEmit` and `vitest` reach the same answer on any runner, and
+    # never needed one.
+    #
+    # **What really was platform-specific left with the native build.** `cargo
+    # clippy --locked` and `cargo test --locked` over `src-tauri` ran on that
+    # Linux leg, and `main.rs`'s tests there assert what the *OS keychain's*
+    # failures are read as — which only a Linux keychain was ever measuring by
+    # the time this change was made. `release-shape.test.mjs` is deleted along
+    # with the `desktop-release.yml` it read as text; its CRLF normalising was
+    # itself a leftover from when a Windows leg checked that file out.
+    #
+    # **So `desktop/src-tauri` now has no CI anywhere**, and that is a real
+    # cost rather than an oversight. It is not in the Cargo workspace
+    # (`Cargo.toml` is `members = ["crates/*"]`), so these steps were the only
+    # thing that ever linted or tested it. It is kept in the repository and
+    # left uncompiled; whoever picks it back up gets `cargo clippy` and
+    # `cargo test` back along with the build they are reinstating.
+    #
+    # `depot-ubuntu-22.04` to match `mobile.yml`'s `check` job, which is the
+    # same shape of work on the sibling client. The 22.04 pin used to carry a
+    # second meaning — the oldest glibc the `.deb` had to install against —
+    # and that meaning is gone with the `.deb`.
+    runs-on: depot-ubuntu-22.04
     defaults:
       run:
         working-directory: desktop
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      # Tauri's published Linux prerequisites, plus the two that are on
-      # nobody's list and that the spike had to find:
-      #
-      #   libdbus-1-dev  `keyring`'s `sync-secret-service` feature pulls
-      #                  dbus-secret-service -> dbus -> libdbus-1, a C library.
-      #                  Without it the build fails in `dbus-sys`, which names
-      #                  nothing recognisable.
-      #   xdg-utils      the AppImage bundler copies /usr/bin/xdg-open into the
-      #                  AppDir and refuses to continue without it. `--bundles
-      #                  deb` does not care, so this only appears once you ask
-      #                  for the other artifact.
-      - if: matrix.platform == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev \
-            libdbus-1-dev xdg-utils
 
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         with:
@@ -161,67 +147,6 @@ jobs:
           cache: pnpm
           cache-dependency-path: desktop/pnpm-lock.yaml
 
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-        with:
-          components: clippy
-      # Both halves of the universal binary, whatever the runner came with.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          workspaces: desktop/src-tauri
-          # **Bumped to throw away a poisoned macOS cache, and it has to stay
-          # bumpable.** A restored `target/` carried proc-macro `.dylib`s the
-          # runner could no longer load — *mis-aligned LINKEDIT string pool*
-          # out of `dlopen`, which failed `darling`, then `zerofrom` for a
-          # missing derive, then the `aarch64-apple-darwin` binary. Built
-          # under one runner image, restored under another.
-          #
-          # Re-running does not clear it: the second attempt restores the same
-          # objects and fails identically, which is how this was told apart
-          # from a flake. These runners keep their own cache, so it cannot be
-          # evicted with `gh api .../actions/caches` — the key is the only
-          # handle there is. Bump the number if the same `dlopen` error
-          # returns.
-          prefix-key: v2-rust
-
       - run: pnpm install --frozen-lockfile
       - run: pnpm tsc --noEmit
       - run: pnpm test
-      - run: cargo clippy --locked --all-targets -- -D warnings
-        working-directory: desktop/src-tauri
-      # The shell's own tests, on all three platforms, which is the only
-      # instrument there is for the keychain on Windows: nobody has a Windows
-      # machine to drive, so what the OS keychain's failures are *read as* has
-      # to be asserted rather than measured. `main.rs`'s tests carry the error
-      # shapes each backend really produces and check that none of them is
-      # read as "there is no credential here". Running them here is what makes
-      # that true of Windows and not only of this Mac.
-      - run: cargo test --locked
-        working-directory: desktop/src-tauri
-
-      # The AppImage bundler fetches five files from the internet and runs
-      # them, each one `if !exists { download }`, so putting pinned and
-      # verified copies where it looks is what stops it. A sixth, the AppImage
-      # runtime, is fetched a level deeper by the `appimagetool` inside the
-      # plugin and is handed over as `$LDAI_RUNTIME_FILE` instead. It is also
-      # what fixes the white window on current distributions: the linuxdeploy
-      # Tauri hands out is older than `libwayland-client.so.0` joining the
-      # AppImage excludelist. The script explains the rest.
-      - if: matrix.platform == 'linux'
-        run: $GITHUB_WORKSPACE/.github/scripts/appimage-tools.sh
-
-      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
-        with:
-          projectPath: desktop
-          args: ${{ matrix.args }}
-
-      # And then assert it of the artifact rather than trusting that the step
-      # above did its job: this is the only thing that notices if the pinned
-      # file names stop being the ones the installed CLI looks for.
-      - if: matrix.platform == 'linux'
-        run: $GITHUB_WORKSPACE/.github/scripts/appimage-guard.sh src-tauri/target/release/bundle/appimage/*.AppImage
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.glob }}
-          if-no-files-found: error

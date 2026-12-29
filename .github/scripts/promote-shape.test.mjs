@@ -15,8 +15,8 @@
  *
  * Coarse instruments on purpose: nothing here parses YAML, because adding a
  * dependency to grep four jobs is a poor trade. Each therefore proves it found
- * its subject before believing anything about it. This is `release-shape`'s
- * approach, one level up.
+ * its subject before believing anything about it. `release-please-shape.test.mjs`
+ * reads its own subjects the same way, alongside this one.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -33,7 +33,6 @@ const read = (p) => readFileSync(join(ROOT, p), "utf8").replace(/\r\n/g, "\n");
 const PROMOTE = read(".github/workflows/promote.yml");
 const RELEASE = read(".github/workflows/release.yml");
 const IMAGES = read(".github/workflows/images.yml");
-const DESKTOP = read(".github/workflows/desktop-release.yml");
 
 /**
  * A block with its comments taken out.
@@ -81,32 +80,6 @@ function dispatchInput(name) {
   const rest = on.slice(at + `      ${name}:\n`.length);
   const to = rest.search(/\n {6}\S/);
   return to === -1 ? rest : rest.slice(0, to);
-}
-
-/**
- * The input names one trigger of `desktop-release.yml` declares.
- *
- * Which trigger an input is declared on is the whole guard on general access,
- * so it is worth reading precisely rather than grepping for a string: an input
- * absent from `workflow_dispatch` cannot be set by a dispatch at all — the
- * form has no field and the API answers `Unexpected inputs provided` — so the
- * bypass cannot be attempted rather than having to be caught. Detecting it
- * instead was the defect: `github.event_name` is the triggering event of the
- * whole run in a reusable workflow, so the check refused promotion itself.
- */
-function declaredInputs(trigger) {
-  const on = DESKTOP.slice(DESKTOP.indexOf("\non:\n"), DESKTOP.indexOf("\npermissions:"));
-  const opens = `  ${trigger}:\n`;
-  const from = on.indexOf(opens);
-  if (from === -1) throw new Error(`desktop-release.yml has no ${trigger} trigger — this test is reading a file that moved`);
-  const rest = on.slice(from + opens.length);
-  const to = rest.search(/\n {2}\S/);
-  const block = to === -1 ? rest : rest.slice(0, to);
-  const at = block.indexOf("    inputs:\n");
-  if (at === -1) throw new Error(`${trigger} declares no inputs at all`);
-  // Six spaces exactly: an input name. A `description:` or an `options:` is
-  // eight, and a comment does not start with a name.
-  return [...block.slice(at).matchAll(/^ {6}([a-z_]+):$/gm)].map((m) => m[1]);
 }
 
 /**
@@ -211,16 +184,12 @@ describe("a release's image build is not evicted while it waits", () => {
     // `image / publish` was the run waiting when the next push landed at
     // 11:34:23, and it was cancelled — so 0.64.1's control-plane image was
     // never pushed. The pin was then correctly withheld, and
-    // `control_plane:beta` stayed on 0.64.0 while `desktop:beta` moved to
-    // 0.41.1, carrying a desktop fix to the Tauri app but not to the control
-    // plane that compiles the same interface into its binary.
+    // `control_plane:beta` stayed on 0.64.0 while the desktop — a released
+    // package of its own then — went on to 0.41.1, carrying a fix to the
+    // Tauri app but not to the control plane that compiles the same interface
+    // into its binary.
     assert.match(concurrency(IMAGES), /^ {2}queue: max$/m);
     assert.match(concurrency(IMAGES), /^ {2}cancel-in-progress: false$/m);
-
-    // Known rather than guessed: `desktop-release.yml` has carried it since
-    // the same eviction cost a desktop release, and its header records the
-    // difference being measured on this repository.
-    assert.match(concurrency(DESKTOP), /^ {2}queue: max$/m);
   });
 
   it("keeps one group per ref, so a release's two builds of a commit share a layer cache", () => {
@@ -241,57 +210,60 @@ describe("a release's image build is not evicted while it waits", () => {
 });
 
 describe("the channel manifest on a release", () => {
-  it("writes each package's pin after that package's own artifacts, and nothing else's", () => {
-    // **One job for both packages made the desktop's manual approval the
-    // control plane's release gate.** It was a single `channels` job needing
-    // `[please, image, desktop]`, deciding per package inside. The per-package
-    // decisions were right, but `needs:` is not a condition — a job does not
-    // start until every job it needs has *finished*, whatever it then decides
-    // about each one. `desktop-release.yml` signs in the `release` environment
-    // behind a manual approval, so `needs: desktop` put the control plane's
-    // pin behind a human.
+  it("writes the control plane's pin after the control plane's own artifacts, and after nothing else", () => {
+    // **The rule this is still here for, now that only one package writes a
+    // pin.** It was once a single `channels` job needing `[please, image,
+    // desktop]`, deciding per package inside. The per-package decisions were
+    // right, but `needs:` is not a condition — a job does not start until
+    // every job it needs has *finished*, whatever it then decides about each
+    // one. The desktop's release signed in the `release` environment behind a
+    // manual approval, so `needs: desktop` put the control plane's pin behind
+    // a human.
     //
     // Observed on release run 46449269513: firetower-v0.65.0's control-plane
     // images published successfully at 15:20 UTC and the pin did not move,
     // because three `desktop / build` jobs were `waiting` on somebody to
     // approve desktop code signing. The image was live in the registry and the
     // document every installation reads still said 0.64.0.
+    //
+    // The desktop's jobs are gone, so this job cannot wait on them today. The
+    // assertion is kept pointing at the *shape* rather than at that one job
+    // name: this pin waits on `image` and on nothing else, which is what a
+    // package added back must not be allowed to change.
     const cp = code(job(RELEASE, "channels_control_plane"));
     assert.match(cp, /needs: \[please, image\]/);
-    assert.doesNotMatch(cp, /needs\.desktop|desktop_released/, "the control plane's pin does not wait on the desktop");
-
-    const desktop = code(job(RELEASE, "channels_desktop"));
-    assert.match(desktop, /needs: \[please, desktop\]/);
-    assert.doesNotMatch(desktop, /needs\.image|needs\.please\.outputs\.released/, "and the desktop's does not wait on the images");
+    assert.doesNotMatch(cp, /needs\.(?!please|image)[a-z_]+/, "the control plane's pin waits on its own artifacts alone");
   });
 
-  it("is written only for a package whose artifacts published", () => {
+  it("is written only when the artifacts it names actually published", () => {
     // A manifest saying 0.57.0 is on beta when the image never pushed points
-    // every beta installation at something that is not in the registry. Per
-    // package, because the two release independently, and `!cancelled()`
-    // rather than `always()` so a cancelled run does not publish half a
-    // release — both of which the split has to keep.
-    for (const name of ["channels_control_plane", "channels_desktop"]) {
-      const text = code(job(RELEASE, name));
-      assert.match(text, /!cancelled\(\)/, `${name} does not publish from a cancelled run`);
-      assert.doesNotMatch(text, /always\(\)/, `${name} does not use always()`);
-      assert.match(text, /publish-channel-pin\.sh/, `${name} writes through the one writer`);
-    }
-    // Each on the result of its own package's publishing job, and that check
-    // is in the step rather than the job's `if:` so a withheld pin says so in
-    // a log somebody can read.
-    assert.match(code(job(RELEASE, "channels_control_plane")), /needs\.image\.result == 'success'/);
-    assert.match(code(job(RELEASE, "channels_desktop")), /needs\.desktop\.result == 'success'/);
+    // every beta installation at something that is not in the registry.
+    // `!cancelled()` rather than `always()`, so a cancelled run does not
+    // publish half a release.
+    const text = code(job(RELEASE, "channels_control_plane"));
+    assert.match(text, /!cancelled\(\)/, "it does not publish from a cancelled run");
+    assert.doesNotMatch(text, /always\(\)/, "it does not use always()");
+    assert.match(text, /publish-channel-pin\.sh/, "it writes through the one writer");
+    // On the result of its own publishing job, and that check is in the step
+    // rather than the job's `if:` so a withheld pin says so in a log somebody
+    // can read.
+    assert.match(text, /needs\.image\.result == 'success'/);
   });
 
-  it("writes beta pins and never a general one", () => {
+  it("writes one beta pin and never a general one", () => {
     const cp = job(RELEASE, "channels_control_plane");
-    const desktop = job(RELEASE, "channels_desktop");
     assert.match(cp, /control_plane:beta=/);
-    assert.match(desktop, /desktop:beta=/);
+    // One writer on a release, now that the desktop has no artifacts to pin.
+    // Counted rather than assumed: a second `publish-channel-pin.sh` here
+    // would be a package releasing without anything having built it. On
+    // `code()`, because the comment above `channels_control_plane` explains
+    // the writer by name and an assertion about what a workflow *does* has to
+    // read past what it *says*.
+    assert.equal([...code(RELEASE).matchAll(/publish-channel-pin\.sh/g)].length, 1);
+    assert.doesNotMatch(RELEASE, /desktop:beta=|desktop--/, "nothing on a release moves a desktop pin or reads a desktop release output");
     // General access is `promote.yml`'s and is moved by hand. A release
     // writing it would make it a consequence of merging.
-    assert.doesNotMatch(cp + desktop, /:general=/);
+    assert.doesNotMatch(cp, /:general=/);
   });
 });
 
@@ -395,7 +367,7 @@ describe("the promotion workflow", () => {
 
     // Every other job, and the dependency that makes the read work at all —
     // without `needs: check` the expression is a silent empty string.
-    for (const name of ["images", "pin_first", "desktop", "pin_last", "worker", "promoted"]) {
+    for (const name of ["images", "pin_last", "worker", "promoted"]) {
       const text = job(PROMOTE, name);
       assert.match(text, /needs\.check\.outputs\.version/, `${name} acts on the resolved version`);
       assert.match(text, /needs: (check\b|\[check[,\]])/, `${name} depends on check, or it would read an empty string`);
@@ -407,19 +379,22 @@ describe("the promotion workflow", () => {
   });
 
   /**
-   * **Each package's last write is the one its own readers consult.**
+   * **A package's last write is the one its own readers consult.**
    *
-   * There is no single commit point across both packages. The control plane's
-   * readers consult the channel manifest, so it goes last. The desktop's
-   * readers consult `desktop-stable` and `desktop-latest` — Tauri installs
-   * whatever is there if the version is greater, with no second opinion — so
-   * for the desktop the manifest goes *first* and the addresses last.
+   * The control plane's readers consult the channel manifest, so it goes last
+   * and is that package's point of no return. The desktop used to be the
+   * second package here and had the opposite order — its pin first, its live
+   * `desktop-stable` and `desktop-latest` addresses last, because Tauri
+   * installs whatever is at those addresses if the version is greater and
+   * there is no second opinion. Getting that one the wrong way round was a
+   * real defect: an interruption in between left every general-access copy
+   * upgrading on its next check while the document said they had not been
+   * promoted, and **re-running completed the promotion but could not repair
+   * it**, because the installs had already happened.
    *
-   * Getting the desktop the other way round was a real defect: an interruption
-   * in between left every general-access copy upgrading on its next check
-   * while the document said they had not been promoted, and **re-running
-   * completed the promotion but could not repair it**, because the installs
-   * had already happened.
+   * Its jobs are gone with its installers. The rule they were shaped by is
+   * what a package added back has to be answered against, so it stays written
+   * down here next to the assertion that still has a subject.
    */
   it("writes the control plane's pin after its images", () => {
     const pin = job(PROMOTE, "pin_last");
@@ -428,21 +403,12 @@ describe("the promotion workflow", () => {
     assert.match(pin, /publish-channel-pin\.sh "\$PACKAGE:general=\$VERSION"/);
   });
 
-  it("writes the desktop's pin before its live addresses", () => {
-    const pin = job(PROMOTE, "pin_first");
-    assert.match(pin, /needs: check/);
-    assert.match(pin, /inputs\.package == 'desktop'/);
-    assert.match(pin, /publish-channel-pin\.sh "\$PACKAGE:general=\$VERSION"/);
-    // And the job that writes those addresses waits for it.
-    assert.match(job(PROMOTE, "desktop"), /needs: \[check, pin_first\]/);
-  });
-
-  it("has exactly two writers of the channel manifest, one per package", () => {
-    // Two jobs, mutually exclusive by package, so "last" and "first" each mean
-    // something. A third would make both claims false.
+  it("has exactly one writer of the channel manifest", () => {
+    // One job, guarded by package, so "last" means something. A second writer
+    // for the same package would make the claim false, and a writer for a
+    // package with no `if:` of its own would write a pin on every promotion.
     const writers = [...PROMOTE.matchAll(/publish-channel-pin\.sh/g)];
-    assert.equal(writers.length, 2, "one writer per package and no more");
-    assert.match(job(PROMOTE, "pin_first"), /if: inputs\.package == 'desktop'/);
+    assert.equal(writers.length, 1, "one writer, and no more");
     assert.match(job(PROMOTE, "pin_last"), /if: inputs\.package == 'control_plane'/);
   });
 
@@ -533,7 +499,14 @@ describe("the promotion workflow", () => {
     // Including the rolling worker release: a promotion whose one-liner is
     // stale is not one to report as finished.
     assert.match(done, /needs\.worker\.result == 'success'/);
-    assert.match(done, /needs\.pin_first\.result == 'success' && needs\.desktop\.result == 'success'/);
+    // Still written per package rather than as a flat `success()`, so that a
+    // package added back announces on its own jobs landing and not on
+    // everything in the file having run.
+    assert.match(done, /inputs\.package != 'control_plane'/);
+    // And it cannot wait on a job that is not there: `needs:` naming a missing
+    // job is a workflow that will not start at all.
+    const names = [...job(PROMOTE, "promoted").matchAll(/needs\.([a-z_]+)\./g)].map((m) => m[1]);
+    for (const name of new Set(names)) assert.doesNotThrow(() => job(PROMOTE, name), `promoted needs a job called ${name}`);
     // Hyphens in a job id would be read as subtraction in these expressions.
     assert.doesNotMatch(code(PROMOTE), /needs\.[a-z_]+-[a-z]/);
   });
@@ -546,62 +519,46 @@ describe("the promotion workflow", () => {
     assert.match(images, /name: \[firetower, firetower-updater\]/);
   });
 
-  it("rebuilds no image and re-signs no bundle", () => {
-    // The promoted build is the tested build. A `docker build` or a
-    // `tauri-action` in here would mean there is a general-access build in
-    // which a new bug could appear.
+  it("rebuilds nothing", () => {
+    // The promoted build is the tested build. A `docker build` in here would
+    // mean there is a general-access build in which a new bug could appear.
     assert.doesNotMatch(code(PROMOTE), /build-push-action|docker build(?!x)|tauri-action/);
-    assert.match(job(PROMOTE, "desktop"), /publish_only: true/);
-    // And the legs that build are the ones that check it.
-    assert.match(job(DESKTOP, "build"), /if: \$\{\{ !inputs\.publish_only \}\}/);
-    assert.match(job(DESKTOP, "linux"), /if: \$\{\{ !inputs\.publish_only \}\}/);
+    // The positive control, so this cannot pass against a file that no longer
+    // publishes anything: it does move an index, by re-tagging.
+    assert.match(code(job(PROMOTE, "images")), /imagetools create/);
   });
 
-  it("is the only route to the desktop's general-access addresses", () => {
-    // Dispatching `desktop-release.yml` with channel=general published
-    // `desktop-stable` and `desktop-latest` — the two addresses every copy on
-    // general access reads — with no typed confirmation, no check that the
-    // version is on beta, and no channel-manifest write. Reproduced: it
-    // published 0.60.0 to both while the manifest said beta 0.59.0.
+  it("offers one package, and refuses any other name before it reads anything", () => {
+    // **Two surfaces, because neither alone is the guard.** The form offers
+    // `control_plane` and nothing else, so nobody can pick a package with no
+    // jobs behind it — but `workflow_dispatch` is also an API call, and a
+    // posted `inputs` is only checked against a `choice`'s options by GitHub,
+    // which is a promise made somewhere this repository cannot read. So the
+    // gate derives the tag from a `case` that refuses a name it does not know.
     //
-    // It is closed by the dispatch having no such field, not by the publish
-    // job noticing one: the inputs that can reach general access are declared
-    // on `workflow_call` only, so there is nothing for a dispatcher to fill
-    // in. The describe block below runs the guard for each caller, which is
-    // the half that says promotion still gets through — the detection this
-    // replaced did not.
-    assert.deepEqual(declaredInputs("workflow_dispatch"), ["tag"], "a dispatch can set nothing but the tag");
-    for (const name of ["channel", "publish_only"]) {
-      assert.ok(declaredInputs("workflow_call").includes(name), `${name} is still a workflow_call input`);
-    }
+    // This matters today because `desktop` was a package here until the
+    // installers were taken out of CI, and the document it pinned is still a
+    // document `channel-manifest.mjs` knows how to write. A promotion that got
+    // through would move a `desktop:general` pin at a release that nothing
+    // builds — the behaviour half is asserted below, where the gate is run.
+    const pkg = dispatchInput("package");
+    assert.match(pkg, /type: choice/);
+    assert.match(pkg, /^ {8}options: \[control_plane\]$/m);
 
-    // And never again decided by which event started the run. In a reusable
-    // workflow `github.event_name` is the triggering event of the whole run,
-    // so a check for `workflow_call` refused every promotion and permitted
-    // nothing — the one route it existed to allow.
-    const publish = job(DESKTOP, "publish");
-    assert.doesNotMatch(code(publish), /github\.event_name/);
-    // And signing is never the same run as general access.
-    assert.match(publish, /PUBLISH_ONLY" != true/);
-    // The guard runs before anything is downloaded or written.
-    assert.ok(
-      publish.indexOf("comes from promotion and from nowhere else") < publish.indexOf("gh release download"),
-      "the guard is before the first thing the job does",
-    );
+    const derive = code(gate());
+    assert.match(derive, /control_plane\) tag="firetower-v\$VERSION" ;;/);
+    assert.doesNotMatch(derive, /desktop\) tag=/, "there is no desktop tag to derive");
+    assert.match(derive, /is not a package with channels/, "and an unknown name is refused rather than falling through");
   });
 
-  it("cannot reach the signing material at all", () => {
-    // Not just "the signing legs are skipped" — the call does not pass the
-    // secrets down, so a promotion could not sign a bundle even if a future
-    // edit un-skipped a leg. A release needs `secrets: inherit` for exactly
-    // the jobs a promotion does not run.
-    const desktop = code(job(PROMOTE, "desktop"));
-    assert.doesNotMatch(desktop, /secrets:\s*inherit/);
-    // The positive control, so this cannot pass by reading the wrong block:
-    // the release that does need them says so.
-    assert.match(job(RELEASE, "desktop"), /secrets: inherit/);
-    // And nothing anywhere in the promotion names a signing secret.
+  it("names no signing material anywhere", () => {
+    // Promotion never built or signed anything, and now there is nothing in
+    // the repository for it to sign. A secret appearing here would be a
+    // general-access run able to produce an artifact, which is the one thing
+    // the channel design rests on not happening.
     assert.doesNotMatch(code(PROMOTE), /APPLE_|AZURE_|TAURI_SIGNING/);
+    // And no job passes the whole set down without naming any of it.
+    assert.doesNotMatch(PROMOTE, /secrets:\s*inherit/);
   });
 
   /**
@@ -682,186 +639,6 @@ describe("the promotion workflow", () => {
     // "nothing newer, carry on" is the bug this branch has caught three times.
     assert.match(images, /channel-manifest\.mjs preflight/);
     assert.doesNotMatch(images, /gh api .*releases/);
-  });
-});
-
-/**
- * **The guard on general access, run rather than read.**
- *
- * Everything above asserts the forbidden half, and asserting only that is
- * #388's pattern exactly — *a check that passes without exercising what it
- * claims*. A guard that refuses **everything** satisfies every "it refuses"
- * assertion, and refusing everything is precisely what the previous version
- * did: it asked `github.event_name != workflow_call`, which in a reusable
- * workflow is the triggering event of the whole run, so the check meant to
- * stop a dispatch stopped the promotion that called it — the only route it
- * was there to permit. A desktop promotion failed in production on it.
- *
- * So these run the real step body under the environment GitHub would build
- * for each caller: the promotion's inputs read out of `promote.yml`'s own
- * `with:`, and a dispatch's out of what the trigger declares. Nothing here
- * hard-codes `CHANNEL` — the step's `env:` mapping is evaluated, so an edit
- * to it moves these tests with it rather than past them.
- */
-describe("the guard permits promotion, and a dispatch cannot ask for general access", { skip: process.platform === "win32" }, () => {
-  const GUARD = "general access comes from promotion and from nowhere else";
-
-  /** One step's own lines, from its `- name:` to wherever the next step starts. */
-  function stepOf(jobText, name) {
-    const opens = `      - name: ${name}\n`;
-    const at = jobText.indexOf(opens);
-    if (at === -1) throw new Error(`no step called "${name}" — this test is reading a file that moved`);
-    const rest = jobText.slice(at + 1);
-    const to = rest.indexOf("\n      - ");
-    return rest.slice(0, to === -1 ? undefined : to);
-  }
-
-  /** A step's `run: |` body, dedented so bash can be handed it. */
-  function runBody(stepText) {
-    const marker = "        run: |\n";
-    const at = stepText.indexOf(marker);
-    if (at === -1) throw new Error("that step has no `run: |` — this test is reading a file that moved");
-    return stepText
-      .slice(at + marker.length)
-      .split("\n")
-      .map((line) => line.replace(/^ {10}/, ""))
-      .join("\n");
-  }
-
-  /** A step's `env:` block, as the unevaluated expressions it is written as. */
-  function envOf(stepText) {
-    const marker = "        env:\n";
-    const at = stepText.indexOf(marker);
-    if (at === -1) throw new Error("that step has no `env:` — this test is reading a file that moved");
-    const rest = stepText.slice(at + marker.length);
-    const to = rest.search(/\n {8}\S/);
-    const block = to === -1 ? rest : rest.slice(0, to);
-    return Object.fromEntries([...block.matchAll(/^ {10}([A-Z_]+): (.+)$/gm)].map((m) => [m[1], m[2]]));
-  }
-
-  /**
-   * One `env:` expression, evaluated as GitHub would for a caller's inputs.
-   *
-   * Only the two shapes this step uses. An input the caller did not supply is
-   * empty — which is what an input *not declared on this trigger* is, the
-   * thing `version` and `ref` in this same workflow have always relied on.
-   * `||` then supplies the literal, which is how a dispatch becomes beta.
-   */
-  function evaluate(expression, inputs) {
-    const parsed = /^\$\{\{ inputs\.([a-z_]+)(?: \|\| '([^']*)')? \}\}$/.exec(expression);
-    if (!parsed) throw new Error(`this test evaluates \`inputs.x\` and \`inputs.x || 'literal'\`, not ${expression}`);
-    const supplied = inputs[parsed[1]];
-    const value = supplied === undefined ? "" : String(supplied);
-    return value === "" && parsed[2] !== undefined ? parsed[2] : value;
-  }
-
-  const guardStep = () => stepOf(job(DESKTOP, "publish"), GUARD);
-  const guardEnv = (inputs) =>
-    Object.fromEntries(Object.entries(envOf(guardStep())).map(([name, expression]) => [name, evaluate(expression, inputs)]));
-
-  /** The guard, run for real against one caller's inputs. */
-  function guard(inputs) {
-    const dir = mkdtempSync(join(tmpdir(), "guard-"));
-    const script = join(dir, "guard.sh");
-    writeFileSync(script, runBody(guardStep()));
-    const result = spawnSync("bash", [script], {
-      encoding: "utf8",
-      env: { ...process.env, ...guardEnv(inputs) },
-    });
-    return { status: result.status, output: `${result.stdout}${result.stderr}` };
-  }
-
-  /** What `promote.yml` passes down, read out of the call itself. */
-  function promotionInputs() {
-    const desktop = job(PROMOTE, "desktop");
-    const marker = "    with:\n";
-    const at = desktop.indexOf(marker);
-    if (at === -1) throw new Error("promote.yml's desktop job no longer has a `with:` — this test is reading a file that moved");
-    return Object.fromEntries([...desktop.slice(at + marker.length).matchAll(/^ {6}([a-z_]+): (.+)$/gm)].map((m) => [m[1], m[2]]));
-  }
-
-  /** The addresses the publish job picks for a channel, from its own `case`. */
-  function addresses(channel) {
-    const publish = job(DESKTOP, "publish");
-    const from = publish.indexOf('case "$CHANNEL" in\n');
-    const to = publish.indexOf("esac", from);
-    if (from === -1 || to === -1) {
-      throw new Error("the publish job no longer picks its addresses with a case — this test is reading a file that moved");
-    }
-    const choose = publish
-      .slice(from, to + "esac".length)
-      .split("\n")
-      .map((line) => line.replace(/^ {10}/, ""))
-      .join("\n");
-    const result = spawnSync("bash", ["-c", `set -euo pipefail\n${choose}\nprintf '%s %s\\n' "$ROLLING" "$ALIASES"`], {
-      encoding: "utf8",
-      env: { ...process.env, CHANNEL: channel },
-    });
-    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
-    return result.stdout.trim().split(/\s+/).filter(Boolean);
-  }
-
-  it("lets through the promotion that promote.yml actually makes", () => {
-    // **The half that was broken, and the reason this block exists.** Driven
-    // by the real caller rather than by a hand-written pair of values, so a
-    // change to what promotion asks for is a change to what is proved here.
-    const asked = promotionInputs();
-    assert.equal(asked.channel, "general", "promote.yml asks for general access");
-    assert.equal(asked.publish_only, "true", "and asks for it without rebuilding");
-
-    const env = guardEnv(asked);
-    assert.deepEqual(env, { CHANNEL: "general", PUBLISH_ONLY: "true" });
-    const run = guard(asked);
-    assert.equal(run.status, 0, `the guard refused the promotion: ${run.output}`);
-  });
-
-  it("writes general access's two addresses for that promotion", () => {
-    // Permitted *and* arriving where promotion needs it: `desktop-stable` and
-    // the legacy alias, which is what every general-access copy reads.
-    assert.deepEqual(addresses(guardEnv(promotionInputs()).CHANNEL), ["desktop-stable", "desktop-latest"]);
-  });
-
-  it("lets through a dispatched rebuild, which can only ever be beta", () => {
-    // A dispatch supplies the tag and nothing else, because the trigger
-    // declares nothing else — asserted above. `inputs.channel || 'beta'` is
-    // what turns that into beta, and an empty `publish_only` is what makes it
-    // build rather than only rewrite a manifest.
-    const dispatched = { tag: "desktop-v0.31.0" };
-    assert.deepEqual(declaredInputs("workflow_dispatch"), Object.keys(dispatched));
-
-    const env = guardEnv(dispatched);
-    assert.equal(env.CHANNEL, "beta", "an unsettable channel reads as beta");
-    assert.equal(env.PUBLISH_ONLY, "", "and an unsettable publish_only builds everything");
-    assert.equal(guard(dispatched).status, 0, "a rebuild is not what this guard is for");
-    assert.deepEqual(addresses(env.CHANNEL), ["desktop-beta"], "and it writes beta's address alone");
-  });
-
-  it("refuses a channel it does not know, and says who may ask for general access", () => {
-    // The dispatch surface cannot produce this, which is the point of the
-    // surface. It is the assertion behind the assertion: a `workflow_call`
-    // added later, or an edit to the `env:` above, still cannot invent a
-    // channel the address `case` would then fall through.
-    const run = guard({ channel: "stable", publish_only: true });
-    assert.equal(run.status, 1);
-    assert.match(run.output, /channel must be beta or general/);
-    assert.match(run.output, /Nothing has been published/);
-  });
-
-  it("refuses general access on a run that would also build", () => {
-    // The negative control the two permitted cases need: a guard that refused
-    // nothing at all would pass both of them.
-    const run = guard({ channel: "general", publish_only: false });
-    assert.equal(run.status, 1);
-    assert.match(run.output, /channel=general requires publish_only=true/);
-    assert.match(run.output, /Nothing has been published/);
-  });
-
-  it("decides from its own inputs, with no workflow expression left in the body", () => {
-    // The defect, pinned where it happened. A `${{ }}` in this body is how
-    // `github.event_name` got in, and an expression meaning one thing on a
-    // dispatch and another inside a called workflow is both wrong and
-    // unrunnable — by this test, and by anybody reading it.
-    assert.doesNotMatch(runBody(guardStep()), /\$\{\{/);
   });
 });
 
@@ -1037,15 +814,48 @@ describe("promotion refuses, and moves nothing when it does", { skip: process.pl
     assert.equal(reader(repo).control_plane.general, "0.58.0");
   });
 
-  it("resolves the pin of the package being promoted, and not the other one", () => {
-    // One `sed` away from promoting the control plane's version onto the
-    // desktop: both packages are in the same document, and the beta lines
-    // differ only by the name in front of them.
-    const repo = repository({ manifest: published, releases: ["desktop-v0.21.0"] });
-    const r = check(repo, { package: "desktop", version: "", confirm: "" });
+  it("resolves the pin of the package being promoted, and not another package's", () => {
+    // One `sed` away from promoting somebody else's version: every package is
+    // in the same document and the beta lines differ only by the name in
+    // front of them. The desktop is still *in* that document — its entry is
+    // preserved forever, see below — so the confusion is still reachable even
+    // though nothing promotes it any more. The fixture puts the desktop's
+    // beta pin somewhere a wrong `sed` would visibly land.
+    const sameShapedPins = {
+      schema_version: 1,
+      control_plane: { beta: "0.58.0", general: "0.55.0", general_promoted_at: "2026-10-01T00:00:00Z" },
+      desktop: { beta: "0.21.0", general: "0.20.0", general_promoted_at: "2026-10-01T00:00:00Z" },
+    };
+    const repo = repository({ manifest: sameShapedPins });
+    const r = check(repo, { package: "control_plane", version: "", confirm: "" });
     assert.equal(r.status, 0, r.output);
-    assert.equal(outputs(repo).version, "0.21.0", "the desktop's pin, not the control plane's 0.58.0");
-    assert.equal(outputs(repo).tag, "desktop-v0.21.0");
+    assert.equal(outputs(repo).version, "0.58.0", "the control plane's pin, not the desktop's 0.21.0");
+    assert.equal(outputs(repo).tag, "firetower-v0.58.0");
+  });
+
+  /**
+   * **A package with no jobs behind it cannot be promoted, asserted by
+   * running the gate rather than by reading the form.**
+   *
+   * `desktop` was a package here until its installers were taken out of CI.
+   * The channel manifest still carries its entry and `channel-manifest.mjs`
+   * still knows how to write a `desktop` pin, so the only thing standing
+   * between an API-posted dispatch and a `desktop:general` pin moving at a
+   * release nothing builds is the `case` in this gate. The `choice` on the
+   * form is the other half and is asserted above; this is the half that holds
+   * when the form is not the way in.
+   */
+  it("refuses a package it has no jobs for, before it looks anything up", () => {
+    const repo = repository({ manifest: published, releases: ["desktop-v0.21.0"] });
+    const r = check(repo, { package: "desktop", version: "0.21.0" });
+    assert.notEqual(r.status, 0, "a desktop promotion is refused");
+    assert.match(r.output, /'desktop' is not a package with channels/);
+    // Nothing was read and nothing was written: the refusal is before the
+    // first network call, which is what makes it safe rather than merely
+    // correct.
+    assert.equal(readFileSync(join(repo.dir, "gh.log"), "utf8").trim(), "", "and nothing is looked up");
+    assert.deepEqual(reader(repo), published, "and the document is byte-for-byte what it was");
+    assert.equal(outputs(repo).version, undefined, "and no version reached the jobs below");
   });
 
   it("takes a confirmation on a resolved version as a double-check, and refuses if it disagrees", () => {
@@ -1309,55 +1119,6 @@ describe("promotion refuses, and moves nothing when it does", { skip: process.pl
   });
 
   /**
-   * **The desktop's order, interrupted — and this one happened.**
-   *
-   * The desktop writes its channel-manifest pin *first* and its live addresses
-   * last, so an interruption in between leaves the document ahead of what
-   * copies are offered: stale rather than wrong, which is the direction that
-   * ordering was chosen to fail in. A promotion of 0.31.0 stopped exactly
-   * there, because the guard in `desktop-release.yml` refused the promotion
-   * that would have written the addresses.
-   *
-   * Which turns "a re-run finishes it" from a design note into a claim with a
-   * live case behind it, and the case is the awkward one: the pin is *already*
-   * where it is being asked to go. The gate has to pass a promotion that moves
-   * nothing, and the writer has to rewrite the pin without reading it as a
-   * backwards move or as nothing to do. The existing re-run test above is the
-   * control plane's, whose pin is written last, so it never reaches this.
-   */
-  it("finishes a desktop promotion interrupted between its pin and its addresses", () => {
-    const halfDone = {
-      schema_version: 1,
-      control_plane: { beta: "0.56.0", general: "0.56.0", general_promoted_at: "2026-11-19T05:12:00Z" },
-      desktop: { beta: "0.31.0", general: "0.31.0", general_promoted_at: "2026-11-19T06:37:17Z" },
-    };
-    const repo = repository({ manifest: halfDone, releases: ["desktop-v0.30.0", "desktop-v0.31.0"] });
-
-    const gate = check(repo, { package: "desktop", version: "0.31.0" });
-    assert.equal(gate.status, 0, `the re-run was refused at the gate: ${gate.output}`);
-    assert.match(gate.output, /already on 0\.31\.0 on general access/, "and says why it is running anyway");
-
-    const again = commit(repo, "desktop:general=0.31.0");
-    assert.equal(again.status, 0, again.output);
-    assert.equal(reader(repo).desktop.general, "0.31.0");
-    assert.equal(reader(repo).desktop.beta, "0.31.0", "beta is left where it is");
-    assert.equal(
-      reader(repo).desktop.general_promoted_at,
-      "2026-11-19T06:37:17Z",
-      "the channel did not move, so when it last moved has not changed either",
-    );
-    assert.deepEqual(reader(repo).control_plane, halfDone.control_plane, "and the other package is untouched");
-
-    // The addresses the re-run goes on to write are idempotent on their own
-    // account, which is what makes the *whole* order repeatable rather than
-    // just this half of it. That is exercised where that loop's own tests
-    // live — `desktop/scripts/release-shape.test.mjs` runs it against an
-    // address already holding the version being written and asserts it is
-    // re-uploaded rather than skipped — so it is referenced here and not
-    // re-asserted more weakly.
-  });
-
-  /**
    * The four reproductions from the security review, each asserted at the
    * level it was found. Every one of them exited zero before this, which is
    * why they are here as behaviour rather than as shape.
@@ -1384,30 +1145,56 @@ describe("promotion refuses, and moves nothing when it does", { skip: process.pl
     assert.equal(reader(repo).control_plane.general, "0.57.0", "and the promotion was not undone");
   });
 
-  it("lets each package publish its own beta pin on its own, and both survive", () => {
-    // What the release's two `channels_*` jobs rely on. Splitting them means
-    // two writers of this document on one release rather than one writing both
-    // pins — which is the case the loop is for and not a new hazard: the pins
-    // commute, being different packages, and neither moves backwards.
-    //
-    // The order here is the one that was broken. The control plane's images
-    // published and its pin goes up *while the desktop's installers are still
-    // waiting on an approval* — which, as one job needing both, it could not.
+  /**
+   * **The published document keeps its shape when a package stops releasing.**
+   *
+   * This is the requirement that taking the desktop out of CI had to be
+   * checked against, and it is not obvious from either end. Removing
+   * `channels_desktop` stops a pin *moving*; it does not and must not remove
+   * the `desktop` entry from the document, because that document is read by
+   * every installation forever and `ft-updater-api` serves what is in it. A
+   * field that disappears from a published document is the same event as a
+   * field removed from the API — the thing `additive-only.mjs` exists to
+   * refuse — and nothing in the release pipeline would have gone red for it.
+   *
+   * What makes it hold is `channel-manifest.mjs`: `pin()` is a
+   * `structuredClone` of the held document with the named pins written into
+   * it, so everything it was not asked about survives verbatim, including
+   * keys it has never heard of. That is asserted directly here, on the
+   * writer the workflow actually calls, rather than inferred from the source.
+   */
+  it("leaves every package it was not asked about exactly as it found it", () => {
     const repo = repository({ manifest: published });
 
     assert.equal(commit(repo, "control_plane:beta=0.59.0").status, 0);
-    assert.equal(reader(repo).control_plane.beta, "0.59.0", "the control plane went on beta without the desktop");
-    assert.equal(reader(repo).desktop.beta, "0.21.0", "and the desktop is left exactly where it was");
+    assert.equal(reader(repo).control_plane.beta, "0.59.0", "the control plane's pin moved");
+    // Byte for byte, fields and all — not just the pins. `general_promoted_at`
+    // is the one most likely to be quietly rewritten by a writer that rebuilt
+    // the entry instead of carrying it.
+    assert.deepEqual(reader(repo).desktop, published.desktop, "and the desktop's entry is untouched");
+    // And the shape of the whole document: a reader iterating its keys sees
+    // the same set it saw before, in the same order.
+    assert.deepEqual(Object.keys(reader(repo)), Object.keys(published));
+    assert.equal(reader(repo).schema_version, 1, "and the one field whose omission could not be corrected");
 
-    // Then the approval arrives and the desktop's pin lands on top of a
-    // document that already holds the control plane's.
-    assert.equal(commit(repo, "desktop:beta=0.22.0").status, 0);
-    assert.equal(reader(repo).desktop.beta, "0.22.0", "the desktop's pin landed");
-    assert.equal(reader(repo).control_plane.beta, "0.59.0", "and did not undo the control plane's");
+    // A second write does not erode it either: this is the case where a
+    // package goes a long time without a release.
+    assert.equal(commit(repo, "control_plane:general=0.55.0").status, 0);
+    assert.deepEqual(reader(repo).desktop, published.desktop, "still untouched after a promotion");
 
-    // Neither of them is a route to general access.
+    // The control plane's own general pin is not a route general access took
+    // by accident on the way.
     assert.equal(reader(repo).control_plane.general, "0.55.0");
-    assert.equal(reader(repo).desktop.general, "0.20.0");
+  });
+
+  it("would still carry a key it has never heard of", () => {
+    // The same property stated at its limit, because that is what makes it a
+    // property rather than a coincidence of the two names in `PACKAGES`: a
+    // document written by a later release is not truncated by this one.
+    const withSomethingNew = { ...published, something_later: { beta: "9.9.9" } };
+    const repo = repository({ manifest: withSomethingNew });
+    assert.equal(commit(repo, "control_plane:beta=0.59.0").status, 0);
+    assert.deepEqual(reader(repo).something_later, { beta: "9.9.9" });
   });
 
   it("re-reads and re-applies rather than failing when it is raced", () => {

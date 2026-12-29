@@ -192,19 +192,33 @@ shipped app's.
 
 ## Installers
 
-`scripts/build-mac.sh` builds the `.dmg` on this Mac (`--universal` for one
-file that runs on Apple Silicon and Intel). The other two can only be built on
-their own platform: `gh workflow run desktop.yml`, then `gh run download`,
-gives the `.exe` (per-user, what people install) and the `.msi` (for deploying
-by policy) from a Windows runner, and the `.deb` and the `.AppImage` from a
-Linux one, all unsigned. Signing and notarization are the release workflow's
-job and happen behind a protected environment; nothing signing-related is in
-the tree but the public half of the updater's key.
+**No installer is built in CI any more, on any platform.** The shell under
+`src-tauri/` stays in the tree and nothing compiles it: no workflow runs
+`cargo` against it, `desktop.yml` is types and tests over `src/` alone, and
+there is no release workflow.
+
+Of 87 `desktop-v*` releases the oldest 59 all carried installers, with no
+gaps, and the 28 most recent carry none. The last upload was on 14 December
+2026, onto `desktop-v0.52.0`. Two days later `desktop-v0.53.0` reached the
+signing jobs and stopped at the `release` environment's manual approval, which
+was never given; every release since queued behind it on `desktop-release.yml`'s
+`desktop-release` concurrency group and never started. They worked for 59
+releases and then stood still for a fortnight — not a thing nobody used.
+
+`scripts/build-mac.sh` still builds the `.dmg` on this Mac (`--universal` for
+one file that runs on Apple Silicon and Intel), unsigned. Windows and Linux
+could only ever be built on their own platform, and nothing builds them now.
 
 `desktop/linux/` is a Docker harness for looking at the Linux build from a
-Mac — it builds, installs and photographs it under a window manager. What the
-Linux build cannot do yet is written down for the people downloading it, in
+Mac: it builds, installs and photographs it under a window manager. What the
+Linux build cannot do is written down for the people who downloaded it, in
 [`docs/linux.md`](../docs/linux.md).
+
+**What a reinstatement needs.** The build, the signing, the release workflow
+and the `desktop` release-please package were removed in one commit and come
+back the same way. `cargo clippy` and `cargo test` over `src-tauri/` went with
+them, and that crate is not in the root Cargo workspace, so it has no lint or
+test anywhere until they do.
 
 ## Windows
 
@@ -217,25 +231,24 @@ OS keychain on every platform (`bridge.secrets`).
 
 ## Releasing
 
-The app has its own release-please package (`desktop`, tags `desktop-v*`,
-`desktop/CHANGELOG.md`); a conventional commit touching a file under
-`desktop/` lands in its release PR. It is the **path** that decides, not the
-scope — a `fix(desktop):` that edits nothing here reaches the root package
-instead, and a commit here with no conventional subject reaches neither.
-Merging that PR makes a draft release and runs `desktop-release.yml`: a
-universal `.dmg` (`Firetower_<version>_macos.dmg`) with the app signed by the
-Developer ID certificate and the image notarized, an `.exe` and `.msi` for
-Windows, an `.AppImage` for Linux — and no `.deb`, which could not update
-itself; see `docs/linux.md` — each with the updater's signature, and
-`latest.json`, which is built once in the `publish` job from the signatures on
-the release rather than by each leg. Then the release is published. The signing job runs in the `release` environment: a
-reviewer approves it before its secrets are readable. `latest.json` is also
-copied onto the rolling `desktop-latest` release, the one fixed address the
-app reads: GitHub's own `latest` is whichever package of this repository
-released most recently. The app checks it after start and every ten minutes
-after that; the first find of a run is offered in a dialog, and after that it
-is the rail's Updates row — "Update available", in slate — and a section of
-the Updates screen, until somebody takes it. See `src/update.ts`. `desktop.yml` runs on pull requests and by hand
-(`gh workflow run desktop.yml`, then `gh run download`) and leaves the
-unsigned installers as artifacts, which is how a change is tried before it is
-released.
+**The app is not released.** It has no release-please package, no `desktop-v*`
+tags are cut, and `desktop/package.json`, `src-tauri/Cargo.toml` and
+`src-tauri/tauri.conf.json` keep the version they were last bumped to.
+`desktop/CHANGELOG.md` is frozen history.
+
+A conventional commit touching a file under `desktop/` now reaches the **root**
+package, which is the control plane's, and that is correct for everything
+except `src-tauri/`: `desktop/src` is compiled into the control plane's binary
+and ships with it. `src-tauri/` is excluded from the root package in
+`release-please-config.json` for the same reason — the server does not ship it,
+so a change to it must not cut a server release. Both halves are asserted in
+`.github/scripts/release-please-shape.test.mjs`.
+
+**What an installed copy does.** It keeps the version it has. It still checks
+`desktop-latest` after start and every ten minutes after that, and that address
+is frozen at the last version published to it, so the check finds nothing and
+offers nothing. See `src/update.ts`.
+
+`desktop.yml` runs on pull requests and by hand (`gh workflow run desktop.yml`)
+and is `pnpm install`, `pnpm tsc --noEmit` and `pnpm test` over `src/` on one
+Linux runner. It produces no artifact.

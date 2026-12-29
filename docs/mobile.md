@@ -622,12 +622,15 @@ just doctor            # extended: node, pnpm, eas-cli, xcode, java
 ```
 
 **`.github/workflows/mobile.yml`** — on every pull request touching `mobile/**`
-or `api/openapi.json`, mirroring `desktop.yml`: install, `tsc --noEmit`,
-`vitest`, `eslint`, and then **`eas build --profile preview`** for both
-platforms, with the artifacts on the run so a branch can be installed before
-it is merged. No secrets on the PR job, so a fork is safe — the same rule
-`desktop.yml` follows, and the reason preview builds use an internal
-distribution profile rather than a signing one.
+or `api/openapi.json`: install, `tsc --noEmit`, `vitest`, `eslint`, and then
+**`eas build --profile preview`** for both platforms, with the artifacts on the
+run so a branch can be installed before it is merged. No secrets on the PR job,
+so a fork is safe, which is why preview builds use an internal distribution
+profile rather than a signing one.
+
+It used to be described as mirroring `desktop.yml`. That workflow no longer
+builds anything native — the desktop installers were taken out of CI — so
+`mobile.yml` is now the only client workflow that produces an artifact.
 
 **`.github/workflows/mobile-release.yml`** — called by `release.yml` when
 release-please cuts a `mobile-v*` tag, or run by hand for an existing tag.

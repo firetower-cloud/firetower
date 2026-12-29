@@ -15,26 +15,6 @@
         "mobile"
       ]
     },
-    "desktop": {
-      "release-type": "simple",
-      "package-name": "firetower-desktop",
-      "component": "desktop",
-      "changelog-path": "CHANGELOG.md",
-      "extra-files": [
-        "src-tauri/Cargo.toml",
-        {
-          "type": "json",
-          "path": "package.json",
-          "jsonpath": "$.version"
-        },
-        {
-          "type": "json",
-          "path": "src-tauri/tauri.conf.json",
-          "jsonpath": "$.version"
-        }
-      ],
-      "initial-version": "0.1.0"
-    },
     "mobile": {
       "release-type": "simple",
       "package-name": "firetower-mobile",

@@ -73,26 +73,29 @@ is not a channel and resolves to general access.
 
 ## The desktop app
 
-Three addresses, which are releases carrying a `latest.json`:
+**The desktop app is no longer published.** Nothing builds, signs or releases
+an installer, and no new version is offered through the updater.
+
+An installed copy keeps working and keeps the version it has. It will not
+update again. Firetower in a browser is the same application and is current.
+
+The three addresses an installed copy may be reading are frozen where they
+last landed:
 
 | Address | What reads it |
 | --- | --- |
 | `desktop-stable` | Copies on general access |
 | `desktop-beta` | Copies on beta |
-| `desktop-latest` | **The address that existed before channels. A permanent alias of general access.** |
+| `desktop-latest` | The address that existed before channels. A permanent alias of general access. |
 
-`desktop-latest` can never be retired. Every installed copy has its updater
-address compiled into its bundle, and the only way a copy ever reads a different
-one is by updating — which it can only do through the address it already has.
-There is no migration, ever. A copy predating channels therefore stays on
-general access forever, by construction, which is the answer to "why am I not
-getting betas": take the one hand-install from the beta release page, and from
-the next release on that copy auto-updates on beta.
+None of them can be retired. Every installed copy has its updater address
+compiled into its bundle, and the only way a copy reads a different one is by
+updating, which it can only do through the address it already has. Deleting an
+address would turn a copy that checks for updates into one that reports an
+error every time it checks.
 
-A copy's channel is **its own**, whatever its control plane is on, and it is a
-preference stored on the machine. Switching back means "stop receiving new
-betas", not "return to the general-access build" — a copy ahead of general
-access is never downgraded.
+The channel manifest below still carries the desktop's entry for the same
+reason. It records the last version each channel pointed at; nothing moves it.
 
 ---
 
@@ -148,10 +151,9 @@ as a pointer can make it, rather than permanent.
 
 ## The channel manifest
 
-One document says which version each channel points at. For the control plane it
-is what every reader consults, and promotion writes it last — which is what
-makes it that package's point of no return. For the desktop it is written first,
-because the app reads its own addresses rather than this; see Promoting.
+One document says which version each channel points at. For the control plane
+it is what every reader consults, and promotion writes it last. That is what
+makes it the control plane's point of no return.
 
 It lives on a rolling release of its own — tag `channels`, asset
 `channels.json` — because it is mutable by design and cannot live at an
@@ -167,11 +169,17 @@ are the same pattern.
 }
 ```
 
-Per package, because the packages version independently: a desktop-only release
-has no control-plane version to promote, and a single pin could not name it.
-`schema_version` is in the minimum because every installation reads this document
-forever, including installations older than any later change to it — it is the
-one omission that could not be corrected afterwards.
+Per package, because packages version independently and a single pin could not
+name more than one. `schema_version` is in the minimum because every
+installation reads this document forever, including installations older than
+any later change to it. It is the one omission that could not be corrected
+afterwards.
+
+**A package that stops releasing keeps its entry.** The desktop's pins are not
+moving any more and are not removed either: this document is read by every
+installation forever, so a key that disappears from it is the same event as a
+field removed from the API. The writer preserves everything it was not asked
+about, including keys it has never heard of.
 
 The required CLI version is deliberately **not** here. It stays in
 `deploy/cli.json`, read at the ref being offered: the CLI requirement is a
@@ -239,7 +247,9 @@ last write is the one that package's own readers consult.
 | Package | Order | Why |
 | --- | --- | --- |
 | Control plane | re-tag the images onto `stable` → **write the channel manifest** → copy the worker onto `worker-latest` | Nothing acts on a moved tag until something tells it to want that version, and the updater refuses an image whose stamped version is not the one it was asked for. An installation that pulls in the window is frozen, not moved. |
-| Desktop | **write the channel manifest** → rewrite `desktop-stable` and `desktop-latest` | Those addresses are what copies actually fetch, and the app installs whatever is there if the version is greater. There is no second opinion. |
+
+The control plane is the only package that can be promoted. `promote.yml`
+offers no other, and refuses a package name it has no jobs for.
 
 `worker-latest` comes after the manifest for a different reason — it is not a
 commit point and general access has already moved by the time it is written.
@@ -250,28 +260,12 @@ the control plane refuses. An interruption therefore has to leave it behind, and
 the re-run finishes the job. A failure writing it means the promotion is done
 and the one-liner is stale: the run goes red, says so, and is re-run.
 
-The desktop order is that way round because the other way was a real defect: an
-interruption between the addresses and the document left every general-access
-copy upgrading on its next check while the document said they had not been
-promoted — and **re-running completed the promotion but could not repair it**,
-because the installs had already happened. Written this way, an interruption
-leaves the document ahead of the addresses, copies stay exactly where they are
-because nothing is offering them anything new, and the re-run finishes the job.
+The desktop had the opposite order while it was still released, and the rule
+that produced both is worth keeping: whichever write that package's own readers
+consult goes last. A half-finished run leaves every reader where it was, and
+every step is idempotent, so re-running is always the answer.
 
-Either way a half-finished run leaves every reader where it was, and every step
-is idempotent, so re-running is always the answer.
-
-`promote.yml` is the only route to general access. Dispatching the desktop
-release workflow with a general-access channel cannot be asked for: `channel`
-is declared on that workflow's `workflow_call` trigger and not on its
-`workflow_dispatch` one, so the form offers no such choice and the API refuses
-a dispatch that names it before a job starts. It would otherwise publish to
-both general-access addresses with no confirmation, no check that the version
-is on beta, and no update to this document.
-
-It was a check inside the workflow before, asking whether the event was a
-`workflow_call` — which refused every promotion, because a called workflow
-sees the event that started the whole run and a promotion is dispatched.
+`promote.yml` is the only route to general access.
 
 Images are re-tagged to a staging tag first, checked there for an unchanged
 index digest and for both `linux/amd64` and `linux/arm64` by name, and only then

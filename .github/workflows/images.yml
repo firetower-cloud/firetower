@@ -18,9 +18,11 @@ on:
     branches: [main]
     # Only when something in an image could have changed. `desktop/` matters
     # to the control plane, which compiles the interface into its binary — the
-    # paths are the ones the Dockerfile's `renderer` stage copies, so a change
-    # to the Tauri shell alone does not rebuild an image that never contains
-    # it.
+    # paths below are exactly the ones the Dockerfile's `renderer` stage
+    # copies, so a change to the Tauri shell under `desktop/src-tauri` does not
+    # rebuild an image that never contains it. That shell is no longer built by
+    # anything in CI, which makes this list the whole of what `desktop/` means
+    # to a release rather than one half of it.
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
@@ -82,23 +84,25 @@ on:
 # pushed. `release.yml` then did the right thing with that: `needs.image.result`
 # was not `success`, so `control_plane` was deliberately left off the channel
 # manifest rather than pointed at an image that is not in the registry. The
-# desktop's artifacts published normally, so `desktop:beta` moved to 0.41.1 and
-# `control_plane:beta` stayed on 0.64.0 — carrying a desktop fix to the Tauri
-# app but not to the control plane, which compiles the same interface into its
-# binary. **The drift was caused here and has to be fixed here**; the withheld
-# pin downstream was the guard working.
+# desktop was a released package of its own then, and its artifacts published
+# normally — `desktop:beta` moved to 0.41.1 while `control_plane:beta` stayed
+# on 0.64.0, carrying a fix to the Tauri app but not to the control plane,
+# which compiles the same interface into its binary. **The drift was caused
+# here and has to be fixed here**; the withheld pin downstream was the guard
+# working. (The desktop no longer releases, so that particular pair can no
+# longer diverge. The eviction this guards against is unchanged.)
 #
-# `queue: max` holds up to 100, first in first out. `desktop-release.yml` has
-# carried it against this exact failure since it cost a desktop release, and
-# its header records the difference being measured on this repository rather
-# than read off the page. (`queue: max` with `cancel-in-progress: true` is a
-# validation error, which is the right way round.)
+# `queue: max` holds up to 100, first in first out. The desktop's own release
+# workflow carried it against this exact failure from 2026-11-15 until that
+# workflow was deleted, having cost a desktop release first; the difference was
+# measured on this repository rather than read off the page. (`queue: max` with
+# `cancel-in-progress: true` is a validation error, which is the right way
+# round.)
 #
 # **`actionlint` reports `unexpected key "queue"` here, and it is wrong — do
-# not delete the key to quiet it.** Its bundled schema predates the setting. It
-# has reported the same thing about `desktop-release.yml:129` since that line
-# landed on 2026-11-15, and GitHub has parsed and run that workflow on every
-# release since, including the two above. Nothing in CI runs `actionlint`.
+# not delete the key to quiet it.** Its bundled schema predates the setting;
+# GitHub has parsed and run this key on every release since it landed,
+# including the two above. Nothing in CI runs `actionlint`.
 #
 # **One group for every build of a ref, a release's own included, and that is
 # deliberate.** A release merge commit triggers this workflow twice — once on

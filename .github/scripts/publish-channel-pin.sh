@@ -32,9 +32,9 @@
 #
 # **Why not a shared Actions concurrency group**, which is the obvious
 # alternative and was the suggested remedy: a group would serialise these two
-# writers, but a *pending* run in a group is cancelled when a third arrives —
-# `desktop-release.yml`'s header documents that being measured on this
-# repository, which is why it carries `queue: max`. A release whose manifest
+# writers, but a *pending* run in a group is cancelled when a third arrives.
+# That was measured on this repository rather than read off the page, and it is
+# why `images.yml` carries `queue: max`. A release whose manifest
 # write was evicted while pending would move the `beta` image tag and never
 # record it, which is a new failure in place of the old one. A group is also
 # blind to anything that is not a workflow run: a rerun of an old job, or

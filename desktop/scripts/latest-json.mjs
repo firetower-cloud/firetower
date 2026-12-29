@@ -4,11 +4,13 @@
  *   node latest-json.mjs --repo owner/name --tag desktop-v1.2.3 --version 1.2.3 \
  *                        --assets <dir> [--out latest.json]
  *
- * Run with `node` and not a shebang: `pnpm test` imports this file for the
- * functions below, on all three platforms, and the Windows runner's git
- * checks text files out with CRLF — where the bundler strips `#!…` and leaves
- * the carriage return behind, which is a syntax error in a file that is
- * otherwise fine everywhere else.
+ * Run with `node` and not a shebang. `pnpm test` imports this file for the
+ * functions below, and that suite used to run on a Windows leg too, where
+ * git checks text files out with CRLF: the bundler strips `#!…` and leaves the
+ * carriage return behind, which is a syntax error in a file that is otherwise
+ * fine everywhere else. The Windows leg has gone with the installers; the
+ * shebang stays off, because putting one back is free to do and the reason it
+ * was removed is not written down anywhere else.
  *
  * Every installed copy of Firetower reads one fixed address for this file and
  * finds, under its own platform key, the archive to download and the minisign
@@ -52,8 +54,8 @@
  *   * A signature left over from the previous release. `Firetower.app.tar.gz`
  *     is called that in every version, so desktop-v0.29.0's macOS signature
  *     names exactly what desktop-v0.29.1's archive is called. Rebuilding an
- *     existing tag is a supported operation here — `desktop-release.yml` takes
- *     one by `workflow_dispatch` — so this is the ordinary way it happens.
+ *     existing tag was a supported operation while the desktop still
+ *     released, so this was the ordinary way it happened.
  *   * A signature whose comment was written to name somebody else's payload.
  *     minisign's *untrusted* comment is not covered by anything, so the real
  *     Windows signature with `file:…AppImage` typed into it is still a wholly
