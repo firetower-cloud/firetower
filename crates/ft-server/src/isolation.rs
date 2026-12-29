@@ -134,6 +134,16 @@ mod resolution;
 /// tells the two layers apart.
 mod rls;
 
+/// **The door with no caller**: a signed hostname, and whose organisation it
+/// is.
+///
+/// Separate from `resolution.rs` because that file is about the organisation
+/// a *request* resolves from its session, and this door has no session and no
+/// principal by design — the hostname is the credential. It is the same
+/// question asked where none of the usual answers exist, and the answer it
+/// was getting was the installation's.
+mod door;
+
 /// **Is a column joined to a table it does not reference?**
 ///
 /// The third catalogue-driven gate, and the one that asks about *joins*

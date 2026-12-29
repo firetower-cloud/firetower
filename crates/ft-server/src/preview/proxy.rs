@@ -30,6 +30,27 @@ const HEADERS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Answer a request addressed to a preview hostname.
 pub async fn serve(state: AppState, preview: Preview, mut request: Request) -> Response {
+    // **Whose session this is, before it is looked up as anybody's.**
+    //
+    // The artifact half of this door has the same four lines and the same
+    // reason — `crate::org::of_artifact` carries the argument in full. In
+    // short: nothing here is authenticated by design, the signature in the
+    // name is the credential and `preview_first` has already checked it
+    // against this session id and port, and what that leaves is a state keyed
+    // to the installation's organisation. `Db::session` is `Scoped` and
+    // filters `s.org_id = $2`, so on a multi-tenant deployment a tenant's
+    // running preview answered "that session has been torn down".
+    let state = match crate::org::of_session(state.db.pool(), &preview.session).await {
+        Ok(Some(org)) => state.acting_in(&org),
+        // The same answer the scoped read below gives, and the same sentence:
+        // a signed name for a session that has been torn down.
+        Ok(None) => return gone("That session has been torn down."),
+        Err(e) => {
+            tracing::error!("resolving a preview's organisation: {e:#}");
+            return gone("Firetower could not look up that session.");
+        }
+    };
+
     let session = match state.db.session(&preview.session).await {
         Ok(Some(session)) => session,
         // A signed name for a session that has been torn down. The signature

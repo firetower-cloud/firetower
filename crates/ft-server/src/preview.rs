@@ -28,13 +28,23 @@
 //! credential — which is worth saying out loud in the documentation rather than
 //! leaving somebody to work out.
 //!
-//! **Whose signature.** One organisation's. The key is derived for an
-//! organisation rather than for the process ([`Names::from_vault`]), so a
-//! hostname signed for one tenant resolves to nothing for another and a leaked
-//! key costs one customer's previews rather than every customer's. Preview
-//! hostnames, artifact hostnames and poster paths all come off that one key,
-//! so all three are scoped together — there is no half of this that stayed
-//! shared.
+//! **Whose signature.** The **installation's**, today, and this paragraph
+//! used to say otherwise. [`Names::from_vault`] takes an organisation and
+//! derives for it, so the machinery for a key per tenant is here and
+//! `isolation::surfaces`'s `signing_keys` block proves two organisations get
+//! two signers — but the running product calls it once, at start-up, with the
+//! installation's organisation, and `AppState::acting_in` clones the result
+//! rather than re-deriving it. So one key signs every hostname on the
+//! deployment. Preview hostnames, artifact hostnames and poster paths all
+//! come off it, so all three are scoped together; what they are scoped to is
+//! the installation and not the tenant. [`Names::from_vault`] carries what it
+//! would take to change that and why it is a ticket of its own.
+//!
+//! **Whose *rows*, which is a different question and is answered correctly.**
+//! The organisation whose artifact or session the name points at —
+//! `crate::org::of_artifact` and `of_session`, resolved from the row after
+//! the signature has been checked. That is what the door keys the state to,
+//! and `isolation::door` is where it is held.
 
 pub mod pool;
 pub mod proxy;
@@ -47,11 +57,12 @@ use ft_core::{ArtifactId, SessionId};
 /// revocation this design has.
 ///
 /// **The version is the name's shape, and that has not changed.** What changed
-/// is the key: [`crate::vault::Vault::derive`] now mixes the organisation into
-/// what it asks the root key for, so this string is half of the answer rather
-/// than all of it and two organisations no longer share a signer. That moves
-/// every key this installation derives, so every hostname already in flight
-/// stops verifying — see the note on [`Names::from_vault`].
+/// is the derivation: [`crate::vault::Vault::derive`] mixes the organisation
+/// into what it asks the root key for, so this string is half of the answer
+/// rather than all of it. Two organisations *can* no longer share a signer —
+/// though the product only ever derives one, which [`Names::from_vault`] is
+/// exact about. That move invalidated every hostname in flight at the time,
+/// which is the only revocation this design has.
 const PURPOSE: &str = "preview-hostname-v1";
 
 /// How much of the digest goes in the name.
@@ -92,12 +103,14 @@ pub enum Addressed {
     Artifact(ArtifactId),
 }
 
-/// Signs and checks one organisation's preview hostnames.
+/// Signs and checks preview hostnames, on one organisation's key.
 ///
-/// **One organisation's**, since B6. The key is derived for an organisation,
-/// so a hostname this signs is reachable only where that organisation's key is
-/// — and a name minted for somebody else resolves to nothing here, exactly as
-/// a name from another installation always has.
+/// **One organisation's key — and on this deployment that organisation is the
+/// installation's.** The derivation takes an organisation, so two of these
+/// built for two organisations cannot read each other's names. What the
+/// product builds is one, at start-up, for the installation; see
+/// [`Names::from_vault`], which says what it would take for that to be the
+/// tenant's instead.
 #[derive(Clone)]
 pub struct Names {
     key: [u8; 32],
@@ -115,23 +128,67 @@ impl Names {
 
     /// From the vault's root key and the environment, as one organisation.
     ///
-    /// **This is a key per organisation, and it used to be a key per
-    /// process.** The hostname is the credential — it is what reaches a port
-    /// on somebody's workspace — so one signer for the whole deployment meant
-    /// one leaked key exposed every customer's previews and artifacts rather
-    /// than one customer's. The organisation goes into the derivation rather
-    /// than into the name, so nothing a caller does afterwards can make two
-    /// organisations agree.
+    /// **The derivation is per organisation. The running product derives
+    /// exactly one, and it is the installation's.** This comment used to open
+    /// "this is a key per organisation, and it used to be a key per process",
+    /// with a paragraph on why one signer for a whole deployment is
+    /// dangerous — and that described the function rather than the product.
+    /// There is one call at start-up, with the organisation `org::Home`
+    /// answers, and `crate::AppState::acting_in` clones the result; every
+    /// field that function moves is named on the line, and this one says it
+    /// does not move. So the protection the old wording described does not
+    /// exist. The derivation is real and `isolation::surfaces`'s
+    /// `signing_keys` block measures it; nothing in the product reaches it
+    /// with a second organisation.
     ///
-    /// **Every hostname in flight stops verifying when this ships.** Changing
-    /// the derivation is the only revocation this design has, and it is being
-    /// used deliberately. The repair is cheap because the interface *asks*
-    /// for an address rather than storing one — `usePreviewAddress` is a
-    /// query — so reopening the preview mints a new name. A browser tab
-    /// pointed straight at the old hostname has to be opened again from the
-    /// session. There is no grace period, because a grace period would mean
-    /// keeping the un-scoped key alive, and that key is the whole of what is
-    /// being removed.
+    /// **Why it was found here and not fixed here.** The ticket that found it
+    /// is the one that made the door resolve an organisation at all, and the
+    /// two pull in opposite directions:
+    ///
+    /// 1. **It inverts the order the door's safety rests on.** The door
+    ///    verifies the signature and *then* resolves the organisation from
+    ///    the row, which is what lets [`crate::org::of_artifact`] be an
+    ///    unguarded read with a justification that is true: the id was inside
+    ///    what was signed, so no caller can choose it. A per-organisation key
+    ///    has to be *chosen* before a signature can be checked, so the door
+    ///    would have to resolve first and verify after — turning that read
+    ///    into "which organisation owns id X", asked by anybody, for any id.
+    ///    That is a worse hole than the one being closed, and the entry on
+    ///    `isolation::rls`'s allowlist would become false.
+    ///
+    /// 2. **Putting the organisation in the name instead does not fit.** It
+    ///    would need no read at all, which answers (1) — but it does not fit
+    ///    in a hostname. A DNS label is 63 characters. Measured against real
+    ///    ids: an artifact label is 26 and the signature 16, so
+    ///    `<artifact>-<signature>` is 43; a preview adds a port, so
+    ///    `<session>-<port>-<signature>` is 48 at `3000` and 49 at the top of
+    ///    the range. An organisation id is `o_` and a lowercase ULID — 28
+    ///    stored, 26 once the prefix is dropped — so putting one in takes the
+    ///    two to 70 and 76. Both are over. It also adds a hyphen, and the
+    ///    one-against-two hyphen count is what tells the two shapes apart in
+    ///    [`Names::resolve`].
+    ///
+    /// 3. **Minting and verification have to move in one commit.** Minting
+    ///    happens on an `acting_in` copy, which knows the organisation;
+    ///    verification happens at a door holding a hostname and nothing else.
+    ///    Change one side and every address 404s. `isolation::door`'s
+    ///    `the_address_a_handler_mints_is_the_address_this_door_verifies`
+    ///    pins the agreement so half of it cannot land quietly.
+    ///
+    /// 4. **It is a deliberate revocation and needs its own release.**
+    ///    Changing the derivation invalidates every hostname in flight — the
+    ///    only revocation this design has. Survivable, because the interface
+    ///    *asks* for an address rather than storing one (`usePreviewAddress`
+    ///    is a query), so reopening a preview mints a new name and only a tab
+    ///    pointed straight at an old hostname has to be opened again. Not
+    ///    something to ship as a rider on a fix for an outage.
+    ///
+    /// What it would take, for whoever picks it up: a way for the door to
+    /// learn the organisation *before* it verifies, without asking the
+    /// database about an id a stranger chose. A second signature over the
+    /// organisation, checked with the installation's key and then used to
+    /// pick the tenant's, is the shape that satisfies both — and it is a
+    /// design rather than a patch.
     pub fn from_vault(vault: &crate::vault::Vault, org: &Org) -> Self {
         let domain = std::env::var(DOMAIN_ENV).unwrap_or_else(|_| DEFAULT_DOMAIN.to_string());
         Self::for_org(vault, org, domain)

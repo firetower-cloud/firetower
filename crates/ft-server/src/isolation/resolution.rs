@@ -1565,10 +1565,20 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
 /// `State(_state)` — they are handed a state and use none of it — and three
 /// routes in `lib.rs` are outside the generated contract altogether
 /// (`/readyz`, the poster route and the preview middleware, all of which
-/// answer on a signed hostname or on no identity at all). Neither group can
-/// reach an organisation's rows, so neither is what this is about, and
-/// pinning them here would be a number that moves for reasons unrelated to
-/// the question.
+/// answer on a signed hostname or on no identity at all). Neither is what
+/// this test is about: it scans `api/` for the extractor, and none of these
+/// is in `api/` or has one.
+///
+/// **This paragraph used to say the second group "cannot reach an
+/// organisation's rows", and that was never true.** The poster route and the
+/// preview middleware read `artifacts` and `sessions`, which both carry
+/// `org_id` — and because they were handed the unmoved state, the
+/// organisation they read as was the installation's, which is the defect
+/// `isolation::door` exists for. They are still not countable here, because
+/// there is no extractor on them to count and no principal for one to
+/// resolve from: what decides their organisation is the signed name, through
+/// `org::of_artifact` and `org::of_session`. `isolation::door` is where that
+/// is held, and it is the list this pair belongs to.
 #[test]
 fn the_handlers_that_take_no_organisation_are_named() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
