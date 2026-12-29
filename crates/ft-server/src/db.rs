@@ -700,12 +700,59 @@ impl Db {
     }
 
     /// Forget a host. Its sessions must be dealt with first.
+    ///
+    /// **The widest-reaching statement in this module, and until this ticket
+    /// the only thing holding it to one organisation was somewhere else.**
+    /// It was `DELETE FROM hosts WHERE id = $1` on [`Db::pool`], with no
+    /// organisation in it at all. Two other things made that safe and both
+    /// of them are a layer this statement does not own: the `org_isolation`
+    /// policy, which hides the row from a handle keyed elsewhere, and the
+    /// two callers, which resolve the machine through a scoped read first
+    /// and answer `404` before arriving here. Neither was wrong. What is
+    /// wrong is a statement with this blast radius resting on them.
+    ///
+    /// **What goes with the row.** `hosts` cascades to `workspaces`,
+    /// `agent_presence`, `owed_teardowns` and the host's `events`;
+    /// `workspaces` cascades to `sessions`, `workspace_repos` and both
+    /// limit tables; `sessions` cascades to `agent_lines`, `events`,
+    /// `deliveries`, `session_acts`, `session_controls`, `skill_pins` and
+    /// `preview_annotations`. One `DELETE` is therefore the whole recorded
+    /// history of everything that ever ran on a machine. Reached with
+    /// another organisation's id and nothing refusing it, it is a remote
+    /// wipe of that tenant.
+    ///
+    /// **Why the predicate and not only the scoped pool**, because the two
+    /// are not alternatives and only one of them is a second layer. Moving
+    /// this to `scoped.pool()` on its own would change nothing an attacker
+    /// could notice: [`crate::org::Scoped::new`] keys the pool with
+    /// [`Pool::as_org`], and the organisation it keys it to comes from
+    /// [`crate::org::Home`] — the same resolution [`Db::pool`] already uses
+    /// for the policy, deliberately so, so that the filter and the policy
+    /// cannot be set to two different organisations. The scoped pool is how
+    /// the organisation gets into the caller's hand; `AND org_id = $2` is
+    /// what makes the statement answer for itself with the policy taken
+    /// away. `a_machine_next_door_cannot_be_deleted_from_here` runs with
+    /// the policy off for exactly that reason.
+    ///
+    /// **And it is guarded by [`Db::host_write_landed`].** The two host
+    /// writes that deliberately have no such guard
+    /// ([`Db::mark_cleaned`], [`Db::record_event`]) are excused on two
+    /// grounds: zero rows is ordinary on their designed path, and the wrong
+    /// organisation cannot reach them. Neither holds here. Both callers
+    /// resolve the machine first, so a delete that matches nothing is
+    /// already an anomaly — and the quiet version of it is the worse
+    /// failure in both directions: the handler answers `204 removed` while
+    /// the row is still there, still supervised, still carrying sessions.
     pub async fn delete_host(&self, id: &HostId) -> Result<()> {
-        sqlx::query("DELETE FROM hosts WHERE id = $1")
+        let scoped = self.scoped().await?;
+        let done = sqlx::query("DELETE FROM hosts WHERE id = $1 AND org_id = $2")
             .bind(id.as_str())
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
+            .await
+            .context("removing a machine")?;
+        self.host_write_landed(done.rows_affected(), id, "removing a host")
+            .await
     }
 
     /// Sessions still running on a host, for refusing to remove it.
@@ -1641,11 +1688,21 @@ impl Db {
 
     /// What a write to `hosts` that matched no row means, said out loud.
     ///
-    /// **The shape this exists for.** Every host-state write is
+    /// **The shape this exists for.** Every host-*state* write is
     /// `UPDATE hosts SET … WHERE id = $1`, with no `org_id` in it because the
     /// `org_isolation` policy is what holds it to one. So a handle keyed to
     /// the wrong organisation does not fail: the policy hides the row, the
     /// statement matches nothing, and `execute` reports success.
+    ///
+    /// **One caller is no longer that shape, and the difference is worth
+    /// reading.** [`Db::delete_host`] carries `AND org_id = $2` of its own,
+    /// so for it a zero means one of *three* things rather than two: the
+    /// machine is gone, the policy hid it, or the predicate refused it. All
+    /// three want the same loud answer, and it wants this guard more than
+    /// the state writes do — a quiet zero there leaves a row saying the
+    /// wrong thing, and a quiet zero here tells somebody a machine and
+    /// every session that ever ran on it have been removed when nothing
+    /// has.
     ///
     /// That is how a machine next door was dialled, answered, had
     /// `worker online` written in the log, and was then thrown away — the
@@ -1676,6 +1733,13 @@ impl Db {
     /// this write, where the organisation named is the caller's own and is
     /// an opaque id. Rewording it for a browser would cost the organisation
     /// and the policy, which are what the outage went a release without.
+    ///
+    /// [`Db::delete_host`] reaches a browser the same way and through the
+    /// same narrow case. `api::hosts::delete_host` finds the machine in
+    /// [`Db::hosts`] and `api::machines::release_machine` finds it in
+    /// [`Db::leased_hosts`]; both are scoped reads that answer `404` for a
+    /// machine next door, so what is left is the same race on the caller's
+    /// own machine.
     async fn host_write_landed(&self, rows: u64, id: &HostId, what: &str) -> Result<()> {
         if rows > 0 {
             return Ok(());
@@ -4144,11 +4208,30 @@ impl Db {
         Ok(last.unwrap_or(0))
     }
 
-    /// Every event since a cursor, whoever they belong to.
+    /// Every event since a cursor, in **this handle's organisation**.
     ///
     /// For the control plane's own use — a worker reconnecting, the tests —
     /// where there is no request and so nobody to narrow to. API callers use
     /// [`Db::events_since_for`], which asks whose.
+    ///
+    /// **The first line used to read "whoever they belong to", and that was
+    /// not true of this statement.** There is no `org_id` in the SQL, but it
+    /// runs on [`Db::pool`], `events` carries `org_id`, and the
+    /// `org_isolation` policy therefore holds it to the organisation the
+    /// handle is keyed to. A doc comment claiming a breadth the statement
+    /// does not have is how `8ce929c7` cost every tenant their fleet at a
+    /// restart: `Db::hosts` said "unfiltered on purpose" for releases while
+    /// the guard quietly narrowed it to one organisation.
+    ///
+    /// Nothing is wrong here today, and the narrowing is what both callers
+    /// want — `api::events` says so at its own call site, and
+    /// `api::stream::follow_sessions` filters per person on top. What the
+    /// old wording invited is the opposite mistake: a future caller that
+    /// genuinely needs every organisation's events reading this line,
+    /// believing it, and getting one organisation's. That caller wants
+    /// [`Pool::unguarded`] and an entry on
+    /// `isolation::rls::DELIBERATELY_UNGUARDED`, the way
+    /// [`Db::hosts_in_every_organisation`] has.
     pub async fn events_since(&self, since: i64) -> Result<Vec<Event>> {
         let rows = sqlx::query(
             "SELECT id, session_id, payload, created_at FROM events
@@ -11787,17 +11870,149 @@ mod two_organisations {
         );
     }
 
-    /// How many `hosts` rows name this address, asked of the pool with no
-    /// organisation on it.
+    /// **A machine next door cannot be deleted from here, and the policy is
+    /// switched off so that the statement has to answer for itself.**
+    ///
+    /// `Db::delete_host` was `DELETE FROM hosts WHERE id = $1` with no
+    /// organisation in it. It was not reachable across organisations: the
+    /// `org_isolation` policy hid the row, and both callers resolve the
+    /// machine through a scoped read and answer `404` first. What made it
+    /// worth closing anyway is the cascade. One row of `hosts` takes
+    /// `workspaces`, and `workspaces` takes `sessions`, and `sessions` takes
+    /// `agent_lines`, `events`, `deliveries`, `session_acts`,
+    /// `session_controls`, `skill_pins` and `preview_annotations` — so a
+    /// single statement with the wrong id is the whole history of another
+    /// tenant.
+    ///
+    /// **Run with the policy on, this test would pass against the build it
+    /// is about.** That is `surfaces.rs`'s rule and this is the first write
+    /// in this module it applies to: the layer underneath would answer the
+    /// assertion whether or not the predicate existed, so the suite would go
+    /// green on the code before the fix. `hosts` loses its policy for the
+    /// duration and the `AND org_id = $2` is the only thing left standing.
+    ///
+    /// The control on that is the first assertion: with the policy off, A's
+    /// own guarded handle must be able to *see* B's machine in an unfiltered
+    /// count. If it cannot, the policy is still on and nothing below proves
+    /// anything.
+    #[tokio::test]
+    async fn a_machine_next_door_cannot_be_deleted_from_here() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        // One machine each, each with a workspace and a session on it, so
+        // that what survives is measured over the cascade rather than over
+        // one row.
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+        let our_host = db.host_by_name("our-machine").await.unwrap().unwrap().id;
+        let their_host = theirs
+            .host_by_name("their-machine")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+
+        crate::isolation::without_the_policy_on(&db, "hosts").await;
+
+        // **The control on the control.** An unfiltered count through A's
+        // own guarded handle has to see both machines now. While the policy
+        // is on it sees one, and every assertion below would hold on a build
+        // with no predicate at all.
+        let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM hosts")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            visible, 2,
+            "with the policy off, an unfiltered count through this handle \
+             must see the machine next door as well as ours. It sees \
+             {visible}, so the policy is still in force and this test is \
+             measuring it rather than the predicate in the statement"
+        );
+
+        // The statement under test, aimed next door.
+        let refused = db.delete_host(&their_host).await;
+
+        // **Nothing of theirs went**, counted straight at the pool with
+        // every guard off, because a count through a filtered read would
+        // agree with itself. Asserted before the error below, because this
+        // is the thing anybody cares about: an error on a statement that
+        // had already wiped the tenant would be a loud nothing.
+        let plain = db.pool().unguarded();
+        for (table, column, id) in [
+            ("hosts", "id", their_host.as_str()),
+            ("workspaces", "host_id", their_host.as_str()),
+            ("sessions", "id", next.as_str()),
+        ] {
+            let left: i64 =
+                sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE {column} = $1"))
+                    .bind(id)
+                    .fetch_one(&plain)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                left, 1,
+                "the organisation next door lost its {table} row to a delete \
+                 aimed at it from outside"
+            );
+        }
+
+        // And it said so rather than reporting success over zero rows.
+        assert!(
+            refused.is_err(),
+            "deleting a machine in another organisation changed nothing and \
+             reported success. `Ok` over zero rows is the shape three of the \
+             five defects found on 2026-12-29 had in common, and here it \
+             tells somebody a machine and everything that ran on it are gone \
+             when nothing has happened"
+        );
+
+        // **The control: our own still goes, and still takes its cascade.**
+        // Without this the test above would pass against a `delete_host`
+        // that deleted nothing for anybody.
+        db.delete_host(&our_host)
+            .await
+            .expect("removing our own machine still works");
+        for (table, column, id) in [
+            ("hosts", "id", our_host.as_str()),
+            ("workspaces", "host_id", our_host.as_str()),
+            ("sessions", "id", ours.as_str()),
+        ] {
+            let left: i64 =
+                sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE {column} = $1"))
+                    .bind(id)
+                    .fetch_one(&plain)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                left, 0,
+                "removing our own machine left its {table} row behind, so the \
+                 cascade this statement is dangerous for is not happening and \
+                 the assertions above are about a delete that does nothing"
+            );
+        }
+    }
+
+    /// How many `hosts` rows name this address, asked with no organisation
+    /// on it and no guard under it.
     ///
     /// The isolation suite's rule, applied here: a negative assertion that
     /// counts through a scoped read can pass against a table that is simply
     /// empty. This one cannot.
+    ///
+    /// **It went through [`Db::pool`] and so did not keep that promise.**
+    /// There is no `org_id` in the statement, but that handle is guarded and
+    /// `hosts` carries the `org_isolation` policy — so the count was held to
+    /// the organisation `db` is acting as, and a row wrongly written *next
+    /// door* was invisible to the assertion written to catch exactly that.
+    /// It read 1 and would have read 1 either way. `unguarded()` is what the
+    /// sentence above always claimed.
     #[cfg(test)]
     async fn unscoped_host_count(db: &Db, address: &str) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM hosts WHERE compute->>'host' = $1")
             .bind(address)
-            .fetch_one(db.pool())
+            .fetch_one(&db.pool().unguarded())
             .await
             .unwrap()
     }

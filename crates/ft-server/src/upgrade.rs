@@ -73,7 +73,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 50] = [
+const THE_PROGRAMME: [i64; 51] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -898,6 +898,38 @@ const THE_PROGRAMME: [i64; 50] = [
     // crash between them would leave a directory whose stale grant had been
     // removed and whose live one had not been written.
     20261223120000, // a_grant_names_a_principal_here  the rows already written
+    // **Can it refuse?** No, and the `set not null` is the statement that
+    // could. It cannot, because the backfill above it cannot leave a row:
+    // `connector_tools.skill_id` is `primary key references skills (id) on
+    // delete cascade` and `skills.org_id` has been `not null` since that
+    // table was created, so every row joins — and the `delete` between them
+    // removes anything that somehow did not, which is the case that would
+    // otherwise fail an unattended upgrade. The foreign key to
+    // `organizations` is validated against existing rows and every value in
+    // the column came from `skills.org_id`, which carries the same key, so
+    // there is no value that could fail it. `create policy` is guarded by
+    // the `if not exists` block every migration since `20261206120000` uses.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `connector_tools` for the
+    // `add column` (nullable with no default, so a `pg_attribute` row and no
+    // rewrite), the `set not null` and the `add constraint` (a verifying
+    // scan each), and `enable row level security` and `create policy`.
+    // `ROW EXCLUSIVE` on it for the backfill, `ACCESS SHARE` on `skills` for
+    // the join, and `SHARE ROW EXCLUSIVE` on `organizations` for the moment
+    // the foreign key is written. Those scans are of a table holding **one
+    // row per connector somebody has fetched a tool list of** — tens on a
+    // large installation, bounded by the plugins that have been imported
+    // rather than by anything that grows with use — which is what lets this
+    // follow `20261207120000`'s shape rather than a staged backfill.
+    //
+    // **May it share a transaction?** With itself, and it must: the
+    // `set not null` rests on the backfill two statements above it, and the
+    // policy names a column added in the same file. A crash between them
+    // leaves a nullable `org_id` and no policy, which is the half-applied
+    // state the `not null` exists to make impossible — a null there matches
+    // no organisation under `org_id = nullif(current_setting(…), '')`, so
+    // the row would be readable by nobody.
+    20261229120000, // connector_tools_org  the cached tool list names a tenant
 ];
 
 // ── the grants that named a principal next door ────────────────────────
@@ -3105,6 +3137,12 @@ fn a_published_migration_is_never_edited() {
         // principal next door. Written against 0.92.1 and not yet carried by
         // a release; it moves to `PUBLISHED` with its checksum and the tag
         // that ships it, by whoever merges that release.
+        //
+        // `connector_tools` gaining an organisation, written against 0.97.5
+        // and not yet carried by a release. Same arrangement: it moves to
+        // `PUBLISHED` with its checksum and the tag that ships it, by
+        // whoever merges that release.
+        (20261229120000, "0.97.5"),
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it

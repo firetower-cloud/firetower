@@ -261,6 +261,53 @@ pub(crate) const SECRET_NAME: &str = "github";
 /// A settings key both organisations hold, with different values.
 pub(crate) const SETTING: &str = "default-agent";
 
+/// Take the `org_isolation` policy off **one** table, for one test.
+///
+/// [`World::without_the_policies`] is the same act over every table and
+/// carries the whole argument. The short version, because this is now
+/// reached from outside this module: a negative assertion about a
+/// `WHERE org_id = $1` that runs with the policies in force is answered by
+/// the policies, so it passes on a build with the filter deleted. The suite
+/// tests one layer at a time, and this is how a test outside `isolation/`
+/// says which layer it is about.
+///
+/// One table rather than all of them, because the callers are about one
+/// statement each and the rest of the schema should stay as the migrations
+/// leave it — a cascade, a foreign key or a second read in the same test is
+/// then still running under the shipped policies.
+///
+/// **Refuses to do nothing.** A table that is not under row-level security
+/// means the caller is switching off something that was never on, and every
+/// assertion built on it would be measuring the wrong layer while reading
+/// as though it measured the right one.
+pub(crate) async fn without_the_policy_on(db: &Db, table: &str) {
+    assert!(
+        table.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+        "{table:?} is not a table name"
+    );
+    let plain = db.pool().unguarded();
+    let on: Option<bool> = sqlx::query_scalar(
+        "SELECT c.relrowsecurity FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = current_schema() AND c.relname = $1",
+    )
+    .bind(table)
+    .fetch_optional(&plain)
+    .await
+    .unwrap_or_else(|e| panic!("asking whether {table} is under a policy: {e}"));
+    assert_eq!(
+        on,
+        Some(true),
+        "{table} is not a table under row-level security in this schema, so \
+         taking the policy off it is a no-op and the test that asked for this \
+         is not the test it says it is"
+    );
+    sqlx::query(&format!("ALTER TABLE {table} DISABLE ROW LEVEL SECURITY"))
+        .execute(&plain)
+        .await
+        .unwrap_or_else(|e| panic!("taking the policy off {table}: {e}"));
+}
+
 /// One organisation, and the handles that act as it.
 pub(crate) struct Tenant {
     pub org: Org,
