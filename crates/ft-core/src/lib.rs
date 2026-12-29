@@ -51,6 +51,30 @@ pub const SESSION_ENV: &str = "FIRETOWER_SESSION";
 /// Where the worker on this machine keeps its state.
 pub const WORKER_ROOT_ENV: &str = "FIRETOWER_WORKER_ROOT";
 
+/// What Firetower logs when nothing sets `RUST_LOG`.
+///
+/// Named here rather than in the binary that installs it because both ends
+/// read it, like [`SESSION_ENV`] above. `ft_cli::init_tracing` builds the
+/// filter from it; `ft_server::reached` — the access record — builds the
+/// subscriber its tests run under from the same constant, because the one
+/// thing those tests have to establish is that the record survives *this*
+/// value and not a copy of it. A copy would stay green on a build whose
+/// shipped default had been lowered to `warn`, which is the single change
+/// that would switch the access record off without switching anything else
+/// off loudly enough to notice.
+///
+/// A bare level and no target in it, so every target in the process is
+/// included. An operator who wants only the access record asks for
+/// `RUST_LOG=warn,reached=info`.
+pub const LOG_FILTER: &str = "info";
+
+/// The same, under `--dev` and the pretty writer.
+///
+/// Firetower's own crates at `debug` and everything else at `info`. Strictly
+/// more than [`LOG_FILTER`] shows, so anything that survives that survives
+/// this.
+pub const LOG_FILTER_PRETTY: &str = "firetower=debug,ft_=debug,info";
+
 /// What this person last chose about this agent, as JSON.
 ///
 /// The session's environment rather than a field on the launch frame: both

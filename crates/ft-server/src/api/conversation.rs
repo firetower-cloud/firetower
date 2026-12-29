@@ -805,6 +805,24 @@ fn deliver(backlog: &mut Vec<Vec<ConversationEvent>>, batch: Vec<ConversationEve
     }
 }
 
+/// Where a client asked this stream to resume from.
+///
+/// **One reader, because two things read it**: the record of the
+/// subscription and the stream itself. A second copy is a record that can
+/// say a client resumed from somewhere it did not.
+///
+/// `0` for no header, which is the whole transcript rather than live — the
+/// opposite of `/events/stream`, where no header means live. The record
+/// therefore reads `cursor=0` here and `cursor=live` there, which is
+/// correct for both and would be wrong either way round.
+fn resume_from_header(headers: &axum::http::HeaderMap) -> u64 {
+    headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
 /// The conversation as it happens.
 ///
 /// Server-sent events, like the session feed: it only ever flows down, and the
@@ -823,6 +841,25 @@ pub(super) async fn stream_conversation(
     headers: axum::http::HeaderMap,
 ) -> ApiResult<Sse<impl Stream<Item = Result<sse::Event, std::convert::Infallible>>>> {
     let id = SessionId::from_stored(id);
+
+    // **Recorded at the door, before the check** — as the other five are,
+    // and for two reasons. An attempt on an id somebody guessed is exactly
+    // what an incident goes looking for, and a record only of the
+    // successes answers "was it exploited" with silence. And a record
+    // written after a check that needs a live session is a record no test
+    // can reach without standing one up, which is how this door came to be
+    // the one of the six with nothing holding it: QA deleted this call
+    // and every test stayed green.
+    //
+    // Whether they were *allowed* is on the paired `reached` record for
+    // this request, as its status.
+    crate::reached::subscribed(
+        &principal,
+        crate::reached::door::CONVERSATION,
+        Some(id.as_str()),
+        crate::reached::Cursor::from_client(Some(resume_from_header(&headers))),
+    );
+
     // Somebody else's conversation is "no such session". This stream carries
     // everything an agent said and everything it was told, so it is the last
     // thing that should answer to an id somebody guessed.
@@ -833,11 +870,7 @@ pub(super) async fn stream_conversation(
         .map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no such session"))?;
 
-    let resume_from = headers
-        .get("last-event-id")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
+    let resume_from = resume_from_header(&headers);
 
     let stream = conversation_events(&state, &session.host_id, &id, resume_from)
         .await

@@ -112,6 +112,25 @@ pub(super) async fn stream_events(
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(i64::MAX); // no header: start live, no history replay
 
+    // **The door this whole facility was written for.** A per-request record
+    // already says somebody reached this route; this says what they asked
+    // for — which organisation's feed, and from which cursor, because
+    // "connected at 09:14" and "asked for everything since Tuesday" are
+    // different incidents. Recorded here, before the stream is built, so it
+    // is written when the connection opens rather than whenever it closes:
+    // a stream held open for six hours would otherwise be recorded six hours
+    // late, or never, if the process did not outlive it.
+    crate::reached::subscribed(
+        &principal,
+        crate::reached::door::EVENTS,
+        None,
+        if resume_from == i64::MAX {
+            crate::reached::Cursor::Live
+        } else {
+            crate::reached::Cursor::After(resume_from)
+        },
+    );
+
     // Anything the client missed, before anything new — so ordering holds
     // across a reconnect.
     let backlog = if resume_from == i64::MAX {

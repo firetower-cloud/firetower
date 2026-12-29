@@ -68,6 +68,29 @@ services:
     # are in docs/channels.md.
     image: ghcr.io/firetower-cloud/firetower:stable
     restart: unless-stopped
+    # **The log is rotated, because the access record is in it.**
+    #
+    # The control plane writes one `info` line per API request and one per
+    # stream subscription — who reached which route, in which organisation,
+    # and when. `crates/ft-server/src/reached.rs` argues why that is a log
+    # line rather than a table, and one leg of the argument is that its
+    # retention is whatever the deployment already does to its logs. That is
+    # only honest where the deployment does something.
+    #
+    # Docker's `json-file` driver has **no size limit by default**, so
+    # without this an installation's log grows until the disk does. Three
+    # 50 MB files is 150 MB held and is a cap rather than a budget: a
+    # single-organisation installation makes a few tens of thousands of
+    # requests a day, which is weeks of history inside it.
+    #
+    # Raise them to keep more. To ship the records somewhere else instead,
+    # change the driver — `journald`, or anything else Docker supports.
+    # Firetower writes JSON to stdout and has no opinion about where it goes.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     depends_on:
       postgres:
         condition: service_healthy

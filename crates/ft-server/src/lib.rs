@@ -49,6 +49,9 @@ pub mod providers;
 /// Who may create an organisation on this deployment, and the credential that
 /// does.
 pub mod provisioning;
+/// Who reached what, and when: the access record, at the level this product
+/// ships at.
+pub mod reached;
 pub mod reclaim;
 pub mod roles;
 pub mod schedules;
@@ -1378,11 +1381,24 @@ fn build_router(
     // self-hosted installation. See `billing::paywall`, whose header carries
     // the rule.
     let gate = auth::Gate {
-        policy,
+        // Cloned rather than moved: `reached::probe` on the fallback below
+        // needs the same one, so that a request the gate never sees has its
+        // address resolved by the rule the gate uses. See
+        // `auth::Caller::resolved`.
+        policy: policy.clone(),
         accounts,
         paywall: state.paywall.clone(),
     };
-    let api = router.layer(axum::middleware::from_fn_with_state(gate, auth::require));
+    let api = router
+        .layer(axum::middleware::from_fn_with_state(gate, auth::require))
+        // **Outside the gate**, so a request the gate *refuses* is recorded
+        // as surely as one it admits — those are the ones an incident is
+        // about, and the gate answers them without calling the stack below.
+        // Inside the router, because the matched route template only exists
+        // once routing has happened. `reached` carries the whole argument,
+        // including why this is a log line rather than a table and why it is
+        // not the `TraceLayer` below.
+        .layer(axum::middleware::from_fn(reached::record));
 
     let mut app = axum::Router::new()
         .merge(api)
@@ -1412,7 +1428,17 @@ fn build_router(
         // above: the shell has to load before it can present the token, and
         // there is nothing in it worth protecting — every byte it shows comes
         // from an API call that is protected.
-        app = app.fallback(web::serve);
+        //
+        // **Wrapped, so that probing for routes this deployment does not have
+        // leaves a record.** Everything unmatched arrives here rather than at
+        // the API router, so `/api/v1/admin/secrets` produced nothing at all
+        // until this — and that is the request an incident most wants to
+        // count. `reached::probe` records `/api/` and leaves the web
+        // application alone; it changes no response. See its header for why
+        // it names an address and not a person.
+        app = app.fallback_service(axum::routing::any(web::serve).layer(
+            axum::middleware::from_fn_with_state(policy.clone(), reached::probe),
+        ));
     }
 
     app = app.layer(cors(dev));
