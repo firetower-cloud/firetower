@@ -112,7 +112,7 @@ export function Gate({
   onForgot: () => void;
   children: React.ReactNode;
 }) {
-  const { setup, locked, memberless, unpaid, paid, email, ready } = useGate();
+  const { setup, locked, memberless, unpaid, paid, ownMachine, email, ready } = useGate();
   /* Unauthenticated, and about the deployment rather than about any
      organisation — so it is the one read the door below may make.
 
@@ -342,6 +342,12 @@ export function Gate({
              `null` for the memberless person this branch's other term is
              for, so nothing changes for a first-time signup. */
           paid={paid}
+          /* **And which of the two step orders that flow is on**, which is
+             the other thing a reload cannot reconstruct: `own` rode in the
+             same spent blob. `ready` already waits on `/setup`, so this has
+             answered by the time the flow's first render reads it — which it
+             must, because that render is where the step is decided. */
+          ownMachine={ownMachine}
           onSignOut={onForgot}
           /* **A reload, as `onDone` below is and for its reason.** The
              organisation, the subscription, the agent account and

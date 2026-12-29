@@ -17,10 +17,27 @@ export const SetupStateResponse = zod.object({
   "id": zod.string().describe('Identifies an organisation.'),
   "name": zod.string()
 }).describe('**The organisation this request is acting in**, which the client puts\nin *"<name> is set up"*.\n\nNot the installation\'s, and slice E is where the two stop being the\nsame answer: a second organisation\'s first administrator would\notherwise be shown the *first* organisation\'s name on the first screen\nthey see — a wrong label, and another tenant\'s name where it has no\nbusiness being.\n\n**Nothing on the wire changed shape and no installation that exists\nsees a different value**, because with one organisation the request\'s\nis the installation\'s. The two fields that must not move are\n`/bootstrap`\'s `serverId` and `/auth/me`\'s `organization`; both are\nread from the `installation` row and neither is this one.\n\n`None` on a first boot, before there is any organisation at all —\n**and `None` for a request that is acting in none**, which is not the\nsame state and used to answer the installation\'s name. See the\nhandler: a signed-in account with no membership must not be told what\nsomebody else\'s organisation is called.')]).optional(),
+  "ownMachine": zod.boolean().describe('Whether this organisation\'s onboarding is on the **own-machine** path:\n*a computer I own* was chosen at its first step, rather than a\nFiretower machine.\n\n**Here because nothing else could answer it, and somebody reloading a\npaid-for signup needs it answered.** The choice rode across the\npayment provider in a `sessionStorage` blob, and that blob is\nsingle-use — cleared the moment the subscription is recorded, which\nmust stay, because a stale held purchase is how somebody gets charged\ntwice. A reload after that has the provider\'s return address, no blob,\nand a flow that has to decide which of two step orders it is on.\nWithout this it guessed *rented*, and everybody who had chosen their\nown computer was returned to the step after the one that connects it.\n\n`false` for every organisation nobody has said otherwise about, which\nis every one made before this field existed and every one made outside\nthe signup flow. Renting is what the flow does unless asked, so that is\nthe state the absence means. `POST /api/v1/setup/machine` is what says\notherwise.'),
   "publicUrl": zod.string().describe('Where a person reaches this Firetower in a browser.\n\n**Not whatever host served the page.** The interface and the control\nplane are two addresses — in development they are two ports, and in a\ndeployment behind a proxy they can be two names — so a screen that hands\nsomebody a sign-in link cannot read it off its own `window.location`\nand be right anywhere but the installation it happens to be running on.\n\n`FIRETOWER_PUBLIC_URL` when it is set, and the interface\'s own address\notherwise. It is the same value the session notifications link to.')
 }).describe('Which parts of setting up are still outstanding.\n\nRead before anything else, so the interface knows whether to show the\nwizard, and how much of it.')
 
 export const CompleteSetupResponse = zod.void()
+
+/**
+ * Called at the hand-off to the payment provider, where the answer is final
+ * and where the browser is about to leave this origin. **Overwritable**: the
+ * flow has a Back from its payment step to the step that asks, so this is
+ * the answer as of the last hand-off rather than the first one.
+ *
+ * Nothing is charged, nothing is rented and no machine is created. All this
+ * writes is which of two step orders a resumed flow belongs on.
+ * @summary Record which machine the onboarding is setting this organisation up with.
+ */
+export const ChooseMachineBody = zod.object({
+  "ownMachine": zod.boolean().describe('`true` for *a computer I own*, `false` for a Firetower machine.')
+}).describe('Which of the two machines the onboarding is setting this organisation up\nwith.')
+
+export const ChooseMachineResponse = zod.void()
 
 export const NameOrganizationBody = zod.object({
   "name": zod.string()

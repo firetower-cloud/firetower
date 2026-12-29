@@ -838,6 +838,159 @@ mod tests {
         assert!(matches!(e.code, ErrorCode::InvalidRequest), "{}", e.message);
         assert!(e.message.contains("no key at"), "{}", e.message);
     }
+
+    /* ── What a machine with no worker says about itself ─────────────────── */
+
+    /// The line `not_connected` offers when ssh is what failed, quoted rather
+    /// than read off the source.
+    ///
+    /// A test that compares the handler's string against the handler's own
+    /// constant agrees with any reword, including one that puts this sentence
+    /// back where it does not belong. The claim here is about a sentence
+    /// somebody acted on, so it is written out.
+    const THE_KEY: &str =
+        "Give the machine Firetower's public key — Add a machine shows it — then check again.";
+
+    /// A machine that is not connected, with whatever the last attempt found.
+    ///
+    /// `None` is the state this block is about: **nothing has tried**. It is
+    /// a real row — a host saved before anything dialled it, and a control
+    /// plane restarted since the last attempt — and it is not a failure.
+    fn unconnected(diagnosis: Option<ft_core::Diagnosis>) -> Host {
+        Host {
+            machine: None,
+            id: ft_core::HostId::from_stored("h_1".to_string()),
+            name: "fire-01".to_string(),
+            state: ft_core::HostState::Unreachable,
+            path: ft_core::ResourcePath::from_stored("u.dan.fire-01"),
+            compute: server("fire-01", Some("deploy")),
+            lease: None,
+            drained: false,
+            cpus: None,
+            memory_mb: None,
+            worker_version: None,
+            diagnosis,
+            docker: ft_core::DockerState::default(),
+            capacity: None,
+            reconnecting: false,
+        }
+    }
+
+    fn row(readiness: &ft_core::Readiness, name: &str) -> ft_core::Requirement {
+        readiness
+            .checks
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("a {name} row"))
+            .clone()
+    }
+
+    /// **Diagnosed, and ssh got in.** The address, the account and the key are
+    /// all right; what is missing is over there, so the installer is the line
+    /// and the key is not.
+    #[test]
+    fn a_machine_that_answered_is_past_ssh_and_wants_the_installer() {
+        let readiness = not_connected(&unconnected(Some(ft_core::Diagnosis::new(
+            ft_core::Cause::WorkerMissing,
+            "There is no firetower-worker on that machine.",
+        ))));
+
+        let ssh = row(&readiness, "SSH");
+        assert!(ssh.available, "ssh got in");
+        assert_eq!(ssh.detail, "connected as deploy");
+        assert_eq!(ssh.remedy, None, "the key is not what is missing");
+
+        let worker = row(&readiness, "Worker");
+        assert!(worker.required, "the worker was asked for and is not there");
+        assert_eq!(
+            worker.detail,
+            "There is no firetower-worker on that machine."
+        );
+        assert!(worker.remedy.is_some(), "the installer is the line here");
+    }
+
+    /// **Diagnosed, and ssh did not get in.** Something tried, ssh is what
+    /// failed, and this is the one state the key belongs to. The row carries
+    /// what the far end said rather than a sentence invented here.
+    #[test]
+    fn a_machine_that_refused_is_the_one_told_about_the_key() {
+        let readiness = not_connected(&unconnected(Some(ft_core::Diagnosis::new(
+            ft_core::Cause::AuthRefused,
+            "fire-01 refused the key Firetower offered.",
+        ))));
+
+        let ssh = row(&readiness, "SSH");
+        assert!(!ssh.available);
+        assert_eq!(ssh.detail, "fire-01 refused the key Firetower offered.");
+        assert_eq!(ssh.remedy.as_deref(), Some(THE_KEY));
+
+        let worker = row(&readiness, "Worker");
+        assert!(!worker.required, "it was never asked");
+        assert_eq!(worker.detail, "not checked");
+        assert_eq!(worker.remedy, None);
+    }
+
+    /// **Nothing has tried**, which is the row that shipped as a guess.
+    ///
+    /// It printed *Not connected yet.* and then recommended the public key —
+    /// a fix for a cause nothing had established. Three customers whose keys
+    /// were fine acted on it. Both rows now say what is true of them, which
+    /// is that neither question has been asked, and nothing is recommended
+    /// off the back of no evidence.
+    #[test]
+    fn a_machine_nothing_has_tried_recommends_nothing() {
+        let readiness = not_connected(&unconnected(None));
+
+        let ssh = row(&readiness, "SSH");
+        assert!(!ssh.available, "not reached is not the same as reached");
+        assert!(
+            ssh.required,
+            "ssh is still required, so nothing reads ready"
+        );
+        assert_eq!(ssh.detail, "not checked");
+        assert_eq!(ssh.remedy, None, "nothing established a cause to fix");
+
+        let worker = row(&readiness, "Worker");
+        assert!(!worker.required);
+        assert_eq!(worker.detail, "not checked");
+
+        assert_eq!(readiness.user, None, "nobody connected as anybody");
+        assert!(!readiness.ready(), "a machine nothing reached is not ready");
+    }
+
+    /// **Exactly one of the three.**
+    ///
+    /// Asserted as a count over all three states rather than three times in
+    /// three tests: the defect was the sentence appearing in a second one,
+    /// and only the whole set says that it does not.
+    #[test]
+    fn the_key_is_offered_in_exactly_one_of_the_three_states() {
+        let states = [
+            None,
+            Some(ft_core::Diagnosis::new(
+                ft_core::Cause::WorkerMissing,
+                "no worker there",
+            )),
+            Some(ft_core::Diagnosis::new(
+                ft_core::Cause::AuthRefused,
+                "it refused the key",
+            )),
+        ];
+        let offered: Vec<bool> = states
+            .into_iter()
+            .map(|d| {
+                not_connected(&unconnected(d))
+                    .checks
+                    .iter()
+                    .any(|c| c.remedy.as_deref() == Some(THE_KEY))
+            })
+            .collect();
+        assert_eq!(
+            offered,
+            [false, false, true],
+            "the key belongs to the diagnosed ssh failure and to nothing else"
+        );
+    }
 }
 
 /// The public half of Firetower's own ssh key, and the one line that installs
@@ -1010,6 +1163,24 @@ pub(super) async fn host_readiness(
 /// was found there and the one line that fixes it. When ssh did not get in,
 /// `SSH` carries the diagnosis and `Worker` is not required: it was never
 /// asked, and a row that says so is worth more than one that guesses.
+///
+/// ## Three states, and the third one was being guessed at
+///
+/// A diagnosis is **absent** when nothing has tried: a machine saved before
+/// anything dialled it, or a control plane that has not attempted it since it
+/// started. That is not a failure and it is not an ssh failure in particular.
+///
+/// It read as one. `SSH` fell back to *Not connected yet.* and then carried
+/// the public-key line anyway, so a screen with no evidence at all
+/// confidently named the key as the thing to fix. A customer worked through
+/// three machines on it whose keys were fine.
+///
+/// So the remedy is now conditioned on there having been an attempt, not on
+/// `!reached` — the two agree on everything except the state nothing has
+/// measured — and both rows say `not checked`, which is the same words the
+/// `Worker` row has always used for *this was never asked*. `SSH` stays
+/// `required`, so nothing upstream reads a machine nobody has reached as
+/// ready.
 pub(crate) fn not_connected(host: &Host) -> ft_core::Readiness {
     let ft_core::Compute::Server { user, .. } = &host.compute else {
         return ft_core::Readiness {
@@ -1026,11 +1197,16 @@ pub(crate) fn not_connected(host: &Host) -> ft_core::Readiness {
         };
     };
 
-    let reached = host
-        .diagnosis
-        .as_ref()
-        .is_some_and(|d| d.cause.reached_the_machine());
-    let said = host.diagnosis.as_ref().map(|d| d.summary.clone());
+    /// What a row says when the question behind it was never asked. Used by
+    /// both rows, because "nothing tried" leaves both of them unmeasured.
+    const NOT_CHECKED: &str = "not checked";
+
+    // **The attempt, and what it found, kept apart.** They used to be one
+    // `reached` boolean, which answers *no* to both "ssh failed" and "nothing
+    // tried" and so could not tell a measurement from the absence of one.
+    let attempt = host.diagnosis.as_ref();
+    let reached = attempt.is_some_and(|d| d.cause.reached_the_machine());
+    let said = attempt.map(|d| d.summary.clone());
     let account = user
         .clone()
         .unwrap_or_else(|| "the ssh account".to_string());
@@ -1039,12 +1215,17 @@ pub(crate) fn not_connected(host: &Host) -> ft_core::Readiness {
         name: "SSH".into(),
         available: reached,
         required: true,
-        detail: if reached {
-            format!("connected as {account}")
-        } else {
-            said.clone().unwrap_or_else(|| "Not connected yet.".into())
+        detail: match attempt {
+            Some(_) if reached => format!("connected as {account}"),
+            // What the far end said, which is the only account of this
+            // anybody here is entitled to give.
+            Some(found) => found.summary.clone(),
+            None => NOT_CHECKED.to_string(),
         },
-        remedy: (!reached).then(|| {
+        // **Only where something tried and ssh is what failed.** Offering it
+        // for a machine nothing has dialled is a fix for a cause nothing
+        // established, and it reads as confidently as one that was measured.
+        remedy: (attempt.is_some() && !reached).then(|| {
             "Give the machine Firetower's public key — Add a machine shows it — then check again."
                 .to_string()
         }),
@@ -1058,7 +1239,7 @@ pub(crate) fn not_connected(host: &Host) -> ft_core::Readiness {
         detail: if reached {
             said.unwrap_or_else(|| "Firetower isn't installed on that machine.".into())
         } else {
-            "not checked".into()
+            NOT_CHECKED.to_string()
         },
         remedy: reached.then(|| crate::install::one_liner(None)),
     };

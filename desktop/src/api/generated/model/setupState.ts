@@ -44,6 +44,28 @@ export interface SetupState {
   needsPassword: boolean;
   organization?: null | Organization;
   /**
+     * Whether this organisation's onboarding is on the **own-machine** path:
+     * *a computer I own* was chosen at its first step, rather than a
+     * Firetower machine.
+     *
+     * **Here because nothing else could answer it, and somebody reloading a
+     * paid-for signup needs it answered.** The choice rode across the
+     * payment provider in a `sessionStorage` blob, and that blob is
+     * single-use — cleared the moment the subscription is recorded, which
+     * must stay, because a stale held purchase is how somebody gets charged
+     * twice. A reload after that has the provider's return address, no blob,
+     * and a flow that has to decide which of two step orders it is on.
+     * Without this it guessed *rented*, and everybody who had chosen their
+     * own computer was returned to the step after the one that connects it.
+     *
+     * `false` for every organisation nobody has said otherwise about, which
+     * is every one made before this field existed and every one made outside
+     * the signup flow. Renting is what the flow does unless asked, so that is
+     * the state the absence means. `POST /api/v1/setup/machine` is what says
+     * otherwise.
+     */
+  ownMachine: boolean;
+  /**
      * Where a person reaches this Firetower in a browser.
      *
      * **Not whatever host served the page.** The interface and the control

@@ -203,6 +203,7 @@ export * from './listFilesParams';
 export * from './listSessionsParams';
 export * from './listTasksParams';
 export * from './locked';
+export * from './machineChoice';
 export * from './mailSettings';
 export * from './manifestOutcome';
 export * from './manifestView';

@@ -29,6 +29,7 @@ const setup = (publicUrl: string): SetupState => ({
   needsOrganization: false,
   needsGithub: false,
   completed: true,
+  ownMachine: false,
   organization: { id: "o_1", name: "Acme" },
   publicUrl,
 });

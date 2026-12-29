@@ -3,10 +3,20 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Readout, isReady } from "./HostReadiness";
 import { getHostReadinessQueryKey } from "~/api/generated/hosts/hosts";
-import type { Host, Readiness } from "~/api/generated/model";
+import type { Diagnosis, Host, Readiness } from "~/api/generated/model";
 
-/** A machine reached over ssh, online unless said otherwise. */
-const server = (online: boolean | string = true): Host => ({
+/**
+ * A machine reached over ssh, online unless said otherwise.
+ *
+ * **`diagnosis` is what the last attempt found, and its absence means there
+ * has not been one.** It is a parameter rather than a constant because that
+ * absence is a state of its own: a machine nothing has dialled yet has no
+ * diagnosis, has failed nothing, and must not be described as though it had.
+ * The fixture used to leave it out everywhere, including in the block named
+ * for ssh having failed — which left that block asserting against a host that
+ * had never tried anything.
+ */
+const server = (online: boolean | string = true, diagnosis?: Diagnosis): Host => ({
   id: "h1",
   name: "video-vm",
   compute: { type: "Server", host: "192.0.2.10", user: "editor", key: { type: "Managed" } },
@@ -15,7 +25,15 @@ const server = (online: boolean | string = true): Host => ({
   drained: false,
   reconnecting: false,
   docker: { status: "Unknown" },
+  diagnosis,
 });
+
+/** What a failed attempt leaves behind. */
+const refused: Diagnosis = {
+  cause: "AuthRefused",
+  summary: "192.0.2.10 refused the key.",
+  at: "2026-12-29T10:00:00Z",
+};
 
 function draw(host: Host, report: Readiness) {
   const cache = new QueryClient({
@@ -123,16 +141,124 @@ describe("when ssh itself did not get in", () => {
   };
 
   it("blames the connection, not the worker", () => {
-    const out = draw(server(false), report);
+    const out = draw(server(false, refused), report);
     expect(out).toContain("Firetower can&#x27;t get into editor@192.0.2.10");
     expect(out).toContain("refused the key");
     expect(out).not.toContain("Install the worker");
   });
 
   it("says the worker was not checked rather than missing", () => {
-    const out = draw(server(false), report);
+    const out = draw(server(false, refused), report);
     expect(out).toContain("not checked");
     expect(out).not.toContain("There is no worker");
+  });
+});
+
+/**
+ * **Nothing has tried, which is not the same screen as having failed.**
+ *
+ * The server answers both rows `not checked` for a host with no diagnosis —
+ * see `api::hosts::not_connected`. This panel still read the required `SSH`
+ * row as a failure and said *Firetower can't get into …*, which is a claim
+ * about an attempt that never happened. The sentence and the remedy under it
+ * were acted on by a customer across three machines whose keys were fine.
+ *
+ * The question the panel asks is of the **host**, not of the shape of the
+ * report: `diagnosis` is present exactly when something tried. The two
+ * reports are otherwise the same shape, which is the point — nothing in the
+ * checks alone can tell these two states apart.
+ */
+describe("when nothing has tried the machine yet", () => {
+  const report: Readiness = {
+    checks: [
+      { name: "SSH", detail: "not checked", available: false, required: true },
+      { name: "Worker", detail: "not checked", available: false, required: false },
+    ],
+  };
+
+  it("says it has not reached the machine, not that it cannot", () => {
+    const out = draw(server(false), report);
+    expect(out).toContain("Firetower hasn&#x27;t reached editor@192.0.2.10 yet");
+    expect(out).not.toContain("can&#x27;t get into");
+  });
+
+  /**
+   * **And the same panel still blames the connection when there is a
+   * diagnosis**, which is what makes the line above a distinction rather
+   * than a replacement.
+   */
+  it("still says it cannot get in when something actually tried", () => {
+    const out = draw(server(false, refused), report);
+    expect(out).toContain("Firetower can&#x27;t get into editor@192.0.2.10");
+    expect(out).not.toContain("hasn&#x27;t reached");
+  });
+
+  it("recommends nothing, having established nothing", () => {
+    const out = draw(server(false), report);
+    expect(out).not.toContain("public key");
+    expect(out).not.toContain("Install the worker");
+    expect(out).not.toContain("Not connected yet");
+  });
+
+  /** Still not ready. The honest sentence must not become a green one. */
+  it("is not ready", () => {
+    expect(isReady(report)).toBe(false);
+  });
+
+  /**
+   * **And the panel must not draw a failure it has just denied in words.**
+   *
+   * The sentence was fixed first and the presentation was not: *Firetower
+   * hasn't reached this machine yet* under a red ✕, inside `role="alert"`,
+   * over a brick band headed **Missing**. That is the ticket's own defect
+   * moved from the copy into the paint, where it is read first and read by
+   * more people — a glyph and a colour are taken in at a glance, and the
+   * sentence explaining that this is not a failure is the part somebody
+   * skips.
+   *
+   * `Verdict` already owns `tone="checking"`, which is the state this is.
+   */
+  it("draws the unanswered mark, not the failure one", () => {
+    const out = draw(server(false), report);
+    expect(out).toContain("◔");
+    expect(out).not.toContain("✕");
+  });
+
+  it("announces a state rather than an alert", () => {
+    const out = draw(server(false), report);
+    expect(out).toContain('role="status"');
+    expect(out).not.toContain('role="alert"');
+  });
+
+  /**
+   * The band under it, which is the other half of the claim: brick is the
+   * colour this product fails in, and **Missing** is a verdict on rows that
+   * were never measured.
+   */
+  it("lists the checks without calling them missing", () => {
+    const out = draw(server(false), report);
+    expect(out).toContain("What Firetower checks");
+    expect(out).not.toContain(">Missing<");
+    expect(out).not.toContain("bg-brick-tint");
+    expect(out).not.toContain("border-brick-deep");
+  });
+
+  /**
+   * **The control, and it is what makes all three above a distinction.**
+   *
+   * The same panel, the same report, one diagnosis different: something
+   * tried and ssh refused it. That *is* a failure, it is measured, and it
+   * keeps every piece of the presentation the three cases above took away.
+   * Without this, a panel that had simply stopped drawing failures at all
+   * would pass them.
+   */
+  it("still draws the failure when something actually tried", () => {
+    const out = draw(server(false, refused), report);
+    expect(out).toContain("✕");
+    expect(out).toContain('role="alert"');
+    expect(out).toContain(">Missing<");
+    expect(out).toContain("bg-brick-tint");
+    expect(out).not.toContain("What Firetower checks");
   });
 });
 

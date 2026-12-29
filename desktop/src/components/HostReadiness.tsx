@@ -39,6 +39,22 @@ function takesAWorker(host: Host): boolean {
 }
 
 /**
+ * Whether anything has actually dialled this machine.
+ *
+ * **Asked of the host, because the checks cannot answer it.** A machine
+ * nothing has tried and a machine ssh failed on produce the same shape of
+ * report — `SSH` required and unavailable, `Worker` not checked — and the
+ * only thing that tells them apart is whether there is a diagnosis to read.
+ * `diagnosis` is written by an attempt and by nothing else, so its absence
+ * is *nobody has looked*, which is a different sentence from *it refused
+ * us* and must not borrow that one's remedy. See `api::hosts::not_connected`,
+ * which stopped offering the public key on this side of the line.
+ */
+function anythingTried(host: Host): boolean {
+  return !!host.diagnosis;
+}
+
+/**
  * What the environment says about itself.
  *
  * ## Why ready is one line
@@ -110,6 +126,29 @@ export function Readout({
   );
   const ready = isReady(report.data);
   const problem = (installWorker.error ?? installAgent.error ?? connect.error)?.message;
+  /**
+   * **Nothing has been measured, so nothing may be drawn as a failure.**
+   *
+   * The sentence was fixed and the paint was not: *Firetower hasn't reached
+   * this machine yet* was being said under a red ✕, inside `role="alert"`,
+   * over a brick band headed **Missing** with a red row under it. The design
+   * went on asserting the failure the words had just withdrawn, which is the
+   * same defect the ticket is about — moved out of the copy and into the
+   * presentation, where it is louder and read first.
+   *
+   * So it is one decision rather than two. `tone="checking"` already exists
+   * on `Verdict` for the state above, which is the honest shape for this
+   * one: a question not yet answered. The rows stay — they say which
+   * questions went unasked — in the voice the `skipped` rows have always
+   * used for exactly that.
+   *
+   * Read off the same two terms as the sentence below it, so the two cannot
+   * come apart again. A machine that answered and is short of `tmux` is not
+   * this state: `missing` there holds no `SSH` row, and the third branch's
+   * count is a measurement.
+   */
+  const sshMissing = missing.some((c) => c.name === SSH);
+  const untried = !noWorker && sshMissing && !anythingTried(host);
 
   // Said as one sentence rather than a table of two: where it runs, and who it
   // runs as. Both are things people get wrong about a host they set up weeks
@@ -186,22 +225,50 @@ export function Readout({
 
   return (
     <>
-      <Verdict tone="bad">
-        <span role="alert">
+      <Verdict tone={untried ? "checking" : "bad"}>
+        {/* **`status`, not `alert`.** An alert is for something that has gone
+            wrong and interrupts a screen reader to say so. Nothing has gone
+            wrong here — nothing has happened at all — and announcing it as a
+            failure is the same claim the ✕ was making, made to somebody who
+            cannot see the ✕. */}
+        <span role={untried ? "status" : "alert"}>
           {noWorker
             ? `There is no worker on ${connectionLabel(host)} yet.`
-            : missing.some((c) => c.name === SSH)
-              ? `Firetower can't get into ${connectionLabel(host)}.`
+            : sshMissing
+              ? /* **Two sentences, because they are two states.** *Can't get
+                   into* is a claim about an attempt, and it was being made
+                   about machines nothing had attempted — over a remedy
+                   naming the ssh key as the thing to fix. A customer worked
+                   through three machines on it whose keys were fine. Where
+                   nothing has tried, the honest content is only that
+                   Firetower has not got there yet; the rows below say which
+                   questions went unasked, and nothing here invents a cause
+                   for them. */
+                untried
+                ? `Firetower hasn't reached ${connectionLabel(host)} yet.`
+                : `Firetower can't get into ${connectionLabel(host)}.`
               : `${count(missing.length)} missing on ${connectionLabel(host)}.`}
         </span>
       </Verdict>
-      <div className="border-t border-brick-deep bg-brick-tint px-3 py-2.5">
-        <p className="legend mb-1.5 text-brick">Missing</p>
+      <div
+        className={`border-t px-3 py-2.5 ${
+          untried ? "border-line" : "border-brick-deep bg-brick-tint"
+        }`}
+      >
+        {/* **The heading names the rows rather than restating them.** Every
+            row in this state already reads *not checked*, so a heading
+            saying so again is the same fact three times down one column.
+            What it has to say is what the list *is*. */}
+        <p className={`legend mb-1.5 ${untried ? "text-mute" : "text-brick"}`}>
+          {untried ? "What Firetower checks" : "Missing"}
+        </p>
         <ul className="space-y-1.5">
           {missing.map((check) => (
             <li key={check.name} className="flex items-start gap-2.5 text-meta">
-              <span aria-hidden className="font-mono text-brick">
-                ✕
+              {/* The `skipped` rows' glyph, because in this state that is
+                  what every row is: a question nothing has asked. */}
+              <span aria-hidden className={`font-mono ${untried ? "text-mute" : "text-brick"}`}>
+                {untried ? "–" : "✕"}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="text-bone">{check.name}</span>

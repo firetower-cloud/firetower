@@ -3759,6 +3759,46 @@ impl Accounts {
             .await
     }
 
+    /// Which kind of machine this organisation's onboarding is set up around.
+    ///
+    /// **A setting rather than a column, because `org_settings` is already
+    /// the per-organisation onboarding record** — `setup.completed` lives
+    /// beside it — and nothing else in the product branches on this. A
+    /// migration for one boolean read by one screen would be a table shape to
+    /// maintain for ever in exchange for nothing.
+    pub const OWN_MACHINE: &'static str = "onboarding.own_machine";
+
+    /// Whether *a computer of their own* was chosen at the onboarding's first
+    /// step.
+    ///
+    /// **False where it was never recorded**, which is every organisation
+    /// made before this was written and every one made outside the signup
+    /// flow. That is the honest default: renting is what the flow does unless
+    /// somebody says otherwise, and it is the path a recorded subscription
+    /// has actually taken.
+    pub async fn chose_own_machine(&self, org: &crate::org::Org) -> Result<bool> {
+        Ok(self.org_setting(org, Self::OWN_MACHINE).await?.as_deref() == Some("true"))
+    }
+
+    /// Record which of the two the flow is on, at the moment it is decided.
+    ///
+    /// Written before the browser leaves for the payment provider, where the
+    /// same answer rides in a `sessionStorage` blob that is **single-use**:
+    /// `recordAndRent` clears it once the subscription is recorded, which
+    /// must stay, because a stale held purchase is how somebody gets charged
+    /// twice. Somebody who reloads the return address after that has no blob,
+    /// and this is what is left to ask. See `desktop/src/ui/onboarding/
+    /// resume.ts`, where a guess in its place sent everybody who had chosen
+    /// their own computer to the step after the one they needed.
+    ///
+    /// Idempotent, and overwritable: the flow can go back to its first step
+    /// and change the answer, so this is the answer as of the last hand-off
+    /// rather than the first.
+    pub async fn record_machine_choice(&self, org: &crate::org::Org, own: bool) -> Result<()> {
+        self.set_org_setting(org, Self::OWN_MACHINE, if own { "true" } else { "false" })
+            .await
+    }
+
     // ── two kinds of setting, and which you want is a different call ───
     //
     // `settings` belongs to the **deployment**; `org_settings` belongs to an

@@ -75,7 +75,7 @@ import { Pay, type PayState } from "~/ui/onboarding/steps/Pay";
 import { Agent } from "~/ui/onboarding/steps/Agent";
 import { Code } from "~/ui/onboarding/steps/Code";
 import { Ready } from "~/ui/onboarding/steps/Ready";
-import { useCompleteSetup } from "~/api/generated/setup/setup";
+import { useChooseMachine, useCompleteSetup } from "~/api/generated/setup/setup";
 import { useConnect } from "~/ui/config/connect";
 import { getListReposQueryKey, useCreateRepo, useListRepos } from "~/api/generated/repos/repos";
 import {
@@ -118,6 +118,7 @@ export function Flow({
   start = "where",
   email = "",
   paid = null,
+  ownMachine = false,
   onSignOut,
   onLanded,
 }: {
@@ -147,6 +148,22 @@ export function Flow({
    * in front of it and has no organisation to hand it.
    */
   paid?: Organisation | null;
+  /**
+   * **Whether this organisation's flow is on the own-machine path**, as the
+   * server has it.
+   *
+   * The other half of what [`paid`] answers, for the same person: `own`
+   * decides whether `computer` sits between `pay` and `agent`, it rode
+   * across the provider in the held blob, and the blob is spent by the time
+   * anybody reloads. A reload therefore guessed — the rented order, for
+   * everybody — and sent whoever had chosen a computer of their own to the
+   * step *after* the one that connects it. `buy` below records the answer at
+   * the hand-off; this is it coming back. See `onboarding/resume.ts`.
+   *
+   * Defaulted with `paid`, because the dev preview mounts this flow without
+   * a `Gate` in front of it and has no organisation to ask about.
+   */
+  ownMachine?: boolean;
   onSignOut: () => void;
   /**
    * Out of the flow and into the product.
@@ -192,6 +209,7 @@ export function Flow({
       returned: returnedFromTheProvider(),
       held: heldReturn(),
       paid,
+      ownMachine,
     });
   }
   const [step, setStep] = useState<Step>(() => opening.current.step);
@@ -285,6 +303,7 @@ export function Flow({
    * — on the way back — record what was paid for.
    */
   const createOrg = useCreateMyOrganisation();
+  const chooseMachine = useChooseMachine();
   const openPage = useOpenPaymentPage();
   const record = useRecordSubscription();
   const rent = useRentMachine();
@@ -312,6 +331,23 @@ export function Flow({
           answer({ orgId: made.orgId });
           return made.orgId;
         }));
+      /* **Which machine, told to the organisation before the browser
+         leaves.** The same answer `carry` takes across the provider, written
+         where it can outlive the blob that carries it: `recordAndRent`
+         clears that blob the moment the subscription is recorded, and
+         somebody who reloads after that has nothing left to read. Here
+         rather than at `createOrg` above, because `createOrg` is skipped on
+         a second press — the flow has a Back from this step to the one that
+         asks, so the answer as of *this* hand-off is the one that counts.
+
+         **Not awaited into the purchase's success.** Nothing may come
+         between somebody and the page that takes their card, least of all a
+         bookkeeping write; a failure here leaves the resume where it was
+         before this field existed, which is a wrong step rather than a lost
+         payment. It is still awaited, because the page is about to go. */
+      await chooseMachine
+        .mutateAsync({ data: { ownMachine: answers.own } })
+        .catch(() => undefined);
       await leaveForTheProvider({
         openPage: (args) => openPage.mutateAsync(args),
         orgId,
