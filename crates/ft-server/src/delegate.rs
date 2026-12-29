@@ -192,12 +192,15 @@ pub async fn serve(state: AppState, mut requests: mpsc::Receiver<AgentRequest>) 
 /// dispatch rather than the dispatch. `crate::api::execution_tests` drives this
 /// exactly as the fleet does.
 ///
-/// **And it is where the organisation is resolved**, once, before any tool
-/// runs — see [`acting_for`]. Every tool below then reads `state.db`,
-/// `state.roles`, `state.skills` and the rest and is already in the right
-/// organisation, which is the same arrangement `api::Acting` makes for an
-/// HTTP handler. Resolving inside each tool instead would be twenty-five
-/// places to forget.
+/// **And it is where the organisation is resolved and then gated**, once,
+/// before any tool runs — see [`acting_for`], which answers both *which
+/// organisation is this* and *may anything be done in it*. Every tool below
+/// then reads `state.db`, `state.roles`, `state.skills` and the rest and is
+/// already in the right organisation, which is the same arrangement
+/// `api::Acting` makes for an HTTP handler. Resolving inside each tool
+/// instead would be twenty-five places to forget, and gating inside each one
+/// would be twenty-six — the `other =>` arm reaches no tool but is still a
+/// call this control plane answers.
 pub(crate) async fn handle(state: &AppState, request: &AgentRequest) -> Result<String> {
     let state = &acting_for(state, request).await?;
     match request.tool.as_str() {
@@ -276,10 +279,74 @@ pub(crate) async fn handle(state: &AppState, request: &AgentRequest) -> Result<S
 /// On a self-hosted installation this resolves the organisation the
 /// `installation` row names, because that is the one every machine is in —
 /// the same answer as before, by a route that can give a different one.
+///
+/// # And whether that organisation is paid for, which is the second half
+///
+/// **Resolving an organisation is not the same as being allowed to act in
+/// it**, and for one release it was treated as though it were. Until
+/// `0.97.2` this was moot on Firetower Cloud: a session's tool call was
+/// dispatched in the *installation's* organisation, found no session, and
+/// was refused — so a customer who had stopped paying was stopped by a bug
+/// rather than by a gate. `0.97.2` fixed the bug, and the whole twenty-five
+/// tool surface came up for any organisation holding a host row and a
+/// session row, subscription or no subscription. The browser said
+/// `SubscriptionRequired` while the same organisation's agents went on
+/// spawning children, writing skills and deleting sessions.
+///
+/// [`crate::billing::paywall::Paywall::admits`] had exactly two callers,
+/// both on the HTTP door — `auth::require` and `api::auth::me`. This is the
+/// third, and it is the one an agent arrives at: there is no middleware on
+/// this path, because a delegation call is a frame off a worker's socket
+/// rather than a request through a router.
+///
+/// **Here rather than in `handle`'s match**, for the reason the organisation
+/// itself is resolved here: twenty-five arms is twenty-five places to
+/// forget, and the twenty-sixth — the `other =>` that refuses an unknown
+/// tool — would be gated by nobody. One door, one check, and the check is
+/// upstream of the dispatch rather than inside it.
+///
+/// **Self-hosters are untouched, by construction rather than by this line
+/// being careful.** `AppState::selling` is `None` on an installation that
+/// sets no `FIRETOWER_CLOUD_URL`, so `state.paywall` is
+/// `Paywall::nothing_is_sold`, so `admits` returns `Allowed` before it has
+/// read a column — no query, no network, nothing in the log.
+/// `a_self_hosted_deployment_answers_a_tool_call_as_before` is that
+/// asserted through this door. The installation's own organisation is exempt
+/// inside `admits` on top of that, which is what keeps an operator on a
+/// cloud control plane out of the gate they administer.
+///
+/// **The error is not a refusal.** `Err` here is this installation's own
+/// database failing to answer, and folding it into the paywall's refusal
+/// would tell a customer to go and pay because a disk filled up.
+/// `auth::require` draws the same line at the same seam.
 async fn acting_for(state: &AppState, request: &AgentRequest) -> Result<AppState> {
     let org = crate::org::of_host(state.db.pool(), request.host_id.as_str())
         .await?
         .context("the machine this session runs on is no longer in the fleet")?;
+
+    match state.paywall.admits(&org).await {
+        Ok(crate::billing::paywall::Admission::Allowed) => {}
+        Ok(crate::billing::paywall::Admission::Unpaid) => {
+            tracing::debug!(
+                organization = %org,
+                session = %request.session_id,
+                tool = %request.tool,
+                "refused: this organisation has no subscription"
+            );
+            bail!(crate::billing::paywall::copy::NO_TOOL_WHILE_UNPAID);
+        }
+        // Loud, and deliberately not a payment refusal — see above. The
+        // agent is told the question could not be asked, which is what
+        // happened, rather than that the answer was no.
+        Err(e) => {
+            tracing::error!(
+                organization = %org,
+                "could not check whether this organisation is subscribed: {e:#}"
+            );
+            return Err(e.context("could not check this organisation's subscription"));
+        }
+    }
+
     Ok(state.acting_in(&org))
 }
 
@@ -7849,6 +7916,392 @@ mod tests {
                 "`{tool}` answered: {said}"
             );
         }
+    }
+
+    // ── and whether that organisation is paid for ─────────────────────────
+    //
+    // **The hole the section above opened.** Before `0.97.2` a customer's
+    // tool call was dispatched in the installation's organisation, found no
+    // session and was refused — so an organisation that had stopped paying
+    // was stopped by a defect. `0.97.2` removed the defect and nothing was
+    // left: `acting_for` resolved an organisation and handed back a fully
+    // keyed `AppState` without ever asking whether anybody had paid for it.
+    // The browser said `SubscriptionRequired` while the same organisation's
+    // agents went on spawning children and deleting sessions.
+    //
+    // **Four tests, and three of them exist to stop the first one lying.**
+    // An assertion that an unpaid organisation is refused passes against a
+    // gate that refuses everybody, which is the failure this area keeps
+    // producing. So: a paid organisation is answered, a self-hosted
+    // deployment is answered, and the installation's own organisation is
+    // answered — each against the same fixture, with only the thing under
+    // test moved.
+    //
+    // **What is *not* re-tested here.** Which states reach
+    // `Admission::Unpaid`, and why an outage is answered one way for a
+    // customer who has paid and another for one who has not, are
+    // `billing::paywall`'s and are covered there against a real socket.
+    // What these ask is the one thing only this door can answer: that the
+    // door asks at all, and that `Unpaid` becomes a refusal an agent reads
+    // rather than a tool that runs.
+
+    /// A Firetower Cloud at an address nothing is listening on.
+    ///
+    /// `billing::paywall::tests::unreachable`, and the same reasoning: the
+    /// organisation under test has no confirmation on record, so `admits`
+    /// asks — and a far side that cannot answer leaves an organisation this
+    /// installation has never seen a payment for refused. That is the
+    /// closed half of the paywall's fail-open/fail-closed split, made the
+    /// way an outage is made rather than by a flag.
+    ///
+    /// **It is also what makes the paid test worth its place.** The same
+    /// cloud is behind that one, so a build that asked about an organisation
+    /// it already holds a fresh confirmation for would refuse a paying
+    /// customer and be caught here rather than in production.
+    fn an_unreachable_cloud() -> std::sync::Arc<crate::billing::cloud::Selling> {
+        std::sync::Arc::new(
+            crate::billing::cloud::Selling::new(
+                "http://127.0.0.1:1/unreachable-on-purpose",
+                "a-credential",
+            )
+            .expect("a client"),
+        )
+    }
+
+    /// The same state, on a deployment that sells organisations.
+    ///
+    /// `library()` builds `paywall: Default::default()`, which is
+    /// `Paywall::nothing_is_sold` — every other test in this file is
+    /// therefore a self-hosted installation, and that is the right default
+    /// for them. This is the one field moved, through the same constructor
+    /// `AppState::build` uses, so what these drive is the shipped gate.
+    fn selling_deployment(state: &AppState, db: &crate::db::Db) -> AppState {
+        AppState {
+            paywall: crate::billing::paywall::Paywall::selling(
+                Some(an_unreachable_cloud()),
+                crate::accounts::Accounts::new(db.pool().clone()),
+                db.clone(),
+            ),
+            ..state.clone()
+        }
+    }
+
+    /// Firetower Cloud confirmed this organisation's subscription just now.
+    ///
+    /// Through `Accounts::set_subscription_seen`, which is the write the
+    /// paywall itself makes when it is told an organisation is paying, so
+    /// the column holds what production would have put there.
+    async fn paid_for(db: &crate::db::Db, org: &crate::org::Org) {
+        crate::accounts::Accounts::new(db.pool().clone())
+            .set_subscription_seen(org, true)
+            .await
+            .expect("a confirmation");
+    }
+
+    /// The plan on a session's row, read outside the filter and the guard.
+    ///
+    /// The assertion `plan` needs in both directions. It writes through
+    /// `Db::set_session_plan` and answers *Plan saved* whether or not a row
+    /// matched, so neither "it was refused" nor "it was answered" can be
+    /// taken from the sentence it returns.
+    /// `Value::Null` is a session that has never saved one, which is the
+    /// state a refused call has to leave behind and is a null column rather
+    /// than an empty array.
+    async fn plan_on(db: &crate::db::Db, session: &SessionId) -> serde_json::Value {
+        let stored: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT plan FROM sessions WHERE id = $1")
+                .bind(session.as_str())
+                .fetch_one(&db.pool().unguarded())
+                .await
+                .expect("the session's row");
+        stored.unwrap_or(serde_json::Value::Null)
+    }
+
+    /// **An organisation nobody is paying for gets no tools**, which is the
+    /// ticket.
+    ///
+    /// Stop paying and leave a lead running on a connected machine: the host
+    /// row is there, the session row is there, and every one of the
+    /// twenty-five tools answered. No attack, no crafted frame.
+    ///
+    /// **The refusal is read twice over.** Once as the sentence an agent
+    /// gets — it has to name the subscription, and it has to be none of the
+    /// other things that refuse on this path, or an agent relays *your
+    /// session is gone* to somebody whose session is fine. And once as the
+    /// row that did not change, because a refusal that returns the right
+    /// words while the write lands anyway is the shape this programme keeps
+    /// finding.
+    #[tokio::test]
+    async fn a_tool_call_from_an_unpaid_organisation_is_refused() {
+        let (state, db, _admin) = library().await;
+        let it = next_door(&db).await;
+        let state = selling_deployment(&state, &db);
+
+        // Across the surface rather than at one tool: the gate is upstream
+        // of the dispatch, and a check that sat in one arm would pass here
+        // on that arm alone. `plan` is in the list because it is the one
+        // that writes without looking, and `nonsense` because the arm that
+        // refuses an unknown tool is still a call this control plane
+        // answers.
+        for (tool, input) in [
+            (
+                "rename_workspace",
+                json!({ "name": "Renamed while unpaid" }),
+            ),
+            ("list_compute", json!({})),
+            ("children", json!({})),
+            (
+                "create_skill",
+                json!({
+                    "name": "written-while-unpaid",
+                    "description": "Should never be filed.",
+                    "body": "Nothing.",
+                }),
+            ),
+            (
+                "plan",
+                json!({ "steps": [{ "step": "Written while unpaid", "status": "doing" }] }),
+            ),
+            ("nonsense", json!({})),
+        ] {
+            let no = match handle(&state, &call(it.host.clone(), &it.session, tool, input)).await {
+                Ok(said) => {
+                    panic!("`{tool}` ran for an organisation nobody has paid for, and said: {said}")
+                }
+                Err(e) => format!("{e:#}"),
+            };
+
+            assert!(
+                no.contains("This organisation does not have a subscription."),
+                "`{tool}` was refused without naming the subscription: {no}"
+            );
+            assert!(
+                no.contains("No Firetower tool will run until an administrator subscribes."),
+                "`{tool}` named the subscription without saying what ends it, so the \
+                 agent has nothing to relay: {no}"
+            );
+
+            // **And it is neither of the other two refusals on this path.**
+            // Both are reachable here and both would be a lie: the session
+            // exists and its machine is connected. An agent that relayed
+            // either would send somebody looking for a fault that is not
+            // there.
+            assert!(
+                !no.contains("no longer exists"),
+                "`{tool}` told an unpaid organisation its session was gone: {no}"
+            );
+            assert!(
+                !no.contains("no longer in the fleet"),
+                "`{tool}` told an unpaid organisation its machine was gone: {no}"
+            );
+        }
+
+        // **And none of it happened**, which the sentences above cannot
+        // promise. `rename_workspace` writes the name onto the workspace and
+        // `plan` writes through a statement that reports success on nothing
+        // at all, so both are read back rather than inferred.
+        let name: String = sqlx::query_scalar(
+            "SELECT w.name FROM workspaces w
+               JOIN sessions s ON s.workspace_id = w.id
+              WHERE s.id = $1",
+        )
+        .bind(it.session.as_str())
+        .fetch_one(&db.pool().unguarded())
+        .await
+        .expect("the workspace next door");
+        assert_ne!(
+            name, "Renamed while unpaid",
+            "the workspace was renamed by a call that was refused"
+        );
+
+        let stored = plan_on(&db, &it.session).await;
+        assert!(
+            !stored.to_string().contains("Written while unpaid"),
+            "the plan was written by a call that was refused: {stored}"
+        );
+
+        let filed: Vec<String> = sqlx::query_scalar("SELECT org_id FROM skills WHERE name = $1")
+            .bind("written-while-unpaid")
+            .fetch_all(&db.pool().unguarded())
+            .await
+            .expect("the skills table");
+        assert!(
+            filed.is_empty(),
+            "a skill was filed by a call that was refused, in {filed:?}"
+        );
+    }
+
+    /// **And a paid organisation is answered**, which is the control.
+    ///
+    /// Without this the test above passes against an `acting_for` that
+    /// refuses everything, and that is the exact failure this area keeps
+    /// producing: a check that passes while checking nothing. The only
+    /// difference between the two fixtures is one column.
+    ///
+    /// The cloud behind this one is the same unreachable address, so it also
+    /// holds the hot path: a fresh confirmation admits without the request
+    /// ever leaving the process. A build that asked would hang for the
+    /// client's patience and then refuse somebody who has paid.
+    #[tokio::test]
+    async fn a_tool_call_from_a_paid_organisation_is_answered() {
+        let (state, db, _admin) = library().await;
+        let it = next_door(&db).await;
+        paid_for(&db, &it.org).await;
+        let state = selling_deployment(&state, &db);
+
+        for (tool, input) in [
+            ("rename_workspace", json!({ "name": "The ledger" })),
+            ("list_compute", json!({})),
+            ("list_profiles", json!({})),
+            ("children", json!({})),
+        ] {
+            let said = handle(&state, &call(it.host.clone(), &it.session, tool, input))
+                .await
+                .unwrap_or_else(|e| panic!("`{tool}` from a paying customer: {e:#}"));
+            assert!(
+                !said.contains("subscription"),
+                "`{tool}` from a paying customer: {said}"
+            );
+        }
+
+        // And the work happened, which the sentence cannot promise on its
+        // own — `plan` answers *Plan saved* either way.
+        handle(
+            &state,
+            &call(
+                it.host.clone(),
+                &it.session,
+                "plan",
+                json!({ "steps": [{ "step": "Reconcile the ledger", "status": "doing" }] }),
+            ),
+        )
+        .await
+        .expect("a paying customer's lead saving a plan");
+        let stored = plan_on(&db, &it.session).await;
+        assert_eq!(
+            stored
+                .as_array()
+                .and_then(|steps| steps.first())
+                .and_then(|step| step.get("step"))
+                .and_then(serde_json::Value::as_str),
+            Some("Reconcile the ledger"),
+            "a paying customer's plan is not on the row: {stored}"
+        );
+    }
+
+    /// **A deployment that sells nothing answers exactly as it did**, which
+    /// is almost every Firetower.
+    ///
+    /// The hardest standing constraint on this seam, asserted through this
+    /// door rather than inherited from `billing::paywall`'s own suite. A
+    /// self-hosted installation whose agents suddenly refuse to work is the
+    /// worst outcome this change has, and it is worth one test that cannot
+    /// be argued with.
+    ///
+    /// **The fixture is the refused one, unchanged.** Same organisation,
+    /// same machine, same session, no confirmation of any subscription
+    /// anywhere — the state that is refused one test up. The only thing
+    /// moved is whether this deployment sells anything, and
+    /// `library()`'s `Paywall::default()` is what every installation with no
+    /// `FIRETOWER_CLOUD_URL` carries.
+    #[tokio::test]
+    async fn a_self_hosted_deployment_answers_a_tool_call_as_before() {
+        let (state, db, admin) = library().await;
+        assert!(
+            !state.paywall.sells_organisations(),
+            "this fixture sells organisations, so it is not the self-hosted \
+             deployment this test is about"
+        );
+        let it = next_door(&db).await;
+
+        for (tool, input) in [
+            ("rename_workspace", json!({ "name": "The ledger" })),
+            ("list_compute", json!({})),
+            ("list_profiles", json!({})),
+            ("children", json!({})),
+        ] {
+            let said = handle(&state, &call(it.host.clone(), &it.session, tool, input))
+                .await
+                .unwrap_or_else(|e| panic!("`{tool}` on a self-hosted deployment: {e:#}"));
+            assert!(
+                !said.contains("subscription"),
+                "a self-hoster was told about a subscription by `{tool}`: {said}"
+            );
+        }
+
+        // And from the installation's own machine, which is where every
+        // self-hosted session actually runs.
+        let (host, lead) = lead_for(&db, &admin).await;
+        let said = handle(&state, &call(host, &lead, "children", json!({})))
+            .await
+            .expect("a self-hosted lead asking for its children");
+        assert!(!said.contains("subscription"), "{said}");
+
+        // And the work landed. A gate that let the call through and then
+        // handed a tool a state keyed to nothing would answer *Plan saved*
+        // and write no row, which is the defect `0.97.2` fixed arriving by a
+        // different route.
+        handle(
+            &state,
+            &call(
+                it.host.clone(),
+                &it.session,
+                "plan",
+                json!({ "steps": [{ "step": "Close the books", "status": "doing" }] }),
+            ),
+        )
+        .await
+        .expect("a self-hosted lead saving a plan");
+        let stored = plan_on(&db, &it.session).await;
+        assert!(
+            stored.to_string().contains("Close the books"),
+            "a self-hoster's plan is not on the row: {stored}"
+        );
+    }
+
+    /// **The operator is not locked out of their own deployment.**
+    ///
+    /// On a cloud control plane the installation's own organisation is a row
+    /// like any other, and nobody ever bought it —
+    /// `create_my_organisation` refuses to register it for billing. Gating
+    /// it would refuse the administrator who administers exactly that
+    /// organisation, on the first tool call after an upgrade, with no way
+    /// back in.
+    ///
+    /// Exempt inside `admits` rather than here, so this asserts the
+    /// behaviour through the new door rather than re-testing the branch. The
+    /// control is in the same test: next door, on the same state, with the
+    /// same empty column, is refused.
+    #[tokio::test]
+    async fn the_installations_own_organisation_is_not_gated_on_this_door() {
+        let (state, db, admin) = library().await;
+        let (host, lead) = lead_for(&db, &admin).await;
+        let it = next_door(&db).await;
+        let state = selling_deployment(&state, &db);
+
+        let said = handle(&state, &call(host, &lead, "children", json!({})))
+            .await
+            .expect("the operator's own organisation, which nobody bought");
+        assert!(
+            !said.contains("subscription"),
+            "the operator was refused in the organisation this Firetower runs \
+             as, which nobody can buy and which they cannot leave: {said}"
+        );
+
+        let no = handle(
+            &state,
+            &call(it.host.clone(), &it.session, "children", json!({})),
+        )
+        .await
+        .expect_err(
+            "the control: an organisation that is not the installation's, with \
+             no subscription, is refused",
+        )
+        .to_string();
+        assert!(
+            no.contains("This organisation does not have a subscription."),
+            "{no}"
+        );
     }
 }
 

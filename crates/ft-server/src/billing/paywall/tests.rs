@@ -820,3 +820,57 @@ async fn an_invalidation_on_a_failed_payment_re_asks_and_the_answer_is_still_liv
          has decided to end that here"
     );
 }
+
+// ── 6. what the gate says, on both doors ──────────────────────────────────
+
+/// **The browser and the agent say the same thing about the same state.**
+///
+/// There are two refusals because there are two readers — a client that
+/// already holds the `SubscriptionRequired` code and draws the buy flow, and
+/// an agent that gets one sentence and nothing else. What they must not be
+/// is two different accounts of one organisation: somebody reading a screen
+/// and an agent's relay of the same refusal in the same minute should not
+/// have to work out which is right.
+///
+/// So the agent's opens with the browser's, verbatim, and this is the thing
+/// that keeps it there. Both constants are editable in one file and the note
+/// on each says they agree; a note is not a check, and this is the check.
+#[test]
+fn the_two_refusals_say_the_same_thing_about_the_same_state() {
+    assert!(
+        copy::NO_TOOL_WHILE_UNPAID.starts_with(copy::NOT_SUBSCRIBED),
+        "the agent is told {:?} and the browser {:?}, which is one gate giving \
+         a customer two accounts of one organisation",
+        copy::NO_TOOL_WHILE_UNPAID,
+        copy::NOT_SUBSCRIBED
+    );
+
+    // And the agent's carries the two things the browser's does not have to:
+    // the scope, because an agent told only that one tool failed will try the
+    // other twenty-four, and the remedy, because there is no screen behind
+    // this one to explain itself.
+    assert!(
+        copy::NO_TOOL_WHILE_UNPAID.contains("No Firetower tool will run"),
+        "the agent is not told the refusal covers every tool: {:?}",
+        copy::NO_TOOL_WHILE_UNPAID
+    );
+    assert!(
+        copy::NO_TOOL_WHILE_UNPAID.contains("administrator subscribes"),
+        "the agent is told what is wrong and not what ends it, so it has \
+         nothing to relay: {:?}",
+        copy::NO_TOOL_WHILE_UNPAID
+    );
+
+    // **And it is neither of the refusals it sits beside on that door.** An
+    // agent relaying *your session is gone* to somebody whose session is
+    // fine sends them looking for a fault that is not there.
+    for other in [
+        "the session that asked no longer exists",
+        "the machine this session runs on is no longer in the fleet",
+    ] {
+        assert!(
+            !copy::NO_TOOL_WHILE_UNPAID.contains(other),
+            "the paywall's refusal reads as {other:?}"
+        );
+    }
+}
