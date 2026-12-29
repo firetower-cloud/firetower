@@ -34,10 +34,19 @@ on:
       - ".github/workflows/release.yml"
       - ".github/workflows/images.yml"
       - ".github/workflows/pipeline.yml"
-      # The two files `release-please-shape.test.mjs` reads. A check that does
-      # not run on the change it is checking is not a check.
+      # The five files `release-please-shape.test.mjs` reads. A check that
+      # does not run on the change it is checking is not a check — and three
+      # of these are not release-please's own files, which is why they are
+      # easy to miss. It reads the `Dockerfile` to learn which paths under
+      # `desktop/` the control plane is built from, rather than writing that
+      # list down twice; it reads `Cargo.toml` for the version line
+      # release-please rewrites, and `version.txt` for the copy that has to
+      # agree with the manifest.
       - "release-please-config.json"
       - ".release-please-manifest.json"
+      - "Dockerfile"
+      - "Cargo.toml"
+      - "version.txt"
       - "api/**"
 
 permissions:

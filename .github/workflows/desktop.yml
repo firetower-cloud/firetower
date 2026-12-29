@@ -4,9 +4,22 @@
 # **No installer is built here any more, and none is built anywhere.** The
 # Tauri shell under `desktop/src-tauri` stays in the repository, and nothing in
 # CI compiles it, signs it or publishes it — `desktop-release.yml` is gone and
-# so is the `tauri-action` leg that used to run below. Of 36 `desktop-v*`
-# releases only 8 ever carried an asset and the six most recent carried none,
-# so there was no population still being served by them. Anybody who already
+# so is the `tauri-action` leg that used to run below.
+#
+# **The installers worked for a long time and then stopped dead; they did not
+# fade out.** Of 87 `desktop-v*` releases the oldest 59 all carried
+# installers, with no gaps, and the 28 most recent carry none. The last upload
+# was on 14 December 2026, onto `desktop-v0.52.0`. Two days later
+# `desktop-v0.53.0` reached the signing jobs and stopped at the `release`
+# environment's manual approval, which nobody gave — that run is still sitting
+# there unapproved. `desktop-release.yml` held a `desktop-release` concurrency
+# group with `cancel-in-progress: false`, so the 27 releases after it queued
+# behind that approval and never started. That is 28 release runs which have
+# never completed: the one waiting, and the 27 queued behind it.
+#
+# So this is not a feature nobody used being tidied away. It is a fortnight
+# of releases going out with no installer on them, and nobody
+# approving the gate that would have produced one. Anybody who already
 # installed the application keeps the version they have.
 #
 # What `desktop/` still is, and why this workflow still matters: `desktop/src`
@@ -89,23 +102,23 @@ jobs:
     # changelogs, nothing a build would catch. `branches-ignore` above filters
     # the *target* branch, so this is the check that actually skips it.
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
-    # **One runner, and one is now enough — this used to be a three-OS
-    # matrix.** The matrix was never about the TypeScript. It existed because
-    # each installer can only be built where it runs: the `.dmg` on macOS, the
-    # `.exe` and `.msi` on Windows, the `.deb` and the AppImage on Linux. With
-    # no installer coming out of this workflow there is nothing left that one
-    # operating system can build and another cannot — `tsc --noEmit` and
-    # `vitest` read the same files and reach the same answer everywhere, so
-    # running them three times bought three copies of one result.
+    # **No matrix at all now, and `runs-on:` is a literal.** This was already
+    # a one-entry matrix before this change — macOS and Windows came out of it
+    # earlier, leaving a single `depot-ubuntu-22.04` leg — so what happens here
+    # is one leg going to none, not three going to one. What the matrix still
+    # carried was that leg's installer build: the `args`, `artifact` and `glob`
+    # that `tauri-action` and the artifact upload read. With no installer
+    # coming out of this workflow there is nothing left for it to carry.
+    # `tsc --noEmit` and `vitest` reach the same answer on any runner, and
+    # never needed one.
     #
-    # **Two things really were platform-specific, and both left with the
-    # native build rather than with the matrix.** `cargo test --locked` in
-    # `src-tauri` ran on all three because `main.rs`'s tests assert what the
-    # *OS keychain's* failures are read as, and nobody here has a Windows
-    # machine to measure that on. And `release-shape.test.mjs` normalised CRLF
-    # because it read the release workflow as text on the Windows leg. Neither
-    # exists now: the shell is not compiled in CI at all, and the release
-    # workflow it read is deleted.
+    # **What really was platform-specific left with the native build.** `cargo
+    # clippy --locked` and `cargo test --locked` over `src-tauri` ran on that
+    # Linux leg, and `main.rs`'s tests there assert what the *OS keychain's*
+    # failures are read as — which only a Linux keychain was ever measuring by
+    # the time this change was made. `release-shape.test.mjs` is deleted along
+    # with the `desktop-release.yml` it read as text; its CRLF normalising was
+    # itself a leftover from when a Windows leg checked that file out.
     #
     # **So `desktop/src-tauri` now has no CI anywhere**, and that is a real
     # cost rather than an oversight. It is not in the Cargo workspace

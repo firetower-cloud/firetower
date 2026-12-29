@@ -1,12 +1,18 @@
 # Firetower on Linux
 
-One download: `Firetower_<version>_amd64.AppImage`, on every
-[release](https://github.com/firetower-cloud/firetower/releases). It carries
-its own GTK and WebKit, so it runs on any reasonably current distribution
-without installing anything, and it is the same application the Mac and
-Windows builds are — the same window, the same servers, and your sign-ins
-kept in the system keyring wherever there is one to keep them in. On a
-machine with no Secret Service running, Firetower says so and asks for your
+**The Linux download is no longer built.** The last one,
+`Firetower_0.52.0_amd64.AppImage`, is still on the
+[releases page](https://github.com/firetower-cloud/firetower/releases) and
+still runs. Nothing newer is coming, and it will not update itself. Firetower
+in a browser is the same application.
+
+The rest of this page is about the copy you already have.
+
+The AppImage carries its own GTK and WebKit, so it runs on any reasonably
+current distribution without installing anything. It is the same application
+the Mac and Windows builds are: the same window, the same servers, and your
+sign-ins kept in the system keyring wherever there is one to keep them in. On
+a machine with no Secret Service running, Firetower says so and asks for your
 password again rather than pretending to have remembered it.
 
 It is **x86_64 only**: Intel and AMD. There is no ARM build, so a Raspberry Pi
@@ -19,31 +25,24 @@ chmod +x Firetower_*_amd64.AppImage
 ./Firetower_*_amd64.AppImage
 ```
 
-**Keep it somewhere you can write to.** `~/Applications` or `~/bin` are both
-fine; `/opt` and `/usr/local/bin` are not, unless you own them. This is the one
-thing worth getting right before you start, because of the next section.
+Put it anywhere you like. `~/Applications` and `~/bin` are both fine.
 
-## It updates itself, by replacing that file
+## It no longer updates itself
 
-Firetower checks for a newer release, offers it, and — when you take it —
-downloads it and writes it over **the AppImage you launched**. There is no
-installer and nothing else on disk to update, so the file has to be one your
-account can write to.
+Firetower still looks for a newer version after start and every ten minutes
+after that. There is nothing newer to find, so it offers nothing and the file
+you launched is never replaced.
 
-If it is not, the update fails and says so. There is no way for the
-application to ask you for a password and carry on, as it can on Windows:
-move the AppImage somewhere you can write to and take the update again. Your
-servers, your sign-ins and your settings are kept elsewhere and are not
-affected by moving it.
+While updates were published, Firetower downloaded the new release and wrote
+it over the AppImage you launched, every update signed and the signature
+checked first. That is why the file had to be somewhere you could write to,
+and it is why that no longer matters.
 
-Every update is signed and the signature is checked before anything is
-installed, exactly as on macOS and Windows.
+## What does not work
 
-## What does not work yet
-
-Linux is tagged **Experimental** on the download page, and this is what that
-means in practice. None of it stops the application working; all of it is
-known, and none of it is a bug worth reporting.
+Linux was tagged **Experimental**, and this is what that meant in practice.
+None of it stops the application working; all of it is known, and none of it
+is a bug worth reporting.
 
 * **No tray icon.** Firetower does not appear in a system tray or indicator
   area. Nothing in the application points at one, so there is no gap where
@@ -79,14 +78,10 @@ update. So a released `.deb` would be a copy of Firetower that quietly stayed
 where it was while every other platform moved — and a download that cannot
 keep itself current is worse than one more step at installation time.
 
-It can come back, and it is meant to, once there is an apt repository to serve
-it from: that is what makes `apt upgrade` the update mechanism, which is the
-right one on a machine where you already have a package manager. Until then,
-one download.
-
-**No Linux download is built any more.** The per-pull-request build used to
-produce a `.deb` and an AppImage as run artifacts, and it no longer does;
-neither does any release. Firetower in a browser is the same application.
+A `.deb` was always meant to come back once there was an apt repository to
+serve it from, which is what makes `apt upgrade` the update mechanism and the
+right one on a machine that already has a package manager. Nothing is being
+built now, so that is where it stands.
 
 ## If something is wrong
 

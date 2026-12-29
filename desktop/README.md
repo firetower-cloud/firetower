@@ -195,9 +195,15 @@ shipped app's.
 **No installer is built in CI any more, on any platform.** The shell under
 `src-tauri/` stays in the tree and nothing compiles it: no workflow runs
 `cargo` against it, `desktop.yml` is types and tests over `src/` alone, and
-there is no release workflow. Of 36 `desktop-v*` releases only 8 ever carried
-an asset and the six most recent carried none, so nothing was being served
-from them.
+there is no release workflow.
+
+Of 87 `desktop-v*` releases the oldest 59 all carried installers, with no
+gaps, and the 28 most recent carry none. The last upload was on 14 December
+2026, onto `desktop-v0.52.0`. Two days later `desktop-v0.53.0` reached the
+signing jobs and stopped at the `release` environment's manual approval, which
+was never given; every release since queued behind it on `desktop-release.yml`'s
+`desktop-release` concurrency group and never started. They worked for 59
+releases and then stood still for a fortnight — not a thing nobody used.
 
 `scripts/build-mac.sh` still builds the `.dmg` on this Mac (`--universal` for
 one file that runs on Apple Silicon and Intel), unsigned. Windows and Linux

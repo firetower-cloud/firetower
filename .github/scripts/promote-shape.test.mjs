@@ -15,8 +15,8 @@
  *
  * Coarse instruments on purpose: nothing here parses YAML, because adding a
  * dependency to grep four jobs is a poor trade. Each therefore proves it found
- * its subject before believing anything about it. This is `release-shape`'s
- * approach, one level up.
+ * its subject before believing anything about it. `release-please-shape.test.mjs`
+ * reads its own subjects the same way, alongside this one.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

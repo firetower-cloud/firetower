@@ -36,16 +36,20 @@ application, and neither error names anything recognisable:
   `--bundles deb` does not care, so this only appears the moment you ask for
   the artifact the updater wants.
 
-Both are in [`Dockerfile.check`](Dockerfile.check) and in the Linux leg of
-`.github/workflows/desktop.yml`, which is the other place they have to be.
+Both are in [`Dockerfile.check`](Dockerfile.check), which is now the only
+place they are. `desktop.yml` used to install them for its Linux leg; that leg
+is gone, and this harness is the only thing that builds the application for
+Linux anywhere.
 
 ## Two things that look like Linux failures and are not
 
 * **`tauri build --bundles deb` exits 1 after writing the `.deb`.** The
   committed config has `createUpdaterArtifacts: true` and a pubkey, and the
-  private key only exists in the release pipeline. The bundle is already on
-  disk when it happens. `--config src-tauri/unsigned.conf.json` is in the tree
-  for exactly this; the CI leg passes it.
+  private key was only ever in the release pipeline, which is deleted. The
+  bundle is already on disk when it happens. `--config
+  src-tauri/unsigned.conf.json` is in the tree for exactly this, and
+  [`check.sh`](check.sh) passes it. Nothing in CI does, because nothing in CI
+  builds this any more.
 * **A stale `/tmp/.X99-lock`** survives a killed `Xvfb`, so the next run gets
   "server is already active", every launch then panics in `gtk::rt::init`, and
   all of it reads as a rendering failure. `check.sh` removes the lock and fails
@@ -125,10 +129,10 @@ nowhere to appear — what is measurable is that the calls return, not that
 anybody sees them. There is no GPU and no `/dev/dri`, so every renderer
 question is answered under llvmpipe and says little about the DMA-BUF bugs
 that only appear on real drivers. The daemon here is arm64, so the packages it
-builds are arm64; x86_64 packaging is CI's job. And `bwrap` cannot create a
-namespace under Docker's default policy, so anything about the WebKit
-subprocess sandbox has to be measured in a `--privileged` container and is
-still not a measurement about a real machine.
+builds are arm64, and nothing packages x86_64 now that the CI leg is gone. And
+`bwrap` cannot create a namespace under Docker's default policy, so anything
+about the WebKit subprocess sandbox has to be measured in a `--privileged`
+container and is still not a measurement about a real machine.
 
 `gnome-keyring` is deliberately **not** installed: the keychain question is
 what happens with no Secret Service on the bus, which is a minimal desktop or
