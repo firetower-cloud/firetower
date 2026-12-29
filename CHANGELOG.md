@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.97.2](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.1...firetower-v0.97.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **server:** a session's tool call acts in the session's organisation, not the installation's ([#821](https://github.com/firetower-cloud/firetower/issues/821)) ([03773a0](https://github.com/firetower-cloud/firetower/commit/03773a048ccb15875575f1a739447751dcb958c8))
+
 ## [0.97.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.0...firetower-v0.97.1) (2026-12-28)
 
 
