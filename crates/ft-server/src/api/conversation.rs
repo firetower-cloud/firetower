@@ -839,6 +839,18 @@ pub(super) async fn stream_conversation(
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
 
+    // The third of the long-lived doors, recorded for the reason the other
+    // two are: this one carries everything an agent said and everything it
+    // was told, for one session, for as long as the connection is held. See
+    // `crate::reached`. After the ownership check above, so a record here is
+    // a transcript somebody was actually shown.
+    crate::reached::subscribed(
+        &principal,
+        crate::reached::door::CONVERSATION,
+        Some(id.as_str()),
+        crate::reached::Cursor::from_client(Some(resume_from)),
+    );
+
     let stream = conversation_events(&state, &session.host_id, &id, resume_from)
         .await
         // Flattened back out: this endpoint's cursor is `Last-Event-ID`, which

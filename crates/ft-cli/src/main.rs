@@ -508,11 +508,16 @@ fn default_home() -> PathBuf {
 fn init_tracing(to_stderr: bool, pretty: bool) {
     use tracing_subscriber::{fmt, EnvFilter};
 
+    // The two defaults live in `ft_core` rather than here. They are read in
+    // two places — installed by this function, and asserted against by
+    // `ft_server::reached`, whose whole claim is that the access record
+    // survives the shipped level — and a second copy of the value is a test
+    // of the copy. See `ft_core::LOG_FILTER`.
     let filter = EnvFilter::try_from_env("RUST_LOG").unwrap_or_else(|_| {
         EnvFilter::new(if pretty {
-            "firetower=debug,ft_=debug,info"
+            ft_core::LOG_FILTER_PRETTY
         } else {
-            "info"
+            ft_core::LOG_FILTER
         })
     });
 

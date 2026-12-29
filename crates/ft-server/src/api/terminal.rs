@@ -45,6 +45,17 @@ pub(super) async fn session_pty(
     // Checked before the upgrade, not after: a socket that opens and then says
     // "no such session" has already told somebody the id was worth trying.
     let owner = principal.owner().unwrap_or_default().to_string();
+
+    // The fourth long-lived door, and the one with the most behind it: a
+    // shell in somebody's workspace, two-way, for as long as the tab is
+    // open. No cursor — a terminal replays nothing. See `crate::reached`.
+    crate::reached::subscribed(
+        &principal,
+        crate::reached::door::TERMINAL,
+        Some(id.as_str()),
+        crate::reached::Cursor::Live,
+    );
+
     upgrade.on_upgrade(move |socket| drive_terminal(socket, state, owner, id, size))
 }
 

@@ -784,6 +784,14 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
     let client = Caller::new(gate.policy.client_address(address, request.headers()));
     request.extensions_mut().insert(client);
 
+    // **Here, above every early return below.** `crate::reached::record` is
+    // the layer outside this one and it writes a line for every request,
+    // refused ones included; an address noted after the holes would leave
+    // the unguarded paths — which is where sign-in attempts land — as the
+    // only records with nobody and nowhere on them. Does nothing when that
+    // layer is absent, which is a handler a test drove directly.
+    crate::reached::Noted::came_from(&request, client.0);
+
     // The holes in the gate, all exact paths, all deliberate. **The count is
     // deliberately not written here**: it said "three" over a list of five
     // for two releases, because a figure in a comment is not held by
@@ -980,6 +988,12 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
             );
         }
     };
+
+    // **Before the two doors below, not after.** A request refused for an
+    // unreplaced password or an unpaid organisation is still a request
+    // somebody made, and a 402 that cannot say who was refused is most of
+    // the way to no record at all.
+    crate::reached::Noted::admitted(&request, &principal);
 
     // Signed in, and allowed to do exactly one thing.
     if principal.must_change_password() && !permitted_while_locked(&request) {
