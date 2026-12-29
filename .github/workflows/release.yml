@@ -235,36 +235,44 @@ jobs:
         with:
           key: worker-${{ matrix.target }}
 
-      # **The host artifact directory is built, never reused.**
+      # **Both macOS legs failed here from firetower-v0.94.0 to v0.97.2, and
+      # the fix is in `Cargo.toml`, not in this file.**
       #
       # A `--target` build splits its output in two: the cross artifacts go to
       # `target/<triple>/release`, and the *host* ones — the proc-macro
       # `.dylib`s rustc has to `dlopen` to expand a macro — go to
-      # `target/release/deps`. The second half is what failed every macOS leg
-      # from firetower-v0.94.0 on:
+      # `target/release/deps`. The second half is what died:
       #
       #   error: .../target/release/deps/libsqlx_macros-770e63f365438c84.dylib:
       #   dlopen(...): (mis-aligned LINKEDIT string pool, fileOffset=0x009D0474)
       #   error: could not compile `sqlx` (lib) due to 2 previous errors
       #
-      # and `libdarling_macro` before it, so the fault is the directory rather
-      # than one crate.
+      # **This build wrote that file; it was not restored from anywhere.**
+      # This job used to begin `rm -rf target/release`, reasoning that nothing
+      # in CI writes that directory so a bad `.dylib` in it had to have come
+      # out of a cache. Run 52492017600 settles it: the delete ran, reported
+      # success, and the very next step failed on a `.dylib` in the directory
+      # it had just emptied. The delete is gone, and so is the rebuild of
+      # every proc macro it forced on each release. Do not put it back.
       #
-      # **Nothing in CI writes that directory.** `cargo test` and `cargo
-      # clippy` build into `target/debug`; this job builds into
-      # `target/<triple>/release`. A `.dylib` nobody wrote and rustc reads can
-      # only have been restored, and bumping `rust-cache`'s `prefix-key` did
-      # not clear it — which places the bad objects on the runner's own volume
-      # rather than in the cache the action keys, where no key we choose can
-      # evict them. Removing the directory is the one move that does not
-      # depend on which of the two put them there.
+      # What actually happened: `[profile.release] strip = true` is inherited
+      # by those host `.dylib`s, and on Apple targets rustc strips by
+      # rewriting the image with its bundled `rust-objcopy`, which through
+      # 1.96 can leave the LINKEDIT string pool 4-byte aligned — 0x9D0474 is
+      # 4 mod 8. dyld used to load such an image and the one on the macOS
+      # `depot-macos-latest` moved to between v0.93.0 (23 December, green)
+      # and v0.94.0 (26 December) does not. `Cargo.toml` now holds
+      # `[profile.release.build-override] strip = "none"`, which takes the
+      # strip off the host half and leaves the shipped binary stripped as
+      # before; the comment there has the detail and the upstream issue.
       #
-      # The expensive half of the cache is untouched: the registry, and
-      # `target/<triple>/release`, which is the whole dependency graph. What
-      # this rebuilds is the proc macros.
-      - name: no host proc-macro artifacts from an earlier run
-        run: rm -rf target/release
-
+      # Three things follow, and each one looked like a clue pointing
+      # elsewhere. Which crate it hits is a lottery on symbol count, so it
+      # moved between `libdarling_macro` and `libsqlx_macros` and read like a
+      # per-crate fault. No commit of ours changed, so no cache key could fix
+      # it — `rust-cache`'s `prefix-key` was bumped and did nothing. And
+      # `cargo test` and `cargo clippy` stayed green on macOS throughout,
+      # because `[profile.dev]` does not strip.
       - name: build
         run: cargo build --release -p ft-cli --no-default-features --bin firetower-worker --target ${{ matrix.target }}
       - name: the binary agrees with the tag
@@ -295,12 +303,11 @@ jobs:
   # then had no control-plane image either.
   #
   # Measured, 2026-12-26 to 2026-12-27. The two macOS legs failed on the
-  # restored proc-macro dylib the `worker` job now deletes; both Linux legs
-  # built and uploaded their tarball as a run artifact. firetower-v0.94.0
-  # through v0.95.2 were cut with **zero assets**, and v0.93.0 is the last
-  # release that has any. `cloud.usefiretower.com` runs 0.95.2 and
-  # `install.rs` pins the control plane's own version, so every "Install the
-  # worker" in the product fetched
+  # proc-macro dylib above; both Linux legs built and uploaded their tarball
+  # as a run artifact. firetower-v0.94.0 through v0.95.2 were cut with **zero
+  # assets**, and v0.93.0 is the last release that has any.
+  # `cloud.usefiretower.com` runs 0.95.2 and `install.rs` pins the control
+  # plane's own version, so every "Install the worker" in the product fetched
   # `.../download/firetower-v0.95.2/firetower-worker-linux-x86_64.tar.gz`
   # and got a 404. Four days where no customer could put a worker on a Linux
   # machine, because a Mac did not compile.

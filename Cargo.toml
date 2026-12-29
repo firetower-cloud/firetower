@@ -176,6 +176,35 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# **Host build artifacts are not stripped, because stripping a Mach-O dylib on
+# this toolchain produces one macOS refuses to load.**
+#
+# `strip = true` above is for the binaries we ship, and it stays. But it is
+# inherited by the proc-macro `.dylib`s a release build makes for the *host*,
+# and those are not shipped — rustc `dlopen`s them to expand a macro, which is
+# where this bites.
+#
+# On Apple targets rustc does not ask the linker to strip; it rewrites the
+# linked image with its own bundled `rust-objcopy`. Through 1.96 that writer
+# lays the LINKEDIT string pool straight after the 4-byte indirect symbol
+# table with no padding, so when that table has an odd entry count the pool
+# lands 4-byte aligned. Apple's linker never emits that; dyld used to tolerate
+# it, and the dyld on current macOS does not:
+#
+#   error: .../target/release/deps/libsqlx_macros-770e63f365438c84.dylib:
+#   dlopen(...): (mis-aligned LINKEDIT string pool, fileOffset=0x009D0474)
+#
+# 0x9D0474 is 4 mod 8. Which crate draws the short straw is down to its symbol
+# count, so it moved between `darling_macro` and `sqlx_macros` and looked like
+# a per-crate fault; it is neither, it is every proc macro rolling a die.
+#
+# rust-lang/rust#157750, fixed in 1.97 by way of llvm/llvm-project#203678. We
+# pin 1.90 in `rust-toolchain.toml`, so until that pin moves past 1.97 the way
+# out is to not strip the host half. Nothing we publish changes: these objects
+# exist only inside `target/release/deps` on the machine doing the build.
+[profile.release.build-override]
+strip = "none"
+
 # A Firetower session clones a worktree, builds once or twice, and the worktree
 # is deleted at session end — so incremental compilation here pays to serialise
 # a dependency graph for a second build that usually never comes, and Cargo
