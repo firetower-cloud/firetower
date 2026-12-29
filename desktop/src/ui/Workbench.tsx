@@ -162,6 +162,34 @@ export function strippedRuns<T extends { id: string; parentId?: string | null }>
   return runs.filter((r) => !r.parentId || r.id === readingId);
 }
 
+/**
+ * **Which agent in a workspace is the one being read.**
+ *
+ * Opened by a session id, that session is what you came to read — before any
+ * guess about which agent "matters". The guess is only for a workspace id:
+ * the one that wants you, then the first that is not a shell, because a
+ * `cargo watch` running beside the work is not what you opened this to read.
+ *
+ * **Pure and exported for `workbenchKey`'s reason, and then for one more.**
+ * It was two `const`s in the middle of the component, *after* the early
+ * return — and `mayAct` is read off the answer, by a `useEffect` that is
+ * necessarily before it. A hook may not live after a conditional return, so
+ * the choice was either to compute the selection twice or to lift it out.
+ * Twice is how the two copies drift; `publishFrom` below makes the same move
+ * for the same reason and says so.
+ */
+export function runBeingRead<
+  T extends { id: string; agent?: string; status?: string },
+>(runs: T[], reading: string | null, workspace: string): T | undefined {
+  return (
+    runs.find((r) => r.id === reading) ??
+    runs.find((r) => r.id === workspace) ??
+    runs.find((r) => r.status === "NeedsYou" || r.status === "HandedBack") ??
+    runs.find((r) => r.agent !== "Shell") ??
+    runs[0]
+  );
+}
+
 export function Workbench({ backend, workspace }: { backend: Backend; workspace: string }) {
   const hostOf = useHostOf();
   const { data: sessions } = useSessions();
@@ -340,7 +368,14 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
     setTabs((held) => {
       const at = held.findIndex((t) => t.id === id);
       const next = held.filter((t) => t.id !== id);
-      if (active === id) setActive((next[at] ?? next[at - 1] ?? next[0]).id);
+      /* `activeRef`, not `active`, for `closeTabs` above's reason and one
+         more: the keyboard calls this from a listener that outlives the
+         render it was registered in, so the captured `active` would be
+         whichever tab was in front when the listener was last attached —
+         and ⌘W would then remove the tab without moving the selection off
+         it. The ref is current at every call, from the keyboard and from
+         the × alike. */
+      if (activeRef.current === id) setActive((next[at] ?? next[at - 1] ?? next[0]).id);
       return next;
     });
   };
@@ -451,6 +486,27 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
       railWas.current = null;
     }
   }, [immersive]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /**
+   * **Whether this is somebody's to act in, read here rather than below.**
+   *
+   * The *place*, not the conversation — see the fuller note at `run` further
+   * down, which this is the same answer as and takes from the same function.
+   *
+   * It was a `const` after `if (!place) return`, and the listener below is a
+   * hook, so it cannot be. The first render of a workbench is the loading one
+   * — `get_session` has not answered — so that render left the scope before
+   * the declaration ran, and the listener it registered captured a binding
+   * that stayed in the temporal dead zone for good. `workbenchKey`'s argument
+   * is built before the call, so reading it threw on **every** keystroke, not
+   * only on the chords: ⌘J, ⌘\, ⌘W, ⌃1–⌃3, and every letter typed in a
+   * workspace. `workbench-keys.test.tsx` presses them.
+   *
+   * `!== false` because a control plane older than this app sends nothing,
+   * and the old behaviour is the safe default for the owner.
+   */
+  const mayAct = runBeingRead(place?.runs ?? [], reading, workspace)?.mayWrite !== false;
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const act = workbenchKey(e, {
@@ -476,7 +532,13 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    /* **`mayAct`, and it was `[]`.** An empty list keeps the listener from
+       the first render for the life of the component, and the first render
+       is the one that knows least: `place` is still loading, so a workspace
+       somebody may only watch would have been read as one they may act in
+       until it remounted. The setters are stable and `activeRef` is a ref,
+       so this is the only value here that moves. */
+  }, [mayAct]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cache = useQueryClient();
   const rename = useRenameSession();
@@ -503,19 +565,13 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
   }
 
   /* A workspace is a checkout with several agents in it, so the conversation
-     is one agent's. Default to the one that wants you, then to the first that
-     is not a shell — a `cargo watch` running beside the work is not what you
-     opened this to read. */
-  const primary =
-    place.runs.find((r) => r.status === "NeedsYou" || r.status === "HandedBack") ??
-    place.runs.find((r) => r.agent !== "Shell") ??
-    place.runs[0];
-  /* Opened by a session id, that session is what you came to read — before any
-     guess about which agent "matters". The guess is only for a workspace id. */
-  const run =
-    place.runs.find((r) => r.id === reading) ??
-    place.runs.find((r) => r.id === workspace) ??
-    primary;
+     is one agent's. `runBeingRead` holds the order and says why it is a
+     function: `mayAct` above is the same answer asked before this point, and
+     two copies of the order is how the keyboard and the screen come to
+     disagree about which agent they are talking about. `place` is non-null
+     here, and so is the answer — `place.runs` is never empty, since a place
+     is built from the runs in it. */
+  const run = runBeingRead(place.runs, reading, workspace) ?? place.runs[0];
   /* The strip of marks in the header, which is the sessions somebody started
      plus whichever one is on screen. `strippedRuns` above has the argument. */
   const switchable = strippedRuns(place.runs, run.id);
@@ -549,14 +605,13 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
   /* Checkouts belong to the workspace rather than to whichever agent is being
      read, so take them from the one the list is freshest on. */
   const checkouts = run.checkouts ?? [];
-  /* The *place*, not the conversation. Adding an agent, opening a terminal and
-     renaming the workspace are all things a writer may do in a workspace
-     somebody shared with them — what they may not do is type into somebody
-     else's agent, which is `maySpeak` and lives in `Chat`.
-
-     `!== false` because a control plane older than this app sends nothing, and
-     the old behaviour is the safe default for the owner. */
-  const mayAct = run.mayWrite !== false;
+  /* **`mayAct` is read further up**, beside the keyboard listener that needs
+     it: the *place*, not the conversation. Adding an agent, opening a
+     terminal and renaming the workspace are all things a writer may do in a
+     workspace somebody shared with them — what they may not do is type into
+     somebody else's agent, which is `maySpeak` and lives in `Chat`. The
+     controls below and the shortcuts above are the same question, so they
+     read the same answer rather than two spellings of it. */
   /* Ending the workspace destroys everybody's work in it, so it is asked of
      the path rather than of the grant: the person whose own space it sits in,
      or an administrator of the directory it has been handed to. `mayMove` is
