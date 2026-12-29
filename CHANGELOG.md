@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.97.3](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.2...firetower-v0.97.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **ci:** the macOS worker builds again, because its proc macros are no longer stripped ([#824](https://github.com/firetower-cloud/firetower/issues/824)) ([7cff16d](https://github.com/firetower-cloud/firetower/commit/7cff16df86dd7be6e4035ae6625d404e0df7afc5))
+
 ## [0.97.2](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.1...firetower-v0.97.2) (2026-12-29)
 
 
