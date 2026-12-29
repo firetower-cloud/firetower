@@ -171,13 +171,25 @@
 //! transactions a second on the request path.
 //!
 //! **What prunes it: whatever already prunes the deployment's logs.** This
-//! module adds no store, so it adds no retention policy, and that is the
-//! point rather than an omission. Concretely, for the three ways Firetower
-//! runs: `compose.yaml` caps the control plane's container log and rotates it
-//! (`logging.options.max-size`/`max-file`); a systemd installation gets
-//! journald's `SystemMaxUse`; and the hosted deployment keeps whatever its
-//! sink is configured for. Nothing in the Firetower database grows because of
-//! this, and there is nothing a self-hoster has to remember to run.
+//! module adds no store, so nothing inside Firetower grows because of it and
+//! there is nothing a self-hoster has to remember to run.
+//!
+//! That is only honest where the deployment prunes something, so it was made
+//! true rather than assumed: `deploy/firetower.yml` — the file every
+//! self-hosted installation runs — now caps the control plane's container log
+//! at three 50 MB files and rotates it. Docker's `json-file` driver has no
+//! size limit by default, so before that an installation's log grew until the
+//! disk did, and this is the change that stops an access record from being a
+//! regression for the people with the smallest machines. 150 MB is weeks of
+//! history at the rate a single-organisation installation makes requests, and
+//! the comment beside it says how to keep more or ship it elsewhere. The
+//! hosted deployment keeps whatever its sink is configured for.
+//!
+//! **And nothing was added in front of it.** `deploy/Caddyfile` still has no
+//! `log` directive, deliberately: a proxy's access log knows no principal and
+//! no organisation, and it records the whole URI — which on the two doors
+//! below carries a session token. The Caddyfile now says so where somebody
+//! would go to add one.
 //!
 //! # What this does not cover
 //!
@@ -930,6 +942,14 @@ mod tests {
     }
 
     /// An `Authorization` header is not echoed into the record either.
+    ///
+    /// **The first assertion is bait and the rest is the test.** Written
+    /// with only the two negatives, this was green against a build that
+    /// recorded nothing at all — a mutation run that moved both records to
+    /// `debug` reddened twelve of its neighbours and left this one passing,
+    /// because there was no line for a token to be in. A negative assertion
+    /// passes against an empty fixture; naming the person first is what
+    /// makes the absence mean something.
     #[tokio::test]
     async fn the_authorization_header_reaches_no_record() {
         let fixture = fixture().await;
@@ -944,6 +964,13 @@ mod tests {
             ),
         )
         .await;
+
+        assert_eq!(
+            one_of(&said, REACHED).field("principal"),
+            fixture.admin.as_str(),
+            "no record named this person, so there is nothing here for a \
+             bearer token to have stayed out of"
+        );
 
         let rendered = format!("{:?}", records(&said));
         assert!(

@@ -74,6 +74,15 @@
 #     terminate TLS for both names and pass everything through.
 #   * `on_demand_tls`. It is what this replaces. A certificate per preview
 #     hostname is the Certificate Transparency problem described above.
+#   * `log`. There is an access record already — the control plane writes one
+#     `info` line per request naming the principal and the organisation, which
+#     is more than a proxy can know and is on by default; see
+#     `crates/ft-server/src/reached.rs`. Caddy's access log would be a second
+#     copy that knows less, and a *worse* one: it records the full URI, and
+#     the session token travels as `?t=` on the event stream and the websocket
+#     because `EventSource` and `WebSocket` cannot set a header. A `log`
+#     directive here writes customers' credentials to disk. If you want one
+#     anyway, strip the query first.
 {
 	# Where Let's Encrypt writes about an expiry Caddy somehow did not handle.
 	# Optional, and quoted so that leaving it empty is not a parse error.
