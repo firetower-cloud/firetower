@@ -239,9 +239,10 @@ jobs:
       # the fix is in `Cargo.toml`, not in this file.**
       #
       # A `--target` build splits its output in two: the cross artifacts go to
-      # `target/<triple>/release`, and the *host* ones — the proc-macro
-      # `.dylib`s rustc has to `dlopen` to expand a macro — go to
-      # `target/release/deps`. The second half is what died:
+      # `target/<triple>/release`, and the *host* ones — build scripts, proc
+      # macros and the libraries those pull in, among them the `.dylib`s
+      # rustc has to `dlopen` to expand a macro — go to `target/release/deps`.
+      # The second half is what died:
       #
       #   error: .../target/release/deps/libsqlx_macros-770e63f365438c84.dylib:
       #   dlopen(...): (mis-aligned LINKEDIT string pool, fileOffset=0x009D0474)
@@ -252,27 +253,43 @@ jobs:
       # in CI writes that directory so a bad `.dylib` in it had to have come
       # out of a cache. Run 52492017600 settles it: the delete ran, reported
       # success, and the very next step failed on a `.dylib` in the directory
-      # it had just emptied. The delete is gone, and so is the rebuild of
-      # every proc macro it forced on each release. Do not put it back.
+      # it had just emptied. The delete is gone, and so is the rebuild of all
+      # 183 host units it forced on each release. Do not put it back.
       #
       # What actually happened: `[profile.release] strip = true` is inherited
-      # by those host `.dylib`s, and on Apple targets rustc strips by
-      # rewriting the image with its bundled `rust-objcopy`, which through
-      # 1.96 can leave the LINKEDIT string pool 4-byte aligned — 0x9D0474 is
-      # 4 mod 8. dyld used to load such an image; the dyld on macOS 27, which
-      # is what `depot-macos-latest` became between v0.93.0 (23 December,
-      # green) and v0.94.0 (26 December), does not. `Cargo.toml` now holds
+      # by everything built for the host, those `.dylib`s included, and on
+      # Apple targets rustc strips by rewriting the image with its bundled
+      # `rust-objcopy`, which through 1.97 can leave the LINKEDIT string pool
+      # 4-byte aligned — 0x9D0474 is 4 mod 8. dyld used to load such an image
+      # and the dyld on macOS 27 does not. `Cargo.toml` now holds
       # `[profile.release.build-override] strip = "none"`, which takes the
-      # strip off the host half and leaves the shipped binary stripped as
-      # before; the comment there has the detail and the upstream issue.
+      # strip off the host side and leaves every shipped binary stripped as
+      # before; the comment there has the arithmetic, the measured scope, and
+      # the toolchain version this may be deleted at.
       #
-      # Three things follow, and each one looked like a clue pointing
-      # elsewhere. Which crate it hits is a lottery on symbol count, so it
-      # moved between `libdarling_macro` and `libsqlx_macros` and read like a
-      # per-crate fault. No commit of ours changed, so no cache key could fix
-      # it — `rust-cache`'s `prefix-key` was bumped and did nothing. And
-      # `cargo test` and `cargo clippy` stayed green on macOS throughout,
-      # because `[profile.dev]` does not strip.
+      # **Measured, and inferred, kept apart.** Measured: the runner of run
+      # 52496969180 reports macOS 27.2, Darwin 27.2.0, Xcode 27.1. Measured:
+      # all 26 failing jobs — 13 releases, both Apple targets — died on the
+      # same `libsqlx_macros-770e63f365438c84.dylib`, the same hash each
+      # time, so this was never flaky. *Inferred*: that the image moved to 27
+      # inside the window between v0.93.0 (23 December, the last green macOS
+      # leg) and v0.94.0 (26 December). Nothing in the repository changed
+      # across that boundary and the runner's OS was not recorded before it,
+      # so the window is where the evidence puts it rather than something
+      # anybody read off a runner.
+      #
+      # Two red herrings, named so they are not chased again. `libdarling_macro`
+      # has never failed in this job — `darling` reaches `ft-server` through
+      # `croner` and this build is `--no-default-features`, so it is not in
+      # the graph at all; that sighting belongs to `desktop.yml`, recording the
+      # separate `desktop/src-tauri` workspace, and was copied in here. Same
+      # for `rust-cache`'s `prefix-key`: the bump that did nothing was
+      # `desktop.yml`'s, on that workspace. This job has never set one.
+      #
+      # The only other Rust that runs on macOS is `backend-ci`'s
+      # `native-macos`, and it stayed green throughout because it runs
+      # `cargo test` on `[profile.dev]`, which does not strip. No `cargo
+      # clippy` runs on macOS anywhere.
       - name: build
         run: cargo build --release -p ft-cli --no-default-features --bin firetower-worker --target ${{ matrix.target }}
       - name: the binary agrees with the tag
