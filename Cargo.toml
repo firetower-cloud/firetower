@@ -176,6 +176,45 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# **Host build artifacts are not stripped, because stripping a Mach-O dylib on
+# this toolchain produces one macOS refuses to load.**
+#
+# `strip = true` above is for the binaries we ship, and it stays. Cargo also
+# applies it to everything a release build compiles for the *host* — build
+# scripts, proc macros, and the ordinary libraries those pull in. None of that
+# is shipped, and the proc-macro `.dylib`s among it are what rustc `dlopen`s
+# to expand a macro, which is where this bites.
+#
+# On Apple targets rustc does not ask the linker to strip; it rewrites the
+# linked image with its own bundled `rust-objcopy`. Through 1.97 that writer
+# lays the LINKEDIT string pool straight after the 4-byte indirect symbol
+# table with no padding, so when that table has an odd entry count the pool
+# lands 4-byte aligned. Apple's linker never emits that; dyld used to tolerate
+# it, and the dyld on macOS 27 does not:
+#
+#   error: .../target/release/deps/libsqlx_macros-770e63f365438c84.dylib:
+#   dlopen(...): (mis-aligned LINKEDIT string pool, fileOffset=0x009D0474)
+#
+# 0x9D0474 is 4 mod 8. Whether a crate lands misaligned turns on its indirect
+# symbol count being odd, which is a fixed property of the build and not a
+# flake: every failing release hit this same unit down to the hash —
+# `libsqlx_macros-770e63f365438c84.dylib`, 26 jobs over 13 releases, both
+# Apple targets.
+#
+# **Deleting this needs 1.98, not 1.97.** rust-lang/rust#157750, fixed by the
+# LLVM bump in rust-lang/rust#158410, milestone 1.98.0. Measured across
+# toolchains: 1.97.1 still writes a mis-aligned pool and 1.98.1 is the first
+# clean one. `rust-toolchain.toml` pins 1.90 — this stanza can go when that
+# pin reads 1.98 or later, and not before.
+#
+# Scope, measured with `cargo build -v` over the worker build: 151 host units
+# lose `-C strip=symbols` — 138 libraries, 12 proc macros and one binary, so
+# ordinary host dependencies like `aho_corasick` and not only the macros.
+# **Zero target units change**, which is the half that matters: everything we
+# publish is stripped exactly as it was.
+[profile.release.build-override]
+strip = "none"
+
 # A Firetower session clones a worktree, builds once or twice, and the worktree
 # is deleted at session end — so incremental compilation here pays to serialise
 # a dependency graph for a second build that usually never comes, and Cargo
