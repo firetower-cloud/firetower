@@ -44,7 +44,7 @@ macro_rules! id_type {
 
             /// Whether a string is shaped like one [`Self::new`] mints.
             ///
-            /// **Not a validator for [`from_stored`], and must not become
+            /// **Not a validator for [`Self::from_stored`], and must not become
             /// one.** Wrapping whatever a caller sent is the right behaviour
             /// for a lookup: an id that matches no row is "no such thing",
             /// and refusing it earlier would only change which answer
@@ -64,7 +64,9 @@ macro_rules! id_type {
             /// identifier longer than its own format allows is not a long
             /// identifier, it is not an identifier, and a length cap alone
             /// would still pass a credential through. The prefix, an
-            /// underscore, and exactly [`MINTED_LEN`] characters.
+            /// underscore, and exactly `MINTED_LEN` characters — private, and
+            /// asserted against a real id by
+            /// `tests::a_minted_id_is_the_length_this_claims`.
             ///
             /// **The character class is deliberately a superset**, and the
             /// doc said otherwise until somebody read both. Crockford

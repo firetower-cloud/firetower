@@ -713,7 +713,7 @@ pub async fn record(
 /// Firetower Cloud, and on every `tls`-profile installation — every scanner
 /// on the internet collapsed to one address, in the records that exist to
 /// count them. With the path deliberately absent from a probe record (see
-/// [`NO_ROUTE`]), that left a counter and nothing else.
+/// `NO_ROUTE`, below), that left a counter and nothing else.
 ///
 /// `Caller::resolved` is the same function the gate uses, which is what
 /// stops the two reading it differently again.
