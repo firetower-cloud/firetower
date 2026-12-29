@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.97.4](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.3...firetower-v0.97.4) (2026-12-29)
+
+
+### Bug Fixes
+
+* **server:** start-up reconnects to every organisation's machines, not only the installation's ([#827](https://github.com/firetower-cloud/firetower/issues/827)) ([8ce929c](https://github.com/firetower-cloud/firetower/commit/8ce929c75e70dac98fd82c725152118dc640b277))
+
 ## [0.97.3](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.2...firetower-v0.97.3) (2026-12-29)
 
 
