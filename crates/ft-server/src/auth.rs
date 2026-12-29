@@ -374,7 +374,7 @@ impl Policy {
     /// value. Otherwise a caller could forge the address header to get inside
     /// the block and then forge it again to be believed — the second lock
     /// opened with the key from the first.
-    fn client_address(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    pub(crate) fn client_address(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
         let Some(name) = &self.client_header else {
             return peer;
         };
@@ -723,6 +723,25 @@ impl Caller {
         Self(address.to_canonical())
     }
 
+    /// Who this request is from, as `policy` resolves it: the peer, or the
+    /// caller in front of a proxy the deployment named.
+    ///
+    /// **The one place the peer and the header are combined**, and it is a
+    /// function rather than two lines in two callers because this already
+    /// went wrong once. [`require`] resolved it at the top of the gate;
+    /// `reached::probe` runs on the fallback, where the gate does not, and
+    /// read the peer on its own. On a deployment behind a load balancer
+    /// that meant every matched route named the caller and every probe of
+    /// a route that does not exist named the proxy — so on Firetower Cloud
+    /// and on any `tls`-profile installation, **every scanner on the
+    /// internet collapsed to one address** in exactly the records written
+    /// to count them.
+    ///
+    /// Two callers, one rule. A third cannot read it differently.
+    pub(crate) fn resolved(policy: &Policy, request: &Request) -> Self {
+        Self::new(policy.client_address(Self::peer(request.extensions()), request.headers()))
+    }
+
     /// The peer of the TCP connection, whatever any header says.
     ///
     /// **What the trusted-block test is made against**, and it has to stay
@@ -781,7 +800,7 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
     //
     // `address` above stays the peer and is what `admit` tests against the
     // trusted block. See [`Caller::peer`].
-    let client = Caller::new(gate.policy.client_address(address, request.headers()));
+    let client = Caller::resolved(&gate.policy, &request);
     request.extensions_mut().insert(client);
 
     // **Here, above every early return below.** `crate::reached::record` is

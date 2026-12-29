@@ -700,10 +700,25 @@ pub async fn record(
 /// to the browser fetching the application. Naming the caller would mean a
 /// database lookup on an unmatched, unauthenticated path — handing anybody
 /// who can open a socket a way to make this control plane do work, which is
-/// a worse trade than the name is worth. What identifies a probe is its
-/// address, which is what identifies every unauthenticated request here.
-/// A probe of a route that *does* exist is matched, gated, and named.
+/// a worse trade than the name is worth. A probe of a route that *does*
+/// exist is matched, gated, and named.
+///
+/// **So the address is the whole of what identifies a probe, and it has to
+/// be the caller's.** This read the peer at first, because the objection
+/// above — that resolving who somebody is needs a lookup below this layer —
+/// is true of a *principal* and not of an *address*:
+/// [`Policy::client_address`](crate::auth::Policy) is synchronous header
+/// arithmetic that refuses the header unless the peer is inside a trusted
+/// block. Reading the peer instead meant that behind a load balancer — on
+/// Firetower Cloud, and on every `tls`-profile installation — every scanner
+/// on the internet collapsed to one address, in the records that exist to
+/// count them. With the path deliberately absent from a probe record (see
+/// [`NO_ROUTE`]), that left a counter and nothing else.
+///
+/// `Caller::resolved` is the same function the gate uses, which is what
+/// stops the two reading it differently again.
 pub async fn probe(
+    axum::extract::State(policy): axum::extract::State<crate::auth::Policy>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -712,7 +727,7 @@ pub async fn probe(
     }
 
     let method = method_of(request.method());
-    let from = crate::auth::Caller::of(request.extensions());
+    let from = crate::auth::Caller::resolved(&policy, &request);
     let response = next.run(request).await;
 
     tracing::info!(
@@ -2845,38 +2860,70 @@ mod tests {
     ///
     /// The bait is two addresses: the peer, which is the balancer, and the
     /// caller in front of it.
+    ///
+    /// **Driven on a matched route and on an unmatched one**, because those
+    /// are two different layers resolving the same thing and the absence of
+    /// the second assertion is what let them disagree. `record` runs below
+    /// the gate, which had already resolved the address; `probe` runs on the
+    /// fallback, where the gate does not run at all, and read the peer on
+    /// its own — so behind a load balancer every matched route named the
+    /// caller and every probe named the proxy. On a multi-tenant deployment
+    /// that collapses every scanner on the internet into one address, in the
+    /// records that exist to count them.
+    ///
+    /// One test over both doors rather than two tests, so a third door
+    /// cannot be added with only one of them in mind.
     #[tokio::test]
     async fn from_is_the_caller_and_not_the_proxy() {
         let fixture = fixture_as(As {
             proxied: true,
+            // The shipped router, so the fallback — and therefore `probe` —
+            // exists at all. Built the development way this test cannot
+            // reach the layer it is about.
+            dev: false,
             ..As::default()
         })
         .await;
         let token = fixture.token().await;
 
-        let (said, _held) = Written::rendering();
-        let _ = fixture
-            .call(
+        // The caller, then our own balancer — one hop, which is what
+        // `Policy::behind_an_address_proxy` is built with.
+        const FORWARDED: &str = "198.51.100.23, 203.0.113.9";
+        const CALLER: &str = r#""from":"198.51.100.23""#;
+
+        for (what, request) in [
+            (
+                "a matched route",
                 get("/api/v1/auth/me")
                     .header("authorization", format!("Bearer {token}"))
-                    // The caller, then our own balancer — one hop, which is
-                    // what `Policy::behind_an_address_proxy` is built with.
-                    .header("x-forwarded-for", "198.51.100.23, 203.0.113.9")
+                    .header("x-forwarded-for", FORWARDED)
                     .body(Body::empty())
                     .unwrap(),
-            )
-            .await;
+            ),
+            (
+                "a route that does not exist",
+                get("/api/v1/admin/secrets")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("x-forwarded-for", FORWARDED)
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        ] {
+            let (said, _held) = Written::rendering();
+            let _ = fixture.call(request).await;
 
-        let line = said.one_with(r#""message":"reached""#);
-        assert!(
-            line.contains(r#""from":"198.51.100.23""#),
-            "the record names the proxy rather than the caller behind \
-             it: {line}"
-        );
-        assert!(
-            !line.contains("203.0.113.9"),
-            "the peer is in the record as well as the caller: {line}"
-        );
+            let line = said.one_with(r#""message":"reached""#);
+            assert!(
+                line.contains(CALLER),
+                "on {what}, the record names the proxy rather than the \
+                 caller behind it: {line}"
+            );
+            assert!(
+                !line.contains("203.0.113.9"),
+                "on {what}, the peer is in the record as well as the \
+                 caller: {line}"
+            );
+        }
     }
 
     /// **The volume arithmetic in the module header, measured.**

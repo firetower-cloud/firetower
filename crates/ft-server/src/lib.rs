@@ -1381,7 +1381,11 @@ fn build_router(
     // self-hosted installation. See `billing::paywall`, whose header carries
     // the rule.
     let gate = auth::Gate {
-        policy,
+        // Cloned rather than moved: `reached::probe` on the fallback below
+        // needs the same one, so that a request the gate never sees has its
+        // address resolved by the rule the gate uses. See
+        // `auth::Caller::resolved`.
+        policy: policy.clone(),
         accounts,
         paywall: state.paywall.clone(),
     };
@@ -1432,9 +1436,9 @@ fn build_router(
         // count. `reached::probe` records `/api/` and leaves the web
         // application alone; it changes no response. See its header for why
         // it names an address and not a person.
-        app = app.fallback_service(
-            axum::routing::any(web::serve).layer(axum::middleware::from_fn(reached::probe)),
-        );
+        app = app.fallback_service(axum::routing::any(web::serve).layer(
+            axum::middleware::from_fn_with_state(policy.clone(), reached::probe),
+        ));
     }
 
     app = app.layer(cors(dev));
