@@ -3111,6 +3111,15 @@ fn a_published_migration_is_never_edited() {
             "0f61cef1af89b97c0f0ce4903bd4fa6580a3a79f92f3c4ccb93b18df71ec47a7\
              5b63a465ef2f339af3879bacbef84933",
         ),
+        // The artifact path, filed per organisation rather than once across
+        // all of them. Written against 0.98.0 and carried out by 0.98.1 — the
+        // ordinary case this list's note describes.
+        (
+            20261230120000,
+            "firetower-v0.98.1",
+            "419aa29158b0a6ba6b0d39c3747998cd32e01010d55c56473968fbd144c9b157\
+             b0a538f86aba06d1b0ce71e11e4c1cc8",
+        ),
     ];
 
     /// The programme's migrations that have **not** shipped, and so are still
@@ -3174,10 +3183,7 @@ fn a_published_migration_is_never_edited() {
     // `PUBLISHED` — a note for an entry that has moved reads as an entry,
     // which is the way this list rots.
     const UNPUBLISHED: &[(i64, &str)] = &[
-        // Written against 0.98.0, which is what `version.txt` says today. It
-        // moves to PUBLISHED with the tag that carries it and the digest it
-        // had there — see the note on this list.
-        (20261230120000, "0.98.0"),
+        // Empty is the ordinary state between releases.
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
