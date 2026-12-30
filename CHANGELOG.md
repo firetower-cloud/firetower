@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.98.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.98.0...firetower-v0.98.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **ci:** the phone's version is not pinned to a literal ([#842](https://github.com/firetower-cloud/firetower/issues/842)) ([07907b0](https://github.com/firetower-cloud/firetower/commit/07907b0a30e2aee4f770f4bc57742db3c6e897d5))
+
 ## [0.98.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.97.6...firetower-v0.98.0) (2026-12-29)
 
 
