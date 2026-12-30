@@ -357,10 +357,31 @@ pub mod testing {
     use crate::transport::{Connection, Transport};
     use anyhow::{Context, Result};
     use ft_proto::{Codec, ToServer, ToWorker, PROTOCOL_VERSION};
+    use std::path::PathBuf;
     use std::sync::Arc;
 
     pub fn worker() -> Arc<Worker> {
-        Worker::new()
+        Worker::new(None)
+    }
+
+    /// The same worker, with a directory standing in for a session's
+    /// workspace.
+    ///
+    /// **So that `ListFiles` and `ReadFile` are answered rather than
+    /// ignored.** Without a workspace the worker above drops both on the
+    /// floor, and `Fleet::list_files` then fails by *timing out* after
+    /// twenty seconds — which is a failure, so a test about the difference
+    /// between "this failed" and "there is nothing here" would be measuring
+    /// the timeout rather than the thing it is about.
+    ///
+    /// The entries are built the way `ft_worker::Worker::list_files` builds
+    /// them — `symlink_metadata` so a link is described rather than
+    /// followed, directories first, then by lowercased name — because the
+    /// control plane filters on `directory` and `link` and fingerprints on
+    /// `size` and `modified`. A stand-in that answered a different shape
+    /// would prove something about the stand-in.
+    pub fn worker_in(workspace: PathBuf) -> Arc<Worker> {
+        Worker::new(Some(workspace))
     }
 
     /// Uses the real `ft_worker::tunnel`, not a stand-in that would only prove
@@ -378,10 +399,20 @@ pub mod testing {
         /// written it to, which is enough for a test to see what was handed
         /// over and what it was called. Nothing else is answered at all.
         pub actions: Arc<std::sync::Mutex<Vec<ft_proto::Action>>>,
+        /// Paths this worker answers a listing of with a refusal, and what
+        /// it says.
+        ///
+        /// **For the failures a filesystem cannot be made to produce on
+        /// demand.** A directory that is there and unreadable is `chmod 000`,
+        /// which does nothing when the suite runs as root — so the test
+        /// would pass on a developer's machine and fail in a container, for
+        /// a reason that has nothing to do with the code. The frame is what
+        /// the control plane actually sees, so the frame is what is staged.
+        refusals: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     }
 
     impl Worker {
-        fn new() -> Arc<Self> {
+        fn new(workspace: Option<PathBuf>) -> Arc<Self> {
             let (ours, theirs) = tokio::io::duplex(64 * 1024);
             let turns = Arc::new(std::sync::Mutex::new(Vec::new()));
             let received = turns.clone();
@@ -392,6 +423,9 @@ pub mod testing {
             // frame on the same queue the loop below writes from.
             let (out, mut pending) = tokio::sync::mpsc::channel::<ToServer>(256);
             let speaks = out.clone();
+            let refusals: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+                Default::default();
+            let refuses = refusals.clone();
 
             tokio::spawn(async move {
                 let tunnels = Arc::new(ft_worker::tunnel::Tunnels::new());
@@ -448,6 +482,43 @@ pub mod testing {
                                         tunnels.close(&tunnel).await;
                                     }
                                 }
+                                ToWorker::ListFiles { req, path, .. } => {
+                                    let staged =
+                                        refuses.lock().unwrap().get(&path).cloned();
+                                    let result = match (staged, &workspace) {
+                                        (Some(why), _) => Err(why),
+                                        (None, Some(root)) => listing(root, &path),
+                                        (None, None) => continue,
+                                    };
+                                    let _ = out.send(ToServer::Listed { req, result }).await;
+                                }
+                                ToWorker::ReadFile { req, path, .. } => {
+                                    let Some(root) = &workspace else { continue };
+                                    match inside(root, &path).and_then(|at| std::fs::read(at).map_err(|e| e.to_string())) {
+                                        Ok(body) => {
+                                            let _ = out.send(ToServer::FileOpened {
+                                                req: req.clone(),
+                                                result: Ok(body.len() as u64),
+                                            }).await;
+                                            let _ = out.send(ToServer::FileChunk {
+                                                req: req.clone(),
+                                                data: ft_proto::encode(&body),
+                                                last: false,
+                                            }).await;
+                                            let _ = out.send(ToServer::FileChunk {
+                                                req,
+                                                data: String::new(),
+                                                last: true,
+                                            }).await;
+                                        }
+                                        Err(why) => {
+                                            let _ = out.send(ToServer::FileOpened {
+                                                req,
+                                                result: Err(why),
+                                            }).await;
+                                        }
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -461,6 +532,7 @@ pub mod testing {
                 up: speaks,
                 turns,
                 actions,
+                refusals,
             })
         }
 
@@ -470,6 +542,14 @@ pub mod testing {
         /// So the control plane's own reader is what makes sense of it. A test
         /// that reached past it into `Fleet::progress` would prove only that
         /// the reaching works.
+        /// From now on, refuse to list this path and say this.
+        pub fn refuses_to_list(&self, path: &str, why: &str) {
+            self.refusals
+                .lock()
+                .unwrap()
+                .insert(path.to_string(), why.to_string());
+        }
+
         pub async fn says(&self, session_id: &ft_core::SessionId, line_no: u64, line: &str) {
             let _ = self
                 .up
@@ -494,6 +574,59 @@ pub mod testing {
                 .take()
                 .context("this worker can only be connected to once")
         }
+    }
+
+    /// A path under the workspace, refusing anything that climbs out of it.
+    ///
+    /// `ft_worker::inside` is the real one and is private to that crate. The
+    /// rule it enforces is the reason this is not a bare `join`: the control
+    /// plane builds these paths from a slug, and a test worker that happily
+    /// served `../../etc` would make a traversal look like it worked.
+    fn inside(root: &std::path::Path, path: &str) -> std::result::Result<PathBuf, String> {
+        if path.split('/').any(|part| part == "..") {
+            return Err(format!("{path} is outside the workspace"));
+        }
+        Ok(root.join(path))
+    }
+
+    /// What `ft_worker::Worker::list_files` would answer for this directory.
+    fn listing(
+        root: &std::path::Path,
+        path: &str,
+    ) -> std::result::Result<Vec<ft_core::FileEntry>, String> {
+        let dir = inside(root, path)?;
+        let reading = std::fs::read_dir(&dir).map_err(|e| format!("reading {path}: {e}"))?;
+
+        let mut entries = Vec::new();
+        for entry in reading.flatten() {
+            let Ok(meta) = entry
+                .metadata()
+                .or_else(|_| entry.path().symlink_metadata())
+            else {
+                continue;
+            };
+            let link = entry
+                .path()
+                .symlink_metadata()
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            entries.push(ft_core::FileEntry {
+                name: entry.file_name().to_string_lossy().to_string(),
+                directory: meta.is_dir(),
+                size: if meta.is_dir() { 0 } else { meta.len() },
+                modified: meta
+                    .modified()
+                    .ok()
+                    .map(chrono::DateTime::<chrono::Utc>::from),
+                link,
+            });
+        }
+        entries.sort_by(|a, b| {
+            b.directory
+                .cmp(&a.directory)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(entries)
     }
 }
 

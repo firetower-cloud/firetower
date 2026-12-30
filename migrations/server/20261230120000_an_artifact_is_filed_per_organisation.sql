@@ -1,0 +1,73 @@
+-- One artifact per path, *per organisation*.
+--
+-- `docs/global-uniques.md` §2 has had this row since the list was written:
+-- `artifacts_by_path` is `unique (path)` while the thing a path is built from
+-- — `principals_by_slug` — is `(org_id, slug)`. Both mean "one of these per
+-- organisation"; only one of them says so.
+--
+-- It is widened here rather than with the rest of §2 for the reason
+-- `20261204120000_sessions_org.sql` §5 gives for `hosts_path_unique`: the
+-- ticket that owns the fix is the one that cannot test it otherwise. An
+-- artifact is filed at `u.<their slug>.<folder>`, so one person who belongs
+-- to two organisations and whose agent writes `.firetower/artifacts/notes/`
+-- in each has two legitimate claims on `u.kevin.notes` — and whichever
+-- organisation published first took the name. The second got
+--
+--     duplicate key value violates unique constraint "artifacts_by_path"
+--
+-- on an ordinary act, reported to the browser as a 500 that
+-- `Workbench.tsx`'s publishing watcher caught and discarded. The artifact
+-- then did not exist and nothing anywhere said why, which is the half of
+-- this ticket that made it invisible.
+--
+-- **The other three in §2 are deliberately left where they are.**
+-- `roles_by_path`, `agent_teams_by_path` and `projects_by_path_exact` are
+-- the same claim made the same wrong way, and each is a table's worth of
+-- review for a risk that is identical in all of them. Widening one because
+-- it blocks a fix is the precedent; widening four because they look alike is
+-- how a fix becomes a sweep nobody reviewed. The list still names them.
+--
+-- The name is kept, because this is the same claim made properly rather than
+-- a different claim — as `skills_by_path` kept its name in
+-- `20261201121000_skills_path_per_org.sql` and `hosts_path_unique` kept its
+-- in `20261204120000_sessions_org.sql`.
+--
+-- `org_id` leads, for those migrations' reason: every read of this table that
+-- tests a path for equality already carries the organisation, so the pair is
+-- the prefix those queries ask for, and the column order makes the index a
+-- usable substitute for an org-wide scan that `(path, org_id)` could not be.
+--
+-- **Can it refuse?** No. Widening a unique index cannot conflict with the
+-- rows already under it: anything unique on `(path)` is unique on
+-- `(org_id, path)` by construction, so there is no existing row this can
+-- reject and no state in which an unattended upgrade stops here.
+-- `artifacts.org_id` is `not null` and has been since the table was created,
+-- so no row carries a null to be indexed around.
+--
+-- **What does it lock?** `ACCESS EXCLUSIVE` on `artifacts` for the drop, and
+-- `SHARE` on it for the build — this is not `CONCURRENTLY`, deliberately:
+-- `artifacts` holds one row per published page, tens of thousands at the
+-- outside, and the index is rebuilt in well under a second. A concurrent
+-- build cannot run inside a transaction, which would leave a window with no
+-- uniqueness claim at all on a table the control plane is writing to.
+--
+-- **May it share a transaction?** With itself, and it must: between the drop
+-- and the create there is no unique index on `artifacts.path`, and a crash
+-- in that window would leave the table with no claim and an upgrade that has
+-- recorded this version as applied.
+--
+-- Nothing infers this index as an `ON CONFLICT` arbiter — `publish_artifact`
+-- finds an existing artifact by `(owner_id, slug)` and updates it by `id` —
+-- so there is no query to change alongside it. The whole fix is the shape of
+-- the index.
+
+drop index artifacts_by_path;
+create unique index artifacts_by_path on artifacts (org_id, path);
+
+-- ── and the GiST index is deliberately left alone ─────────────────────
+--
+-- `artifacts_path_tree` is not a uniqueness claim. It is the subtree index
+-- `access::filed_where` reads with `<@`, and putting `org_id` in front of it
+-- would change the plan of every artifact list in the product to buy
+-- nothing: the organisation narrows what a subtree match returns, it is not
+-- how those rows are found.

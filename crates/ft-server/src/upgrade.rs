@@ -73,7 +73,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 51] = [
+const THE_PROGRAMME: [i64; 52] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -930,6 +930,24 @@ const THE_PROGRAMME: [i64; 51] = [
     // no organisation under `org_id = nullif(current_setting(…), '')`, so
     // the row would be readable by nobody.
     20261229120000, // connector_tools_org  the cached tool list names a tenant
+    // **Can it refuse?** No. It drops one unique index and builds a wider
+    // one over the same column plus `org_id`, and anything unique on
+    // `(path)` is unique on `(org_id, path)` by construction — so there is
+    // no existing row it can reject. `artifacts.org_id` has been `not null`
+    // since the table was created, so no row carries a null to index
+    // around. There is no backfill and nothing is written.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `artifacts` for the
+    // `drop index`, then `SHARE` on it while the replacement is built. Not
+    // `CONCURRENTLY`: `artifacts` is one row per published page, the build
+    // is sub-second, and a concurrent build cannot run inside a transaction
+    // — which is the thing this must not give up, below.
+    //
+    // **May it share a transaction?** With itself, and it must. Between the
+    // drop and the create there is no uniqueness claim on `artifacts.path`
+    // at all, and a crash in that window would leave the table with none
+    // and the version recorded as applied.
+    20261230120000, // an_artifact_is_filed_per_organisation  u.kevin.notes, twice
 ];
 
 // ── the grants that named a principal next door ────────────────────────
@@ -3155,7 +3173,12 @@ fn a_published_migration_is_never_edited() {
     // `20261223120000` and `20261229120000`, both of which are now in
     // `PUBLISHED` — a note for an entry that has moved reads as an entry,
     // which is the way this list rots.
-    const UNPUBLISHED: &[(i64, &str)] = &[];
+    const UNPUBLISHED: &[(i64, &str)] = &[
+        // Written against 0.98.0, which is what `version.txt` says today. It
+        // moves to PUBLISHED with the tag that carries it and the digest it
+        // had there — see the note on this list.
+        (20261230120000, "0.98.0"),
+    ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
     // is the released version — `0.76.0` beside the tag `firetower-v0.76.0`.

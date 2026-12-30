@@ -13364,8 +13364,42 @@ impl Db {
                                 JOIN projects pr ON pr.id = w.project_id
                                WHERE s.id = $6 AND s.org_id = $2 AND w.org_id = $2),
                              $3,
+                             -- **Their identity in the organisation this is
+                             -- being written into**, which is what `$3`
+                             -- alone could not name.
+                             --
+                             -- It read `WHERE id = $3`, and `$3` is a
+                             -- `users.id`. That found a row for as long as
+                             -- everybody's principal *was* their account —
+                             -- true of every first principal, and so true of
+                             -- every self-hosted installation and of
+                             -- everybody acting in the organisation their
+                             -- account was created in. It is false of
+                             -- `Whose::PersonAlsoIn`, whose id is minted
+                             -- because the account's is already taken, so
+                             -- somebody publishing from a session in a
+                             -- *second* organisation matched nothing, `path`
+                             -- came back null, and the insert failed on a
+                             -- not-null constraint. On
+                             -- `cloud.usefiretower.com` that is every
+                             -- customer organisation the operator works in.
+                             --
+                             -- Both halves are needed and neither is
+                             -- redundant. `user_id` is the question — which
+                             -- principal is this account's — and `org_id`
+                             -- is the organisation it is being asked about,
+                             -- which `principals_person_per_org` makes
+                             -- exactly one row. The `org_isolation` policy
+                             -- would narrow this to the same row, and that
+                             -- is precisely why the filter is written out:
+                             -- a statement whose answer depends on a policy
+                             -- returns the wrong thing silently the day it
+                             -- is read through an unguarded handle.
+                             -- `Db::artifacts_where`, which reads this
+                             -- column back, has always asked it this way.
                              (SELECT ('u.' || slug || '.' || $5)::ltree
-                                FROM principals WHERE id = $3),
+                                FROM principals
+                               WHERE user_id = $3 AND org_id = $2),
                              -- Where the conversation had got to. Stamped only
                              -- here, so the card marks where the artifact
                              -- appeared and does not move when it is edited.

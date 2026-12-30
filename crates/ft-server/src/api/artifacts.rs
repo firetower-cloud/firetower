@@ -780,6 +780,39 @@ pub(super) async fn put_artifact_poster(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
+/// Whether a worker's refusal to list a directory means **there is no such
+/// directory**.
+///
+/// The one failure that is not a fault. A session publishes nothing until
+/// its agent writes into `.firetower/artifacts/`, so for most sessions that
+/// directory has never existed, and reporting its absence would make an
+/// ordinary workspace look broken every three seconds.
+///
+/// **It is a string match, and that is a compromise with a direction.** The
+/// worker has the `std::io::ErrorKind` in hand and the wire does not carry
+/// it: `ToServer::Listed` is `Result<Vec<FileEntry>, String>`, and widening
+/// it is a protocol change every already-installed worker would have to
+/// understand before the control plane could rely on it. What crosses is
+/// `anyhow`'s rendering of `std::fs::read_dir`'s error, which on every
+/// platform a worker runs on contains `std::io::Error`'s text for `ENOENT`.
+///
+/// If this match ever stops holding, the failure is that a missing
+/// directory is reported as unreadable — **loud, and wrong in the direction
+/// this ticket is about**. The shape that was there before was wrong in the
+/// other direction, silently, and that is what cost a release.
+///
+/// It can go when the wire carries the kind. `nothing_there_is_not_a_fault`
+/// and `a_worker_that_cannot_read_is_a_fault` are what hold it until then.
+pub(crate) fn nothing_there(why: &str) -> bool {
+    let why = why.to_ascii_lowercase();
+    // Unix, which is every machine a worker runs on today.
+    why.contains("no such file or directory")
+        // Windows, whose `ENOENT` reads differently. Here so that a port is
+        // not a silent behaviour change in this function.
+        || why.contains("cannot find the file")
+        || why.contains("cannot find the path")
+}
+
 /// One artifact folder a session has written, and whether it has changed.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -811,11 +844,44 @@ pub(super) async fn session_artifact_folders(
     let session = ft_core::SessionId::from_stored(id);
     let (_, host) = session_context(&state, &principal, &session).await?;
 
-    // Nothing there is the ordinary case and not an error: most sessions never
-    // publish anything.
+    // **An empty list means the directory is empty, and nothing else.**
+    //
+    // This read `_ => return Ok(Json(Vec::new()))` — every failure, however
+    // it arrived, reported as "this session has published nothing". The
+    // client's watcher then had nothing to publish and said so to nobody,
+    // and the two layers between an agent writing a page and a person
+    // seeing it both answered "there is nothing here" when what they meant
+    // was "we could not find out". An artifact that fails this way is
+    // indistinguishable from one that was never written, which is why the
+    // defect underneath it went a release without being noticed.
+    //
+    // The three outcomes are now three answers. `reached::record` writes one
+    // line per request with the status it ended on, so an honest status is
+    // also what makes this path visible to whoever is reading the access
+    // record; a handler that answers 200 to a failure is invisible there by
+    // construction.
     let listing = match state.fleet.list_files(&host, &session, DIR).await {
         Ok(Ok(entries)) => entries,
-        _ => return Ok(Json(Vec::new())),
+        // The session has published nothing, which is most of them. The
+        // directory is made by the agent writing into it and by nothing
+        // else, so its absence is the ordinary state and not a fault.
+        Ok(Err(why)) if nothing_there(&why) => Vec::new(),
+        // The worker read the workspace and could not answer: a permission,
+        // a path that is a file, a disk that will not read. The request was
+        // not wrong, so this is not `InvalidRequest`; the machine tried and
+        // refused, which is what `ActionFailed` is for — the same code
+        // `api::sessions::act` gives a worker that says no.
+        Ok(Err(why)) => {
+            tracing::warn!(session = %session, host = %host, "listing artifacts: {why}");
+            return Err(ApiError::new(ErrorCode::ActionFailed, why));
+        }
+        // We could not ask at all. `session_context` has already found the
+        // host connected, so this is a send that failed or an answer that
+        // never came.
+        Err(e) => {
+            tracing::warn!(session = %session, host = %host, "listing artifacts: {e:#}");
+            return Err(ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")));
+        }
     };
 
     // **All at once, not one after another.** This is polled every few seconds
@@ -847,7 +913,28 @@ pub(super) async fn session_artifact_folders(
 
     let mut folders = Vec::new();
     for (name, files) in inside {
-        let Ok(Ok(files)) = files else { continue };
+        // **The same three answers, one level down.** A folder whose own
+        // listing fails used to be dropped from the response, which is the
+        // outer swallow again: the client never sees the folder, never
+        // publishes it, and nothing says why.
+        //
+        // The one case that is still ordinary is the folder that went away
+        // between the two listings. That is a real race — the agent is
+        // writing these directories while this polls every three seconds —
+        // and it costs nothing, because the next poll finds whatever
+        // replaced it.
+        let files = match files {
+            Ok(Ok(files)) => files,
+            Ok(Err(why)) if nothing_there(&why) => continue,
+            Ok(Err(why)) => {
+                tracing::warn!(session = %session, folder = %name, "listing an artifact: {why}");
+                return Err(ApiError::new(ErrorCode::ActionFailed, why));
+            }
+            Err(e) => {
+                tracing::warn!(session = %session, folder = %name, "listing an artifact: {e:#}");
+                return Err(ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")));
+            }
+        };
         let mut parts: Vec<String> = files
             .iter()
             .filter(|f| !f.directory)

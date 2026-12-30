@@ -16,6 +16,7 @@ import { useListFiles } from "~/api/generated/sessions/sessions";
 import type { Artifact, FileEntry, Session } from "~/api/generated/model";
 import type { Member } from "~/ui/team-tree";
 import { OverviewTab, OverviewIcon } from "~/ui/OverviewTab";
+import type { Trouble } from "~/ui/artifacts/publishing";
 import { sendTurn } from "~/api/generated/sessions/sessions";
 import { asMessage } from "~/api/notes";
 import { useDiff } from "~/data";
@@ -91,6 +92,7 @@ export function Inspector({
   lead = null,
   team = [],
   artifacts = [],
+  publishing,
   onOpenArtifact,
 }: {
   session: Session;
@@ -107,6 +109,11 @@ export function Inspector({
   team?: Member[];
   /** Artifacts this workspace produced, for the Overview tab. */
   artifacts?: Artifact[];
+  /**
+   * What the workspace's publishing watcher has to report, when it has
+   * something. `undefined` is the ordinary case and draws nothing.
+   */
+  publishing?: Trouble;
   onOpenArtifact?: (id: string, title: string) => void;
 }) {
   /* Committing, pushing a branch and opening a pull request all go out under
@@ -186,7 +193,7 @@ export function Inspector({
         {shown === "diff" && <DiffList session={session} files={files} loading={diff.loading} error={diff.error} onOpenFile={onOpenFile} scroller={scroller} />}
         {shown === "files" && <LiveTree sessionId={session.id} changed={changed} onOpenFile={onOpenFile} />}
         {shown === "ship" && <Ship session={session} branch={branch} files={uncommitted} />}
-        {shown === "overview" && <OverviewTab session={session} lead={lead} team={team} artifacts={artifacts} onOpenArtifact={onOpenArtifact ?? (() => {})} />}
+        {shown === "overview" && <OverviewTab session={session} lead={lead} team={team} artifacts={artifacts} publishing={publishing} onOpenArtifact={onOpenArtifact ?? (() => {})} />}
       </div>
     </aside>
   );

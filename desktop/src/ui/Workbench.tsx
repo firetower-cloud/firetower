@@ -25,6 +25,7 @@ import { ImageTab } from "~/ui/ImageTab";
 import { isImage } from "~/api/text";
 import { PreviewTab } from "~/ui/PreviewTab";
 import { ArtifactTab } from "~/ui/ArtifactTab";
+import { reasonOf, troubleFrom } from "~/ui/artifacts/publishing";
 import {
   useListArtifacts,
   useSessionArtifactFolders,
@@ -445,6 +446,20 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
      looked like the same artifact coming back. */
   const published = useRef(new Map<string, string>());
   const publishing = useRef(new Set<string>());
+  /* **Folders that are in the workspace and did not publish.**
+   *
+   * This was `.catch(() => {})`, and that one line is most of why the
+   * defect underneath it survived a release. A publish that failed was
+   * retried on the next poll, for ever, and said nothing to anybody in
+   * between — so an agent writing a page it could not publish produced
+   * exactly the same screen as an agent that wrote nothing. The person
+   * could see the agent say it had published; they could not see anything
+   * else.
+   *
+   * State rather than a ref, because something has to draw it. Keyed by
+   * folder, so a folder that succeeds on a later attempt clears its own
+   * entry and nothing accumulates. */
+  const [unpublished, setUnpublished] = useState<Record<string, string | undefined>>({});
   useEffect(() => {
     if (!publishFrom) return;
     for (const folder of folders.data ?? []) {
@@ -459,12 +474,30 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
         // poll rather than remembered as done.
         .then(() => {
           published.current.set(folder.name, folder.fingerprint);
+          /* Cleared on success, including a success that follows failures:
+             the machine came back, the page published, and a line saying it
+             did not would then be the second wrong answer in a row. */
+          setUnpublished(({ [folder.name]: _gone, ...rest }) => rest);
           artifacts.refetch();
         })
-        .catch(() => {})
+        /* The server's own sentence where there is one — it is the half
+           that knows what went wrong. `ApiError.from` puts it on
+           `Error.message`, which is what every other screen here draws. */
+        .catch((e: unknown) =>
+          setUnpublished((was) => ({ ...was, [folder.name]: reasonOf(e) })),
+        )
         .finally(() => publishing.current.delete(folder.name));
     }
   }, [folders.data, publishFrom]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* What the overview has to say about publishing.
+   *
+   * `session_artifact_folders` answers 409 for a workspace it could not
+   * read and 200 `[]` for one with nothing in it, which is the distinction
+   * `troubleFrom` reads. Before the control plane drew that line both
+   * arrived here as `[]`, there was no error to read, and none of this code
+   * could have existed. */
+  const publishTrouble = troubleFrom(folders.error, unpublished);
 
   /* A document wants the width.
    *
@@ -951,6 +984,7 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
           lead={lead}
           team={team}
           artifacts={myArtifacts}
+          publishing={publishTrouble}
           onOpenArtifact={openArtifact}
         />
       )}

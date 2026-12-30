@@ -144,6 +144,17 @@ mod rls;
 /// was getting was the installation's.
 mod door;
 
+/// **Getting an artifact out of a session next door**, which is the step
+/// before the door above.
+///
+/// Separate from `door.rs` because it is the other half of the same report:
+/// that file is about an artifact that exists and cannot be served, this one
+/// is about an artifact that is never listed and never published, so there is
+/// nothing for a door to serve. Separate from `surfaces.rs` because the
+/// question is not whether a query filters — it is whether a *live worker
+/// connection* is reached through a handle somebody re-keyed.
+mod publishing;
+
 /// **Is a column joined to a table it does not reference?**
 ///
 /// The third catalogue-driven gate, and the one that asks about *joins*

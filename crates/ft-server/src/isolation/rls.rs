@@ -1272,6 +1272,19 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
 /// which is `Names` on its own and reads no table. This one asks what the
 /// door does with a hostname that verifies, which is where the defect was.
 ///
+/// **`isolation/publishing.rs` joined with the artifact that was never
+/// published**, and it is `isolation/door.rs`'s shape for the same reason:
+/// a whole file of `#[cfg(test)]`, with no line where product code stops.
+///
+/// What it turns the guard off for is two things, neither of which a request
+/// can do. Planting the organisation next door and the second membership
+/// that puts one person in both, which is `resolution.rs`' arrangement
+/// exactly. And counting what landed — `sessions` before the assertions run,
+/// `artifacts` in *each* organisation after one of them — straight at the
+/// pool, which is `World::audit`'s reason: the claim is that two
+/// organisations each hold one artifact of the same name, and a scoped count
+/// would be asking the mechanism under test whether it worked.
+///
 /// **`api/selling/tests.rs` joined when an organisation became something a
 /// test could delete**, and it is the same shape a third time: a whole file
 /// of `#[cfg(test)]`, declared `mod tests;` beside the module it belongs to.
@@ -1293,6 +1306,7 @@ const FIXTURES: &[&str] = &[
     "invitations/tests.rs",
     "isolation.rs",
     "isolation/door.rs",
+    "isolation/publishing.rs",
     "isolation/resolution.rs",
     "isolation/rls.rs",
     "isolation/surfaces.rs",
