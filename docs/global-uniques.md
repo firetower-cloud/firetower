@@ -55,13 +55,38 @@ already under it, so each is independently safe and independently revertible.
 | `roles` | `roles_by_path` | `(path)` | **Widen.** Placed, `roles.org_id` exists. A profile can arrive by import (`crates/ft-server/src/roles/import.rs`), so two organisations importing the same one and landing on the same path is a thing that happens rather than a thing to imagine. |
 | `roles` | `roles_author_key` | `(subpath(path, 0, nlevel(path) - 1), author_key)` where `author_key is not null` | **Widen.** Not a path equality, but the leading expression is a path prefix, so it collides exactly where `roles_by_path` does. Becomes `(org_id, subpath(…), author_key)`. |
 | `agent_teams` | `agent_teams_by_path` | `(path)` | **Widen.** Placed, `agent_teams.org_id` exists. `agent_teams_slug` beside it is already `(org_id, slug)` — the same mismatch skills had. |
-| `artifacts` | `artifacts_by_path` | `(path)` | **Widen.** Placed, `artifacts.org_id` exists. |
 | `projects` | `projects_by_path_exact` | `(path)` | **Widen.** Placed, `projects.org_id` exists. `projects_by_name` beside it is already `(org_id, subpath(path, 0, 2), lower(name))` — the same mismatch again, in a table added the day before this list was written. That is the argument for amending the written contract and not only the index. |
 
-Six indexes across five tables. They did not go in alongside the skills one
-because they are five more tables' worth of review for a risk that is identical
+Five indexes across four tables. They did not go in alongside the skills one
+because they are four more tables' worth of review for a risk that is identical
 in every one of them — and because a list is what makes them schedulable as one
-later change rather than six separate surprises.
+later change rather than five separate surprises.
+
+`artifacts_by_path` was the sixth and is in §2c.
+
+## 2c. Done: widened by the artifacts-on-cloud fix
+
+`migrations/server/20261230120000_an_artifact_is_filed_per_organisation.sql`.
+
+| Table | Index | Was | Is |
+| --- | --- | --- | --- |
+| `artifacts` | `artifacts_by_path` | `(path)` | `(org_id, path)` |
+
+**Widened by the ticket that could not test its own fix without it**, which
+is `hosts_path_unique`'s precedent in §2b and the same situation. An artifact
+is filed at `u.<their slug>.<folder>`, so one person who belongs to two
+organisations and whose agent writes `.firetower/artifacts/notes/` in each has
+two legitimate claims on `u.kevin.notes`. Whichever organisation published
+first took the name; the second got a constraint violation on an ordinary act,
+reported to the browser as a 500 and discarded by the client's publishing
+watcher. The artifact was then nowhere and nothing said why.
+
+It was one of two defects in that path. The other is
+`Db::publish_artifact`'s `SELECT slug FROM principals WHERE id = $3`, where
+`$3` is a `users.id` — true of a person's *first* principal and of nothing
+else, so the `path` this index is on came back null for anybody acting
+outside the organisation their account was created in.
+`isolation::publishing` is both, asserted.
 
 ## 2a. Done: widened by ticket C3
 

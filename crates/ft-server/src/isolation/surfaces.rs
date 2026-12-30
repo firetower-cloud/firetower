@@ -1592,10 +1592,16 @@ connectors {
 // All four leaked, for the one reason the rest did.
 //
 // **They collide at the prefix rather than at the exact path, and that is not
-// a weaker test — it is the schema.** `roles_by_path`, `agent_teams_by_path`,
-// `projects_by_path_exact` and `artifacts_by_path` are each unique on `path`
-// alone, so two organisations *cannot* file one of these at the identical
-// path yet; `docs/global-uniques.md` §2 lists all four as still to widen. What
+// a weaker test — it is the schema.** `roles_by_path`, `agent_teams_by_path`
+// and `projects_by_path_exact` are each unique on `path` alone, so two
+// organisations *cannot* file one of these at the identical path yet;
+// `docs/global-uniques.md` §2 lists the three as still to widen.
+// `artifacts_by_path` was the fourth and is not, as of
+// `20261230120000_an_artifact_is_filed_per_organisation.sql` — the index
+// blocked a customer publishing an artifact whose name the installation's own
+// organisation had taken, and `isolation::publishing` is that asserted. The
+// prefix collision below is still the right shape for this file either way:
+// it is what `filed_where` reads. What
 // they can both have is `u.admin`, because both administrators slug the same
 // — and `filed_where` asks `<@`, "is a descendant of", so a row filed anywhere
 // under the other organisation's `u.admin` matched. Each block gives the

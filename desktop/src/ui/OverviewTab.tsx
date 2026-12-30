@@ -25,6 +25,7 @@ import { BEAT_TONE, beatOf, elapsed, minutesSince } from "~/api/view";
 import { useConversation } from "~/api/conversation";
 import { useProjectArtifacts } from "~/api/generated/artifacts/artifacts";
 import { COPY } from "~/ui/projects/copy";
+import { COPY as PUBLISHING, type Unpublished } from "~/ui/artifacts/publishing";
 import { relays } from "~/api/relay";
 import { useHosts } from "~/data";
 import { whereItRuns } from "~/components/WhereItRuns";
@@ -251,6 +252,7 @@ export function OverviewTab({
   lead,
   team,
   artifacts,
+  publishing,
   onOpenArtifact,
 }: {
   session: Session;
@@ -258,6 +260,15 @@ export function OverviewTab({
   lead: Session | null;
   team: Member[];
   artifacts: Artifact[];
+  /**
+   * Pages the agent wrote that are pages and did not publish.
+   *
+   * `undefined` is the ordinary case and is almost always the answer. It
+   * is drawn in this panel rather than anywhere louder because this is
+   * where the artifact would have been, and the question somebody has is
+   * "where is the thing it said it made".
+   */
+  publishing?: Unpublished[];
   onOpenArtifact: (id: string, title: string) => void;
 }) {
   const conversation = useConversation(session.id).conversation;
@@ -436,7 +447,7 @@ export function OverviewTab({
       )}
 
       {/* ── Artifacts & links ── */}
-      {(artifacts.length > 0 || alsoInProject.length > 0 || links.length > 0) && (
+      {(artifacts.length > 0 || alsoInProject.length > 0 || links.length > 0 || !!publishing) && (
         <Panel title="Artifacts & links">
           {artifacts.length > 0 && (
             <>
@@ -461,6 +472,28 @@ export function OverviewTab({
                 <ArtifactLine key={a.id} artifact={a} onOpen={() => onOpenArtifact(a.id, a.title)} />
               ))}
             </>
+          )}
+          {/* **What did not publish**, under this workspace's own
+              artifacts and above the links, because it is the same
+              question one step short of an answer: the agent wrote a page
+              and there is no card for it.
+
+              Only that. A session that has ended, a machine that is off
+              and a folder that was never a page all draw nothing — they
+              are ordinary, and narrating them put a red line on most of
+              the workspaces in the product. `publishing.ts` has the rule
+              and the four ways the first version of it got this wrong. */}
+          {publishing && (
+            <div data-testid="publishing-trouble">
+              <p className="mb-1 mt-2 px-1 text-micro text-mute">{PUBLISHING.heading}</p>
+              {publishing.map((f) => (
+                <div key={f.folder} className="flex items-center gap-2.5 px-1.5 py-1.5">
+                  <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-brick" strokeWidth={1.75} />
+                  <span className="min-w-0 flex-1 truncate text-meta text-text">{f.folder}</span>
+                </div>
+              ))}
+              <p className="mt-0.5 px-1.5 text-micro text-mute">{PUBLISHING.retrying}</p>
+            </div>
           )}
           {links.length > 0 && (
             <>
@@ -498,6 +531,7 @@ export function OverviewTab({
         artifacts.length === 0 &&
         alsoInProject.length === 0 &&
         links.length === 0 &&
+        !publishing &&
         plan.length === 0 && (
           <p className="px-3 py-6 text-meta text-mute">
             Nothing else yet. The plan it&rsquo;s following, any agents it delegates to and the artifacts it
