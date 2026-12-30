@@ -270,6 +270,44 @@ pub(super) async fn delete_artifact(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
+/// Every sentence this module can refuse with, in one place.
+///
+/// **None of them is a detail from somewhere else.** `ApiError`'s own
+/// documentation says the message is *for humans and logs* and that the
+/// interface should switch on `code` and write its own copy — so what goes
+/// here is a sentence, and the thing that actually went wrong goes to
+/// `tracing::warn!` beside it, where an operator can read it and a customer
+/// cannot.
+///
+/// That was not true of this module and the silence fix made it visible: a
+/// failed publish returned `format!("{e:#}")` over an `anyhow` error, so a
+/// unique-constraint violation reached the browser as
+/// `duplicate key value violates unique constraint "artifacts_by_path"` —
+/// a schema detail, on a screen, in a product where the whole point of the
+/// surrounding work is that one tenant learns nothing about the deployment.
+/// The worker's `errno` strings went the same way by the same route.
+///
+/// Lowercase and un-terminated, which is this API's register: they are
+/// fragments a client may compose, not finished lines. The finished lines
+/// are `desktop/src/ui/artifacts/publishing.ts`.
+pub(crate) mod words {
+    /// The machine is connected and could not read the workspace.
+    ///
+    /// `ErrorCode::ActionFailed`, which is what `api::sessions::act` gives a
+    /// worker that tried and said no.
+    pub(crate) const UNREADABLE: &str = "the host could not read this session's workspace";
+
+    /// We could not ask the machine at all.
+    ///
+    /// Verbatim from `api::sessions::session_context`, which is the sentence
+    /// this product already uses for a machine that is not answering. A
+    /// second phrasing of one refusal is a second thing to keep right.
+    pub(crate) const UNREACHABLE: &str = "the host running this session isn't responding";
+
+    /// Something on our side did not finish. The cause is in the log.
+    pub(crate) const NOT_SAVED: &str = "this artifact could not be saved";
+}
+
 /// Where a session writes the artifacts it publishes.
 ///
 /// Under the session's own directory, which is already outside git — the same
@@ -303,7 +341,18 @@ pub struct Publish {
     post, path = "/api/v1/sessions/{id}/artifacts", tag = "artifacts",
     params(("id" = String, Path, description = "Session id")),
     request_body = Publish,
-    responses((status = 201, body = Artifact), (status = 400, body = ApiError), (status = 404, body = ApiError)),
+    responses(
+        (status = 201, body = Artifact),
+        (status = 400, body = ApiError),
+        (status = 404, body = ApiError),
+        // A machine that would not answer, a session that has ended, or a
+        // worker that tried and could not read the folder.
+        (status = 409, body = ApiError),
+        // A write that did not land. The interface draws this one and
+        // nothing else: it is the only point at which the folder is known
+        // to be a page and the publish is known to have failed.
+        (status = 500, body = ApiError),
+    ),
 )]
 pub(super) async fn publish_artifact(
     Acting(state): Acting<AppState>,
@@ -335,12 +384,25 @@ pub(super) async fn publish_artifact(
     }
 
     let root = format!("{DIR}/{slug}");
-    let listing = state
-        .fleet
-        .list_files(&host, &session, &root)
-        .await
-        .map_err(|e| ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")))?
-        .map_err(|why| ApiError::new(ErrorCode::InvalidRequest, why))?;
+    // **Three outcomes, three answers, and the detail stays here.** This
+    // read `format!("{e:#}")` for the outer and `why` for the inner, which
+    // put the worker's `errno` on a screen the moment the client stopped
+    // discarding these. `InvalidRequest` was also the wrong code for the
+    // inner one: nothing the caller sent was wrong.
+    let listing = match state.fleet.list_files(&host, &session, &root).await {
+        Ok(Ok(entries)) => entries,
+        Ok(Err(why)) => {
+            tracing::warn!(session = %session, slug = %slug, "reading an artifact: {why}");
+            return Err(ApiError::new(ErrorCode::ActionFailed, words::UNREADABLE));
+        }
+        Err(e) => {
+            tracing::warn!(session = %session, slug = %slug, "reading an artifact: {e:#}");
+            return Err(ApiError::new(
+                ErrorCode::HostUnreachable,
+                words::UNREACHABLE,
+            ));
+        }
+    };
 
     let mut files = Vec::new();
     let mut total = 0u64;
@@ -359,12 +421,20 @@ pub(super) async fn publish_artifact(
             ));
         }
         let path = format!("{root}/{}", entry.name);
-        let (_, mut chunks) = state
-            .fleet
-            .read_file(&host, &session, &path)
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")))?
-            .map_err(|why| ApiError::new(ErrorCode::InvalidRequest, why))?;
+        let (_, mut chunks) = match state.fleet.read_file(&host, &session, &path).await {
+            Ok(Ok(open)) => open,
+            Ok(Err(why)) => {
+                tracing::warn!(session = %session, path = %path, "reading an artifact: {why}");
+                return Err(ApiError::new(ErrorCode::ActionFailed, words::UNREADABLE));
+            }
+            Err(e) => {
+                tracing::warn!(session = %session, path = %path, "reading an artifact: {e:#}");
+                return Err(ApiError::new(
+                    ErrorCode::HostUnreachable,
+                    words::UNREACHABLE,
+                ));
+            }
+        };
 
         let mut body = Vec::new();
         while let Some(chunk) = chunks.recv().await {
@@ -408,6 +478,12 @@ pub(super) async fn publish_artifact(
         .unwrap_or(&slug)
         .to_string();
 
+    // **The database's own words do not leave this process.** `?` here
+    // meant `ApiError::from(anyhow::Error)`, which is
+    // `format!("{e:#}")` — so a constraint violation went to the browser
+    // naming the index it broke. That is a schema detail on a customer's
+    // screen, and it is how the `artifacts_by_path` collision was first
+    // read: as Postgres, by whoever happened to open the console.
     let (artifact, version) = state
         .db
         .publish_artifact(
@@ -420,7 +496,11 @@ pub(super) async fn publish_artifact(
             Some(session.as_str()),
             Some(session_row.name.as_str()),
         )
-        .await?;
+        .await
+        .map_err(|e| {
+            tracing::warn!(session = %session, slug = %slug, "publishing an artifact: {e:#}");
+            ApiError::new(ErrorCode::Internal, words::NOT_SAVED)
+        })?;
 
     // Version 0: the slug is tombstoned — the person deleted it, and the folder
     // the agent left behind must not bring it back. Report it as published, so
@@ -430,7 +510,11 @@ pub(super) async fn publish_artifact(
         let row = state
             .db
             .artifact_of_any(&owner, &artifact)
-            .await?
+            .await
+            .map_err(|e| {
+                tracing::warn!(artifact = %artifact, "reading back an artifact: {e:#}");
+                ApiError::new(ErrorCode::Internal, words::NOT_SAVED)
+            })?
             .ok_or_else(|| ApiError::not_found("artifact"))?;
         return Ok((
             axum::http::StatusCode::OK,
@@ -443,7 +527,11 @@ pub(super) async fn publish_artifact(
     let row = state
         .db
         .artifact_of(&owner, &artifact)
-        .await?
+        .await
+        .map_err(|e| {
+            tracing::warn!(artifact = %artifact, "reading back an artifact: {e:#}");
+            ApiError::new(ErrorCode::Internal, words::NOT_SAVED)
+        })?
         .ok_or_else(|| ApiError::not_found("artifact"))?;
 
     Ok((
@@ -834,7 +922,17 @@ pub struct Folder {
 #[utoipa::path(
     get, path = "/api/v1/sessions/{id}/artifacts", tag = "artifacts",
     params(("id" = String, Path, description = "Session id")),
-    responses((status = 200, body = Vec<Folder>), (status = 404, body = ApiError)),
+    responses(
+        (status = 200, body = Vec<Folder>),
+        (status = 404, body = ApiError),
+        // **409 is new and the document has to say so.** The interface
+        // switches on `code`, and a status the generated client was never
+        // told about is one no screen can have a branch for. `SessionEnded`
+        // and `HostUnreachable` were always reachable here through
+        // `session_context`; `ActionFailed` is what a worker that tried and
+        // could not now answers, instead of an empty list.
+        (status = 409, body = ApiError),
+    ),
 )]
 pub(super) async fn session_artifact_folders(
     Acting(state): Acting<AppState>,
@@ -873,14 +971,17 @@ pub(super) async fn session_artifact_folders(
         // `api::sessions::act` gives a worker that says no.
         Ok(Err(why)) => {
             tracing::warn!(session = %session, host = %host, "listing artifacts: {why}");
-            return Err(ApiError::new(ErrorCode::ActionFailed, why));
+            return Err(ApiError::new(ErrorCode::ActionFailed, words::UNREADABLE));
         }
         // We could not ask at all. `session_context` has already found the
         // host connected, so this is a send that failed or an answer that
         // never came.
         Err(e) => {
             tracing::warn!(session = %session, host = %host, "listing artifacts: {e:#}");
-            return Err(ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")));
+            return Err(ApiError::new(
+                ErrorCode::HostUnreachable,
+                words::UNREACHABLE,
+            ));
         }
     };
 
@@ -913,26 +1014,35 @@ pub(super) async fn session_artifact_folders(
 
     let mut folders = Vec::new();
     for (name, files) in inside {
-        // **The same three answers, one level down.** A folder whose own
-        // listing fails used to be dropped from the response, which is the
-        // outer swallow again: the client never sees the folder, never
-        // publishes it, and nothing says why.
+        // **One folder's failure is that folder's, and it is logged
+        // rather than returned.**
         //
-        // The one case that is still ordinary is the folder that went away
-        // between the two listings. That is a real race — the agent is
-        // writing these directories while this polls every three seconds —
-        // and it costs nothing, because the next poll finds whatever
-        // replaced it.
+        // This briefly answered the whole request with a 409 when any one
+        // folder would not list, on the grounds that silently dropping a
+        // folder is the outer swallow one level down. It is, and the cure
+        // was worse: a workspace with four artifacts and one unreadable
+        // directory published **none** of them, where before it published
+        // three. A fix for artifacts not appearing that stops artifacts
+        // appearing is not a fix, and QA caught it by running the same
+        // fixture against both builds.
+        //
+        // The other three folders are real answers and the client can act
+        // on them. This one is a line in the log with the session and the
+        // folder on it, which is what an operator needs and what the
+        // access record points at.
         let files = match files {
             Ok(Ok(files)) => files,
+            // The folder went away between the two listings, which is an
+            // ordinary race: the agent writes these directories while this
+            // polls every three seconds. Not worth a line.
             Ok(Err(why)) if nothing_there(&why) => continue,
             Ok(Err(why)) => {
                 tracing::warn!(session = %session, folder = %name, "listing an artifact: {why}");
-                return Err(ApiError::new(ErrorCode::ActionFailed, why));
+                continue;
             }
             Err(e) => {
                 tracing::warn!(session = %session, folder = %name, "listing an artifact: {e:#}");
-                return Err(ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")));
+                continue;
             }
         };
         let mut parts: Vec<String> = files

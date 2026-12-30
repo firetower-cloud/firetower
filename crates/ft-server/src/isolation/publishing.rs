@@ -354,6 +354,11 @@ impl Standing {
 
     /// What the client calls for each folder it has not seen.
     async fn publish(&self, tenant: &Tenant) -> (StatusCode, String) {
+        self.publish_folder(tenant, SLUG).await
+    }
+
+    /// The same, for a folder that is not the usual one.
+    async fn publish_folder(&self, tenant: &Tenant, slug: &str) -> (StatusCode, String) {
         let request = self
             .signed_in(
                 Request::builder()
@@ -364,7 +369,7 @@ impl Standing {
                     ))
                     .header(header::CONTENT_TYPE, "application/json"),
             )
-            .body(Body::from(format!(r#"{{"slug":"{SLUG}"}}"#)))
+            .body(Body::from(format!(r#"{{"slug":"{slug}"}}"#)))
             .expect("a request");
         self.ask(request).await
     }
@@ -430,6 +435,17 @@ impl Tenant {
             workspace,
             worker: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Write another folder into this session's workspace.
+    fn also_wrote(&self, slug: &str, page: &str) {
+        let folder = self
+            .workspace
+            .path()
+            .join(crate::api::artifacts::DIR)
+            .join(slug);
+        std::fs::create_dir_all(&folder).expect("a second folder");
+        std::fs::write(folder.join("index.html"), page).expect("a second page");
     }
 
     /// Take the whole of `.firetower/` away, which is the state of a session
@@ -709,51 +725,53 @@ async fn a_workspace_that_cannot_be_read_is_not_an_empty_one() {
         body.contains("ActionFailed"),
         "the answer carries no code a client can act on: {body}"
     );
-    // And it says what went wrong rather than only that something did. The
-    // worker's own words, which name the path it could not read.
+    // And a sentence somebody wrote, not the worker's `errno`. The client
+    // switches on the code — `ApiError`'s own documentation says so — and
+    // what it switches to is in `ui/artifacts/publishing.ts`.
     assert!(
-        body.contains(crate::api::artifacts::DIR),
-        "the refusal does not say what could not be read: {body}"
+        body.contains(crate::api::artifacts::words::UNREADABLE),
+        "the refusal is not the sentence this module wrote: {body}"
     );
 }
 
-/// The same, one level down: a *folder* that cannot be read.
+/// **One folder that cannot be read does not take out the others.**
 ///
-/// `session_artifact_folders` lists `.firetower/artifacts/` and then lists
-/// each folder inside it to fingerprint the files. That second listing had
-/// its own `let Ok(Ok(files)) = files else { continue }` — the outer swallow
-/// again, one level in, and with the same consequence: the folder never
-/// reaches the client, so it is never published and nothing says why. The
-/// response was a 200 that was *missing a folder*, which is the hardest
-/// shape of all to notice.
+/// The regression QA caught, and it was worse than the bug: the per-folder
+/// arm answered the whole request with a 409, so a workspace with two
+/// artifacts and one unreadable directory published **neither** — where
+/// before the change it published one. A fix for artifacts not appearing
+/// that stops an artifact appearing is not a fix.
 ///
-/// **The refusal is staged on the worker rather than on the filesystem.**
-/// The only way to make a directory that exists and will not list is to
-/// take the permission off it, and a suite running as root reads it anyway
-/// — so the test would assert one thing on a laptop and another in a
-/// container. What the control plane sees is a frame, so the frame is what
-/// this stages.
+/// The healthy folder is what this asserts. The unreadable one is a line in
+/// the log with the session and the folder on it, which is what an operator
+/// needs and is not something a person can act on.
 #[tokio::test]
-async fn a_folder_that_cannot_be_read_is_not_a_folder_that_is_absent() {
+async fn one_unreadable_folder_does_not_suppress_the_others() {
     let it = Standing::built().await;
+    it.next_door.also_wrote("second-page", PAGE_NEXT_DOOR);
     it.next_door.refuses_to_list(
-        &format!("{}/{SLUG}", crate::api::artifacts::DIR),
-        "reading .firetower/artifacts/the-mock-up: Permission denied (os error 13)",
+        &format!("{}/second-page", crate::api::artifacts::DIR),
+        "reading .firetower/artifacts/second-page: Permission denied (os error 13)",
     );
     it.acting_in(&it.next_door.org).await;
 
     let (status, body) = it.folders(&it.next_door).await;
 
-    assert_ne!(
+    assert_eq!(
         status,
         StatusCode::OK,
-        "the folder could not be read and the answer was {status} {body}. \
-         A 200 that quietly leaves the folder out is the same silence as an \
-         empty list, one level down."
+        "one unreadable folder answered {status} for the whole workspace, so \
+         the healthy artifact beside it does not publish either:\n{body}"
     );
     assert!(
-        body.contains("Permission denied"),
-        "the refusal does not say what went wrong: {body}"
+        body.contains(SLUG),
+        "the healthy folder is not listed, so it will never be published: \
+         {body}"
+    );
+    assert!(
+        !body.contains("second-page"),
+        "a folder that could not be read was listed anyway, which would \
+         publish it with no files: {body}"
     );
 }
 
@@ -801,10 +819,16 @@ mod what_counts_as_nothing {
         // Case, because `std::io::Error`'s text is not ours to depend on the
         // shape of.
         assert!(nothing_there("no such file or directory"));
-        // And the platform a worker does not run on today, so that a port is
-        // not a silent change of behaviour here.
+        // And the platform a worker does not run on today, so that a port
+        // is not a silent change of behaviour here. **Both** of its
+        // spellings: a mutation run deleted the `cannot find the file` arm
+        // and reddened nothing, because only the path one was asserted —
+        // an arm nothing holds is an arm that is not there.
         assert!(nothing_there(
             "reading .firetower\\artifacts: The system cannot find the path specified. (os error 3)"
+        ));
+        assert!(nothing_there(
+            "reading .firetower\\artifacts\\notes: The system cannot find the file specified. (os error 2)"
         ));
     }
 
@@ -922,4 +946,302 @@ async fn a_publish_that_cannot_be_filed_leaves_nothing_behind() {
             .unwrap_or_else(|e| panic!("counting {what}: {e}"));
         assert_eq!(stray, 0, "a failed publish left {stray} of: {what}");
     }
+}
+
+// ── and what a refusal is allowed to say ──────────────────────────────
+//
+// The silence fix made every refusal on this route visible, and two of
+// them were carrying things that had never been read by anybody: the
+// worker's `errno` and, through `ApiError::from`, the database's own
+// words. `duplicate key value violates unique constraint
+// "artifacts_by_path"` reached a browser — a schema detail, on a screen,
+// in a product whose surrounding work is about one tenant learning nothing
+// about the deployment.
+//
+// These are the server half. `ui/artifacts/publishing.test.tsx` is the
+// client half, which draws its own copy and would keep the leak off the
+// screen even if one of these regressed.
+
+/// **A machine that could not read says so, and says nothing else.**
+///
+/// The worker's words name a path, an `errno` and sometimes a host id.
+/// None of that is for a customer, and all of it is in the log.
+#[tokio::test]
+async fn a_listing_refusal_carries_no_errno() {
+    let it = Standing::built().await;
+    it.next_door.refuses_to_list(
+        crate::api::artifacts::DIR,
+        "reading .firetower/artifacts: Not a directory (os error 20)",
+    );
+    it.acting_in(&it.next_door.org).await;
+
+    let (status, body) = it.folders(&it.next_door).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.contains(crate::api::artifacts::words::UNREADABLE),
+        "the refusal is not the sentence this module wrote: {body}"
+    );
+    for leaked in ["os error", "Not a directory", ".firetower"] {
+        assert!(
+            !body.contains(leaked),
+            "a refusal carried {leaked:?} to the caller: {body}"
+        );
+    }
+}
+
+/// The same, on the publish rather than the listing.
+///
+/// `publish_artifact` lists the folder it is about to copy, and that read
+/// had the same two arms — with `InvalidRequest` on the inner one, which
+/// was the wrong code as well as the wrong words: nothing the caller sent
+/// was wrong.
+#[tokio::test]
+async fn a_publish_refusal_carries_no_errno() {
+    let it = Standing::built().await;
+    it.next_door.refuses_to_list(
+        &format!("{}/{SLUG}", crate::api::artifacts::DIR),
+        "reading .firetower/artifacts/the-mock-up: Permission denied (os error 13)",
+    );
+    it.acting_in(&it.next_door.org).await;
+
+    let (status, body) = it.publish(&it.next_door).await;
+
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a machine that tried and could not is `ActionFailed`, not a bad \
+         request:\n{body}"
+    );
+    assert!(
+        body.contains(crate::api::artifacts::words::UNREADABLE),
+        "the refusal is not the sentence this module wrote: {body}"
+    );
+    for leaked in ["os error", "Permission denied", ".firetower"] {
+        assert!(
+            !body.contains(leaked),
+            "a refusal carried {leaked:?} to the caller: {body}"
+        );
+    }
+}
+
+/// **And neither handler on this route hands `anyhow` to a caller.**
+///
+/// A source ratchet, because the arm that leaked the constraint name is
+/// the one hardest to drive: `state.db.publish_artifact(…)?` reached
+/// `ApiError::from(anyhow::Error)`, which is `format!("{e:#}")`, and
+/// producing a database failure through the router needs a database broken
+/// in a particular way. What can be checked cheaply is that the shape is
+/// gone and stays gone, which is `isolation::rls`'s arrangement for the
+/// same reason. It covers every arm rather than the three a test can
+/// reach, including the one somebody adds next year.
+///
+/// **It reads the code and not the comments**, which is the trap this
+/// directory has already been caught by once: `isolation.rs`'s header
+/// records a night lost to an audit script that counted `org_id` inside
+/// comments. The first version of this failed on the paragraph above
+/// `publish_artifact`'s database call, which quotes the shape it is
+/// explaining the removal of. A check that cannot tell prose from code
+/// makes writing down why something was removed the thing that breaks the
+/// build.
+///
+/// **Two functions, not the file, and that is deliberate.**
+/// `api::artifacts` holds two other handlers that render an `anyhow` the
+/// same way — `mention_artifact`'s `run_action`, and `download_artifact`
+/// building its response. Neither is on the route this ticket is about:
+/// nothing polls them, the publishing panel never draws them, and they
+/// were not reviewed here. Widening this check to the file would either
+/// force a change to two handlers with no test behind it or need two
+/// exemptions implying a judgement nobody made. They are worth their own
+/// pass; this says so rather than quietly covering them.
+/// A function's Rust with its comments taken out.
+///
+/// Line comments only, because that is all this file has in the two
+/// functions scanned and a block comment would need a nesting counter for
+/// a case that does not arise. Quotes are tracked so that a `//` inside a
+/// string literal is left alone — there is none in either function today,
+/// and the day somebody writes a URL into one is not the day this check
+/// should start lying.
+fn code_of(rust: &str) -> String {
+    rust.lines()
+        .map(|line| {
+            let bytes = line.as_bytes();
+            let mut quoted = false;
+            let mut escaped = false;
+            for i in 0..bytes.len() {
+                match bytes[i] {
+                    b'\\' if quoted => escaped = !escaped,
+                    b'"' if !escaped => quoted = !quoted,
+                    b'/' if !quoted && bytes.get(i + 1) == Some(&b'/') => return &line[..i],
+                    _ => escaped = false,
+                }
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn neither_handler_on_this_route_renders_an_error_it_did_not_write() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api/artifacts.rs");
+    let body = std::fs::read_to_string(&file).expect("the artifacts module");
+
+    for name in ["fn publish_artifact", "fn session_artifact_folders"] {
+        let at = body
+            .find(name)
+            .unwrap_or_else(|| panic!("{name} is gone from api/artifacts.rs"));
+        // Rustfmt puts a top-level item's closing brace at column 0, so the
+        // next one of those is the end of this function.
+        let end = body[at..]
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("{name} does not end"));
+        let function = code_of(&body[at..at + end]);
+        let function = function.as_str();
+
+        for shape in [
+            // `anyhow`'s rendering, which is what carried the schema out.
+            "format!(\"{e:#}\")",
+            // The worker's own words, passed straight through.
+            "ErrorCode::ActionFailed, why",
+            "ErrorCode::InvalidRequest, why",
+            "ErrorCode::HostUnreachable, why",
+        ] {
+            assert!(
+                !function.contains(shape),
+                "`{shape}` is back in `{name}`. A refusal on this route \
+                 reaches a workspace panel, so its message is a sentence \
+                 from `mod words` and the cause goes to `tracing::warn!`. \
+                 See that module's header for what this cost."
+            );
+        }
+
+        // And the ratchet is live: the sentences it protects are in there.
+        assert!(
+            function.contains("words::"),
+            "`{name}` no longer refuses through `mod words`, so the check \
+             above is passing against a function that does not use it"
+        );
+    }
+}
+
+/// **A database failure does not reach the caller in Postgres's words.**
+///
+/// QA's finding, and the one the source ratchet below cannot see: the write
+/// was `state.db.publish_artifact(…).await?`, and `?` is
+/// `ApiError::from(anyhow::Error)`, which is `format!("{e:#}")`. So a
+/// constraint violation went to the browser naming the index it broke, and
+/// `duplicate key value violates unique constraint "artifacts_by_path"` is
+/// how the collision in the previous commit was actually first read — as
+/// Postgres, by whoever opened the console. A customer should never read a
+/// constraint name, and schema details should not leave the server.
+///
+/// **The constraint is planted, and that is the fixture rather than the
+/// claim.** What is under test is what the handler does with a failed
+/// write, not which write fails — and the one that used to fail here
+/// cannot any more, because the index it broke was widened two commits
+/// ago. So a unique index no product code knows about is added, the second
+/// publish into that organisation breaks it, and the question asked is
+/// whether its name comes back. `without_the_policy_on` in this directory
+/// stages a condition the same way and for the same reason.
+#[tokio::test]
+async fn a_database_failure_does_not_reach_the_caller_in_postgres_words() {
+    let it = Standing::built().await;
+    it.next_door.also_wrote("second-page", PAGE_NEXT_DOOR);
+    it.acting_in(&it.next_door.org).await;
+
+    // The first one lands, so the fixture is known to work before anything
+    // is broken.
+    let (status, body) = it.publish(&it.next_door).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let plain = it.db.pool().unguarded();
+    sqlx::query("CREATE UNIQUE INDEX one_artifact_per_org ON artifacts (org_id)")
+        .execute(&plain)
+        .await
+        .expect("a constraint the next publish will break");
+
+    let (status, body) = it.publish_folder(&it.next_door, "second-page").await;
+
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a write that failed answered {status}:\n{body}"
+    );
+    assert!(
+        body.contains(crate::api::artifacts::words::NOT_SAVED),
+        "the refusal is not the sentence this module wrote: {body}"
+    );
+    for leaked in [
+        "one_artifact_per_org",
+        "duplicate key",
+        "unique constraint",
+        "artifacts",
+        "org_id",
+    ] {
+        assert!(
+            !body.contains(leaked),
+            "a refusal carried {leaked:?} out of the database to the caller: \
+             {body}"
+        );
+    }
+}
+
+/// **The hand-back capture, for a session next door.**
+///
+/// `capture_session_artifacts` is the other half of this feature and the
+/// half nobody is watching: the client's watcher only publishes the
+/// workspace a person has open, so a session that finishes unattended — a
+/// schedule, a child agent, a workspace somebody closed — is caught here or
+/// not at all. If it is broken cross-organisation then the owner's problem
+/// is only half solved, and artifacts publish while somebody is looking and
+/// are lost otherwise.
+///
+/// **Reproduced as `Fleet::supervise` builds it**, which is the only caller:
+/// `org::of_host` for the machine's organisation, then `Fleet::as_org`, and
+/// the connection loop's `let db = self.db.clone()` is that fleet's handle.
+/// Two lines, copied, because the loop itself cannot be reached from a test
+/// without a real ssh transport — and the thing under test is which
+/// organisation those two lines resolve, not the loop around them.
+#[tokio::test]
+async fn a_session_next_door_is_captured_when_it_hands_back() {
+    let it = Standing::built().await;
+    let plain = it.db.pool().unguarded();
+
+    // What `supervise` does, verbatim.
+    let org = crate::org::of_host(it.state.db.pool(), it.next_door.host.as_str())
+        .await
+        .expect("asking which organisation this machine is in")
+        .expect("the machine has a row");
+    assert_eq!(
+        org.as_str(),
+        it.next_door.org.as_str(),
+        "the machine resolved to {org}, so this test is not about a \
+         customer's session"
+    );
+    let fleet = it.state.fleet.as_org(&org);
+
+    crate::api::artifacts::capture_session_artifacts(
+        &fleet,
+        fleet.db(),
+        &it.next_door.host,
+        &it.next_door.session,
+    )
+    .await;
+
+    let held: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM artifacts WHERE org_id = $1 AND slug = $2 AND deleted_at IS NULL",
+    )
+    .bind(it.next_door.org.as_str())
+    .bind(SLUG)
+    .fetch_one(&plain)
+    .await
+    .expect("counting what the capture wrote");
+    assert_eq!(
+        held, 1,
+        "a session next door handed back and its artifact was not captured. \
+         The client's watcher is then the only thing that publishes, so an \
+         unattended session loses its page when `reclaim` takes the \
+         workspace."
+    );
 }

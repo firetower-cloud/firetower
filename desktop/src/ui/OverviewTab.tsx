@@ -25,7 +25,7 @@ import { BEAT_TONE, beatOf, elapsed, minutesSince } from "~/api/view";
 import { useConversation } from "~/api/conversation";
 import { useProjectArtifacts } from "~/api/generated/artifacts/artifacts";
 import { COPY } from "~/ui/projects/copy";
-import { COPY as PUBLISHING, type Trouble } from "~/ui/artifacts/publishing";
+import { COPY as PUBLISHING, type Unpublished } from "~/ui/artifacts/publishing";
 import { relays } from "~/api/relay";
 import { useHosts } from "~/data";
 import { whereItRuns } from "~/components/WhereItRuns";
@@ -261,13 +261,14 @@ export function OverviewTab({
   team: Member[];
   artifacts: Artifact[];
   /**
-   * Pages the agent wrote that did not become artifacts, and why.
+   * Pages the agent wrote that are pages and did not publish.
    *
-   * `undefined` is the ordinary case. It is drawn in this panel rather than
-   * anywhere louder because this is where the artifact would have been, and
-   * the question somebody has is "where is the thing it said it made".
+   * `undefined` is the ordinary case and is almost always the answer. It
+   * is drawn in this panel rather than anywhere louder because this is
+   * where the artifact would have been, and the question somebody has is
+   * "where is the thing it said it made".
    */
-  publishing?: Trouble;
+  publishing?: Unpublished[];
   onOpenArtifact: (id: string, title: string) => void;
 }) {
   const conversation = useConversation(session.id).conversation;
@@ -472,37 +473,26 @@ export function OverviewTab({
               ))}
             </>
           )}
-          {/* **What did not publish**, under this workspace's own artifacts
-              and above the links, because it is the same question one step
-              short of an answer: the agent wrote a page and there is no
-              card for it.
+          {/* **What did not publish**, under this workspace's own
+              artifacts and above the links, because it is the same
+              question one step short of an answer: the agent wrote a page
+              and there is no card for it.
 
-              Drawn at all only because both layers under this used to say
-              nothing. The control plane answered a failed listing with an
-              empty list and the watcher caught a failed publish and
-              discarded it, so an agent that could not publish produced
-              exactly the screen of an agent that published nothing. */}
+              Only that. A session that has ended, a machine that is off
+              and a folder that was never a page all draw nothing — they
+              are ordinary, and narrating them put a red line on most of
+              the workspaces in the product. `publishing.ts` has the rule
+              and the four ways the first version of it got this wrong. */}
           {publishing && (
             <div data-testid="publishing-trouble">
               <p className="mb-1 mt-2 px-1 text-micro text-mute">{PUBLISHING.heading}</p>
-              {publishing.kind === "workspace" ? (
-                <p className="px-1.5 py-1 text-meta text-brick">
-                  {PUBLISHING.workspace(publishing.why)}
-                </p>
-              ) : (
-                <>
-                  {publishing.folders.map((f) => (
-                    <div key={f.folder} className="flex items-start gap-2.5 px-1.5 py-1.5">
-                      <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brick" strokeWidth={1.75} />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-meta text-text">{f.folder}</p>
-                        <p className="text-micro text-mute">{f.why ?? PUBLISHING.noReason}</p>
-                      </div>
-                    </div>
-                  ))}
-                  <p className="mt-0.5 px-1.5 text-micro text-mute">{PUBLISHING.retrying}</p>
-                </>
-              )}
+              {publishing.map((f) => (
+                <div key={f.folder} className="flex items-center gap-2.5 px-1.5 py-1.5">
+                  <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-brick" strokeWidth={1.75} />
+                  <span className="min-w-0 flex-1 truncate text-meta text-text">{f.folder}</span>
+                </div>
+              ))}
+              <p className="mt-0.5 px-1.5 text-micro text-mute">{PUBLISHING.retrying}</p>
             </div>
           )}
           {links.length > 0 && (

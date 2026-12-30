@@ -16,7 +16,7 @@ import { useListFiles } from "~/api/generated/sessions/sessions";
 import type { Artifact, FileEntry, Session } from "~/api/generated/model";
 import type { Member } from "~/ui/team-tree";
 import { OverviewTab, OverviewIcon } from "~/ui/OverviewTab";
-import type { Trouble } from "~/ui/artifacts/publishing";
+import type { Unpublished } from "~/ui/artifacts/publishing";
 import { sendTurn } from "~/api/generated/sessions/sessions";
 import { asMessage } from "~/api/notes";
 import { useDiff } from "~/data";
@@ -113,7 +113,7 @@ export function Inspector({
    * What the workspace's publishing watcher has to report, when it has
    * something. `undefined` is the ordinary case and draws nothing.
    */
-  publishing?: Trouble;
+  publishing?: Unpublished[];
   onOpenArtifact?: (id: string, title: string) => void;
 }) {
   /* Committing, pushing a branch and opening a pull request all go out under

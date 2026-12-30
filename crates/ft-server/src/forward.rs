@@ -536,12 +536,6 @@ pub mod testing {
             })
         }
 
-        /// One line of an agent's output, relayed the way a real worker
-        /// relays it.
-        ///
-        /// So the control plane's own reader is what makes sense of it. A test
-        /// that reached past it into `Fleet::progress` would prove only that
-        /// the reaching works.
         /// From now on, refuse to list this path and say this.
         pub fn refuses_to_list(&self, path: &str, why: &str) {
             self.refusals
@@ -550,6 +544,12 @@ pub mod testing {
                 .insert(path.to_string(), why.to_string());
         }
 
+        /// One line of an agent's output, relayed the way a real worker
+        /// relays it.
+        ///
+        /// So the control plane's own reader is what makes sense of it. A test
+        /// that reached past it into `Fleet::progress` would prove only that
+        /// the reaching works.
         pub async fn says(&self, session_id: &ft_core::SessionId, line_no: u64, line: &str) {
             let _ = self
                 .up

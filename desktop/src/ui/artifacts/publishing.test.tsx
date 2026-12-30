@@ -1,24 +1,27 @@
 /**
  * What a workspace says when a page the agent wrote did not become an
- * artifact.
+ * artifact — and, mostly, what it does not say.
  *
- * **Every assertion here is about something being said.** The defect this
- * covers is an absence: the watcher's `.catch(() => {})` and the control
- * plane's "every failure is an empty list" agreed to report nothing, so a
- * page that could not be published and a session that published nothing
- * drew the identical screen. A test that only checked the happy path would
- * have passed throughout.
+ * **The second set is the larger one, and that is the point.** The defect
+ * this covers is an absence, and the first fix for it treated every
+ * non-empty outcome as an error: an ended session, a machine that is off, a
+ * folder with no HTML page and one unreadable folder among several all drew
+ * a red failure. Overview is the default tab, so that put "Firetower can't
+ * read this workspace" on most of the workspaces in the product. Worse than
+ * the silence it replaced.
  *
- * So each one asserts the sentence, and
- * [`nothing_is_said_when_nothing_is_wrong`] is the control: a panel that
- * narrated publishing on every workspace would pass all the others.
+ * So the rule is one sentence — *this workspace is here, this folder is a
+ * page, and we still could not publish it* — and the tests come in pairs: a
+ * build that narrated everything passes every "it says so" test here, and
+ * one that narrated nothing passes every "it stays quiet" test. Both sets
+ * have to hold at once.
  */
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { OverviewTab } from "~/ui/OverviewTab";
-import { COPY, reasonOf, troubleFrom, type Trouble } from "~/ui/artifacts/publishing";
-import type { Session } from "~/api/generated/model";
+import { COPY, codeOf, troubleFrom, worthSaying, type Unpublished } from "~/ui/artifacts/publishing";
+import type { ErrorCode, Session } from "~/api/generated/model";
 
 /* The two things the Overview needs that are not data: `useSocket` throws
    outside its provider, and `useConversation` is the one store in the app
@@ -53,7 +56,7 @@ const SESSION = {
 } as Session;
 
 /** The overview, rendered with nothing behind it but what is handed in. */
-function drawn(publishing?: Trouble): string {
+function drawn(publishing?: Unpublished[]): string {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -71,148 +74,169 @@ function drawn(publishing?: Trouble): string {
   );
 }
 
-describe("what the overview says about publishing", () => {
+describe("what the overview draws", () => {
   /**
-   * **The control, and it is the one that matters most.**
+   * **The control, and the one that matters most.**
    *
    * Most workspaces publish nothing and nothing is wrong with them. A panel
-   * that said "Not published" on all of them would pass every other test in
-   * this file and would be a worse product than the silence it replaced.
+   * that said "Could not publish" on all of them would pass every other
+   * test in this file and would be a worse product than the silence it
+   * replaced.
    */
-  it("nothing_is_said_when_nothing_is_wrong", () => {
+  it("nothing_is_drawn_when_nothing_is_wrong", () => {
     const html = drawn(undefined);
     expect(html).not.toContain("publishing-trouble");
     expect(html).not.toContain(COPY.heading);
   });
 
-  /**
-   * A folder that is in the workspace and is not an artifact: named, with
-   * the server's own reason under it.
-   */
-  it("a_folder_that_did_not_publish_is_named_with_its_reason", () => {
-    const html = drawn({
-      kind: "folders",
-      folders: [
-        {
-          folder: "the-mock-up",
-          why: "nothing in .firetower/artifacts/the-mock-up is an HTML page. An artifact needs an index.html",
-        },
-      ],
-    });
+  /** A page that would not publish: named, once, with one line under it. */
+  it("a_page_that_would_not_publish_is_named", () => {
+    const html = drawn([{ folder: "the-mock-up" }, { folder: "second-page" }]);
 
     expect(html).toContain("publishing-trouble");
     expect(html).toContain(COPY.heading);
     expect(html).toContain("the-mock-up");
-    expect(html).toContain("An artifact needs an index.html");
+    expect(html).toContain("second-page");
     // Said once, under the list, rather than on every row.
     expect(html.split(COPY.retrying).length - 1).toBe(1);
   });
 
-  /** A refusal that arrived without words still says the attempt failed. */
-  it("a_folder_that_failed_silently_still_says_so", () => {
-    const html = drawn({ kind: "folders", folders: [{ folder: "the-mock-up" }] });
-
-    expect(html).toContain("the-mock-up");
-    expect(html).toContain(COPY.noReason);
-  });
-
   /**
-   * The workspace, which is a different fact: nothing will be found at all.
+   * **No server string reaches the screen.**
    *
-   * And the folders are **not** listed under it. They cannot have been
-   * found on this poll, so drawing them beneath a line that says nothing
-   * will be found is the panel disagreeing with itself.
+   * `publish_artifact` returned the database's own words through
+   * `ApiError::from`, so a customer read `duplicate key value violates
+   * unique constraint "artifacts_by_path"` — a schema detail, on a screen,
+   * in a product whose surrounding work is about one tenant learning
+   * nothing about the deployment. The server no longer sends it and the
+   * panel has nowhere to put it: the only thing it draws from the API is a
+   * folder name.
    */
-  it("a_workspace_that_cannot_be_read_says_so", () => {
-    const html = drawn({
-      kind: "workspace",
-      why: "reading .firetower/artifacts: Permission denied (os error 13)",
-    });
+  it("nothing_the_server_said_is_drawn", () => {
+    const html = drawn([{ folder: "the-mock-up" }]);
 
-    expect(html).toContain("Firetower can&#x27;t read this workspace");
-    expect(html).toContain("Permission denied");
-  });
-
-  /**
-   * And it says so when the failure arrived without words.
-   *
-   * The shape that made this a union: a rejection with no message was
-   * `{ workspace: undefined, folders: [] }` under the old type, which the
-   * panel read as "nothing to report about the workspace, and no folders"
-   * and drew as a heading with nothing underneath.
-   */
-  it("a_workspace_that_cannot_be_read_says_so_without_a_reason", () => {
-    const html = drawn({ kind: "workspace" });
-
-    expect(html).toContain("Firetower can&#x27;t read this workspace");
-    // And not a heading over a blank.
-    expect(html).toContain(COPY.heading);
+    for (const leak of [
+      "artifacts_by_path",
+      "duplicate key",
+      "unique constraint",
+      "os error",
+      "Permission denied",
+      ".firetower",
+    ]) {
+      expect(html).not.toContain(leak);
+    }
     expect(html).not.toContain("undefined");
   });
 });
 
-describe("what the watcher makes of a failure", () => {
+describe("what is ordinary and says nothing", () => {
   /**
-   * The server's sentence is on `Error.message`.
+   * **A finished workspace.**
+   *
+   * `session_context` refuses a read of an ended session with
+   * `SessionEnded` before it attempts a listing, and Overview is the
+   * default tab — so narrating that drew a red line on most of the
+   * workspaces anybody opens. A workspace that is over is not a workspace
+   * that failed.
+   */
+  it("an_ended_run_says_nothing", () => {
+    expect(troubleFrom(true, { "the-mock-up": "Internal" })).toBeUndefined();
+    expect(troubleFrom(true, { "the-mock-up": "SessionEnded" })).toBeUndefined();
+  });
+
+  /**
+   * **A folder that was never an artifact.**
+   *
+   * A slug that is not a slug, a folder over the size cap, a folder with no
+   * HTML page: all three are `InvalidRequest`, and
+   * `capture_session_artifacts` passes over all three without comment. The
+   * first version of this drew the third as a permanent failure, retried
+   * every three seconds for as long as the workspace stayed open.
+   */
+  it("a_folder_that_is_not_a_page_says_nothing", () => {
+    expect(troubleFrom(false, { assets: "InvalidRequest" })).toBeUndefined();
+  });
+
+  /**
+   * **A machine that is off, and a session that ended mid-poll.**
+   *
+   * Both are refused before a listing is attempted. The machine's state is
+   * already on screen in its own right; the session's is the race between
+   * two reads a few seconds apart.
+   */
+  it("a_machine_or_session_condition_says_nothing", () => {
+    for (const code of ["HostUnreachable", "SessionEnded", "NotFound", "ActionFailed"] as const) {
+      expect(troubleFrom(false, { "the-mock-up": code })).toBeUndefined();
+    }
+    // And a rejection that carried no code at all, which is a connection
+    // that went away before an answer.
+    expect(troubleFrom(false, { "the-mock-up": undefined })).toBeUndefined();
+  });
+
+  /**
+   * The control for the three above, and it is not optional: returning
+   * `undefined` for everything passes all of them and is the silence this
+   * whole ticket exists to end.
+   */
+  it("a_write_that_failed_still_says_so", () => {
+    expect(troubleFrom(false, { "the-mock-up": "Internal" })).toEqual([{ folder: "the-mock-up" }]);
+    // And alongside things that say nothing, rather than instead of them.
+    expect(
+      troubleFrom(false, {
+        assets: "InvalidRequest",
+        "the-mock-up": "Internal",
+        notes: "HostUnreachable",
+      }),
+    ).toEqual([{ folder: "the-mock-up" }]);
+  });
+
+  /**
+   * One code, named.
+   *
+   * `Internal` is the write failing, which is the only point at which the
+   * folder is known to be a page and the publish is known not to have
+   * happened. It is also both halves of the owner's bug.
+   */
+  it("names_the_one_code_worth_saying_and_no_others", () => {
+    expect(worthSaying("Internal")).toBe(true);
+    for (const code of [
+      "InvalidRequest",
+      "ActionFailed",
+      "HostUnreachable",
+      "SessionEnded",
+      "NotFound",
+      "Forbidden",
+      "Unauthorized",
+    ] as const) {
+      expect(worthSaying(code)).toBe(false);
+    }
+    expect(worthSaying(undefined)).toBe(false);
+  });
+});
+
+describe("what the watcher reads off a rejection", () => {
+  /**
+   * The code is on the error object.
    *
    * `ApiError.from` builds `new ApiError(body.code, body.message, status)`,
-   * so a screen reading `error.data.message` draws nothing — which is a
-   * mistake this app has already made once, in `BuyOrganisation`.
+   * so a screen reading `error.data.code` draws nothing — a mistake this
+   * app has already made once, in `BuyOrganisation`.
    */
-  it("reads_the_servers_own_sentence", () => {
-    expect(reasonOf(new Error("that artifact is over 5 MB"))).toBe("that artifact is over 5 MB");
-    expect(reasonOf({ message: "the host didn't answer in time" })).toBe(
-      "the host didn't answer in time",
-    );
-    // Nothing to say, rather than a sentence invented here.
-    expect(reasonOf({ data: { message: "nowhere near the right place" } })).toBeUndefined();
-    expect(reasonOf(undefined)).toBeUndefined();
-    expect(reasonOf({ message: "" })).toBeUndefined();
+  it("reads_the_code", () => {
+    expect(codeOf(Object.assign(new Error("boom"), { code: "Internal" }))).toBe("Internal");
+    expect(codeOf({ code: "ActionFailed" })).toBe("ActionFailed");
+    expect(codeOf({ data: { code: "Internal" } })).toBeUndefined();
+    expect(codeOf(new Error("boom"))).toBeUndefined();
+    expect(codeOf(undefined)).toBeUndefined();
   });
 
-  /** Nothing wrong is `undefined`, so the panel has one value to test. */
   it("says_nothing_when_nothing_failed", () => {
-    expect(troubleFrom(undefined, {})).toBeUndefined();
-    expect(troubleFrom(null, {})).toBeUndefined();
+    expect(troubleFrom(false, {})).toBeUndefined();
   });
 
-  it("carries_each_folder_that_failed", () => {
-    expect(troubleFrom(undefined, { "the-mock-up": "no index.html", notes: undefined })).toEqual({
-      kind: "folders",
-      folders: [
-        { folder: "the-mock-up", why: "no index.html" },
-        { folder: "notes", why: undefined },
-      ],
-    });
-  });
-
-  /**
-   * A listing that failed is the workspace's failure and hides the folders.
-   *
-   * Before the control plane told the two apart, a failed listing arrived
-   * as `200 []` — no error, no folders, nothing for this function to be
-   * given. The branch exists because the server's answer now distinguishes
-   * them.
-   */
-  it("a_failed_listing_is_the_workspaces_failure", () => {
-    expect(
-      troubleFrom(new Error("reading .firetower/artifacts: Not a directory (os error 20)"), {
-        "the-mock-up": "no index.html",
-      }),
-    ).toEqual({
-      kind: "workspace",
-      why: "reading .firetower/artifacts: Not a directory (os error 20)",
-    });
-  });
-
-  /**
-   * A listing that failed with no words is still the workspace's failure.
-   *
-   * There is no value of `Trouble` that means "nothing is wrong" — that is
-   * `undefined` — so this cannot collapse into silence the way it did
-   * while the two cases shared one object.
-   */
-  it("a_listing_that_failed_without_words_still_reports", () => {
-    expect(troubleFrom({}, {})).toEqual({ kind: "workspace", why: undefined });
+  /** And the empty list is `undefined`, so the panel has one value to test. */
+  it("an_empty_result_is_undefined_rather_than_an_empty_list", () => {
+    const all: Record<string, ErrorCode | undefined> = { assets: "InvalidRequest" };
+    expect(troubleFrom(false, all)).toBeUndefined();
   });
 });

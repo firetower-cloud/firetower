@@ -31,7 +31,7 @@ import { getListReposQueryKey } from "~/api/generated/repos/repos";
 import { getListProvidersQueryKey } from "~/api/generated/providers/providers";
 import { getListArtifactsQueryKey } from "~/api/generated/artifacts/artifacts";
 import { Workbench } from "~/ui/Workbench";
-import type { Trouble } from "~/ui/artifacts/publishing";
+import type { Unpublished } from "~/ui/artifacts/publishing";
 import type { Backend } from "~/fleet";
 import type { Session } from "~/api/generated/model";
 
@@ -50,13 +50,22 @@ const artifacts = vi.hoisted(() => ({
   },
   /** What `POST /sessions/{id}/artifacts` does. Set per test. */
   publish: vi.fn(),
+  /** Whether the workbench asked for the poll at all. */
+  enabled: undefined as boolean | undefined,
 }));
 
 vi.mock("~/api/generated/artifacts/artifacts", async (orig) => {
   const real = await orig<typeof import("~/api/generated/artifacts/artifacts")>();
   return {
     ...real,
-    useSessionArtifactFolders: () => artifacts.folders,
+    useSessionArtifactFolders: (_id: string, opts?: { query?: { enabled?: boolean } }) => {
+      /* Recorded, because "does not report" and "does not ask" are two
+         different fixes and a finished workspace needs both: without the
+         second it is a refusal every three seconds for as long as somebody
+         has it open. */
+      artifacts.enabled = opts?.query?.enabled;
+      return artifacts.folders;
+    },
     publishArtifact: (...args: unknown[]) => artifacts.publish(...args),
   };
 });
@@ -81,7 +90,7 @@ vi.mock("~/bridge", () => shell);
 
 /* The rail, stood in for: it reports the one prop this file is about. */
 vi.mock("~/ui/Inspector", () => ({
-  Inspector: ({ publishing }: { publishing?: Trouble }) => (
+  Inspector: ({ publishing }: { publishing?: Unpublished[] }) => (
     <div
       data-testid="inspector"
       data-publishing={publishing ? JSON.stringify(publishing) : "none"}
@@ -108,19 +117,20 @@ const HERE: Backend = {
   reach: "live",
 };
 
-const SESSION = {
-  id: WORKSPACE,
-  workspaceId: WORKSPACE,
-  name: "the readiness panel",
-  agent: "ClaudeCode",
-  status: "Working",
-  hostId: "h_1",
-  path: "u.kevin.the-readiness-panel",
-  createdAt: "2026-12-29T10:00:00Z",
-  checkouts: [],
-  mayWrite: true,
-  maySpeak: true,
-} as unknown as Session;
+const session = (status: "Working" | "Ended"): Session =>
+  ({
+    id: WORKSPACE,
+    workspaceId: WORKSPACE,
+    name: "the readiness panel",
+    agent: "ClaudeCode",
+    status,
+    hostId: "h_1",
+    path: "u.kevin.the-readiness-panel",
+    createdAt: "2026-12-29T10:00:00Z",
+    checkouts: [],
+    mayWrite: true,
+    maySpeak: true,
+  }) as unknown as Session;
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -132,10 +142,13 @@ afterEach(() => {
   host = null;
   artifacts.publish.mockReset();
   artifacts.folders = { data: undefined, error: undefined };
+  artifacts.enabled = undefined;
 });
 
 /** A workbench on screen, with its effects run. */
-async function mounted(): Promise<{ publishing: () => Trouble | null }> {
+async function mounted(
+  status: "Working" | "Ended" = "Working",
+): Promise<{ publishing: () => Unpublished[] | null }> {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false, enabled: false } },
   });
@@ -147,7 +160,8 @@ async function mounted(): Promise<{ publishing: () => Trouble | null }> {
   client.setQueryData(getListReposQueryKey(), []);
   client.setQueryData(getListProvidersQueryKey(), []);
   client.setQueryData(getListArtifactsQueryKey(), []);
-  client.setQueryData(getGetSessionQueryKey(WORKSPACE), SESSION);
+  client.setQueryData(getListSessionsQueryKey(undefined), [session(status)]);
+  client.setQueryData(getGetSessionQueryKey(WORKSPACE), session(status));
 
   host = document.createElement("div");
   document.body.append(host);
@@ -171,7 +185,7 @@ async function mounted(): Promise<{ publishing: () => Trouble | null }> {
       const said = host!
         .querySelector('[data-testid="inspector"]')
         ?.getAttribute("data-publishing");
-      return !said || said === "none" ? null : (JSON.parse(said) as Trouble);
+      return !said || said === "none" ? null : (JSON.parse(said) as Unpublished[]);
     },
   };
 }
@@ -180,21 +194,26 @@ describe("a publish that failed", () => {
   /**
    * **The assertion the `.catch(() => {})` exists to defeat.**
    *
-   * The folder is in the workspace, the control plane refuses to publish it,
-   * and the workspace has to carry that fact to somewhere a person can read
-   * it. Before this it carried nothing: the rejection was caught and
-   * dropped, the folder was retried every three seconds for as long as the
-   * workspace stayed open, and the only visible difference from an agent
-   * that published nothing was that there was no artifact.
+   * The folder is a page, the write failed, and the workspace has to carry
+   * that fact to somewhere a person can read it. Before this it carried
+   * nothing: the rejection was caught and dropped, the folder was retried
+   * every three seconds for as long as the workspace stayed open, and the
+   * only visible difference from an agent that published nothing was that
+   * there was no artifact.
+   *
+   * `Internal` because that is what the write answers with — both halves
+   * of the owner's bug were that write.
    */
-  it("reaches_the_rail_with_the_servers_own_reason", async () => {
+  it("a_failed_write_reaches_the_rail", async () => {
     artifacts.folders = { data: [{ name: SLUG, fingerprint: "a" }] };
-    artifacts.publish.mockRejectedValue(Object.assign(new Error(WHY), { code: "InvalidRequest" }));
+    artifacts.publish.mockRejectedValue(
+      Object.assign(new Error(WHY), { code: "Internal" }),
+    );
 
     const it_ = await mounted();
 
     expect(artifacts.publish).toHaveBeenCalledTimes(1);
-    expect(it_.publishing()).toEqual({ kind: "folders", folders: [{ folder: SLUG, why: WHY }] });
+    expect(it_.publishing()).toEqual([{ folder: SLUG }]);
   });
 
   /**
@@ -222,24 +241,99 @@ describe("a publish that failed", () => {
   });
 
   /**
-   * A listing that failed is the workspace's own failure, and reaches the
-   * rail as that rather than as a folder.
+   * **A folder that was never an artifact says nothing**, through the real
+   * watcher rather than through `troubleFrom` alone.
    *
-   * It could not arrive at all before the control plane stopped answering a
-   * failed listing with `200 []`: there was no error for `useQuery` to
-   * carry.
+   * `nothing in .firetower/artifacts/notes is an HTML page` is an
+   * `InvalidRequest`, and `capture_session_artifacts` skips exactly this
+   * folder without comment. Drawing it was a permanent red line on a
+   * directory of assets, repeated every three seconds.
    */
-  it("a_listing_that_failed_reaches_the_rail_as_the_workspaces", async () => {
-    artifacts.folders = {
-      error: new Error("reading .firetower/artifacts: Not a directory (os error 20)"),
-    };
+  it("a_folder_that_is_not_a_page_reaches_the_rail_as_nothing", async () => {
+    artifacts.folders = { data: [{ name: "assets", fingerprint: "a" }] };
+    artifacts.publish.mockRejectedValue(
+      Object.assign(new Error(WHY), { code: "InvalidRequest" }),
+    );
 
     const it_ = await mounted();
 
+    expect(artifacts.publish).toHaveBeenCalledTimes(1);
+    expect(it_.publishing()).toBeNull();
+  });
+
+  /**
+   * **A listing that failed reaches the rail as nothing at all.**
+   *
+   * Every way the listing can fail is a session or machine condition:
+   * ended, not found, unreachable, or a workspace the worker could not
+   * read. None is a page that would not publish, and the first two are
+   * most of the workspaces anybody has open.
+   */
+  it("a_listing_that_failed_reaches_the_rail_as_nothing", async () => {
+    for (const code of ["ActionFailed", "HostUnreachable", "SessionEnded"] as const) {
+      artifacts.folders = {
+        error: Object.assign(new Error("something"), { code }),
+      };
+
+      const it_ = await mounted();
+
+      expect(artifacts.publish).not.toHaveBeenCalled();
+      expect(it_.publishing()).toBeNull();
+      act(() => root?.unmount());
+      host?.remove();
+      artifacts.publish.mockReset();
+    }
+  });
+});
+
+describe("a workspace that has ended", () => {
+  /**
+   * **A finished workspace is most of what anybody has open.**
+   *
+   * `session_context` refuses a read of one with `SessionEnded` before it
+   * attempts a listing, so the first version of this drew a red failure on
+   * every single one of them, on the default tab. Two things have to hold
+   * and this asserts both: the poll stops, and nothing is said.
+   */
+  it("is_not_polled_and_reports_nothing", async () => {
+    artifacts.folders = {
+      error: Object.assign(new Error("that session has ended"), { code: "SessionEnded" }),
+    };
+
+    const it_ = await mounted("Ended");
+
+    expect(it_.publishing()).toBeNull();
     expect(artifacts.publish).not.toHaveBeenCalled();
-    expect(it_.publishing()).toEqual({
-      kind: "workspace",
-      why: "reading .firetower/artifacts: Not a directory (os error 20)",
-    });
+    expect(artifacts.enabled).toBe(false);
+  });
+
+  /**
+   * The control: a run that is still going is polled, and a write that
+   * failed in it does reach the rail.
+   */
+  it("a_live_run_is_polled_and_reports", async () => {
+    artifacts.folders = { data: [{ name: SLUG, fingerprint: "a" }] };
+    artifacts.publish.mockRejectedValue(Object.assign(new Error(WHY), { code: "Internal" }));
+
+    const it_ = await mounted("Working");
+
+    expect(artifacts.enabled).toBe(true);
+    expect(it_.publishing()).toEqual([{ folder: SLUG }]);
+  });
+
+  /**
+   * And the beat where the list has not caught up: the run still reads as
+   * live, and the control plane has already stopped answering for it.
+   */
+  it("a_session_that_ended_mid_poll_reports_nothing", async () => {
+    artifacts.folders = { data: [{ name: SLUG, fingerprint: "a" }] };
+    artifacts.publish.mockRejectedValue(
+      Object.assign(new Error("that session has ended"), { code: "SessionEnded" }),
+    );
+
+    const it_ = await mounted("Working");
+
+    expect(artifacts.enabled).toBe(true);
+    expect(it_.publishing()).toBeNull();
   });
 });

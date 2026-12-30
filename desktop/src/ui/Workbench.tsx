@@ -25,7 +25,8 @@ import { ImageTab } from "~/ui/ImageTab";
 import { isImage } from "~/api/text";
 import { PreviewTab } from "~/ui/PreviewTab";
 import { ArtifactTab } from "~/ui/ArtifactTab";
-import { reasonOf, troubleFrom } from "~/ui/artifacts/publishing";
+import type { ErrorCode } from "~/api/generated/model";
+import { codeOf, troubleFrom } from "~/ui/artifacts/publishing";
 import {
   useListArtifacts,
   useSessionArtifactFolders,
@@ -424,6 +425,22 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
     place?.runs.find((r) => r.agent !== "Shell")?.id ??
     place?.runs[0]?.id ??
     null;
+  /* **Whether that run has finished, which stops all of this.**
+   *
+   * A session that has ended cannot be read: `session_context` refuses it
+   * with `SessionEnded` before it goes anywhere near a worker. So polling
+   * one is a refusal every three seconds for as long as somebody has a
+   * finished workspace open, which is most of the ones anybody opens —
+   * and the first version of the failure panel drew every one of those as
+   * "Firetower can't read this workspace". It can. There is nothing left
+   * to read, which is not the same thing and is not worth a word.
+   *
+   * `place.runs` is built from the sessions list for a workspace that is
+   * running and from `get_session` for one that is not, so the status is
+   * here either way. `troubleFrom` takes it too, for the beat where the
+   * two reads disagree. */
+  const publishEnded =
+    place?.runs.find((r) => r.id === publishFrom)?.status === "Ended";
 
   /* Publishing, without the agent having to know how.
    *
@@ -437,7 +454,7 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
    * rewrites the page produces a new version rather than a second artifact —
    * that is `publish_artifact`'s doing, keyed on the slug. */
   const folders = useSessionArtifactFolders(publishFrom ?? "", {
-    query: { refetchInterval: 3000, enabled: publishFrom !== null },
+    query: { refetchInterval: 3000, enabled: publishFrom !== null && !publishEnded },
   });
   /* What was last sent for each folder, so an *edit* becomes a new version.
      Keyed on the fingerprint rather than on "have I seen this slug": the first
@@ -459,9 +476,9 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
    * State rather than a ref, because something has to draw it. Keyed by
    * folder, so a folder that succeeds on a later attempt clears its own
    * entry and nothing accumulates. */
-  const [unpublished, setUnpublished] = useState<Record<string, string | undefined>>({});
+  const [unpublished, setUnpublished] = useState<Record<string, ErrorCode | undefined>>({});
   useEffect(() => {
-    if (!publishFrom) return;
+    if (!publishFrom || publishEnded) return;
     for (const folder of folders.data ?? []) {
       if (publishing.current.has(folder.name)) continue;
       if (published.current.get(folder.name) === folder.fingerprint) continue;
@@ -483,21 +500,27 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
         /* The server's own sentence where there is one — it is the half
            that knows what went wrong. `ApiError.from` puts it on
            `Error.message`, which is what every other screen here draws. */
+        /* The code and nothing else. `troubleFrom` is what decides
+           whether it is worth a word, and the panel writes its own
+           sentence — `ApiError`'s message is for humans and logs. */
         .catch((e: unknown) =>
-          setUnpublished((was) => ({ ...was, [folder.name]: reasonOf(e) })),
+          setUnpublished((was) => ({ ...was, [folder.name]: codeOf(e) })),
         )
         .finally(() => publishing.current.delete(folder.name));
     }
-  }, [folders.data, publishFrom]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [folders.data, publishFrom, publishEnded]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* What the overview has to say about publishing.
+  /* What the overview has to say about publishing, which is one thing:
+     a folder that is a page and would not publish.
    *
-   * `session_artifact_folders` answers 409 for a workspace it could not
-   * read and 200 `[]` for one with nothing in it, which is the distinction
-   * `troubleFrom` reads. Before the control plane drew that line both
-   * arrived here as `[]`, there was no error to read, and none of this code
-   * could have existed. */
-  const publishTrouble = troubleFrom(folders.error, unpublished);
+   * **`folders.error` is deliberately not read.** A listing that failed is
+   * a session that has ended, a machine that is off, or a workspace the
+   * worker could not read — none of which is a page that failed to
+   * publish, and the first two are most of the workspaces anybody has
+   * open. The control plane still answers them apart, because `reached`
+   * reads the status and an operator needs the difference; the panel does
+   * not, because there is nothing for a person to do about any of them. */
+  const publishTrouble = troubleFrom(publishEnded, unpublished);
 
   /* A document wants the width.
    *
