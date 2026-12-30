@@ -62,6 +62,9 @@ const PAGE_NEXT_DOOR: &str = "<!doctype html><title>Next door</title><p>a custom
 /// workspace waiting to be noticed.
 struct Tenant {
     org: Org,
+    /// The installation's own handle, unkeyed, so `db_for_test` can derive
+    /// this organisation's from it at the one call site that needs one.
+    installation: Db,
     session: SessionId,
     host: HostId,
     /// The directory the worker serves as this session's workspace. Held so
@@ -81,6 +84,10 @@ struct Standing {
     db: Db,
     here: Tenant,
     next_door: Tenant,
+    /// The installation's own administrator, who is a member of **one**
+    /// organisation. The person with no identity next door, which is what
+    /// [`a_publish_that_cannot_be_filed_leaves_nothing_behind`] needs.
+    stranger: String,
     /// Their session token, the way a browser holds one. Switched between
     /// the two organisations rather than reissued, so nothing but
     /// `current_org_id` differs.
@@ -89,7 +96,7 @@ struct Standing {
 
 impl Standing {
     async fn built() -> Self {
-        let (db, _admin) = Db::open_for_test_owned().await.expect("a test database");
+        let (db, admin) = Db::open_for_test_owned().await.expect("a test database");
         let accounts = Accounts::new(db.pool().clone());
         let here_org = Org::resolved(db.org().await.expect("the installation's organisation"));
 
@@ -219,6 +226,7 @@ impl Standing {
             db,
             here,
             next_door,
+            stranger: admin,
             token,
         };
         // Both machines, before the audit, because the audit asserts both
@@ -416,6 +424,7 @@ impl Tenant {
 
         Self {
             org,
+            installation: installation.clone(),
             session,
             host,
             workspace,
@@ -462,6 +471,17 @@ impl Tenant {
             .ok()
             .expect("a tenant's machine is connected once");
         fleet.supervise(self.host.clone(), worker).await;
+    }
+
+    /// This organisation's own database handle, rebuilt where a test needs
+    /// to reach `Db::publish_artifact` directly rather than through the
+    /// router.
+    ///
+    /// Rebuilt rather than held, for the reason `Tenant::planted` gives: a
+    /// keyed handle sitting on the fixture is the convenient constructor
+    /// every assertion would then accidentally go through.
+    fn db_for_test(&self) -> Db {
+        self.installation.as_org(self.org.clone())
     }
 
     /// Stage a listing refusal on this tenant's worker.
@@ -809,5 +829,97 @@ mod what_counts_as_nothing {
                  keep out"
             );
         }
+    }
+}
+
+// ── and what is recoverable ───────────────────────────────────────────
+
+/// **A publish that cannot be filed leaves nothing behind.**
+///
+/// This is the evidence behind the answer to "is anything already published
+/// recoverable". Both defects above failed at the `INSERT INTO artifacts` —
+/// one on the not-null constraint over `path`, the other on
+/// `artifacts_by_path` — and both of those are the *first* statement
+/// `Db::publish_artifact` writes, inside one transaction. So there is
+/// nothing half-written on `cloud.usefiretower.com` to repair: no artifact
+/// with no version, no version with no bytes, no row with a wrong path. The
+/// recovery is the next poll, for as long as the workspace is still there,
+/// and nothing at all once `reclaim` has taken it.
+///
+/// Forced the way production forced it rather than by mutating the fix: a
+/// person with no identity in the organisation the artifact is being written
+/// into is exactly the state `Whose::PersonAlsoIn` used to produce for
+/// everybody, so the subselect that builds `path` matches nothing and the
+/// insert fails. That is still the right answer for this caller — somebody
+/// who is not in an organisation has no root in it to file under — and it is
+/// still the failure that has to roll back whole.
+#[tokio::test]
+async fn a_publish_that_cannot_be_filed_leaves_nothing_behind() {
+    let it = Standing::built().await;
+    let plain = it.db.pool().unguarded();
+
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM artifacts")
+        .fetch_one(&plain)
+        .await
+        .expect("counting artifacts");
+
+    // The installation's own administrator, into the organisation next door.
+    // They are a member of neither it nor anything in it.
+    let refused = it
+        .next_door
+        .db_for_test()
+        .publish_artifact(
+            &it.stranger,
+            it.next_door.org.as_str(),
+            SLUG,
+            "A page",
+            "index.html",
+            &[(
+                "index.html".to_string(),
+                "text/html; charset=utf-8".to_string(),
+                PAGE_NEXT_DOOR.as_bytes().to_vec(),
+            )],
+            Some(it.next_door.session.as_str()),
+            Some("a run"),
+        )
+        .await;
+    assert!(
+        refused.is_err(),
+        "a person with no identity next door filed an artifact there, which \
+         means this test is no longer about a publish that failed"
+    );
+
+    // Nothing landed, and nothing landed half way.
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM artifacts")
+        .fetch_one(&plain)
+        .await
+        .expect("counting artifacts");
+    assert_eq!(
+        after,
+        before,
+        "a failed publish left {} artifact row(s) behind",
+        after - before
+    );
+    for (what, sql) in [
+        (
+            "an artifact with no current version",
+            "SELECT count(*) FROM artifacts WHERE current_version_id IS NULL",
+        ),
+        (
+            "a version with no files",
+            "SELECT count(*) FROM artifact_versions v WHERE NOT EXISTS \
+             (SELECT 1 FROM artifact_files f WHERE f.version_id = v.id)",
+        ),
+        (
+            "a version belonging to no artifact",
+            "SELECT count(*) FROM artifact_versions v WHERE NOT EXISTS \
+             (SELECT 1 FROM artifacts a WHERE a.id = v.artifact_id)",
+        ),
+    ] {
+        let stray: i64 = sqlx::query_scalar(sql)
+            .fetch_one(&plain)
+            .await
+            .unwrap_or_else(|e| panic!("counting {what}: {e}"));
+        assert_eq!(stray, 0, "a failed publish left {stray} of: {what}");
     }
 }
