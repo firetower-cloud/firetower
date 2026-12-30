@@ -94,7 +94,12 @@ describe("the packages release-please releases", () => {
     // this change goes wrong is by taking a second package with it.
     assert.equal(CONFIG.packages.mobile.package_name ?? CONFIG.packages.mobile["package-name"], "firetower-mobile");
     assert.equal(CONFIG.packages.mobile.component, "mobile");
-    assert.equal(MANIFEST.mobile, "0.46.0");
+    // **Not the version.** This pins that the phone is *still a package*,
+    // which is what taking it along would break. Its version moves with every
+    // mobile release and is nothing to do with this change — pinning a
+    // literal here made `main` red the next time release-please bumped it,
+    // and the failure named this change rather than the release.
+    assert.match(MANIFEST.mobile, /^\d+\.\d+\.\d+$/);
   });
 });
 
