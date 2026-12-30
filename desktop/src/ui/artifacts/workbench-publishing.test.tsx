@@ -194,7 +194,7 @@ describe("a publish that failed", () => {
     const it_ = await mounted();
 
     expect(artifacts.publish).toHaveBeenCalledTimes(1);
-    expect(it_.publishing()).toEqual({ folders: [{ folder: SLUG, why: WHY }] });
+    expect(it_.publishing()).toEqual({ kind: "folders", folders: [{ folder: SLUG, why: WHY }] });
   });
 
   /**
@@ -238,8 +238,8 @@ describe("a publish that failed", () => {
 
     expect(artifacts.publish).not.toHaveBeenCalled();
     expect(it_.publishing()).toEqual({
-      workspace: "reading .firetower/artifacts: Not a directory (os error 20)",
-      folders: [],
+      kind: "workspace",
+      why: "reading .firetower/artifacts: Not a directory (os error 20)",
     });
   });
 });

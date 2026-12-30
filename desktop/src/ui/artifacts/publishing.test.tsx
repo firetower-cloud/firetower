@@ -91,6 +91,7 @@ describe("what the overview says about publishing", () => {
    */
   it("a_folder_that_did_not_publish_is_named_with_its_reason", () => {
     const html = drawn({
+      kind: "folders",
       folders: [
         {
           folder: "the-mock-up",
@@ -109,7 +110,7 @@ describe("what the overview says about publishing", () => {
 
   /** A refusal that arrived without words still says the attempt failed. */
   it("a_folder_that_failed_silently_still_says_so", () => {
-    const html = drawn({ folders: [{ folder: "the-mock-up" }] });
+    const html = drawn({ kind: "folders", folders: [{ folder: "the-mock-up" }] });
 
     expect(html).toContain("the-mock-up");
     expect(html).toContain(COPY.noReason);
@@ -122,15 +123,31 @@ describe("what the overview says about publishing", () => {
    * found on this poll, so drawing them beneath a line that says nothing
    * will be found is the panel disagreeing with itself.
    */
-  it("a_workspace_that_cannot_be_read_says_so_and_lists_no_folders", () => {
+  it("a_workspace_that_cannot_be_read_says_so", () => {
     const html = drawn({
-      workspace: "reading .firetower/artifacts: Permission denied (os error 13)",
-      folders: [{ folder: "left-over-from-before" }],
+      kind: "workspace",
+      why: "reading .firetower/artifacts: Permission denied (os error 13)",
     });
 
     expect(html).toContain("Firetower can&#x27;t read this workspace");
     expect(html).toContain("Permission denied");
-    expect(html).not.toContain("left-over-from-before");
+  });
+
+  /**
+   * And it says so when the failure arrived without words.
+   *
+   * The shape that made this a union: a rejection with no message was
+   * `{ workspace: undefined, folders: [] }` under the old type, which the
+   * panel read as "nothing to report about the workspace, and no folders"
+   * and drew as a heading with nothing underneath.
+   */
+  it("a_workspace_that_cannot_be_read_says_so_without_a_reason", () => {
+    const html = drawn({ kind: "workspace" });
+
+    expect(html).toContain("Firetower can&#x27;t read this workspace");
+    // And not a heading over a blank.
+    expect(html).toContain(COPY.heading);
+    expect(html).not.toContain("undefined");
   });
 });
 
@@ -161,6 +178,7 @@ describe("what the watcher makes of a failure", () => {
 
   it("carries_each_folder_that_failed", () => {
     expect(troubleFrom(undefined, { "the-mock-up": "no index.html", notes: undefined })).toEqual({
+      kind: "folders",
       folders: [
         { folder: "the-mock-up", why: "no index.html" },
         { folder: "notes", why: undefined },
@@ -182,8 +200,19 @@ describe("what the watcher makes of a failure", () => {
         "the-mock-up": "no index.html",
       }),
     ).toEqual({
-      workspace: "reading .firetower/artifacts: Not a directory (os error 20)",
-      folders: [],
+      kind: "workspace",
+      why: "reading .firetower/artifacts: Not a directory (os error 20)",
     });
+  });
+
+  /**
+   * A listing that failed with no words is still the workspace's failure.
+   *
+   * There is no value of `Trouble` that means "nothing is wrong" — that is
+   * `undefined` — so this cannot collapse into silence the way it did
+   * while the two cases shared one object.
+   */
+  it("a_listing_that_failed_without_words_still_reports", () => {
+    expect(troubleFrom({}, {})).toEqual({ kind: "workspace", why: undefined });
   });
 });

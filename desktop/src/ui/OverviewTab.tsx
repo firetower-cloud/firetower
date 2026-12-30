@@ -485,9 +485,9 @@ export function OverviewTab({
           {publishing && (
             <div data-testid="publishing-trouble">
               <p className="mb-1 mt-2 px-1 text-micro text-mute">{PUBLISHING.heading}</p>
-              {publishing.workspace !== undefined ? (
+              {publishing.kind === "workspace" ? (
                 <p className="px-1.5 py-1 text-meta text-brick">
-                  {PUBLISHING.workspace(publishing.workspace)}
+                  {PUBLISHING.workspace(publishing.why)}
                 </p>
               ) : (
                 <>
@@ -500,9 +500,7 @@ export function OverviewTab({
                       </div>
                     </div>
                   ))}
-                  {publishing.folders.length > 0 && (
-                    <p className="mt-0.5 px-1.5 text-micro text-mute">{PUBLISHING.retrying}</p>
-                  )}
+                  <p className="mt-0.5 px-1.5 text-micro text-mute">{PUBLISHING.retrying}</p>
                 </>
               )}
             </div>

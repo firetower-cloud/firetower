@@ -32,19 +32,28 @@ export type Unpublished = {
   why?: string;
 };
 
-/** What the watcher has to report about one workspace. */
-export type Trouble = {
+/**
+ * What the watcher has to report about one workspace.
+ *
+ * **A union rather than two optional fields**, because the two cases are
+ * genuinely different facts and the optional-field shape could not tell
+ * them apart: a workspace that could not be read, by a rejection that
+ * carried no message, is `{ workspace: undefined, folders: [] }` — which
+ * reads as nothing being wrong and drew a heading with nothing under it.
+ * There is no value of this type that says nothing; the absence of one is
+ * how the panel is told there is nothing to say.
+ */
+export type Trouble =
   /**
-   * Why the workspace could not be read, when it could not.
+   * The workspace could not be read, so nothing will be found at all.
    *
-   * Distinct from a folder that failed to publish: this one means nothing
-   * will be found at all, so the absence of every artifact is explained by
-   * it and listing folders underneath would be listing nothing.
+   * There are deliberately no folders here. Anything still held from an
+   * earlier poll was not found on this one, and listing it under a line
+   * that says nothing will appear is the panel disagreeing with itself.
    */
-  workspace?: string;
-  /** Folders that are there and did not publish. */
-  folders: Unpublished[];
-};
+  | { kind: "workspace"; why?: string }
+  /** Folders that are in the workspace and did not publish. */
+  | { kind: "folders"; folders: Unpublished[] };
 
 export const COPY = {
   /** The sub-heading, beside "Artifacts" in the same panel. */
@@ -96,7 +105,7 @@ export function troubleFrom(
   /** Folders that failed to publish, by folder, with whatever was said. */
   unpublished: Record<string, string | undefined>,
 ): Trouble | undefined {
-  if (listing) return { workspace: reasonOf(listing), folders: [] };
+  if (listing) return { kind: "workspace", why: reasonOf(listing) };
   const folders = Object.entries(unpublished).map(([folder, why]) => ({ folder, why }));
-  return folders.length > 0 ? { folders } : undefined;
+  return folders.length > 0 ? { kind: "folders", folders } : undefined;
 }
