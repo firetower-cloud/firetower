@@ -56,7 +56,9 @@ export type Blocked =
      linking to, is the dialog's business — see `REFUSAL` in `Dialogs`. */
   | { why: "denied" }
   /** The key exists and OpenAI would not take it. */
-  | { why: "rejected"; detail: string; mayConfigure: boolean };
+  | { why: "rejected"; detail: string; mayConfigure: boolean }
+  /** The on-device model could not run: a file that will not load, or an engine that stopped. */
+  | { why: "local"; detail: string };
 
 /** What the composer is handed. */
 export type Dictating = {

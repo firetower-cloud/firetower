@@ -223,6 +223,23 @@ export function VoiceDialog({
     );
   }
 
+  if (blocked.why === "local") {
+    return (
+      <Card onClose={onDismiss}>
+        <Head title="On-device dictation stopped">
+          The model on this computer could not run.
+          {blocked.detail && <p className="mt-2 font-mono text-meta text-mute">{blocked.detail}</p>}
+          <p className="mt-2">
+            A damaged download is the usual cause. Remove the model in Settings → Speech to text and download it again.
+          </p>
+        </Head>
+        <Foot>
+          <Loud onClick={onDismiss}>Close</Loud>
+        </Foot>
+      </Card>
+    );
+  }
+
   if (blocked.why === "denied") {
     const refusal = REFUSAL[platform];
     return (
