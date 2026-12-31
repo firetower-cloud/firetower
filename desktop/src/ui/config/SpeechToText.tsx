@@ -13,17 +13,19 @@
  * without a server; `SpeechToText` is that view wired to the real thing.
  */
 import { useEffect, useState } from "react";
-import { Cpu, KeyRound, Languages } from "lucide-react";
+import { Cpu, KeyRound, Languages, Mic, Square } from "lucide-react";
 import { Icon } from "~/components/ui";
 import { Group, Row, Section } from "~/ui/config/bits";
 import { setVoiceKey, voiceState } from "~/api/voice";
 import { useLocalModel, type LocalModel } from "~/ui/voice/local";
+import { useTrial, type Trial } from "~/ui/voice/useTrial";
 import { why } from "~/data";
 
 type Server = { configured: boolean; mayConfigure: boolean } | null;
 
 export function SpeechToText() {
   const local = useLocalModel();
+  const trial = useTrial(local);
   const [server, setServer] = useState<Server>(null);
   useEffect(() => {
     void voiceState()
@@ -33,6 +35,7 @@ export function SpeechToText() {
   return (
     <SpeechToTextView
       local={local}
+      trial={trial}
       server={server}
       onSaveKey={async (key) => {
         await setVoiceKey(key);
@@ -44,10 +47,12 @@ export function SpeechToText() {
 
 export function SpeechToTextView({
   local,
+  trial,
   server,
   onSaveKey,
 }: {
   local: LocalModel;
+  trial: Trial;
   /** Null while it is being read, or when it could not be. */
   server: Server;
   onSaveKey: (key: string) => Promise<void>;
@@ -66,6 +71,7 @@ export function SpeechToTextView({
             <LocalAction local={local} />
           </Row>
           {local.error && <p className="py-2 text-ui text-brick">{local.error}</p>}
+          <TryIt local={local} trial={trial} />
           <p className="py-2 text-meta text-mute">
             Your voice is turned into text on this machine. Nothing is uploaded and no key is needed. It is stored on
             this computer only, so each person (and each computer) sets it up for themselves.
@@ -168,5 +174,57 @@ function KeyForm({ replacing, onSave }: { replacing: boolean; onSave: (key: stri
       </button>
       {trouble && <span className="text-meta text-brick">{trouble}</span>}
     </div>
+  );
+}
+
+/**
+ * Say something and see what the model writes.
+ *
+ * Only offered once the model is here: until then there is nothing to try, and
+ * a disabled control with no reason beside it is the thing nobody can act on.
+ * Nothing said here leaves the computer or reaches a message box.
+ */
+function TryIt({ local, trial }: { local: LocalModel; trial: Trial }) {
+  if (local.status !== "ready") return null;
+  const on = trial.state === "listening";
+  const loading = trial.state === "loading";
+  return (
+    <div className="py-3">
+      <div className="flex items-center gap-3">
+        <button
+          onClick={on ? trial.stop : trial.start}
+          disabled={loading}
+          className="btn flex h-8 items-center gap-1.5 px-3 text-meta disabled:opacity-50"
+        >
+          <Icon of={on ? Square : Mic} size={14} />
+          {loading ? "Loading the model…" : on ? "Stop" : "Try it"}
+        </button>
+        {on && <Level level={trial.level} />}
+        {on && <span className="text-meta text-mute">Listening. Say something in {local.language}.</span>}
+      </div>
+      {(trial.text || on) && (
+        <p
+          data-testid="trial-text"
+          className="mt-2.5 min-h-[3.5rem] rounded-md border border-line bg-ground px-3 py-2 text-ui leading-relaxed text-bone"
+        >
+          {trial.text || <span className="text-mute">Waiting for speech…</span>}
+        </p>
+      )}
+      {trial.error && <p className="mt-2 text-meta text-brick">{trial.error}</p>}
+      {!on && !trial.text && !trial.error && (
+        <p className="mt-2 text-meta text-mute">
+          Speak and see what it writes. Nothing leaves this computer, and nothing is sent to a message box.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** A level meter: the only thing that tells *hearing you* apart from *hung*. */
+function Level({ level }: { level: number }) {
+  return (
+    <span className="flex h-3.5 w-24 items-center rounded-full bg-line" aria-hidden>
+      <span className="h-full rounded-full bg-bone transition-[width] duration-100" style={{ width: `${Math.round(level * 100)}%` }} />
+    </span>
   );
 }

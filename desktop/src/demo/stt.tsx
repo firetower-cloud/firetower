@@ -10,6 +10,7 @@ import { createRoot } from "react-dom/client";
 import { SpeechToText, SpeechToTextView } from "~/ui/config/SpeechToText";
 import { LANGUAGES } from "~/ui/voice/languages";
 import type { LocalModel } from "~/ui/voice/local";
+import type { Trial } from "~/ui/voice/useTrial";
 import "~/styles.css";
 
 const nothing = () => {};
@@ -18,6 +19,7 @@ const local = (o: Partial<LocalModel>): LocalModel => ({
   status: "absent",
   progress: null,
   language: "English",
+  code: "en",
   languages: LANGUAGES,
   setLanguage: nothing,
   sizeMib: 30.7,
@@ -28,14 +30,22 @@ const local = (o: Partial<LocalModel>): LocalModel => ({
   ...o,
 });
 
+const idle: Trial = { state: "idle", text: "", level: 0, error: null, start: nothing, stop: nothing };
 const states: Record<string, React.ComponentProps<typeof SpeechToTextView>> = {
-  "admin-absent": { local: local({}), server: { configured: false, mayConfigure: true }, onSaveKey: async () => {} },
-  "admin-ready": { local: local({ status: "ready" }), server: { configured: true, mayConfigure: true }, onSaveKey: async () => {} },
+  "admin-absent": { local: local({}), trial: idle, server: { configured: false, mayConfigure: true }, onSaveKey: async () => {} },
+  "admin-ready": { local: local({ status: "ready" }), trial: idle, server: { configured: true, mayConfigure: true }, onSaveKey: async () => {} },
   "member-downloading": {
     local: local({ status: "downloading", progress: 0.42 }),
+    trial: idle,
     server: { configured: false, mayConfigure: false },
     onSaveKey: async () => {},
   },
+};
+states["trying"] = {
+  local: local({ status: "ready" }),
+  trial: { ...idle, state: "listening", level: 0.55, text: "Okay, let's open the settings page and check the speech to text tab." },
+  server: { configured: true, mayConfigure: true },
+  onSaveKey: async () => {},
 };
 const only = new URLSearchParams(location.search).get("only") ?? "admin-absent";
 
