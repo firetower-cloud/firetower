@@ -76,11 +76,17 @@ describe("the shell's content policy", () => {
     expect(allows("img-src", "blob:tauri://localhost/8f2c-1d")).toBe(true);
   });
 
-  /* The point of widening images and nothing else. `default-src 'self'` is
-     what keeps script off every origin above, and there is no `script-src` to
-     override it — if one is ever added, this is where to notice. */
+  /* The point of widening images and nothing else. Script is this origin and
+     nothing else, so none of the origins above can run any. The one addition is
+     `'wasm-unsafe-eval'`: on-device dictation compiles TinyASR's WebAssembly, and
+     a page under `default-src 'self'` alone refuses to compile any. It is the
+     narrow key — it allows no `eval`, no `new Function`, no inline script and
+     nothing from off the machine, which `'unsafe-eval'` would. If a third source
+     is ever added here, this is where to notice. */
   it("does not let anything execute from off the machine", () => {
-    expect(sources("script-src")).toEqual([]);
+    expect(sources("script-src")).toEqual(["'self'", "'wasm-unsafe-eval'"]);
     expect(sources("default-src")).toEqual(["'self'"]);
+    expect(csp).not.toContain("'unsafe-eval'");
+    expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
   });
 });
