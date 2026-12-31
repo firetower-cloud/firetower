@@ -175,6 +175,9 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
     group: "Advanced",
     items: [
       { at: "vault", label: "Vault" },
+      // Where dictation is turned into text: a model on this computer, or the
+      // server's OpenAI key. Beside the Vault because the key lives there.
+      { at: "speech-to-text", label: "Speech to text" },
       { at: "server", label: "This Firetower" },
     ],
   },

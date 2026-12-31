@@ -37,6 +37,7 @@ import { Library } from "~/ui/config/Library";
 import { Roles } from "~/ui/config/Roles";
 import { AgentTeams } from "~/ui/config/AgentTeams";
 import { Secrets } from "~/ui/config/Secrets";
+import { SpeechToText } from "~/ui/config/SpeechToText";
 import { Deployment } from "~/ui/config/Deployment";
 import { DeleteOrganisation } from "~/ui/config/DeleteOrganisation";
 import { People } from "~/ui/config/People";
@@ -183,6 +184,8 @@ function Pane({ at, open }: { at: string; open: string | null }) {
       return <Billing />;
     case "vault":
       return <Secrets />;
+    case "speech-to-text":
+      return <SpeechToText />;
     case "server":
       /* **Two components on one pane, and the second is its own file.** The
          organisation's name is edited here and deleting it belongs beside

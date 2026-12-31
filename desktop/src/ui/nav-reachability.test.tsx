@@ -239,9 +239,9 @@ describe("the arithmetic", () => {
      below moved with it rather than being relaxed. A pane removed from
      `PANES` without this number moving would mean one pane going unchecked
      by a file whose whole job is that none does. */
-  it("is fifteen panes, and this file checks all of them", () => {
-    expect(EVERY).toHaveLength(15);
-    expect(new Set(EVERY).size).toBe(15);
+  it("is sixteen panes, and this file checks all of them", () => {
+    expect(EVERY).toHaveLength(16);
+    expect(new Set(EVERY).size).toBe(16);
   });
 });
 
@@ -344,11 +344,12 @@ describe("every pane has a row in the Settings menu, and the menu replaces the r
     "directories",
     "usage",
     "vault",
+    "speech-to-text",
   ];
 
-  it("names thirteen ungated panes and two gated ones, and that is all fifteen", () => {
+  it("names fourteen ungated panes and two gated ones, and that is all sixteen", () => {
     expect([...UNGATED, "billing", "server"].sort()).toEqual([...EVERY].sort());
-    expect(UNGATED).toHaveLength(13);
+    expect(UNGATED).toHaveLength(14);
   });
 
   for (const at of UNGATED) {
@@ -1214,14 +1215,14 @@ describe("the second panel is gone, and nothing went with it", () => {
    * orphaned: `/configuration/trackers` has a redirect and `/tasks` has the
    * Dashboard, and both are asserted right after.
    */
-  it("reaches all twenty-one addresses the rewrite touched", async () => {
+  it("reaches all twenty-two addresses the rewrite touched", async () => {
     const addresses = [
       "/",
       ...DESTINATIONS.map((d) => d.href),
       "/schedules/runs",
       ...EVERY.map((at) => `/configuration/${at}`),
     ];
-    expect(addresses).toHaveLength(21);
+    expect(addresses).toHaveLength(22);
     expect(addresses).toContain("/projects");
     expect(addresses).not.toContain("/tasks");
     expect(addresses).not.toContain("/configuration/trackers");
