@@ -398,6 +398,42 @@ const CODE_STEP = {
   ],
 };
 
+/**
+ * The `sign` step: the cloud sign-in page, which is the onboarding's first.
+ *
+ * **Its own entry because the door is drawn in two frames and only one of
+ * them had these rules.** `.first .or` and `.first .in` have existed since
+ * the installed app's card; the surface a browser gets — `.ob-step`, which
+ * is what an unauthenticated visitor to `cloud.usefiretower.com` sees — had
+ * neither. So the divider fell back to a bare word with no rule either side
+ * of it, and the address field to text on the panel with no field around
+ * it. Both rendered, both were wrong, and nothing was red.
+ *
+ * `.ob-step .or::before` and `::after` are the rules themselves, so they
+ * carry the whole of the symptom: the selector without them is a centred
+ * word and nothing else.
+ */
+const SIGN = {
+  file: "./CloudSignIn.tsx",
+  token: 'className="or"',
+  rules: [".ob-step .or", ".ob-step .or::before", ".ob-step .or::after"],
+};
+
+/**
+ * The address field on that same page.
+ *
+ * A separate entry because it is a separate class the component asks for,
+ * and the both-directions check above keys on one token per entry.
+ * `.ob-step .in input` is the half that carries the symptom a selector
+ * check would miss: without it the input keeps its intrinsic width and sits
+ * in the corner of a field it does not fill.
+ */
+const SIGN_FIELD = {
+  file: "./CloudSignIn.tsx",
+  token: 'className="in"',
+  rules: [".ob-step .in", ".ob-step .in input", ".ob-step .in:focus-within"],
+};
+
 const SCREENS = [
   DISCOVER,
   TAKE,
@@ -410,6 +446,8 @@ const SCREENS = [
   PAY,
   AGENT,
   CODE_STEP,
+  SIGN,
+  SIGN_FIELD,
 ];
 
 describe("the rules the plugin screens are drawn with", () => {
@@ -565,6 +603,72 @@ describe("what those rules actually have to say", () => {
   it("hides the row's action without taking its space", () => {
     expect(declarations(".offer .act")).toContain("opacity: 0");
     expect(declarations(".offer:hover .act")).toContain("opacity: 1");
+  });
+
+  /**
+   * **The divider on the cloud sign-in page, which was a word on its own.**
+   *
+   * The rules are `::before` and `::after`, so the selector existing proves
+   * nothing: without `flex: 1` they are two zero-width boxes and the word
+   * is still a word sitting at the left edge of the card. The owner
+   * reported exactly that, looking at production.
+   *
+   * `content` cannot be read off `declarations` — the scanner at the head
+   * of this file blanks every quoted string, which is the same reason
+   * `[data-on="true"]` is checked against the raw sheet — so the empty
+   * string is asserted there and the property here.
+   */
+  it("rules the cloud divider on both sides and centres the word between them", () => {
+    const or = declarations(".ob-step .or");
+    expect(or).toContain("display: flex");
+    expect(or).toContain("align-items: center");
+    // The label treatment the card's own divider uses, rather than a new
+    // grey and a new size: `.first .or` is the same two tokens.
+    expect(or).toContain("font-size: var(--text-meta)");
+    expect(or).toContain("color: var(--color-mute)");
+
+    const rule = declarations(".ob-step .or::before");
+    expect(rule).toContain("content:");
+    expect(css).toContain('content: ""');
+    expect(rule).toContain("flex: 1");
+    expect(rule).toContain("background: var(--color-line)");
+  });
+
+  /**
+   * **And the address field under it, which had no field around it.**
+   *
+   * `you@company.com` was a placeholder on the panel: no surface, no
+   * corners, nothing to say there was anything to type into. The treatment
+   * asserted here is `.ob-step .fld`'s — the one every other step of the
+   * flow types into — rather than a colour invented for this screen, which
+   * is why the two are checked for the same surface.
+   */
+  it("gives the cloud address field the flow's own filled surface", () => {
+    for (const sel of [".ob-step .in", ".ob-step .fld"]) {
+      expect(declarations(sel), sel).toContain("background: var(--color-raise)");
+      expect(declarations(sel), sel).toContain("border-radius: 14px");
+      expect(declarations(sel), sel).toContain("min-height: 50px");
+    }
+    // The input fills the field rather than sitting in the corner of one.
+    expect(declarations(".ob-step .in input")).toContain("flex: 1");
+    // And the field says when the cursor is in it, the way `.fld` does.
+    expect(declarations(".ob-step .in:focus-within")).toContain("box-shadow: inset 0 0 0 1.5px");
+  });
+
+  /**
+   * **The tap target belongs to the buttons, not to the paragraphs.**
+   *
+   * `.first button.alt` already says this; `.ob-step` was giving every
+   * `.alt` a 44px floor and a hover that lights the text, and the cloud
+   * door is the one step that writes the class on a `<p>` — the terms line,
+   * and the line naming the address a code went to. Both halves here,
+   * because moving the declaration to the wrong selector passes a check for
+   * either one alone.
+   */
+  it("keeps the tap target on the flow's alternatives and off its paragraphs", () => {
+    expect(declarations(".ob-step .alt")).not.toContain("min-height");
+    expect(declarations(".ob-step button.alt")).toContain("min-height: 44px");
+    expect(declarations(".ob-step button.alt:hover")).toContain("color: var(--color-bone)");
   });
 });
 

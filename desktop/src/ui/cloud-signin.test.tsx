@@ -192,12 +192,14 @@ describe("the page somebody with no account arrives at", () => {
   /**
    * **The rule, asserted as the element and not as the word.**
    *
-   * `OR` used to be *OR* and is now the prototype's lower-case *or*, which
-   * is a substring of *your*, *for* and *coding* — all three of which are on
-   * this screen. `not.toContain("or")` is therefore false on every page that
-   * has ever been drawn here, and `toContain("or")` is true on every one.
-   * The divider is the one element with that class, so that is what is
-   * checked.
+   * The word has been *OR*, then the prototype's lower-case *or*, and is
+   * *OR* again now the owner has asked for the ordinary divider. Neither
+   * case is safe to assert on its own: lower case is a substring of *your*,
+   * *for* and *coding*, all three of which are on this screen, so
+   * `not.toContain("or")` was false on every page ever drawn here. The
+   * divider is the one element with that class, so that is what is checked
+   * — and it is built from the constant, so the case is held by
+   * `signin-copy-port.test.ts` where both modules can be seen at once.
    */
   const divider = `<div class="or">${OR}</div>`;
 
@@ -584,10 +586,10 @@ describe("the frame the door is drawn in", () => {
    *
    * The door's two lines moved to `onboarding-copy.ts` for the cloud and
    * were then drawn unconditionally, so an installation using emailed codes
-   * was told its agents run *on a machine that stays awake when your laptop
-   * doesn't* — the cloud's own sentence about a product it does not have.
-   * What it said before this release, and says again, is *Run any coding
-   * agent, on your own servers*.
+   * was told its agents run *in cloud sandboxes* — the cloud's own sentence
+   * about a product it does not have, whatever that sentence says this
+   * month. What it said before this release, and says again, is *Run any
+   * coding agent, on your own servers*.
    *
    * Both halves of every pair in the same test: *the cloud line is absent*
    * holds for a door that draws nothing, and *the self-hosted line is

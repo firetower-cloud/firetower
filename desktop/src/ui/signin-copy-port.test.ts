@@ -474,8 +474,8 @@ describe("the copy the door is left with", () => {
    * They stopped being drawn and nobody noticed. The cloud door's two
    * lines moved to `onboarding-copy.ts` and were then drawn on every
    * deployment, so an installation signing people in with emailed codes was
-   * told its agents run on *a machine that stays awake when your laptop
-   * doesn't* — the cloud's sentence about a product it has not got, in
+   * told its agents run *in cloud sandboxes* — whatever the cloud's own
+   * sentence happened to say that week, about a product it has not got, in
    * place of *on your own servers*.
    *
    * The equality above would still have passed with both of these orphaned,
@@ -537,11 +537,12 @@ describe("the cloud door's words and the ported ones are two sets", () => {
    *
    * They are not disjoint and must not be: four of these are §7's *places
    * the brief's prose and the prototype disagree*, where the prototype wins
-   * for the cloud door and the existing word stays everywhere else — `OR`
-   * against `or`, `Terms` against `terms`, `Privacy Policy` against
-   * `privacy policy`, and a `NO_CODE_NEEDED` that is a whole different
-   * sentence. The other six are the same string twice, which is harmless
-   * and still worth knowing about.
+   * for the cloud door and the existing word stays everywhere else —
+   * `Terms` against `terms`, `Privacy Policy` against `privacy policy`, and
+   * a `NO_CODE_NEEDED` that is a whole different sentence. It was four
+   * until the owner's polish pass put the divider in upper case on the
+   * cloud door too; `OR` is now one of the seven that are the same string
+   * twice, which is harmless and still worth knowing about.
    *
    * **The hazard is that they look like one constant.** Editing
    * `signin-copy.ts`'s `OR` to lower case, believing it is the door's,
@@ -566,11 +567,37 @@ describe("the cloud door's words and the ported ones are two sets", () => {
         "This Firetower signs in with a password. There is no code.",
         "No code needed",
       ],
-      ["OR", "OR", "or"],
+      /* **The same word on both sides now, and it was the owner who closed
+         the gap.** The cloud door's divider was the prototype's lower-case
+         *or*, drawn as a bare word because the rule either side of it only
+         ever existed under `.first`; the owner asked for the ordinary
+         thing — centred, upper case, a rule each side — so the cloud's
+         copy has become what the ported one has always said. The row stays
+         because the hazard it names has not gone anywhere: these are still
+         two constants, and lower-casing this one would reword a
+         self-hoster's invitation screen and the phone. */
+      ["OR", "OR", "OR"],
       ["PRIVACY_POLICY", "Privacy Policy", "privacy policy"],
       ["TERMS", "Terms", "terms"],
       ["USE_A_DIFFERENT_ADDRESS", "Use a different address", "Use a different address"],
     ]);
+  });
+
+  /**
+   * **The owner's own sentence, character for character.**
+   *
+   * Everything else that touches this line — both of this door's test
+   * files, in eight places — compares the markup against `SIGN_SUB`, which
+   * is exactly the shape that lets the constant be reworded with the whole
+   * suite green. The heading one line up is pinned against that for the
+   * same reason. This is the line under it, and the owner wrote it: it is a
+   * contract rather than a draft, and *improving* it is what this fails
+   * for.
+   */
+  it("is the line under the heading, as the owner wrote it", () => {
+    expect(cloud.get("SIGN_SUB")).toBe(
+      "Run Claude Code, Codex, and other coding agents with as many subscriptions as you like, in cloud sandboxes or on your own infrastructure.",
+    );
   });
 
   /**
