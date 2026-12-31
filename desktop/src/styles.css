@@ -4028,16 +4028,36 @@ html[data-shell="browser"] .sheet {
      button that looks like the first one. */
   .ob-step .alt {
     width: 100%;
-    min-height: 44px;
     text-align: center;
     font-size: 0.9375rem;
     color: var(--color-dim);
   }
-  .ob-step .alt:hover {
+  /* **`button.alt`, not `.alt`** — `.first button.alt` already draws this
+     distinction and this surface missed it. The cloud door is the one step
+     that writes the class on a paragraph as well: the terms line, and the
+     line naming the address a code went to. A paragraph does not want a tap
+     target, and it does not want to light up under the pointer either —
+     hovering anywhere in *By continuing you agree to the terms and privacy
+     policy* turned the whole sentence to `--color-bone`, which says the
+     sentence is pressable when only two words in it are. */
+  .ob-step button.alt {
+    min-height: 44px;
+  }
+  .ob-step button.alt:hover {
     color: var(--color-bone);
   }
-  /* Anything you type into. */
-  .ob-step .fld {
+  /* Anything you type into.
+
+     **`.in` is the same field, declared here rather than copied.** It is
+     the one the cloud door draws — a label wrapping the input, so that a
+     glyph can sit beside it — and it had no rule at all on this surface:
+     `.first .in` is the installed app's card, and `sign` is drawn on the
+     tower. So `you@company.com` was a placeholder on the panel with no
+     field around it, which is what the owner reported. One treatment for
+     both, because a second filled input invented for one screen is how two
+     fields in one flow come to disagree. */
+  .ob-step .fld,
+  .ob-step .in {
     width: 100%;
     box-sizing: border-box;
     min-height: 50px;
@@ -4048,6 +4068,22 @@ html[data-shell="browser"] .sheet {
     color: var(--color-bone);
     transition: box-shadow var(--dur-native) var(--ease-swift);
   }
+  /* What `.in` adds: the row that holds the input, and whatever is beside
+     it. The gap is `.first .in`'s. */
+  .ob-step .in {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  /* The input fills the field rather than sitting in the corner of one at
+     its intrinsic width, and takes the field's own type and ink — it is
+     `bg-transparent` in the markup, so the surface above shows through. */
+  .ob-step .in input {
+    flex: 1;
+    min-width: 0;
+    font: inherit;
+    color: inherit;
+  }
   .ob-step textarea.fld {
     padding: 15px 16px;
     resize: none;
@@ -4055,12 +4091,46 @@ html[data-shell="browser"] .sheet {
     font-size: 1.0625rem;
   }
   .ob-step .fld:focus,
-  .ob-step .fld:focus-visible {
+  .ob-step .fld:focus-visible,
+  .ob-step .in:focus-within {
     outline: none;
     box-shadow: inset 0 0 0 1.5px var(--color-bone);
   }
-  .ob-step .fld::placeholder {
+  .ob-step .fld::placeholder,
+  .ob-step .in input::placeholder {
     color: var(--color-mute);
+  }
+  /* ── Between the two ways in ─────────────────────────────────────
+     A rule either side of the word, drawn only where there are two things
+     to be between. `.first .or` is the same shape for the same screen in
+     the installed app's card, and this surface had nothing — so the word
+     sat on its own at the left edge, lower case, in body type, with no
+     rules at all.
+
+     `--color-line` is the hairline the rest of the sheet rules with, and
+     `--text-meta` over `--color-mute` is the label tier the card's divider
+     already uses: neither is a grey or a size invented for this page. The
+     tracking is this sheet's own `0.02em`, which is what every other label
+     at `--text-meta` carries — a word set in capitals wants a little, and
+     a number chosen by eye here would be a third value for one word.
+
+     No margin of its own — `.ob-step`'s 26px gap is the step's rhythm, and
+     the card's divider carries its own 16px only because that card has no
+     gap to inherit. */
+  .ob-step .or {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    font-size: var(--text-meta);
+    letter-spacing: 0.02em;
+    color: var(--color-mute);
+  }
+  .ob-step .or::before,
+  .ob-step .or::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--color-line);
   }
   /* The three suggestions under the first job. Pills, wrapping, and each one
      fills the field rather than starting the job. */

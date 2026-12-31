@@ -86,11 +86,44 @@ export const NO_CODE_NEEDED = "No code needed";
 /* ── sign ────────────────────────────────────────────────────────────── */
 
 export const SIGN_HEADING = "Your coding agents, always on";
+/**
+ * What Firetower is, under the heading.
+ *
+ * **The owner's own sentence, and the one string on this page that did not
+ * come from the prototype.** It replaces *Run Claude Code, Codex and others
+ * on a machine that stays awake when your laptop doesn't* — which described
+ * one machine staying awake, and said nothing about the two things that
+ * actually distinguish this: as many subscriptions as somebody likes, and a
+ * choice of where the work runs.
+ *
+ * It is a contract rather than a draft, like everything above it:
+ * `signin-copy-port.test.ts` holds it character for character, because every
+ * other check on this line compares the markup against this constant and
+ * would stay green through a reword.
+ *
+ * It is also half as long again as what it replaced, which is a fact about
+ * the layout rather than about the words — three lines in the 440px column
+ * and four at the narrow breakpoint. `.ob-step p` carries `text-wrap:
+ * pretty`, so the last line is never left with one word on it.
+ */
 export const SIGN_SUB =
-  "Run Claude Code, Codex and others on a machine that stays awake when your laptop doesn't.";
+  "Run Claude Code, Codex, and other coding agents with as many subscriptions as you like, in cloud sandboxes or on your own infrastructure.";
 export const CONTINUE_WITH_GOOGLE = "Continue with Google";
-/** The rule between the two ways in. Lower case here; `signin-copy.ts` had `OR`. */
-export const OR = "or";
+/**
+ * The rule between the two ways in.
+ *
+ * **Upper case, which is `signin-copy.ts`'s reason and now this one's too:
+ * it is a divider rather than a word in a sentence.** This said `or` — the
+ * prototype's — and it was drawn as a bare lower-case word at the left edge
+ * of the card, because the rule either side of it is `.first .or` and the
+ * cloud door is not drawn in that card. The owner asked for the ordinary
+ * thing, so the word is cased like a label and `.ob-step .or` is the rule.
+ *
+ * The two modules now agree on this one. They are still two constants, and
+ * `signin-copy-port.test.ts` names the pair so that lower-casing this one
+ * cannot quietly reword a self-hoster's invitation screen and the phone.
+ */
+export const OR = "OR";
 export const EMAIL_PLACEHOLDER = "you@company.com";
 export const EMAIL_ME_A_CODE = "Email me a code";
 export const ENTER_THE_CODE = "Enter the code we just emailed you.";
