@@ -14,6 +14,15 @@
  * Minting first would spend a ticket, whose whole life is about a minute long,
  * on that wait. Asking first spends nothing.
  *
+ * ## Which engine
+ *
+ * If the on-device model has been downloaded, the microphone uses it, without
+ * asking the server anything: no key, nothing uploaded, nothing billed. It is
+ * the default because the person went and got it. Otherwise the server's
+ * OpenAI key is used as before, and when there is neither, the set-up dialog
+ * offers the download first. The text goes into the box through the same
+ * `Run` either way, so editing while talking behaves identically.
+ *
  * ## The caps are here and nowhere else
  *
  * Because the client connects straight to OpenAI, the server cannot stop a
@@ -26,6 +35,17 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { setVoiceKey, voiceState, voiceTicket } from "~/api/voice";
+import { useLocalModel } from "./local";
+import {
+  foldEvents,
+  nothingHeard,
+  NotDownloaded,
+  pieces,
+  recognise,
+  withoutCutoff,
+  type Heard,
+  type Recognition,
+} from "./engine";
 import { ApiError } from "~/client/http";
 import { listen, Refused, type Capture } from "./capture";
 import { close, open, reanchor, render, withDelta, withSegment, type Run } from "./splice";
@@ -82,8 +102,15 @@ export function useVoice({
 }): Dictating {
   const [state, setState] = useState<Voice>(quiet);
   const [blocked, setBlocked] = useState<Blocked | null>(null);
+  const local = useLocalModel();
 
   const run = useRef<Run | null>(null);
+  /** The on-device engine while it is listening, and the handle that can still cancel it while it loads. */
+  const engine = useRef<Recognition | null>(null);
+  const pending = useRef<AbortController | null>(null);
+  /** What the engine has reported, and how many of those words the person has since taken over by editing. */
+  const heard = useRef<Heard>(nothingHeard);
+  const skip = useRef(0);
   const mic = useRef<Capture | null>(null);
   const wire = useRef<Listening | null>(null);
   /** The last thing we wrote, so an edit can be told from an echo of our own. */
@@ -138,6 +165,10 @@ export function useVoice({
 
   /** Give everything back. The text is left exactly as it stands. */
   const release = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+    engine.current?.cancel();
+    engine.current = null;
     mic.current?.stop();
     mic.current = null;
     wire.current?.close();
@@ -145,22 +176,9 @@ export function useVoice({
     early.current = [];
   }, []);
 
-  const stop = useCallback(
+  /** The run becomes the box's text and the caret lands after the last word. */
+  const settle = useCallback(
     (then?: (text: string) => void) => {
-    if (!run.current) {
-      release();
-      setState(quiet);
-      then?.(wrote.current);
-      return;
-    }
-    setState({ at: "settling" });
-    wire.current?.finish();
-
-    /* A moment for the last words. The model owes us the end of whatever was
-       being said when stop was pressed, and closing the socket on the same
-       tick throws it away — which reads as the app eating your final sentence,
-       every time, for the sake of a quarter of a second. */
-    window.setTimeout(() => {
       release();
       const done = run.current ? close(run.current) : null;
       run.current = null;
@@ -177,9 +195,46 @@ export function useVoice({
         el.focus();
         window.requestAnimationFrame(() => el.setSelectionRange(done.caret, done.caret));
       }
-    }, 400);
     },
     [box, release, setText],
+  );
+
+  const stop = useCallback(
+    (then?: (text: string) => void) => {
+      if (!run.current) {
+        release();
+        setState(quiet);
+        then?.(wrote.current);
+        return;
+      }
+      setState({ at: "settling" });
+      // Still loading: nothing is listening, so there is nothing owed. Drop it.
+      if (pending.current && !engine.current) {
+        settle(then);
+        return;
+      }
+      // The on-device model: stop the microphone and take the words it still owes,
+      // which arrive through the same callback before `finish` resolves. No fixed
+      // wait is needed, because there is no socket to be cut off.
+      if (engine.current) {
+        void engine.current.finish().then(() => {
+          if (run.current) {
+            heard.current = withoutCutoff(heard.current);
+            put({ ...run.current, ...pieces(heard.current, skip.current) });
+          }
+          settle(then);
+        });
+        return;
+      }
+      wire.current?.finish();
+
+      /* A moment for the last words. The model owes us the end of whatever was
+         being said when stop was pressed, and closing the socket on the same
+         tick throws it away — which reads as the app eating your final sentence,
+         every time, for the sake of a quarter of a second. */
+      window.setTimeout(() => settle(then), 400);
+    },
+    [release, settle],
   );
 
   /* Held in a ref so the ticking effect below can call the current one without
@@ -302,8 +357,86 @@ export function useVoice({
     setState({ at: "listening", level: 0, seconds: 0, hearing: false });
   }, [box, put, release, setUp, text]);
 
+  /**
+   * Dictate with the on-device model.
+   *
+   * The run is opened *before* the engine, not after: words can arrive the
+   * moment it is listening, and an event with no run to write into is dropped.
+   * Opening it first costs nothing — a run with nothing said renders exactly the
+   * text it was given.
+   */
+  const beginLocal = useCallback(async () => {
+    setBlocked(null);
+    setState({ at: "asking" });
+    heard.current = nothingHeard;
+    skip.current = 0;
+    put(open(text, box.current?.selectionStart ?? text.length));
+    started.current = Date.now();
+    lastHeard.current = Date.now();
+
+    const mine = new AbortController();
+    pending.current = mine;
+    let level = 0;
+    /* Same smoothing as the OpenAI path, and for the same reason: the peak of
+       any 40ms window jumps about far more than the loudness anybody perceives. */
+    const onPeak = (peak: number) => {
+      level = Math.max(peak, level * 0.82);
+      if (peak > 0.04) lastHeard.current = Date.now();
+      setState((was) =>
+        was.at === "listening" ? { ...was, level: Math.min(1, level * 1.6), hearing: level > 0.04 } : was,
+      );
+    };
+    /* Words already on screen are kept — they are yours. The dialog only appears
+       when nothing was heard at all, because then there is nothing else to show
+       for the attempt. */
+    const failed = (why: string) => {
+      const said = run.current ? render(run.current).trim() !== text.trim() : false;
+      release();
+      run.current = null;
+      setState(quiet);
+      if (!said) setBlocked({ why: "local", detail: why });
+    };
+    try {
+      const rec = await recognise({
+        language: local.language,
+        code: local.code,
+        signal: mine.signal,
+        onOpen: () => setState({ at: "connecting" }),
+        onPeak,
+        onEvents: (ev) => {
+          if (!run.current) return;
+          heard.current = foldEvents(heard.current, ev);
+          if (ev.some((e) => e.type === "commit" || e.type === "partial")) lastHeard.current = Date.now();
+          put({ ...run.current, ...pieces(heard.current, skip.current) });
+        },
+        onError: failed,
+      });
+      if (mine.signal.aborted) {
+        rec.cancel();
+        return;
+      }
+      engine.current = rec;
+    } catch (e) {
+      if (mine.signal.aborted) return;
+      release();
+      run.current = null;
+      setState(quiet);
+      if (e instanceof Refused) setBlocked({ why: "denied" });
+      else setBlocked({ why: "local", detail: e instanceof NotDownloaded ? e.message : e instanceof Error ? e.message : "" });
+      return;
+    }
+    started.current = Date.now();
+    lastHeard.current = Date.now();
+    setState({ at: "listening", level: 0, seconds: 0, hearing: false });
+  }, [box, local.code, local.language, put, release, text]);
+
   const start = useCallback(() => {
     if (state.at !== "idle") return;
+    // Downloaded means chosen: no server is asked, and no key is needed.
+    if (local.available && local.status === "ready") {
+      void beginLocal();
+      return;
+    }
     void (async () => {
       /* Settled before the microphone is touched, even when it costs a request.
          Taking somebody's microphone — and making the system ask for it — only to
@@ -326,7 +459,18 @@ export function useVoice({
       }
       await begin();
     })();
-  }, [begin, setUp, state.at]);
+  }, [begin, beginLocal, local.available, local.status, setUp, state.at]);
+
+  /* "Download and use": the download finishing while the set-up dialog is open
+     is the person getting what they pressed the microphone for. */
+  const downloading = useRef(local.status);
+  useEffect(() => {
+    const was = downloading.current;
+    downloading.current = local.status;
+    if (was === "downloading" && local.status === "ready" && blocked?.why === "unconfigured" && state.at === "idle") {
+      void beginLocal();
+    }
+  }, [beginLocal, blocked, local.status, state.at]);
 
   const configure = useCallback(
     async (key: string) => {
@@ -363,11 +507,17 @@ export function useVoice({
       // Theirs now. The microphone stays on — they are still talking, and the
       // next segment starts a fresh run from where the caret now is.
       run.current = open(next, box.current?.selectionStart ?? next.length);
+      /* The on-device engine reports everything said so far, not just what is
+         new, so the words it has already written must not come back with the
+         next commit. The ones still open are counted too: they will be final
+         soon, and would be the first thing repeated. */
+      if (engine.current) skip.current = heard.current.frozen.length + heard.current.open.length;
     },
     [box, setText],
   );
 
   const real: Dictating = {
+    local: local.available ? local : undefined,
     state,
     blocked,
     start,

@@ -16,6 +16,8 @@ import { useEffect, useState } from "react";
 import { openExternal } from "~/open";
 import { platform } from "~/platform";
 import type { Blocked } from "./state";
+import type { LocalModel } from "./local";
+import { LanguagePicker } from "~/ui/config/SpeechToText";
 
 /**
  * Where a refused microphone is turned back on, per platform.
@@ -126,16 +128,67 @@ const Loud = ({ children, onClick, disabled }: { children: React.ReactNode; onCl
   </button>
 );
 
+function OnThisComputer({ offer }: { offer: LocalModel }) {
+  const busy = offer.status === "downloading";
+  const pct = Math.round((offer.progress ?? 0) * 100);
+  return (
+    <div className="rounded-lg border border-line bg-ground/60 p-3.5">
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 className="text-ui font-medium text-bone">On this computer</h3>
+        <span className="text-meta text-mute tabular-nums">{offer.sizeMib.toFixed(1)} MiB, once</span>
+      </div>
+      <p className="mt-1 text-ui leading-relaxed text-dim">
+        Your voice is turned into text here, on this machine. Nothing is uploaded and no key is needed. Anyone can set
+        it up for themselves.
+      </p>
+      {/* Asked here, before the download, because the language decides which
+          file comes down and how big it is. */}
+      <div className="mt-3 flex items-center gap-2">
+        <label className="text-meta text-mute">
+          Language
+        </label>
+        <LanguagePicker local={offer} />
+      </div>
+      {offer.alsoCovers.length > 0 && (
+        <p className="mt-1.5 text-meta text-mute">Also understands {offer.alsoCovers.join(", ")}.</p>
+      )}
+      {busy ? (
+        <div className="mt-3" role="status" aria-live="polite">
+          <div className="h-1 overflow-hidden rounded-full bg-line">
+            <div className="h-full rounded-full bg-bone transition-[width] duration-150" style={{ width: `${pct}%` }} />
+          </div>
+          <p className="mt-1.5 text-meta text-mute tabular-nums">
+            Downloading… {pct}% of {offer.sizeMib.toFixed(1)} MiB
+          </p>
+        </div>
+      ) : (
+        <button onClick={offer.download} className="control mt-3 bg-bone font-medium text-ground hover:opacity-90">
+          Download and use
+        </button>
+      )}
+      {offer.error && <p className="mt-2 text-meta text-brick">{offer.error}</p>}
+    </div>
+  );
+}
+
 export function VoiceDialog({
   blocked,
   onDismiss,
   onConfigure,
+  local,
+  startWithKey = false,
 }: {
   blocked: Blocked;
   onDismiss: () => void;
   onConfigure: (key: string) => Promise<void>;
+  local?: LocalModel;
+  /** Open on the key form. For the demo page, which draws both steps. */
+  startWithKey?: boolean;
 }) {
   const [key, setKey] = useState("");
+  /* The on-device model is the first thing offered, the key form a step behind
+     it: it needs nothing from anybody, so it is the one that can always work. */
+  const [keyForm, setKeyForm] = useState(startWithKey);
   const [saving, setSaving] = useState(false);
   const [trouble, setTrouble] = useState<string | null>(null);
   /* "Replace the key" turns the refusal into the setup form in place, rather
@@ -162,6 +215,23 @@ export function VoiceDialog({
         <Head title="This Firetower doesn't have voice input">
           The app has it; the server it is connected to does not. The desktop updates itself and a control plane does
           not, so this is what a new app pointed at an older Firetower looks like. Updating the server is what fixes it.
+        </Head>
+        <Foot>
+          <Loud onClick={onDismiss}>Close</Loud>
+        </Foot>
+      </Card>
+    );
+  }
+
+  if (blocked.why === "local") {
+    return (
+      <Card onClose={onDismiss}>
+        <Head title="On-device dictation stopped">
+          The model on this computer could not run.
+          {blocked.detail && <p className="mt-2 font-mono text-meta text-mute">{blocked.detail}</p>}
+          <p className="mt-2">
+            A damaged download is the usual cause. Remove the model in Settings → Speech to text and download it again.
+          </p>
         </Head>
         <Foot>
           <Loud onClick={onDismiss}>Close</Loud>
@@ -214,6 +284,34 @@ export function VoiceDialog({
     );
   }
 
+  if (blocked.why === "unconfigured" && local && !keyForm) {
+    return (
+      <Card onClose={onDismiss}>
+        <Head title="Set up voice input">
+          Choose where speech is turned into text.
+          <div className="mt-3">
+            <OnThisComputer offer={local} />
+          </div>
+          {blocked.mayConfigure ? (
+            <button
+              onClick={() => setKeyForm(true)}
+              className="mt-3 text-meta text-dim underline decoration-line hover:text-bone"
+            >
+              Use an OpenAI key for everyone on this server instead
+            </button>
+          ) : (
+            <p className="mt-3 text-meta text-mute">
+              An administrator can also add an OpenAI key for the whole server, in Configuration.
+            </p>
+          )}
+        </Head>
+        <Foot>
+          <Quiet onClick={onDismiss}>Not now</Quiet>
+        </Foot>
+      </Card>
+    );
+  }
+
   if (blocked.why === "unconfigured" && !blocked.mayConfigure) {
     return (
       <Card onClose={onDismiss}>
@@ -250,7 +348,9 @@ export function VoiceDialog({
         {trouble && <p className="mt-2 text-meta text-brick">{trouble}</p>}
       </Head>
       <Foot>
-        <Quiet onClick={onDismiss}>Cancel</Quiet>
+        <Quiet onClick={local && !startWithKey && !replacing ? () => setKeyForm(false) : onDismiss}>
+          {local && !replacing ? "Back" : "Cancel"}
+        </Quiet>
         {/* "Save and use", not "Save": you pressed the microphone, so the
             thing you asked for is listening — not a dismissed dialog and a
             second press. */}

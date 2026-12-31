@@ -111,8 +111,16 @@ struct Renderer;
 /// blocks `eval` in exactly the same way, so the renderer has run against this
 /// in every release. `'unsafe-eval'` would buy nothing and is in neither policy.
 ///
-/// No `script-src` here, so scripts fall back to `default-src 'self'` — the
-/// same arrangement the shell ships, and the same thing
+/// **`script-src 'self' 'wasm-unsafe-eval'`, and the second word is the whole
+/// change.** On-device dictation runs TinyASR's WebAssembly engine, and a page
+/// under `default-src 'self'` alone refuses to compile any WebAssembly at all —
+/// measured, not assumed: the browser says `Refused to compile or instantiate
+/// WebAssembly module because 'unsafe-eval' is not an allowed source`.
+/// `'wasm-unsafe-eval'` is the narrow key for exactly that door: it lets a module
+/// from this origin compile, and it does **not** allow `eval`, `new Function`,
+/// inline script or a script from anywhere else, which `'unsafe-eval'` would.
+/// The shell ships the same directive. Scripts are otherwise still `'self'`
+/// only — the same arrangement the shell ships, and the same thing
 /// `shell-csp.test.ts`'s "does not let anything execute from off the machine"
 /// is about. **Nothing served from here may run inline script.** The
 /// administration site could not run without it — its static export hydrated
@@ -120,6 +128,7 @@ struct Renderer;
 /// policy that allowed it. That policy went with the site, and
 /// `nothing_may_run_inline_script` keeps it gone.
 const POLICY: &str = "default-src 'self'; \
+script-src 'self' 'wasm-unsafe-eval'; \
 style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
 font-src 'self' https://fonts.gstatic.com; \
 img-src 'self' data: blob: http: https:; \
@@ -911,19 +920,25 @@ mod tests {
     /// nonce, so it was served under a second policy that allowed them. The
     /// renderer has no inline script at all — its shell is `src=` references —
     /// and it is the surface with the controls that invite a person and change
-    /// a role, so the strict rule is the only rule: no `script-src`, which
-    /// leaves scripts to `default-src 'self'`.
+    /// a role, so the strict rule is the only rule: scripts from this origin
+    /// and nothing else. The one addition is `'wasm-unsafe-eval'`, which lets a
+    /// WebAssembly module from this origin compile (on-device dictation) and
+    /// allows no `eval`, no inline script and no script from off the machine.
     #[test]
     fn nothing_may_run_inline_script() {
-        assert_eq!(sources(POLICY, "script-src"), Vec::<String>::new());
+        assert_eq!(
+            sources(POLICY, "script-src"),
+            ["'self'", "'wasm-unsafe-eval'"]
+        );
         assert_eq!(sources(POLICY, "default-src"), ["'self'"]);
-        // Nor its two narrower spellings, which `sources` would not find:
+        // Nor its narrower spellings, which `sources` would not find:
         // `script-src-elem 'unsafe-inline'` is the same exception by another
-        // name.
+        // name. There must be none, so the one directive above is the whole of
+        // what may execute.
         assert!(
             !POLICY
                 .split(';')
-                .any(|d| d.trim().starts_with("script-src")),
+                .any(|d| d.trim().starts_with("script-src-")),
             "{POLICY}"
         );
     }

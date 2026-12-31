@@ -52,6 +52,7 @@ import {
   GitBranch,
   KeyRound,
   Layers,
+  Mic,
   Network,
   Puzzle,
   Server,
@@ -87,6 +88,7 @@ export const GLYPH: Record<string, LucideIcon> = {
   /* The same key the Vault draws on every row of its own page, so the way in
      and the thing it opens are marked alike. */
   vault: KeyRound,
+  "speech-to-text": Mic,
   server: Settings2,
 };
 

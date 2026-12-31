@@ -146,9 +146,9 @@ describe("the index, and what resolves", () => {
      left with it. Exact, for the same reason the destination count is: a pane
      appearing here is a row somebody can press, so one arriving without the
      argument being had should fail. */
-  test("is fifteen panes, each with a distinct name", () => {
-    expect(every).toHaveLength(15);
-    expect(new Set(every).size).toBe(15);
+  test("is sixteen panes, each with a distinct name", () => {
+    expect(every).toHaveLength(16);
+    expect(new Set(every).size).toBe(16);
     expect(every).toContain("vault");
     expect(every).not.toContain("trackers");
   });

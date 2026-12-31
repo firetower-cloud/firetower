@@ -1661,6 +1661,7 @@ export function StartComposer({
           blocked={voice.blocked}
           onDismiss={voice.dismiss}
           onConfigure={voice.configure}
+          local={voice.local}
         />
       )}
     </div>
