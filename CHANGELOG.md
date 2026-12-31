@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.98.2](https://github.com/firetower-cloud/firetower/compare/firetower-v0.98.1...firetower-v0.98.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **desktop:** the cloud sign-in page's divider, field and line under the heading ([#846](https://github.com/firetower-cloud/firetower/issues/846)) ([052e343](https://github.com/firetower-cloud/firetower/commit/052e34359de1d821ce1de5cc26b529280d58023c))
+* **server:** pin 0.98.1's migration to the release that carried it ([#844](https://github.com/firetower-cloud/firetower/issues/844)) ([53c1690](https://github.com/firetower-cloud/firetower/commit/53c1690ff787c93e1699afc7b6f92843732ecc1d))
+
 ## [0.98.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.98.0...firetower-v0.98.1) (2026-12-30)
 
 
