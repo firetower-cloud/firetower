@@ -75,6 +75,7 @@ const offer = (progress: number | null): LocalModel => ({
   status: progress === null ? "absent" : "downloading",
   progress,
   language: "English",
+  code: "en",
   languages: LANGUAGES,
   setLanguage: nothing,
   sizeMib: 30.7,
