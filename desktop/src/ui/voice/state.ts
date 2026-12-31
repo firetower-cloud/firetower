@@ -60,6 +60,8 @@ export type Blocked =
 
 /** What the composer is handed. */
 export type Dictating = {
+  /** The on-device model, when this build can offer it. */
+  local?: import("./local").LocalModel;
   state: Voice;
   blocked: Blocked | null;
   /** Press the microphone. Decides for itself whether it can start. */

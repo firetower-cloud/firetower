@@ -26,6 +26,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { setVoiceKey, voiceState, voiceTicket } from "~/api/voice";
+import { useLocalModel } from "./local";
 import { ApiError } from "~/client/http";
 import { listen, Refused, type Capture } from "./capture";
 import { close, open, reanchor, render, withDelta, withSegment, type Run } from "./splice";
@@ -367,7 +368,9 @@ export function useVoice({
     [box, setText],
   );
 
+  const local = useLocalModel();
   const real: Dictating = {
+    local: local.available ? local : undefined,
     state,
     blocked,
     start,

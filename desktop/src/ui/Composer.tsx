@@ -456,7 +456,7 @@ export function Composer({
         <AccountNotice onChoosePlans={() => setChoosing(true)} />
         {choosing && <PlanSelectionSheet session={session} onClose={() => setChoosing(false)} />}
         {voice.blocked && (
-          <VoiceDialog blocked={voice.blocked} onDismiss={voice.dismiss} onConfigure={voice.configure} />
+          <VoiceDialog blocked={voice.blocked} onDismiss={voice.dismiss} onConfigure={voice.configure} local={voice.local} />
         )}
         {adding && (
           <Pop anchor={adding} onClose={doneAdding} width={248} align="left">

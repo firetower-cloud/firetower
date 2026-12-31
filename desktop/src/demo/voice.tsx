@@ -20,6 +20,8 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Composer } from "~/ui/Composer";
 import { getSessionControlsQueryKey } from "~/api/generated/conversation/conversation";
+import { LANGUAGES } from "~/ui/voice/languages";
+import type { LocalModel } from "~/ui/voice/local";
 import { ForceVoice } from "~/ui/voice/useVoice";
 import type { Blocked, Dictating, Voice } from "~/ui/voice/state";
 import type { Conversation } from "~/api/conversation";
@@ -68,6 +70,19 @@ const conversation = {
 } as unknown as Conversation;
 
 const nothing = () => {};
+const offer = (progress: number | null): LocalModel => ({
+  available: true,
+  status: progress === null ? "absent" : "downloading",
+  progress,
+  language: "English",
+  languages: LANGUAGES,
+  setLanguage: nothing,
+  sizeMib: 30.7,
+  alsoCovers: ["Spanish", "Italian", "Portuguese"],
+  error: null,
+  download: nothing,
+  remove: nothing,
+});
 const base: Dictating = {
   state: { at: "idle" },
   blocked: null,
@@ -169,6 +184,24 @@ createRoot(document.getElementById("root")!).render(
           title="Server too old"
           note="What a self-updating app pointed at an un-updated control plane looks like. Said plainly, because it is nobody's mistake — and emphatically not reported as OpenAI refusing a key, which is what it used to say."
           voice={blocked({ why: "unsupported" })}
+        />
+
+        <State
+          title="Set up — choose (administrator)"
+          note="Proposed. Pressing the microphone with no key now offers the on-device model first: no key, no upload, one download per computer. The OpenAI key is one quiet step behind it."
+          voice={{ ...blocked({ why: "unconfigured", mayConfigure: true }), local: offer(null) }}
+        />
+
+        <State
+          title="Set up — choose (member)"
+          note="Proposed. Today a member hits a dead end here ('ask an administrator'). The on-device model is per computer, so a member can set it up without anybody's permission."
+          voice={{ ...blocked({ why: "unconfigured", mayConfigure: false }), local: offer(null) }}
+        />
+
+        <State
+          title="Set up — downloading"
+          note="Proposed. Progress in place; the size was stated before pressing. Closing the dialog does not cancel it."
+          voice={{ ...blocked({ why: "unconfigured", mayConfigure: false }), local: offer(0.42) }}
         />
 
         <State
