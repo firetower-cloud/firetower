@@ -126,13 +126,21 @@ function what(asked: Asked): string {
 /** Whether the window has been asked to hold still. */
 const unmoving = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-type Open = { onOpenDiff: () => void; onOpenFile: (path: string, keep?: boolean, line?: number) => void };
+/**
+ * The one thing a row in the transcript can open: a file, in a tab.
+ *
+ * **It used to be two.** `onOpenDiff` sat beside this and swung the right
+ * rail round to its Diff tab; every row that named a file called that one,
+ * and this one was for prose and for tool rows that had a path. The Diff tab
+ * is gone — see `Inspector.tsx` — so a changed file opens the file, which is
+ * the same gesture landing somewhere with room for it.
+ */
+type Open = { onOpenFile: (path: string, keep?: boolean, line?: number) => void };
 
 export function Chat({
   session,
   lead = null,
   branch,
-  onOpenDiff,
   onOpenFile,
   artifacts = [],
   onOpenArtifact,
@@ -713,9 +721,9 @@ export function Chat({
             {rows.map((row, i) => (
               <Fragment key={row.type === "item" ? row.item.id : row.id}>
                 {row.type === "item" ? (
-                  <Node item={row.item} items={items} tasks={conversation.tasks} onOpenDiff={onOpenDiff} onOpenFile={onOpenFile} />
+                  <Node item={row.item} items={items} tasks={conversation.tasks} onOpenFile={onOpenFile} />
                 ) : (
-                  <Group items={row.items} all={items} tasks={conversation.tasks} onOpenDiff={onOpenDiff} onOpenFile={onOpenFile} />
+                  <Group items={row.items} all={items} tasks={conversation.tasks} onOpenFile={onOpenFile} />
                 )}
                 {onOpenArtifact &&
                   (placed.at.get(i) ?? []).map((a) => (
@@ -877,7 +885,6 @@ function Node({
   item,
   items,
   tasks,
-  onOpenDiff,
   onOpenFile,
 }: { item: Item; items: Item[]; tasks: Task[] } & Open) {
   /* Read unconditionally: hooks cannot sit behind the branch below. */
@@ -969,10 +976,10 @@ function Node({
   if (item.kind === "Reasoning") return <Thought item={item} />;
   if (item.kind === "SkillUse") return <Reached item={item} />;
   if (item.kind === "Question") return <Answered item={item} />;
-  if (item.kind === "SubagentCall") return <Delegated item={item} items={items} tasks={tasks} onOpenDiff={onOpenDiff} onOpenFile={onOpenFile} />;
-  if (item.kind === "FileChange" && editFrom(item.input)) return <Edited item={item} onOpenDiff={onOpenDiff} />;
+  if (item.kind === "SubagentCall") return <Delegated item={item} items={items} tasks={tasks} onOpenFile={onOpenFile} />;
+  if (item.kind === "FileChange" && editFrom(item.input)) return <Edited item={item} onOpenFile={onOpenFile} />;
 
-  return <ToolRow item={item} onOpenDiff={onOpenDiff} onOpenFile={onOpenFile} />;
+  return <ToolRow item={item} onOpenFile={onOpenFile} />;
 }
 
 /**
@@ -1023,6 +1030,38 @@ const SessionContext = createContext<{
   ownerName: null,
   authored: false,
 });
+
+/**
+ * Open a path the agent wrote, once the workspace has said it is real.
+ *
+ * **Asked before the tab opens, not after.** `resolvePath` takes what the
+ * agent typed — an absolute path on the worker as often as a relative one —
+ * and answers with the workspace-relative path or nothing. Opening without
+ * asking is how a tool that worked on `/tmp/shot.png` got a tab that could
+ * only ever spend twenty seconds asking the worker for a file it is not
+ * allowed to reach. A sentence now beats a spinner then.
+ *
+ * **Three rows reach a file and they all did this themselves.** Prose with a
+ * path in it, a tool row, and — since the Diff tab went — an edit. Three
+ * copies of one sentence is three places for it to drift, and the third copy
+ * was the cue to write it once. Each caller still draws `notice` where its
+ * own row has room for it, because the sentence belongs to the row that was
+ * clicked rather than to the conversation.
+ */
+function useOpenPath(onOpenFile: Open["onOpenFile"]) {
+  const { session } = useContext(SessionContext);
+  const [notice, setNotice] = useState<string | null>(null);
+  const open = async (written: string, keep?: boolean, line?: number) => {
+    if (!session) return;
+    const real = await resolvePath(session, written);
+    if (real) onOpenFile(real, keep, line);
+    else {
+      setNotice(`${written} is not in this workspace.`);
+      setTimeout(() => setNotice(null), 2500);
+    }
+  };
+  return { open, notice };
+}
 
 /**
  * A person, short enough to sit over a message.
@@ -1099,7 +1138,7 @@ function Said({ item, onOpenFile }: { item: Item; onOpenFile: Open["onOpenFile"]
   const { notes, drop } = useContext(NotesContext);
   const mine = notes.filter((n) => n.item === item.id);
   const prose = useRef<HTMLDivElement>(null);
-  const { session } = useContext(SessionContext);
+  const { open: openPath, notice } = useOpenPath(onOpenFile);
   /* After every render, paths in the markdown become clickable — every
      render, because a re-render replaces the DOM the marks were put on, and
      marking is cheap: nodes already marked are skipped. The check that a path
@@ -1108,21 +1147,17 @@ function Said({ item, onOpenFile }: { item: Item; onOpenFile: Open["onOpenFile"]
   useEffect(() => {
     if (prose.current) markPaths(prose.current);
   });
-  const [notice, setNotice] = useState<string | null>(null);
   /* The markdown is rebuilt only when the text changes: a re-render of this
      turn for any other reason (a note kept, a notice) keeps the DOM, and with
      it the marks — and the element somebody is about to click. */
   const rendered = useMemo(() => <Markdown>{item.text}</Markdown>, [item.text]);
-  const onClick = async (e: React.MouseEvent) => {
+  const onClick = (e: React.MouseEvent) => {
     const hit = (e.target as HTMLElement).closest<HTMLElement>("[data-path]");
-    if (!hit || !session) return;
+    if (!hit) return;
     e.preventDefault();
-    const real = await resolvePath(session, hit.dataset.path ?? "");
-    if (real) onOpenFile(real, true, hit.dataset.line ? Number(hit.dataset.line) : undefined);
-    else {
-      setNotice(`${hit.dataset.path} is not in this workspace.`);
-      setTimeout(() => setNotice(null), 2500);
-    }
+    /* Kept, not previewed: a path somebody picked out of a sentence is a
+       file they went looking for. */
+    void openPath(hit.dataset.path ?? "", true, hit.dataset.line ? Number(hit.dataset.line) : undefined);
   };
   return (
     <li className="group/turn">
@@ -1157,7 +1192,7 @@ function Said({ item, onOpenFile }: { item: Item; onOpenFile: Open["onOpenFile"]
  * carries the count instead, so a broken command is named without the group
  * opening itself under somebody who was reading.
  */
-function Group({ items, all, tasks, onOpenDiff, onOpenFile }: { items: Item[]; all: Item[]; tasks: Task[] } & Open) {
+function Group({ items, all, tasks, onOpenFile }: { items: Item[]; all: Item[]; tasks: Task[] } & Open) {
   const [open, setOpen] = useState(false);
   const sum = summarise(items);
   return (
@@ -1171,7 +1206,7 @@ function Group({ items, all, tasks, onOpenDiff, onOpenFile }: { items: Item[]; a
       {open && (
         <ol className="mt-1 space-y-1">
           {items.map((item) => (
-            <Node key={item.id} item={item} items={all} tasks={tasks} onOpenDiff={onOpenDiff} onOpenFile={onOpenFile} />
+            <Node key={item.id} item={item} items={all} tasks={tasks} onOpenFile={onOpenFile} />
           ))}
         </ol>
       )}
@@ -1281,32 +1316,16 @@ function Thought({ item }: { item: Item }) {
   );
 }
 
-function ToolRow({ item, onOpenDiff, onOpenFile }: { item: Item } & Open) {
+function ToolRow({ item, onOpenFile }: { item: Item } & Open) {
   const [open, setOpen] = useState(false);
-  const { session } = useContext(SessionContext);
-  const [notice, setNotice] = useState<string | null>(null);
+  /* A preview, the way a tool row has always opened one: an agent writes
+     dozens of these in a turn and a kept tab each would bury the
+     conversation. The tab's own *Keep* promotes one. */
+  const { open: openPath, notice } = useOpenPath(onOpenFile);
   const failed = item.status === "Failed";
   const Glyph = GLYPH[item.kind] ?? Terminal;
   const line = said(item);
   const path = /\.[a-z0-9]+$/i.test(line) && !line.includes(" ") ? line : null;
-
-  /* Asked before the tab opens, the way a path in the prose already is.
-     Without it, anything ending in a dot and some letters became a tab — and
-     a tool that worked on `/tmp/shot.png` opened a tab that could only ever
-     spend twenty seconds asking the worker for a file it is not allowed to
-     reach. A sentence now beats a spinner then. */
-  const follow = async () => {
-    if (!path || !session) return;
-    const real = await resolvePath(session, path);
-    /* Still a preview, the way a tool row has always opened one — the check
-       added here is about whether it opens at all, not about how long it
-       stays. */
-    if (real) onOpenFile(real);
-    else {
-      setNotice(`${path} is not in this workspace.`);
-      setTimeout(() => setNotice(null), 2500);
-    }
-  };
 
   return (
     <li className="ml-px border-l border-line pl-4">
@@ -1314,9 +1333,14 @@ function ToolRow({ item, onOpenDiff, onOpenFile }: { item: Item } & Open) {
         <Icon of={Glyph} size={14} className={failed ? "text-brick" : "text-mute"} />
         <button onClick={() => setOpen(!open)} className="shrink-0 text-dim hover:text-bone">{DID[item.kind] ?? "used"}</button>
         <button
+          /* **A `FileChange` used to swing the rail round to the Diff tab
+             from here**, whatever its arguments said. It is a path like any
+             other now: the ones the edit card can read are drawn by `Edited`
+             above and never reach this row, and what is left is a delete or
+             a tool whose arguments we have not learnt — so it opens the file
+             if `said` found a path in it and folds open if it did not. */
           onClick={() => {
-            if (item.kind === "FileChange") onOpenDiff();
-            else if (path) void follow();
+            if (path) void openPath(path);
             else setOpen(!open);
           }}
           className={`min-w-0 flex-1 truncate text-left ${failed ? "text-brick" : path ? "text-mute underline decoration-line underline-offset-2 hover:text-dim" : "text-mute"}`}
@@ -1348,9 +1372,22 @@ function ToolRow({ item, onOpenDiff, onOpenFile }: { item: Item } & Open) {
   );
 }
 
-/** An edit shows what it did rather than saying that it did something. */
-function Edited({ item, onOpenDiff }: { item: Item; onOpenDiff: () => void }) {
+/**
+ * An edit shows what it did rather than saying that it did something.
+ *
+ * **The path opens the file.** It used to open the Diff tab, which drew the
+ * branch's whole patch in the 344px rail with this file somewhere in it — a
+ * second, narrower place to read what the rows either side of this one were
+ * already saying. The file itself has the room, and its gutter marks the
+ * session's own edits, so the thing you clicked a filename to see is what
+ * comes up.
+ *
+ * A preview rather than a kept tab, as `ToolRow` opens one: these come a
+ * dozen to a turn.
+ */
+function Edited({ item, onOpenFile }: { item: Item } & Open) {
   const [open, setOpen] = useState(false);
+  const { open: openPath, notice } = useOpenPath(onOpenFile);
   const edit = editFrom(item.input)!;
   const failed = item.status === "Failed";
   const removed = (edit.removed ?? "").split("\n");
@@ -1361,9 +1398,10 @@ function Edited({ item, onOpenDiff }: { item: Item; onOpenDiff: () => void }) {
       <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5 font-mono text-code">
         <Icon of={Pencil} size={14} className={failed ? "text-brick" : "text-mute"} />
         <button onClick={() => setOpen(!open)} className="shrink-0 text-dim hover:text-bone">changed</button>
-        <button onClick={onOpenDiff} className={`min-w-0 flex-1 truncate text-left underline decoration-line underline-offset-2 ${failed ? "text-brick" : "text-mute hover:text-dim"}`}>{edit.path}</button>
+        <button onClick={() => void openPath(edit.path)} className={`min-w-0 flex-1 truncate text-left underline decoration-line underline-offset-2 ${failed ? "text-brick" : "text-mute hover:text-dim"}`}>{edit.path}</button>
         <span className="shrink-0 text-micro"><span className="text-sage">+{edit.added ? added.length : 0}</span> <span className="text-brick">−{edit.removed ? removed.length : 0}</span></span>
       </div>
+      {notice && <p className="px-2 pb-1 text-meta text-mute">{notice}</p>}
       {open && (
         <div className="scroll-slim mb-1 max-h-80 overflow-auto rounded-md border border-line-soft bg-ground/50 font-mono text-code">
           {edit.removed && removed.map((l, i) => <div key={`r${i}`} className="flex gap-2 bg-brick-tint px-3 py-px text-brick"><span className="w-3 select-none opacity-60">−</span><span className="whitespace-pre">{l}</span></div>)}
@@ -1379,7 +1417,7 @@ function Edited({ item, onOpenDiff }: { item: Item; onOpenDiff: () => void }) {
  * main one, several voices narrate over each other and it reads as though the
  * agent you are talking to did all of it.
  */
-function Delegated({ item, items, tasks, onOpenDiff, onOpenFile }: { item: Item; items: Item[]; tasks: Task[] } & Open) {
+function Delegated({ item, items, tasks, onOpenFile }: { item: Item; items: Item[]; tasks: Task[] } & Open) {
   const [open, setOpen] = useState(false);
   const task = tasks.find((t) => t.item === item.id);
   const mine = task ? delegated(items, task.id) : [];
@@ -1403,9 +1441,9 @@ function Delegated({ item, items, tasks, onOpenDiff, onOpenFile }: { item: Item;
             <ol className="space-y-1">
               {rows.map((row) =>
                 row.type === "item" ? (
-                  <Node key={row.item.id} item={row.item} items={items} tasks={tasks} onOpenDiff={onOpenDiff} onOpenFile={onOpenFile} />
+                  <Node key={row.item.id} item={row.item} items={items} tasks={tasks} onOpenFile={onOpenFile} />
                 ) : (
-                  <Group key={row.id} items={row.items} all={items} tasks={tasks} onOpenDiff={onOpenDiff} onOpenFile={onOpenFile} />
+                  <Group key={row.id} items={row.items} all={items} tasks={tasks} onOpenFile={onOpenFile} />
                 ),
               )}
             </ol>

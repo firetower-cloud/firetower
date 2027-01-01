@@ -29,7 +29,7 @@ it was mandatory in two forms and nowhere else.
 | `Session::repo`, `::branch`, `::base` | set | `None` |
 | `workspace_repos` rows | one per checkout | none |
 | Commit, push, pull request | yes | refused, saying why |
-| Diff | the branch against its base | empty |
+| Changed files | the Files panel marks each one added or modified, off `session_diff` | nothing to mark |
 | Rail | filed under its repository | filed under *no repository* |
 | Environment | the repository's variables | none — see below |
 | How work leaves | `git push` | a download |
@@ -37,6 +37,14 @@ it was mandatory in two forms and nowhere else.
 `Step::plan` decides the first row of that table, and it is decided when the
 session is created so the screen has the shape of the work before the worker
 has said anything.
+
+The *Changed files* row read **Diff** until the rail had a Diff tab, which was
+drawn only where there was a repository — with no checkout it could only ever
+say nothing. The tab has since been removed outright, at the user's request.
+`session_diff` is unchanged and still answers the same question; what reads it
+is the Files panel's marks and an open file's gutter. So the row is still a
+difference between a bare workspace and one with a repository, and no longer a
+tab that appears and disappears.
 
 ## How work leaves one
 

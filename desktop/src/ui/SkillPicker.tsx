@@ -1,9 +1,10 @@
 /**
  * Choosing what a session's agent reads.
  *
- * **One surface, and it is not the inspector.** Diff, Files and Commit all
- * answer *what has this agent done to my repository*; a skill selection is not
- * that, and a fourth tab beside them said it was. It opens from the composer,
+ * **One surface, and it is not the inspector.** The inspector's tabs answer
+ * *what has this agent done to my repository* — Files and Commit now, and Diff
+ * as well when this was decided; a skill selection is not that, and a tab
+ * beside them said it was. It opens from the composer,
  * next to the model and the mode — the other two things that decide how the
  * next turn is answered.
  *

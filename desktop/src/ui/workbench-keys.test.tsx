@@ -78,7 +78,7 @@ vi.mock("~/bridge", () => shell);
  *
  * Each one reports the state the keyboard moves and nothing else. The
  * question here is which state a chord lands on, and mounting xterm, a
- * conversation and a diff viewer to ask it would be mounting most of the
+ * conversation and a file tree to ask it would be mounting most of the
  * application to read two booleans and a string.
  */
 vi.mock("~/ui/Inspector", () => ({
@@ -317,17 +317,39 @@ describe("the workbench keyboard, once the effect has run", () => {
   });
 
   /**
-   * ⌃1–⌃3, the inspector's own tabs, on the pane's modifier.
+   * The inspector's own tabs, on the pane's modifier.
    *
    * In the same file as the chords above because they go through the same
    * listener and were broken by the same binding — the pure table beside
    * `workbenchKey` says nothing about whether anything calls it.
+   *
+   * ⌃1 used to open here and is now the case below; ⌃3 has `mayAct` on it and
+   * is asserted further down, on both answers.
    */
   it("switches the rail's tab on the pane chords", async () => {
     const w = await mount();
-    await w.press(CTRL("1"));
-    expect(w.rail()).toBe("diff");
     await w.press(CTRL("2"));
+    expect(w.rail()).toBe("files");
+    expect(w.thrown()).toEqual([]);
+  });
+
+  /**
+   * **⌃1 is a gap, and nothing has moved into it.**
+   *
+   * It was the Diff tab, which is gone. Files stayed on ⌃2 rather than
+   * sliding up — a shortcut that quietly starts meaning something else is
+   * worse than one that has stopped meaning anything — so the assertion is
+   * that the key does *nothing*, which is a decision and not an oversight.
+   *
+   * Pressed from Files rather than from the opening tab, so "nothing
+   * happened" cannot be read off a rail that was never moved in the first
+   * place: if ⌃1 reached anything at all this would be sitting on it.
+   */
+  it("leaves ⌃1 unbound, and does not slide the others up into it", async () => {
+    const w = await mount();
+    await w.press(CTRL("2"));
+    expect(w.rail()).toBe("files");
+    await w.press(CTRL("1"));
     expect(w.rail()).toBe("files");
     expect(w.thrown()).toEqual([]);
   });
@@ -425,7 +447,7 @@ describe("the workbench keyboard, once the effect has run", () => {
   });
 
   /**
-   * **What the cloud actually sees, which is ⌃1–⌃3 and nothing else.**
+   * **What the cloud actually sees, which is ⌃2–⌃3 and nothing else.**
    *
    * `bridge.native` is false in a browser, and `workbenchKey` returns null
    * for every window chord before it looks at the key — so ⌘J, ⌘\ and ⌘W
@@ -452,9 +474,11 @@ describe("the workbench keyboard, once the effect has run", () => {
     expect(w.tabs()).toEqual(["Conversation", "lib.rs"]);
 
     /* The control: the pane's own chords are decided before `installed` is
-       read, so they are live on every surface. */
-    await w.press(CTRL("1"));
-    expect(w.rail()).toBe("diff");
+       read, so they are live on every surface. ⌃2 because ⌃1 is unbound —
+       this has to be a chord that lands somewhere, or the browser leg proves
+       nothing. */
+    await w.press(CTRL("2"));
+    expect(w.rail()).toBe("files");
     expect(w.thrown()).toEqual([]);
   });
 

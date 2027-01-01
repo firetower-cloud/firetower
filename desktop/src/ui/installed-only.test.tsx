@@ -1050,14 +1050,19 @@ describe("the shortcuts, where they are listened for", () => {
     expect(railKey(chord("z"), where(true))).toBeNull();
   });
 
-  it("the workbench keeps ⌃1–⌃3 in both clients and loses ⌘\\ ⌘J ⌘W in a browser", async () => {
+  it("the workbench keeps ⌃2–⌃3 in both clients and loses ⌘\\ ⌘J ⌘W in a browser", async () => {
     const { workbenchKey } = await import("~/ui/Workbench");
     const at = (installed: boolean) => ({ installed, inTerminal: false, mayAct: true });
     /* **The local modifier is not what was being argued about.** No browser
        claims Ctrl with a digit on a Mac, so the inspector's tabs are as real
-       on a served page as in the window. */
+       on a served page as in the window.
+
+       ⌃1 is in the loop as `null` rather than dropped from it: it was the
+       Diff tab, it is deliberately unbound now, and a key that is refused
+       everywhere is a claim this file is exactly the place for — the
+       question it asks of every other chord is which surfaces it works on. */
     for (const installed of [true, false]) {
-      expect(workbenchKey(local("1"), at(installed))).toEqual({ at: "side", side: "diff" });
+      expect(workbenchKey(local("1"), at(installed))).toBeNull();
       expect(workbenchKey(local("2"), at(installed))).toEqual({ at: "side", side: "files" });
       expect(workbenchKey(local("3"), at(installed))).toEqual({ at: "side", side: "ship" });
     }

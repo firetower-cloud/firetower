@@ -257,14 +257,13 @@ export const SHOTS = [
      could reach the state, so the mark was never photographed. */
   { id: "in-a-workspace__the-team-a-child-failed", scene: "team-failed", go: (p) => at(p, "/sessions/s_1", 2200) },
   { id: "in-a-workspace__a-file", go: (p) => openFile(p, { keep: true }) },
-  {
-    id: "in-a-workspace__a-diff",
-    go: async (p) => {
-      await at(p, "/sessions/s_1", 1800);
-      await inspectorTab(p, "Diff");
-      await pause(p, 1200);
-    },
-  },
+  /* **`in-a-workspace__a-diff` was here and the screen is gone**, so there is
+     nothing for the harness to drive to. Not a `skip`: that is for a state
+     this build has and cannot be reached, and the index calls those "not
+     reachable yet", which would be a promise. The drawing still draws a diff
+     panel in the rail, so this is now a difference from the drawing rather
+     than a gap in the harness — recorded as one in
+     `docs/redesign-reconciliation.md`, under *In a workspace*. */
   {
     id: "in-a-workspace__preview",
     go: async (p) => {

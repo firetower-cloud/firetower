@@ -56,7 +56,7 @@ const RAIL_DEFAULT = 368;
 const TERM_MIN = 120;
 const TERM_DEFAULT = 256;
 
-type Side = "diff" | "files" | "ship" | "overview";
+type Side = "files" | "ship" | "overview";
 
 /**
  * What a keystroke means inside a workspace, or nothing.
@@ -69,7 +69,7 @@ type Side = "diff" | "files" | "ship" | "overview";
  * branches that used to do it themselves.
  *
  * **The two modifiers are the whole shape of this, and only one of them
- * goes.** `⌃1`–`⌃3` are the inspector's tabs on the *local* modifier, which
+ * goes.** `⌃2`–`⌃3` are the inspector's tabs on the *local* modifier, which
  * `platform.ts` keeps deliberately apart from the window's — and they are
  * untouched on a served page, because no browser claims Ctrl with a digit on
  * a Mac or Alt with one anywhere else, and they were never part of what was
@@ -98,8 +98,15 @@ export function workbenchKey(
   /* The inspector's tabs, on the *local* modifier. They were ⌘1–⌘3 until the
      rail took the global number row for its six destinations: a destination
      is global, a panel tab is local to one workspace, and the modifier is
-     what says which. */
-  const to: Record<string, Side> = { "1": "diff", "2": "files", "3": "ship" };
+     what says which.
+
+     **⌃1 is a gap, and deliberately so.** It was the Diff tab, which the user
+     asked for and which is gone. Files stays on ⌃2 and Ship on ⌃3 rather than
+     sliding up one: ⌃2 is in somebody's fingers, and a shortcut that silently
+     means something else is worse than one that has stopped meaning anything.
+     Same argument as ⌘P below. Renumbering is the user's call, not this
+     file's. */
+  const to: Record<string, Side> = { "2": "files", "3": "ship" };
   if (isLocalMod(e) && to[e.key] && !where.inTerminal) {
     // The Commit panel is not a viewer's; neither is the shortcut to it.
     if (to[e.key] === "ship" && !where.mayAct) return null;
@@ -912,10 +919,6 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
               onOpenFile={openFile}
               artifacts={artifacts.data ?? []}
               onOpenArtifact={openArtifact}
-              onOpenDiff={() => {
-                setSide("diff");
-                setOpen(true);
-              }}
             />
           ) : "port" in (tabs.find((t) => t.id === active) ?? {}) ||
             "artifactId" in (tabs.find((t) => t.id === active) ?? {}) ? null : isImage((tabs.find((t) => t.id === active) as { path: string }).path) ? (

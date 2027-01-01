@@ -1,26 +1,37 @@
 /**
- * The right rail: what changed, what's in there, and shipping it.
+ * The right rail: what's in there, and shipping it.
  *
- * Three tabs rather than three panes, because they are three answers to the
- * same question — what has this agent actually done to my repository — and you
- * want one of them at a time while you read the conversation beside it.
+ * Tabs rather than panes, because they are answers to the same question —
+ * what has this agent actually done to my repository — and you want one of
+ * them at a time while you read the conversation beside it.
+ *
+ * **There was a Diff tab here and the user asked for it to go.** It drew the
+ * branch's whole patch in 344px beside a conversation that was already saying
+ * what changed, file by file, in the rows the agent writes as it works — so it
+ * was a second, narrower place to read the same thing. A changed file in the
+ * transcript opens *the file* in a tab now, where there is room for it, and
+ * the gutter there marks the session's own edits. The keeping-a-note control
+ * that lived on a diff row went with it; noting a line of a file is
+ * `Annotate.tsx`, which is the other half of the same gesture and was always
+ * the one with the room.
+ *
+ * `session_diff` is untouched and so is `useDiff`: the tree below reads it for
+ * the added/modified marks and `FileTab` reads it for the gutter. Only the
+ * panel that drew patches is gone.
  *
  * On a connected server every tab reads the worker: the tree one directory at
- * a time off `list_files`, the diff off `session_diff`, the commit off
+ * a time off `list_files`, its change marks off `session_diff`, the commit off
  * `session_work`.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, FileCode2, FileDiff, FolderDown, FolderTree, Loader2, MessageSquarePlus, PanelRightClose, Ship as ShipIcon, TriangleAlert } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, FolderDown, FolderTree, Loader2, PanelRightClose, Ship as ShipIcon } from "lucide-react";
 import { useListFiles } from "~/api/generated/sessions/sessions";
 import type { Artifact, FileEntry, Session } from "~/api/generated/model";
 import type { Member } from "~/ui/team-tree";
 import { OverviewTab, OverviewIcon } from "~/ui/OverviewTab";
 import type { Unpublished } from "~/ui/artifacts/publishing";
-import { sendTurn } from "~/api/generated/sessions/sessions";
-import { asMessage } from "~/api/notes";
 import { useDiff } from "~/data";
-import { fromPatch } from "~/patch";
 import { why } from "~/data";
 import { Ship } from "~/ui/Ship";
 import { FileGlyph } from "~/ui/FileGlyph";
@@ -31,7 +42,6 @@ import { Note } from "~/ui/config/bits";
 
 const TABS = [
   { id: "overview", label: "Overview", icon: OverviewIcon },
-  { id: "diff", label: "Diff", icon: FileDiff },
   { id: "files", label: "Files", icon: FolderTree },
   /* **Ship**, which is what the drawing calls it and what the panel does:
      commit, push, open a pull request. "Commit" names the first of three. */
@@ -43,14 +53,16 @@ export type TabId = (typeof TABS)[number]["id"];
 /**
  * Which tabs this workspace has.
  *
- * **Diff and Commit are about a repository, not about the workspace.** With
- * nothing checked out the diff is empty by construction and the server refuses
- * a commit outright, so both are panels that can only ever say nothing — drawn
- * beside the one tab that has the work in it. A bare agent is left with Files,
- * which is the whole of what it has.
+ * **Commit is about a repository, not about the workspace.** With nothing
+ * checked out the server refuses a commit outright, so it is a panel that can
+ * only ever say nothing — drawn beside the one tab that has the work in it. A
+ * bare agent is left with Files, which is the whole of what it has.
  *
- * Both come back the moment a repository is checked in, because this reads the
+ * It comes back the moment a repository is checked in, because this reads the
  * checkouts and those arrive with the session the list is already polling.
+ *
+ * Diff was gated the same way and for the same reason, until the tab itself
+ * went; the header says where its job moved.
  *
  * `ship` additionally wants `mayAct`: committing goes out under the session
  * owner's git identity, so it is the owner's and not the workspace's.
@@ -62,7 +74,6 @@ export type TabId = (typeof TABS)[number]["id"];
  */
 export function tabsFor(hasRepo: boolean, mayAct: boolean): typeof TABS[number][] {
   return TABS.filter((t) => {
-    if (t.id === "diff") return hasRepo;
     if (t.id === "ship") return hasRepo && mayAct;
     return true;
   });
@@ -119,33 +130,32 @@ export function Inspector({
   /* Committing, pushing a branch and opening a pull request all go out under
      the *session owner's* git identity, so they are the owner's and not the
      workspace's — `maySpeak`, not `mayWrite`. Somebody with writer here has
-     their own agent to push from. The diff and the file tree are what watching
-     the work means; this tab is not part of it. */
+     their own agent to push from. The file tree is what watching the work
+     means; this tab is not part of it. */
   const mayAct = session.maySpeak !== false;
-  /* **Nothing checked out, so there is nothing to diff and nothing to commit.**
-     Both tabs are about a repository rather than about the workspace: the diff
-     of no checkouts is empty by construction, and the server refuses a commit
-     on a bare agent outright. Drawn anyway they are two panels that can only
-     ever say nothing, next to the one tab that has the work in it.
+  /* **Nothing checked out, so there is nothing to commit.** The tab is about a
+     repository rather than about the workspace: the server refuses a commit on
+     a bare agent outright. Drawn anyway it is a panel that can only ever say
+     nothing, next to the one tab that has the work in it.
 
      Read off `checkouts` rather than `repo`, because that is what the rest of
      this panel acts on — and it is what comes back when a repository is
-     checked in later, which is why the tabs reappear on their own. */
+     checked in later, which is why the tab reappears on its own. */
   const hasRepo = (session.checkouts ?? []).length > 0;
   const tabs = useMemo(() => tabsFor(hasRepo, mayAct), [hasRepo, mayAct]);
   const shown: TabId = shownTab(tabs, tab);
 
-  const diff = useDiff(session);
-  /* Names only: the tree marks each file added or modified and reads nothing
-     else, and this was pulling every byte of every patch to do it. */
+  /* **Names only, and the only diff this panel reads now.** The tree marks
+     each file added or modified and reads nothing else — a few hundred bytes
+     on an eight-second poll where whole patches were megabytes, and the worker
+     never runs `git diff` at all.
+
+     The second call that used to sit above this one was the Diff tab's, the
+     full `since=Base` patch set. It went with the tab. Deleting *this* one
+     instead is the quiet way to break the Files tab — the tree still draws
+     and every row still opens, it just stops saying where the work is — so
+     `files-tab-marks.test.tsx` holds the marks to it. */
   const pending = useDiff(session, "Head", true);
-  /* The patch is carried, not read. Turning one into rows costs about what it
-     is long, and only the open file's rows are drawn — so `Hunks` does it for
-     that one file and nothing does it for the other forty. */
-  const files: Changed[] = useMemo(
-    () => diff.data.map((d) => ({ path: d.path, at: d.at, added: d.added, removed: d.removed, patch: d.patch, fresh: d.fresh, truncated: d.truncated })),
-    [diff.data],
-  );
   /* The tree marks what is not committed yet — the editor's sense of "changed". */
   const changed = useMemo(() => new Map(pending.data.map((d) => [d.at, d.fresh === true])), [pending.data]);
   /**
@@ -166,21 +176,17 @@ export function Inspector({
     () => pending.data.map((d) => ({ path: d.path, at: d.at, added: d.added, removed: d.removed, patch: d.patch, fresh: d.fresh, truncated: d.truncated })),
     [pending.data],
   );
-  /* The pane that scrolls. The diff draws only the rows in it, so the list
-     inside has to be able to ask where it has got to. */
-  const scroller = useRef<HTMLDivElement>(null);
 
   return (
     /* A full-height column of its own, on the desk's colour — `min-h-0`
        because `.insp → .iscroll` is one of the chains that needs it. */
     <aside style={{ width: width ?? 344 }} className="flex min-h-0 shrink-0 flex-col bg-ground">
-      {/* **Plain text with an underline**, not four boxed chips with an icon
-          each. The index of a panel should not compete with the panel. */}
+      {/* **Plain text with an underline**, not boxed chips with an icon each.
+          The index of a panel should not compete with the panel. */}
       <div className="itabs" role="tablist">
         {tabs.map((t) => (
           <button key={t.id} role="tab" aria-selected={shown === t.id} onClick={() => onTab(t.id)} className="itab">
             {t.label}
-            {t.id === "diff" && files.length > 0 && <span className="ml-1.5 text-meta text-mute tabular-nums">{files.length}</span>}
             {shown === t.id && <span className="ul" />}
           </button>
         ))}
@@ -189,8 +195,7 @@ export function Inspector({
         </span>
       </div>
 
-      <div ref={scroller} className="scroll-slim min-h-0 flex-1 overflow-y-auto">
-        {shown === "diff" && <DiffList session={session} files={files} loading={diff.loading} error={diff.error} onOpenFile={onOpenFile} scroller={scroller} />}
+      <div className="scroll-slim min-h-0 flex-1 overflow-y-auto">
         {shown === "files" && <LiveTree sessionId={session.id} changed={changed} onOpenFile={onOpenFile} />}
         {shown === "ship" && <Ship session={session} branch={branch} files={uncommitted} />}
         {shown === "overview" && <OverviewTab session={session} lead={lead} team={team} artifacts={artifacts} publishing={publishing} onOpenArtifact={onOpenArtifact ?? (() => {})} />}
@@ -199,254 +204,10 @@ export function Inspector({
   );
 }
 
-/* ── Diff ──────────────────────────────────────────────────────────────── */
+/* ── What changed ──────────────────────────────────────────────────────── */
 
 /** `path` as the server names it (what the ship flow sends back); `at` where the file sits in the workspace tree. */
 export type Changed = { path: string; at: string; added: number; removed: number; patch: string; fresh?: boolean; truncated?: boolean };
-
-/** A note being written against one line of one file. */
-type Note = { id: string; path: string; quote: string; text: string };
-
-function DiffList({
-  session,
-  files,
-  loading,
-  error,
-  onOpenFile,
-  scroller,
-}: {
-  session: Session;
-  files: Changed[];
-  loading: boolean;
-  error: string | null;
-  onOpenFile: (p: string, keep?: boolean) => void;
-  scroller: React.RefObject<HTMLDivElement | null>;
-}) {
-  const [open, setOpen] = useState<string | null>(null);
-  const [note, setNote] = useState<Note | null>(null);
-
-  const send = useMutation({
-    mutationFn: (n: Note) =>
-      sendTurn(session.id, {
-        text: `On \`${n.path}\`:\n\n${asMessage([{ id: n.id, item: n.path, quote: n.quote, note: n.text } as never])}`,
-        images: [],
-      }),
-    onSuccess: () => setNote(null),
-  });
-
-  /* **A `Note`, at panel width.** This was right about being small and had
-     one line too many: a line and a hint, where the hint said what the line
-     already implied. The glyph is the tab's own, so the note reads as
-     belonging to the diff rather than to the window. */
-  if (loading) return <Note icon={FileDiff}>Reading the diff…</Note>;
-  if (error) return <Note icon={TriangleAlert}>{error}</Note>;
-  if (files.length === 0) return <Note icon={FileDiff}>Nothing changed yet.</Note>;
-
-  const first = open ?? files[0].path;
-
-  return (
-    <div className="py-1">
-      {files.map((d) => {
-        const on = first === d.path;
-        return (
-          <div key={d.path}>
-            <button onClick={() => setOpen(on ? "" : d.path)} className="group/file flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-raise/60">
-              <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-mute transition-transform duration-150 ${on ? "rotate-90" : ""}`} strokeWidth={1.75} />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5 truncate font-mono text-ui text-bone"><FileGlyph name={d.path.split("/").pop() ?? d.path} />{d.path.split("/").pop()}</span>
-                <span className="block truncate font-mono text-micro text-mute">{d.path.split("/").slice(0, -1).join("/")}</span>
-              </span>
-              <span className="shrink-0 font-mono text-micro"><span className="text-sage">+{d.added}</span> <span className="text-brick">−{d.removed}</span></span>
-              <span role="button" tabIndex={0} title="Open the whole file" onClick={(e) => { e.stopPropagation(); onOpenFile(d.at, true); }} className="grid h-5 w-5 shrink-0 place-items-center rounded text-mute opacity-0 transition-opacity group-hover/file:opacity-100 hover:bg-overlay hover:text-bone">
-                <FileCode2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-              </span>
-            </button>
-
-            {on && (
-              <Hunks
-                path={d.path}
-                patch={d.patch}
-                truncated={d.truncated === true}
-                at={d.at}
-                onOpenFile={onOpenFile}
-                scroller={scroller}
-                note={note?.path === d.path ? note : null}
-                onNote={setNote}
-                onSend={(n) => send.mutate(n)}
-                sending={send.isPending}
-                failure={send.error ? why(send.error) : null}
-              />
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-/**
- * A row's height, in pixels, fixed rather than measured.
- *
- * Every row is one line of `whitespace-pre` that never wraps, so they are all
- * the same height anyway — saying so in one number means the window is
- * arithmetic, with no per-row measuring and no drift between what the spacers
- * reserve and what the rows take. 21px of line box inside 1px of padding
- * either side, which is what `text-code` was drawing before.
- */
-const ROW = 23;
-
-/** Rows drawn beyond the pane, above and below. */
-const OVERSCAN = 24;
-
-/**
- * One file's hunks, drawing only the rows the pane can show.
- *
- * A day's work on one file is thousands of lines, and drawing all of them was
- * what made this pane expensive: a hundred and twenty thousand nodes, a hundred
- * and seventy megabytes, and a third of a second of frozen main thread every
- * time the poll came back while the agent was still editing — which is exactly
- * when you have this open. Rows above and below the pane are two spacer divs.
- *
- * The note card is in the flow, so the rows below it are pushed down by about a
- * card's height and the arithmetic is that much wrong for them. `OVERSCAN` is
- * far more than a card is tall, so the error never reaches an edge.
- */
-function Hunks({
-  path,
-  patch,
-  truncated,
-  at,
-  onOpenFile,
-  scroller,
-  note,
-  onNote,
-  onSend,
-  sending,
-  failure,
-}: {
-  path: string;
-  patch: string;
-  /** The server cut this one for length; what is here is the start of it. */
-  truncated: boolean;
-  at: string;
-  onOpenFile: (p: string, keep?: boolean) => void;
-  scroller: React.RefObject<HTMLDivElement | null>;
-  note: Note | null;
-  onNote: (n: Note | null) => void;
-  onSend: (n: Note) => void;
-  sending: boolean;
-  failure: string | null;
-}) {
-  /* Read here, for this file only. The sheet carries patches; this is the one
-     place that turns one into rows. */
-  const lines = useMemo(() => fromPatch(patch), [patch]);
-  /* Held so the pane does not change width as the window moves over it: the
-     widest line decides how far the diff scrolls sideways, and with only some
-     of the rows drawn that would otherwise be the widest line *in view*. Each
-     character is one `ch` in a monospace face; the rest is the row's gutter. */
-  const widest = useMemo(() => lines.reduce((n, [, text]) => Math.max(n, text.length), 0), [lines]);
-
-  const box = useRef<HTMLDivElement>(null);
-  const [[from, to], setSeen] = useState<[number, number]>([0, OVERSCAN * 2]);
-  /* One control for the pane rather than one per row. Drawn into whichever row
-     the pointer is over, which is where it has always appeared — the thirteen
-     thousand that were in the document waiting to be hovered were more than
-     half of everything in it. */
-  const [hover, setHover] = useState<number | null>(null);
-
-  useLayoutEffect(() => {
-    const pane = scroller.current;
-    const node = box.current;
-    if (!pane || !node) return;
-    const fit = () => {
-      /* How much of this block is above the top of the pane. Measured against
-         the pane rather than from `scrollTop`, so the file rows and the other
-         files' headers above it do not have to be accounted for. */
-      const above = Math.max(0, pane.getBoundingClientRect().top - node.getBoundingClientRect().top);
-      const first = Math.max(0, Math.floor(above / ROW) - OVERSCAN);
-      const last = Math.min(lines.length, Math.ceil((above + pane.clientHeight) / ROW) + OVERSCAN);
-      setSeen((held) => (held[0] === first && held[1] === last ? held : [first, last]));
-    };
-    fit();
-    pane.addEventListener("scroll", fit, { passive: true });
-    /* The pane is resizable by its edge, and the window it is in resizes. */
-    const watch = new ResizeObserver(fit);
-    watch.observe(pane);
-    return () => {
-      pane.removeEventListener("scroll", fit);
-      watch.disconnect();
-    };
-  }, [scroller, lines.length]);
-
-  return (
-    <>
-      <div
-        ref={box}
-        onMouseOver={(e) => {
-          const row = (e.target as HTMLElement).closest<HTMLElement>("[data-row]");
-          setHover(row ? Number(row.dataset.row) : null);
-        }}
-        onMouseLeave={() => setHover(null)}
-        /* `contain-layout` so that measuring something else on the page — the
-           composer sizing itself to its text on every keystroke — cannot be
-           made to lay these rows out again. */
-        className="scroll-slim contain-layout overflow-x-auto border-y border-line-soft bg-ground/50 font-mono text-code"
-      >
-      <div style={{ minWidth: `calc(${widest}ch + 3.5rem)` }}>
-        <div style={{ height: from * ROW }} aria-hidden />
-        {lines.slice(from, to).map(([kind, text], nth) => {
-          const i = from + nth;
-          const id = `${path}:${i}`;
-          return (
-            <div key={i}>
-              <div
-                data-row={i}
-                style={{ height: ROW }}
-                className={`flex items-start gap-2 px-3 py-px ${kind === "add" ? "bg-sage-tint text-sage" : kind === "del" ? "bg-brick-tint text-brick" : kind === "hunk" ? "text-slate" : "text-dim"}`}
-              >
-                <span className="w-3 shrink-0 select-none opacity-60">{kind === "add" ? "+" : kind === "del" ? "−" : " "}</span>
-                <span className="flex-1 whitespace-pre">{text}</span>
-                {kind !== "hunk" && hover === i && (
-                  <button onClick={() => onNote(note?.id === id ? null : { id, path, quote: text, text: "" })} title="Ask for a change here" className="shrink-0 text-mute hover:text-bone">
-                    <MessageSquarePlus className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  </button>
-                )}
-              </div>
-              {note?.id === id && (
-                <div className="border-y border-line bg-panel px-3 py-2.5">
-                  <input autoFocus value={note.text} onChange={(e) => onNote({ ...note, text: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter" && note.text.trim()) onSend(note); if (e.key === "Escape") onNote(null); }} placeholder="What should change here?" className="w-full bg-transparent font-sans text-ui text-bone placeholder:text-mute focus:outline-none" />
-                  <div className="mt-2 flex items-center gap-1.5">
-                    <button disabled={!note.text.trim() || sending} onClick={() => onSend(note)} className="control bg-raise text-ui text-bone hover:bg-overlay disabled:text-mute">{sending ? "Sending…" : "Send to the agent"}</button>
-                    <button onClick={() => onNote(null)} className="control text-mute hover:text-dim">Cancel</button>
-                    {failure && <span className="text-meta text-brick">{failure}</span>}
-                  </div>
-                </div>
-              )}
-            </div>
-          );
-        })}
-        <div style={{ height: Math.max(0, lines.length - to) * ROW }} aria-hidden />
-      </div>
-      </div>
-
-      {/* Said at the foot, where the patch stops, rather than as a banner at
-          the top: what is above is real and worth reading, and the only thing
-          wrong with it is that it is not all of it.
-
-          Outside the scrolling box on purpose — inside, it would be as wide as
-          the widest line of code and the way out of it would be somewhere off
-          to the right. */}
-      {truncated && (
-        <div className="flex items-center gap-2 border-b border-line-soft bg-panel px-3 py-2.5">
-          <span className="min-w-0 flex-1 text-meta text-mute">Too much changed here to draw it all.</span>
-          <button onClick={() => onOpenFile(at, true)} className="control shrink-0 text-ui text-dim hover:bg-raise hover:text-bone">
-            Open the file
-          </button>
-        </div>
-      )}
-    </>
-  );
-}
 
 /* ── Files, off the worker ─────────────────────────────────────────────── */
 
