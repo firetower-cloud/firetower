@@ -97,6 +97,7 @@ export function Pay({
   machine,
   machinePrice,
   machineRate,
+  named = false,
   state,
   whyRefused,
   onGo,
@@ -132,6 +133,34 @@ export function Pay({
    * a month more cheaply than 730 of its hours, which is the usual case.
    */
   machineRate: Rate | null;
+  /**
+   * **Whether the Firetower this is buying for already has its name.**
+   *
+   * The field below asks for one, and for most of this flow that is the
+   * question: step 1 of the purchase makes the organisation out of what is
+   * typed into it. For somebody whose organisation already exists it is not
+   * a question at all — `register_my_organisation` is skipped, nothing here
+   * renames anything, and what they typed went into the blob carried across
+   * the provider and nowhere else. The flow's own summary then showed the
+   * typed name while the server and the rail kept the old one, with nothing
+   * on screen to say so.
+   *
+   * So the name is drawn as the fact it is. **Not a disabled field and not
+   * a sentence explaining that it cannot be changed** — a greyed-out box is
+   * a question the screen is refusing to answer, and a line of prose is the
+   * product explaining itself. The organisation is named, and that is all
+   * there is to show.
+   *
+   * It is still **shown**: this is also the screen a payment is recorded on,
+   * and one that cannot name the organisation it is charging for is the
+   * thing it may never be.
+   *
+   * Three people are in this state and it is the same fact for all of them:
+   * an administrator whose organisation was never paid for, a browser back
+   * from the provider with a held purchase, and a first-time signup whose
+   * organisation was written and whose hand-off then failed.
+   */
+  named?: boolean;
   state: PayState;
   /** Whatever the server said about a refusal. Its words, never ours. */
   whyRefused: string | null;
@@ -192,16 +221,24 @@ export function Pay({
         <h1>{PAY_HEADING}</h1>
       </div>
 
-      <label className="ob-label">
-        {NAME_YOUR_FIRETOWER}
-        <input
-          autoFocus
-          value={org}
-          onChange={(e) => onOrg(e.target.value)}
-          data-testid="ob-org"
-          className="fld"
-        />
-      </label>
+      {named ? (
+        /* No label over it. *Name your Firetower* is an instruction, and
+           this one is named — the only thing left to show is which. */
+        <div className="ob-named" data-testid="ob-org-name">
+          {org}
+        </div>
+      ) : (
+        <label className="ob-label">
+          {NAME_YOUR_FIRETOWER}
+          <input
+            autoFocus
+            value={org}
+            onChange={(e) => onOrg(e.target.value)}
+            data-testid="ob-org"
+            className="fld"
+          />
+        </label>
+      )}
 
       <div className="ob-receipt">
         <div className="row" data-testid="ob-seats-row">

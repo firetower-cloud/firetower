@@ -31,8 +31,10 @@
  * Two copies of *this* component would share the id and resolve to the
  * first, which is this same gradient — identical definitions, so nothing
  * can disagree. That is a property of the id being fixed, and it is what
- * lets `index.html`'s boot copy be byte-identical markup: `useId` would
- * make the two differ, and `loading-surface.test.ts` compares them.
+ * lets `index.html`'s boot copy be the same markup: `useId` would make the
+ * two differ, and `loading-surface.test.tsx` compares them — geometry, box,
+ * strokes and colours, with one documented exception for the literal the
+ * boot copy names behind each token.
  *
  * **Nothing here moves it.** The beam and the lamp are animated by three
  * `@keyframes` in `styles.css`, under `.load`, with the

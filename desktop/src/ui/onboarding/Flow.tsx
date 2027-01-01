@@ -1065,6 +1065,13 @@ export function Flow({
           onOrg={(v) => answer({ org: v })}
           seats={answers.seats}
           onSeats={(n) => answer({ seats: n })}
+          /* **Already named**, which is `answers.orgId` and nothing else:
+             it holds an id exactly when an organisation exists that this
+             step did not create — seeded from `unpaid`, carried in the
+             held purchase, or written by a `buy()` whose hand-off then
+             failed. In all three, typing in a name field would change the
+             blob and rename nothing. */
+          named={!!answers.orgId}
           machine={answers.size}
           /* **The catalogue's own price object, currency and all.** It was
              `.cents`, and the card then chose `"USD"` — so a euro-priced

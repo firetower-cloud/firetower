@@ -4422,6 +4422,14 @@ html[data-shell="browser"] .sheet {
     font-size: 0.9375rem;
     color: var(--color-dim);
   }
+  /* The Firetower's name where it is a fact rather than a question: the
+     same place the field sits, in the tier a heading's answer belongs to,
+     with no label over it. */
+  .ob-named {
+    font-size: 1.0625rem;
+    font-weight: 500;
+    color: var(--color-bone);
+  }
   .ob-receipt {
     display: flex;
     flex-direction: column;

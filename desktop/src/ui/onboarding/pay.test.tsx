@@ -550,3 +550,77 @@ describe("the schedules still standing in it", () => {
     );
   });
 });
+
+/* ── The name, where the organisation already exists ───────────────────── */
+
+/**
+ * **A field that accepts a change it cannot make is worse than no field.**
+ *
+ * `register_my_organisation` is skipped for somebody whose organisation
+ * already exists, and nothing else on this step renames one — what was typed
+ * went into the held purchase carried across the provider and nowhere else.
+ * So the flow's own summary showed the typed name while the server and the
+ * rail kept the old one, with nothing on screen to say which was real.
+ *
+ * It is a bug this onboarding introduced rather than inherited: the screen it
+ * replaced opened that person at its *seat* step, with the naming step behind
+ * them and deliberately unreachable.
+ *
+ * **Not a disabled field and not a sentence.** A greyed-out box is a question
+ * the screen is refusing to answer, and a line explaining that the name
+ * cannot be changed here is the product explaining itself. The organisation
+ * is named; the name is shown.
+ */
+describe("the Firetower's name", () => {
+  it("is asked for when this step is the one that makes the organisation", () => {
+    const html = draw();
+    expect(html).toContain('data-testid="ob-org"');
+    expect(html).toContain(copy.NAME_YOUR_FIRETOWER);
+    expect(html).not.toContain('data-testid="ob-org-name"');
+  });
+
+  /**
+   * **And shown when it is not.** Still on the screen, because this is also
+   * where a payment is recorded and one that cannot name the organisation it
+   * is charging for is the thing it may never be.
+   */
+  it("is shown, not asked for, once the organisation exists", () => {
+    const html = draw({ named: true, org: "Kevin's Firetower" });
+    expect(html).toContain('data-testid="ob-org-name"');
+    expect(html).toContain("Kevin's Firetower");
+    expect(html, "a name field was offered for an organisation that exists").not.toContain(
+      'data-testid="ob-org"',
+    );
+    /* The instruction goes with the field: this one is named, and the only
+       thing left to say is which. */
+    expect(html).not.toContain(copy.NAME_YOUR_FIRETOWER);
+  });
+
+  /**
+   * **And nothing is said about it.** The absence of an explanation is the
+   * decision, so it is asserted rather than left to whoever edits this next.
+   */
+  it("says nothing about why it cannot be changed", () => {
+    const html = draw({ named: true, org: "Kevin's Firetower" });
+    for (const excuse of ["cannot", "can't", "rename", "Contact", "support", "changed"]) {
+      expect(html, `the step explains itself: ${excuse}`).not.toContain(excuse);
+    }
+  });
+
+  /**
+   * **The button is not held by a field that is not there.** `Continue` is
+   * disabled until the Firetower is named, and for this person it already
+   * is — a guard written against the input rather than against the answer
+   * would leave them unable to pay.
+   */
+  it("does not hold Continue when the name is a fact rather than a field", () => {
+    /* The whole tag rather than a lookahead: React writes `disabled` before
+       `data-testid` here, and a regex that assumed the order would read as
+       *not disabled* for every state. */
+    const theButton = (html: string) =>
+      html.match(/<button[^>]*data-testid="ob-continue"[^>]*>/)?.[0] ?? "";
+    expect(theButton(draw({ named: true, org: "Kevin's Firetower" }))).not.toContain("disabled");
+    /* The control: an unnamed first purchase is still held. */
+    expect(theButton(draw({ org: "" }))).toContain("disabled");
+  });
+});

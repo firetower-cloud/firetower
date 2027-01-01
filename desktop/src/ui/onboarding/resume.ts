@@ -133,16 +133,23 @@ export function openingAt({
   unpaid: Organisation | null;
   /**
    * **Whether this organisation's flow is on the own-machine path**, from
-   * the server — `GET /api/v1/setup`'s `ownMachine`, written at the hand-off
-   * to the provider by `POST /api/v1/setup/machine`.
+   * the server — `GET /api/v1/setup`'s `ownMachine`, which
+   * `POST /api/v1/setup/machine` is meant to write at the hand-off to the
+   * provider.
    *
    * The fourth fact, and the one that was missing. `own` decides how long the
    * flow is and which step follows `pay`; it rode in the blob, and the blob
    * is spent. So a reload had no way to ask and the answer was assumed. See
    * the section below.
    *
-   * `false` for an organisation nobody recorded a choice against, which is
-   * the state the absence has always meant.
+   * **And it is not written today, which is a separate defect and is
+   * raised separately.** `POST /api/v1/setup/machine` is not on
+   * `permitted_while_unpaid`, so the call answers 402 at exactly the moment
+   * the flow makes it — on an organisation that has not paid yet, which is
+   * every organisation at that point. `Flow`'s `buy` does not await it into
+   * the purchase, deliberately, so nothing is lost but the answer. Until
+   * that is fixed this reads `false` for everybody, which is the state the
+   * absence has always meant and the behaviour that predates this field.
    */
   ownMachine: boolean;
 }): Opening {
@@ -200,12 +207,21 @@ export function openingAt({
        description of the defect rather than a reason for it: the step they
        were sent past is the one the flow exists to walk them through.
 
-       The organisation answers it now. `POST /api/v1/setup/machine` records
-       the choice at the hand-off to the provider, where it is final and where
-       the browser is about to leave this origin, and `GET /api/v1/setup`
-       carries it back. Nothing is guessed, and nothing else about the
-       purchase is invented: the machine is still named from the fleet a
-       render later, and `where`'s row still appears when it is. */
+       The organisation is where that answer belongs:
+       `POST /api/v1/setup/machine` is made at the hand-off to the provider,
+       where the choice is final and where the browser is about to leave this
+       origin, and `GET /api/v1/setup` carries it back. Nothing is guessed,
+       and nothing else about the purchase is invented: the machine is still
+       named from the fleet a render later, and `where`'s row still appears
+       when it is.
+
+       **The write does not land today.** That route is not on
+       `permitted_while_unpaid`, so it is refused with a 402 on an
+       organisation that has not paid — which is every organisation at the
+       moment this flow calls it. So this reads `false` for everybody and
+       the reload behaves as it did before the field existed. The reading
+       half is right and is what is tested here; the writing half is a
+       server-side defect raised on its own. */
     const answers = { ...NOTHING, orgId: paid.orgId, org: paid.name, own: ownMachine };
     return { step: next("pay", answers.own), answers, recording: false };
   }

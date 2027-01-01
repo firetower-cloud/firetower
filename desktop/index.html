@@ -33,29 +33,51 @@
       stylesheet's, and a second copy of them here would be a second thing to
       keep correct.
 
-      The two literals are `--color-ground` and `--color-bone` from
-      `globals.css`'s `:root`, which is its dark branch and is what `html`
-      resolves to until `theme.ts` writes `data-theme`. A light-theme customer
-      has always had this frame — the sheet's default is dark and the
-      preference is applied from JavaScript — so this moves an existing
-      handover earlier rather than adding one. `loading-surface.test.tsx`
-      holds both values to the tokens they are copied from.
+      The two literals are `--color-ground` and `--color-bone` **as the app
+      settles on them in dark**, which is `styles.css`'s `[data-theme="dark"]`
+      and not `globals.css`'s `:root`. The two disagree: the desktop lifted
+      its own dark ladder — ground `#1d1d1e` against the sheet's `#0b0b0c` —
+      and `theme.ts` always writes `data-theme`, so the ladder is what every
+      dark window actually runs in. Copying the `:root` value instead painted
+      a ground the app then stepped off, for everybody.
+
+      A light-theme customer still gets one handover, because nothing can
+      know the preference before the script that reads it runs. That is the
+      frame they have always had — the sheet's default is dark and the
+      choice is applied from JavaScript — so this moves it earlier rather
+      than adding it. `loading-surface.test.tsx` holds both values to the
+      declarations they are copied from.
     -->
     <style>
-      html,
-      body {
-        margin: 0;
-        height: 100%;
-        background: #0b0b0c;
-        color: #f4f4f5;
-      }
-      #root {
-        height: 100%;
-      }
-      .load {
-        display: grid;
-        place-items: center;
-        height: 100%;
+      /* **In `base`, and not above it.** Unlayered rules outrank every
+         layer, so as plain declarations these went on winning after the
+         stylesheet arrived — `body` kept this dark ground in the light
+         theme, against `@layer base`'s `var(--color-ground)`. Nothing shows
+         it today only because `#root` covers the viewport, which is a fact
+         about the current layout rather than about this being right.
+
+         The order statement first, because a layer's position is fixed the
+         moment it is named: declaring `base` here without it would make
+         `base` the *first* layer and push `theme` — where `globals.css`
+         keeps the tokens — behind it. These are the four Tailwind emits, in
+         its order, so nothing moves. */
+      @layer theme, base, components, utilities;
+      @layer base {
+        html,
+        body {
+          margin: 0;
+          height: 100%;
+          background: #1d1d1e;
+          color: #eaeaeb;
+        }
+        #root {
+          height: 100%;
+        }
+        .load {
+          display: grid;
+          place-items: center;
+          height: 100%;
+        }
       }
     </style>
   </head>

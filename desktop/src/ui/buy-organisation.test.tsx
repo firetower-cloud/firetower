@@ -447,7 +447,13 @@ describe("the return from the payment page", () => {
     const html = await at("#/organisation/paid", {
       held: JSON.stringify({ orgId: "o_acme", name: "Acme", seats: 3, shape: "standard-4x16" }),
     });
-    expect(html).toMatch(/data-testid="ob-org"[^>]*value="Acme"/);
+    /* **Named, not asked for.** It was the value of the name field; the
+       field is not drawn for an organisation that already exists, because
+       nothing on this step can rename one — see `Pay`'s `named`. The claim
+       is unchanged and is the one that matters here: a screen recording a
+       payment must say which organisation it is recording it for. */
+    expect(html).toMatch(/data-testid="ob-org-name"[^>]*>Acme</);
+    expect(html).not.toContain('data-testid="ob-org"');
     /* And the seats they bought, not the one the step opens on. */
     expect(html).toContain("3 people");
   });
@@ -484,7 +490,9 @@ describe("somebody who already has the organisation they paid for", () => {
        not take the recording screen away from the person it exists for. */
     expect(html).toContain('data-testid="onboarding"');
     expect(html).toContain('data-step="pay"');
-    expect(html).toContain(`value="${ACME.name}"`);
+    /* The organisation is named on the step. Drawn rather than offered for
+       editing, because it already exists — `Pay`'s `named`. */
+    expect(html).toMatch(new RegExp(`data-testid="ob-org-name"[^>]*>${ACME.name}<`));
     expect(html).not.toContain("Name this Firetower");
     expect(html).not.toContain("is set up");
     expect(html).not.toContain('data-testid="the-work"');

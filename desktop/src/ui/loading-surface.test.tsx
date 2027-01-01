@@ -49,6 +49,9 @@ import { Loading } from "~/ui/Loading";
 import { LoadingMark } from "~/ui/LoadingMark";
 import { OrgProvider } from "~/ui/orgs";
 import { useBackendId } from "~/client/http";
+import { CACHE_DEFAULTS } from "~/backend";
+import { LONG_ENOUGH } from "~/data";
+import { useMe } from "~/api/generated/auth/auth";
 import type { Backend } from "~/fleet";
 
 const HERE = { serverId: "s_acme", url: "https://ft.acme.test", org: "Acme", user: "kevin" };
@@ -78,8 +81,12 @@ const BACKEND: Backend = {
  * **first** render: the frame the product used to be drawn in.
  */
 function asking({ me = false, setup = false, boot = true } = {}) {
+  /* **The app's own defaults, with `enabled: false` on top.** The one thing
+     being modelled here is *a read that has not answered yet*; everything
+     else about how a read behaves is the product's, imported rather than
+     invented. */
   const c = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity, enabled: false } },
+    defaultOptions: { queries: { ...CACHE_DEFAULTS.queries, enabled: false } },
   });
   if (me) {
     c.setQueryData(getMeQueryKey(), {
@@ -197,6 +204,25 @@ const answered = (body: unknown) =>
   }) as unknown as Response;
 
 /**
+ * **The product, modelled as the one thing about it that matters here: it
+ * reads `/auth/me` too.**
+ *
+ * `Rail`, `ProfileMenu` and `SettingsRail` each call `useMe()` — with the
+ * client's own defaults, not the gate's — so letting somebody through mounts
+ * observers on the very query the gate is waiting for. An inert `<div/>` in
+ * this slot is the second half of the harness lie that let a broken gate go
+ * green: with nothing reading `/auth/me` below it, the gate could flip
+ * `ready` as often as it liked and nothing downstream would answer back.
+ *
+ * It is one `useMe()` rather than a copy of the rail, because one is enough
+ * to close the loop and a copy would be a second thing to keep true.
+ */
+function TheWork() {
+  useMe();
+  return <main data-testid="the-work">the work</main>;
+}
+
+/**
  * The gate against a real client and a stubbed control plane, with `down`
  * deciding which reads refuse.
  *
@@ -210,6 +236,10 @@ async function backend(
   /** Reads that never answer at all, which is not the same as refusing. */
   hangs: (path: string) => boolean = () => false,
 ) {
+  /* **`retry: 1` is the product's, so a refusal takes a second to settle.**
+     The old harness said `retry: false` and every failing read resolved in a
+     tick — which is why it could not see a gate that oscillates between one
+     attempt and the next. */
   vi.stubGlobal("fetch", async (url: string) => {
     const path = String(url).replace(HERE.url, "");
     if (hangs(path)) return new Promise<Response>(() => {});
@@ -243,24 +273,38 @@ async function backend(
   root = createRoot(host);
   await act(async () => {
     root!.render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: CACHE_DEFAULTS })}>
         <OrgProvider backendId={BACKEND.id} reach="live">
           <Gate backend={BACKEND} onForgot={() => {}}>
-            <main data-testid="the-work">the work</main>
+            <TheWork />
           </Gate>
         </OrgProvider>
       </QueryClientProvider>,
     );
   });
-  /* Long enough for both reads and anything they unlock to settle. The
-     claim is about where this *ends up*, so it is read after it stops
-     moving rather than on a frame. */
-  for (let i = 0; i < 8; i++) {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-    });
-  }
+  /* **Until it stops moving, not for a fixed beat.** `retry: 1` with the
+     product's backoff means a refused read is still retrying a second
+     later, and a harness that looked after 160ms would be reading a screen
+     mid-decision. Bounded so a genuine hang is a failed assertion rather
+     than a hung suite.
+
+     Deliberately **shorter than `LONG_ENOUGH`**: every case but one is
+     about a read that settles, and none of them may pass by outlasting the
+     gate's own bound instead. */
+  await until(() => !host!.querySelector('[data-testid="loading"]'), LONG_ENOUGH - 2_000);
   return host!;
+}
+
+/** Let the app run until `done`, or until the clock runs out. */
+async function until(done: () => boolean, ms: number) {
+  const stop = Date.now() + ms;
+  while (Date.now() < stop) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    if (done()) return true;
+  }
+  return false;
 }
 
 beforeEach(() => {
@@ -366,6 +410,69 @@ describe("a backend that refuses", () => {
   });
 
   /**
+   * **A control plane that accepts the connection and goes quiet.**
+   *
+   * The other shape, and the one no retry can resolve: a refusal settles
+   * and a hang does not, so the gate's reads stay `pending` for ever and
+   * the surface would stay with them. QA drove this on the wire and it was
+   * terminal for the whole forty seconds they watched.
+   *
+   * The bound is what answers it, and what it opens is the product — every
+   * read refused or hanging, which is legible, says what is wrong read by
+   * read, and has the way out on it. A surface with no controls does not.
+   *
+   * **The cause is not the gate**, and this case is not pretending
+   * otherwise: `client/http.ts` calls `fetch` with no deadline, so nothing
+   * in this product can fail by taking too long. `useGate`'s note says why
+   * that repair is not made here.
+   *
+   * Timers are faked so the suite does not actually wait ten seconds;
+   * `shouldAdvanceTime` keeps the real clock moving underneath, which is
+   * what lets the awaited renders settle.
+   */
+  it("opens the product when /auth/me never answers at all", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      host = document.createElement("div");
+      document.body.append(host);
+      root = createRoot(host);
+      vi.stubGlobal("fetch", async (url: string) => {
+        if (String(url).includes("/api/v1/auth/me")) return new Promise<Response>(() => {});
+        return answered({});
+      });
+      await act(async () => {
+        root!.render(
+          <QueryClientProvider client={new QueryClient({ defaultOptions: CACHE_DEFAULTS })}>
+            <OrgProvider backendId={BACKEND.id} reach="live">
+              <Gate backend={BACKEND} onForgot={() => {}}>
+                <TheWork />
+              </Gate>
+            </OrgProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      /* Before the bound: the gate has not decided, and the surface is the
+         honest screen for that. Without this the case would pass against a
+         build that never drew the surface at all. */
+      expect(host.querySelector('[data-testid="loading"]')).toBeTruthy();
+      expect(host.querySelector('[data-testid="the-work"]')).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LONG_ENOUGH + 1_000);
+      });
+
+      expect(
+        host.querySelector('[data-testid="loading"]'),
+        "a control plane that never answers held the surface for ever",
+      ).toBeNull();
+      expect(host.querySelector('[data-testid="the-work"]')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
    * **The control on all five.** With nothing refusing, the same stack
    * reaches the product too — so a `Gate` that had stopped drawing the
    * surface at all would satisfy every case above and fail nothing.
@@ -389,12 +496,44 @@ describe("a backend that refuses", () => {
 const here = process.cwd().endsWith("desktop") ? "." : "desktop";
 const INDEX = readFileSync(`${here}/index.html`, "utf8");
 const GLOBALS = readFileSync(`${here}/src/globals.css`, "utf8");
+const STYLES = readFileSync(`${here}/src/styles.css`, "utf8");
 
-/** The geometry of a drawing, in the order it is written. */
+/**
+ * The drawing, as everything about it a person could see differ.
+ *
+ * **It read geometry alone and that was not enough.** Changing
+ * `LoadingMark`'s `size` to 96 left this identical and the suite green —
+ * and the drawn size is precisely the jump the static-shell-to-React
+ * handover exists to prevent: the boot copy paints at 144 and React
+ * replaces it with a smaller one a moment later, which is the flash this
+ * whole ticket removes arriving in a different costume.
+ *
+ * So it carries what is drawn as well as what is drawn *of*: the box, the
+ * stroke weights, the opacity and the colours. Anything in here differing
+ * between the two copies is something somebody would see move.
+ */
+/**
+ * A drawing with its token fallbacks reduced to the tokens.
+ *
+ * The boot copy names a literal behind each `var()` and the component does
+ * not, deliberately — see the case below, which is where that difference is
+ * checked. Everything else about the two has to match exactly.
+ */
+const withoutFallbacks = (svg: string) => svg.replace(/var\((--[a-z-]+), *[^)]+\)/g, "var($1)");
+
 const shapeOf = (svg: string) => ({
   viewBox: svg.match(/viewBox="([^"]+)"/)?.[1],
+  width: svg.match(/\swidth="([^"]+)"/)?.[1],
+  height: svg.match(/\sheight="([^"]+)"/)?.[1],
   paths: [...svg.matchAll(/\sd="([^"]+)"/g)].map((m) => m[1]),
   classes: [...svg.matchAll(/class(?:Name)?="([^"]+)"/g)].map((m) => m[1]),
+  /* `strokeWidth` from React, `stroke-width` from the HTML file: the same
+     attribute, so it is read under one name. */
+  strokes: [...svg.matchAll(/stroke-?[Ww]idth="([^"]+)"/g)].map((m) => m[1]),
+  stroke: svg.match(/\sstroke="([^"]+)"/)?.[1],
+  opacities: [...svg.matchAll(/\sopacity="([^"]+)"/g)].map((m) => m[1]),
+  fills: [...svg.matchAll(/\sfill="([^"]+)"/g)].map((m) => m[1]),
+  stops: [...svg.matchAll(/stop-?[Cc]olor="([^"]+)"/g)].map((m) => m[1]),
   gradient: svg.match(/id="([^"]+)"/)?.[1],
   lamp: svg.match(/cx="([^"]+)"\s+cy="([^"]+)"\s+r="([^"]+)"/)?.slice(1, 4),
 });
@@ -413,7 +552,33 @@ describe("the surface that is painted before JavaScript runs", () => {
     const inIndex = INDEX.match(/<svg[\s\S]*?<\/svg>/)?.[0] ?? "";
     const inReact = renderToStaticMarkup(<LoadingMark />);
     expect(inIndex, "index.html paints no tower at all").toContain("<svg");
-    expect(shapeOf(inIndex)).toEqual(shapeOf(inReact));
+    expect(shapeOf(withoutFallbacks(inIndex))).toEqual(shapeOf(withoutFallbacks(inReact)));
+  });
+
+  /**
+   * **The one difference between the two copies, asserted rather than
+   * normalised away and forgotten.**
+   *
+   * The boot copy names a literal behind each token because nothing has
+   * defined them yet: it is painted before the stylesheet, and
+   * `var(--color-ember)` with no fallback is an unpainted lamp. The
+   * component is only ever rendered under the sheet, where a fallback would
+   * be a value that can never apply.
+   *
+   * It is the single exception the comparison above allows, so it is pinned
+   * from both sides — a boot copy that lost its fallbacks would draw a tower
+   * with no light, and a component that grew them would be carrying a
+   * second opinion about what ember is.
+   */
+  it("is the boot copy, and only the boot copy, that names a colour outright", () => {
+    const inIndex = INDEX.match(/<svg[\s\S]*?<\/svg>/)?.[0] ?? "";
+    const inReact = renderToStaticMarkup(<LoadingMark />);
+    expect(inIndex, "the boot copy would paint an unlit tower").toMatch(
+      /var\(--color-ember, *#[0-9a-f]{6}\)/i,
+    );
+    expect(inReact, "the component carries a colour the sheet already answers").not.toMatch(
+      /var\([^)]+,/,
+    );
   });
 
   /**
@@ -461,17 +626,67 @@ describe("the surface that is painted before JavaScript runs", () => {
    * `globals.css`'s dark branch and what `html` resolves to until
    * `theme.ts` writes `data-theme`.
    */
-  it("paints the ground and the ink the sheet's own default would", () => {
-    const token = (name: string) =>
+  /**
+   * **The literals are the values the app settles on, not the first ones
+   * with the right name.**
+   *
+   * This read `globals.css`'s `:root`, and `:root` is not what a dark window
+   * runs in: `styles.css` lifts its own dark ladder under
+   * `[data-theme="dark"]` — ground `#1d1d1e` against the sheet's `#0b0b0c` —
+   * and `theme.ts` always writes that attribute. So the boot shell painted a
+   * ground the app immediately stepped off, and this case confirmed it,
+   * because both files declare a token by that name and it took the first.
+   *
+   * Ember is the exception and is read from `globals.css`: the dark ladder
+   * does not touch it, so `:root` really is where it is answered.
+   */
+  it("paints the ground and the ink the app settles on in dark", () => {
+    const darkLadder = STYLES.slice(STYLES.indexOf('[data-theme="dark"] {'));
+    const lifted = (name: string) =>
+      darkLadder.match(new RegExp(`--color-${name}:\\s*(#[0-9a-f]{3,8})`, "i"))?.[1];
+    const inGlobals = (name: string) =>
       GLOBALS.match(new RegExp(`--color-${name}:\\s*(#[0-9a-f]{3,8})`, "i"))?.[1];
-    const ground = token("ground");
-    const bone = token("bone");
-    expect(ground, "globals.css no longer declares --color-ground").toBeTruthy();
+
+    const ground = lifted("ground");
+    const bone = lifted("bone");
+    expect(ground, "styles.css no longer lifts --color-ground for dark").toBeTruthy();
+    expect(bone, "styles.css no longer lifts --color-bone for dark").toBeTruthy();
+    /* The control on reading the right file: if these ever agree, the note
+       above has stopped being true and this case has stopped meaning
+       anything. */
+    expect(ground, "the two sheets agree; this case is now vacuous").not.toBe(
+      inGlobals("ground"),
+    );
+
     expect(INDEX, `the boot shell's ground is not ${ground}`).toContain(`background: ${ground}`);
     expect(INDEX, `the boot shell's ink is not ${bone}`).toContain(`color: ${bone}`);
     /* And the ember the lamp falls back to, for the frames before the
-       stylesheet can answer `var(--color-ember)`. */
-    expect(INDEX).toContain(`var(--color-ember, ${token("ember")})`);
+       stylesheet can answer `var(--color-ember)`. The dark ladder leaves
+       ember alone, so `globals.css` is where it is answered. */
+    expect(INDEX).toContain(`var(--color-ember, ${inGlobals("ember")})`);
+  });
+
+  /**
+   * **And the boot rules are in `base`, not above it.**
+   *
+   * Unlayered declarations outrank every layer, so as plain rules these went
+   * on winning after the stylesheet arrived and `body` kept a dark ground in
+   * the light theme. Nothing showed it, because `#root` covers the viewport
+   * — which is a fact about the current layout rather than about the rules
+   * being right.
+   *
+   * The order statement is asserted with them: naming `base` without it
+   * would fix `base` as the *first* layer and push `theme`, where the
+   * tokens live, behind it.
+   */
+  it("keeps the boot rules inside the cascade rather than above it", () => {
+    expect(INDEX).toContain("@layer theme, base, components, utilities;");
+    expect(INDEX).toMatch(/@layer theme, base, components, utilities;\s*@layer base \{/);
+    /* Nothing is left outside it: a rule that escaped the layer is the
+       defect this closes. */
+    const boot = INDEX.slice(INDEX.indexOf("<style>"), INDEX.indexOf("</style>"));
+    expect(boot.slice(boot.indexOf("@layer base {"))).toContain("background:");
+    expect(boot.slice(0, boot.indexOf("@layer base {"))).not.toContain("background:");
   });
 
   /**

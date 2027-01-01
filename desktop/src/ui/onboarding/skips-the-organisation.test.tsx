@@ -266,7 +266,14 @@ describe("walking forward in an organisation that already exists", () => {
   it("arrives at the payment step already naming the Firetower", async () => {
     await mount();
     await press("ob-continue");
-    expect((find("ob-org") as HTMLInputElement).value).toBe(UNPAID.name);
+    /* **Shown, not offered for editing.** The organisation exists and this
+       step cannot rename one: what was typed into the field went into the
+       blob carried across the provider and nowhere else, so the flow's own
+       summary showed a name the server had never heard of. `Pay`'s `named`
+       is where that is decided. */
+    expect(find("ob-org-name")?.textContent).toBe(UNPAID.name);
+    expect(find("ob-org"), "a name field was offered for an organisation that exists").toBeNull();
+    /* And the button is not held by a field that is no longer there. */
     expect((find("ob-continue") as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -403,8 +410,9 @@ describe("the way out, driven", () => {
       JSON.stringify({ orgId: UNPAID.orgId, name: UNPAID.name, seats: 3 }),
     );
     await mount();
-    /* The resumed screen is `pay`, which is where the control would be. */
-    expect(find("ob-org")).toBeTruthy();
+    /* The resumed screen is `pay`, which is where the control would be.
+       The organisation is named there rather than asked for — it exists. */
+    expect(find("ob-org-name")).toBeTruthy();
     expect(find("ob-delete-organisation")).toBeNull();
     expect(find("ob-see-schedules")).toBeNull();
   });
@@ -499,7 +507,7 @@ describe("from the gate down", () => {
     /* The organisation's real name, reached through `useGate` rather than
        handed in — which is the link a `Gate` that stopped passing `unpaid`
        would break, and the one nothing else in this file covers. */
-    expect((find("ob-org") as HTMLInputElement).value).toBe(ACME.name);
+    expect(find("ob-org-name")?.textContent).toBe(ACME.name);
     expect(find("ob-delete-organisation")?.textContent).toBe(removing.button(ACME.name));
 
     await press("ob-continue");
