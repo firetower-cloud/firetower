@@ -31,7 +31,7 @@ import {
   useListFiles,
   useSessionDiff,
 } from "~/api/generated/sessions/sessions";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { tokenUsage } from "~/api/generated/sessions/sessions";
 import type {
@@ -393,6 +393,21 @@ export function useProviders() {
 }
 
 /**
+ * **How long the gate waits on a control plane that has not answered at
+ * all**, before it opens the product instead.
+ *
+ * Not a guess at how slow a working deployment is: `/auth/me` retries once
+ * with a second's backoff, so an answer that is coming has come long before
+ * this. It is the point past which *waiting* and *never* are the same thing
+ * to the person looking at the screen — and the screen has nothing on it.
+ *
+ * See [`useGate`]'s note: the cause of an unbounded wait is a `fetch` with
+ * no deadline in `client/http.ts`, and fixing it there reaches every request
+ * in the product.
+ */
+export const LONG_ENOUGH = 10_000;
+
+/**
  * Whether this server still needs something before it is usable, and which of
  * two very different somethings it is. Asked on every visit, because both are
  * facts about the server rather than about this Mac.
@@ -452,8 +467,12 @@ export function useGate(): {
   /**
    * **Whether this organisation's onboarding is on the own-machine path.**
    *
-   * `GET /api/v1/setup`'s `ownMachine`, written at the hand-off to the
-   * payment provider. Read here beside [`paid`] because it answers the other
+   * `GET /api/v1/setup`'s `ownMachine`, which the hand-off to the payment
+   * provider is meant to write — and does not today, because that route is
+   * refused on an unpaid organisation and every organisation is unpaid at
+   * that moment. `onboarding/resume.ts` has it in full; the consequence
+   * here is that this reads `false` for everybody until the server side is
+   * fixed. Read beside [`paid`] because it answers the other
    * half of the same question — *where is this person in the flow* — for the
    * same person: somebody reloading the provider's return address, whose
    * held purchase has been spent. `own` decides whether `computer` sits
@@ -593,6 +612,81 @@ export function useGate(): {
    * could only ever fail came to be the whole screen.
    */
   const actingInAnOrganisation = !!setup.data?.organization;
+  /**
+   * **Has this gate heard back at all**, which is the question `ready` is
+   * named for and the one it was not answering.
+   *
+   * It is *every read this hook blocks on having settled*, which is
+   * `/auth/me` plus — where `/auth/me` came back and left something to
+   * decide — `/setup`.
+   */
+  const decided = !me.isPending && (me.isError || memberless || !!unpaid || !setup.isPending);
+  /**
+   * **And it is a one-way door**, which is the fix for a defect QA drove on
+   * the wire and which this file caused.
+   *
+   * `decided` is *are the reads idle right now*, and that goes back and
+   * forth for the life of the window: React Query puts a query with no data
+   * back to `pending` whenever it refetches, and a fresh observer mounting
+   * on a **failed** query refetches on mount by default. `Gate` draws the
+   * product when this is true and a waiting surface when it is false — so
+   * every flip unmounts or remounts the whole product, and the product
+   * reads `/auth/me` itself, in `Rail`, `ProfileMenu` and `SettingsRail`.
+   *
+   * That closes a loop. Measured against a control plane answering 503:
+   * attempt, retry a second later, settle to error, `decided` true, the
+   * product mounts, its observers refetch on mount, `decided` false, the
+   * product unmounts — **39 requests in 20 seconds** and a waiting surface
+   * that never ended. The same oscillation exists on the build before this
+   * one and costs nothing there, because both answers drew the product and
+   * nothing was ever unmounted.
+   *
+   * **So the value is latched rather than the branches being reordered.**
+   * *Has this gate heard back* is monotonic by nature — a later refetch does
+   * not un-answer it — and writing it down as monotonic is what stops a
+   * render from depending on a query's instantaneous fetch state. A ref,
+   * because it is set during the render that earns it.
+   *
+   * Scoped to this mount, which is the right scope: `App` keys
+   * `BackendProvider` on the server, so choosing a different Firetower
+   * remounts `Gate` and asks again from nothing.
+   */
+  const heardBack = useRef(false);
+  if (decided) heardBack.current = true;
+  /**
+   * **And a read that never answers at all is not a third state.**
+   *
+   * A refusal settles; a control plane that accepts the connection and goes
+   * quiet does not, so `decided` stays false and the surface stays up. QA
+   * drove that too.
+   *
+   * **The cause is not here and is deliberately not fixed here.** It is that
+   * `client/http.ts` calls `fetch` with no deadline, so *no* read in this
+   * product can fail by taking too long. Putting one there is the right
+   * repair and it reaches every request in the app — uploads, worker
+   * installs, long reads — which is a change with its own blast radius and
+   * its own argument to have. This bounds the one wait that can hold a
+   * person on a screen with nothing on it.
+   *
+   * What it opens is the product, with every read refused or hanging, which
+   * is where this gate has always left somebody whose control plane is
+   * unwell: it is legible, it says what is wrong read by read, and it has
+   * the way out on it. A surface with no controls does not.
+   *
+   * Long enough that nothing which is merely slow meets it — `/auth/me`
+   * retries once with a second's backoff, so a working answer is seconds at
+   * worst — and short of the point where somebody decides the application
+   * is broken.
+   */
+  const [waitedLongEnough, setWaitedLongEnough] = useState(false);
+  useEffect(() => {
+    if (heardBack.current) return;
+    const t = setTimeout(() => setWaitedLongEnough(true), LONG_ENOUGH);
+    return () => clearTimeout(t);
+    // Once, on mount: this is a bound on the first wait, not a repeating one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const answered = heardBack.current || waitedLongEnough;
   return {
     setup: !!setup.data && !setup.data.completed && actingInAnOrganisation,
     locked: !!me.data?.user?.mustChangePassword,
@@ -607,10 +701,22 @@ export function useGate(): {
        Empty where there is none — `create_first_admin` is the one path in the
        product that makes an account without one. */
     email: me.data?.user?.email ?? "",
-    /* A disabled query stays `isPending` for ever, so waiting on it would
-       mean the door never drew. What has to have answered is `/auth/me`,
-       which is what decides between all three. */
-    ready: !me.isPending && (memberless || !!unpaid || !setup.isPending),
+    /**
+     * **Whether this gate has an answer yet**, which `Gate` draws a waiting
+     * surface for rather than falling through to the product.
+     *
+     * A disabled query stays `isPending` for ever, so waiting on it would
+     * mean the door never drew. What has to have answered is `/auth/me`,
+     * which is what decides between all three — and a **refused**
+     * `/auth/me` is an answer: every question this hook asks is downstream
+     * of that read, so once it has failed there is nothing left for
+     * `/setup` to decide.
+     *
+     * It is [`decided`] above, and it is read through a latch and a clock
+     * rather than directly. Both are there because of what this value turns
+     * out to be, and the note on each says what went wrong without it.
+     */
+    ready: answered,
   };
 }
 

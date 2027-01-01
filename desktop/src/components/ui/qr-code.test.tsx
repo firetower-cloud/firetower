@@ -34,10 +34,32 @@ const STYLES = at("../../styles.css");
 
 /* ══ resolving a token the way the renderer does ═══════════════════════ */
 
-/** Every `--name: value` in the first block a selector opens. */
+/**
+ * Every `--name: value` in the first block a selector opens.
+ *
+ * **A selector that is not there throws.** It returned `{}`, which spread
+ * into the theme below as *no overrides* — so renaming the desk's dark
+ * branch silently resolved every dark token to `globals.css`'s unlifted
+ * value and four cases went on asserting about a theme the app does not
+ * have. That is the same silent fallback `ui/boot-theme.test.ts` was written
+ * for, one file over.
+ */
 function block(css: string, selector: string): Record<string, string> {
-  const at = css.indexOf(selector);
-  if (at < 0) return {};
+  /* **Where the selector *opens a rule*, not wherever its text appears.**
+     `indexOf` was enough while the two theme selectors were disjoint strings.
+     They are not: the desk's dark ladder is
+     `:root:not([data-theme="light"])`, which **contains** the light
+     selector — so looking up light found the dark block and resolved every
+     light token to a dark value. Four cases here failed loudly, which is the
+     only reason it was not shipped. */
+  /* Some callers already write the brace into the selector — `.qr {` — which
+     is how they disambiguated before this mattered. Either spelling asks the
+     same question. */
+  const name = selector.replace(/\s*\{\s*$/, "");
+  const opens = new RegExp(`${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{`);
+  const found = opens.exec(css);
+  if (!found) throw new Error(`no \`${name}\` rule in this sheet: it has been renamed or removed`);
+  const at = found.index;
   const open = css.indexOf("{", at);
   let depth = 0;
   let end = open;
@@ -63,7 +85,11 @@ function block(css: string, selector: string): Record<string, string> {
 const under = (theme: "dark" | "light"): Record<string, string> => ({
   ...block(GLOBALS, "@theme"),
   ...(theme === "dark"
-    ? block(STYLES, '[data-theme="dark"]')
+    /* **Not light**, which is how the desk scopes its dark ladder: the
+       frames before `theme.ts` writes an attribute are dark too, and
+       scoping to `[data-theme="dark"]` left them on the unlifted values.
+       `ui/boot-theme.test.ts` has that in full. */
+    ? block(STYLES, ':root:not([data-theme="light"])')
     : { ...block(GLOBALS, '[data-theme="light"]'), ...block(STYLES, '[data-theme="light"]') }),
 });
 

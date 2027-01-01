@@ -64,6 +64,15 @@ import { money, perHour, perMonth } from "~/api/money";
 import { PLAN_CURRENCY } from "~/ui/purchase";
 import type { Money, Rate } from "~/api/generated/model";
 import { MAX_SEATS, TEAM } from "~/ui/BuyOrganisation";
+/* **The delete screen's own sentences, not a second set written here.** The
+   confirmation this opens is the one Configuration opens and the one the
+   paywall opened, word for word, because it is the same irreversible thing
+   — and a payment step with its own phrasing of *everything in it goes* is
+   a second thing to keep correct. Aliased because this step's own copy is
+   imported by name below. */
+import { copy as removing } from "~/ui/config/delete-organisation";
+import type { Deleting } from "~/ui/config/use-delete-organisation";
+import { seeSchedules } from "~/ui/schedules/standing";
 import {
   ADD_A_PERSON,
   CONTINUE,
@@ -88,9 +97,13 @@ export function Pay({
   machine,
   machinePrice,
   machineRate,
+  named = false,
   state,
   whyRefused,
   onGo,
+  leaving = null,
+  standing = 0,
+  onSeeSchedules,
 }: {
   org: string;
   onOrg: (v: string) => void;
@@ -120,10 +133,62 @@ export function Pay({
    * a month more cheaply than 730 of its hours, which is the usual case.
    */
   machineRate: Rate | null;
+  /**
+   * **Whether the Firetower this is buying for already has its name.**
+   *
+   * The field below asks for one, and for most of this flow that is the
+   * question: step 1 of the purchase makes the organisation out of what is
+   * typed into it. For somebody whose organisation already exists it is not
+   * a question at all — `register_my_organisation` is skipped, nothing here
+   * renames anything, and what they typed went into the blob carried across
+   * the provider and nowhere else. The flow's own summary then showed the
+   * typed name while the server and the rail kept the old one, with nothing
+   * on screen to say so.
+   *
+   * So the name is drawn as the fact it is. **Not a disabled field and not
+   * a sentence explaining that it cannot be changed** — a greyed-out box is
+   * a question the screen is refusing to answer, and a line of prose is the
+   * product explaining itself. The organisation is named, and that is all
+   * there is to show.
+   *
+   * It is still **shown**: this is also the screen a payment is recorded on,
+   * and one that cannot name the organisation it is charging for is the
+   * thing it may never be.
+   *
+   * Three people are in this state and it is the same fact for all of them:
+   * an administrator whose organisation was never paid for, a browser back
+   * from the provider with a held purchase, and a first-time signup whose
+   * organisation was written and whose hand-off then failed.
+   */
+  named?: boolean;
   state: PayState;
   /** Whatever the server said about a refusal. Its words, never ours. */
   whyRefused: string | null;
   onGo: () => void;
+  /**
+   * **The way off this step that is not paying**, for the one person who
+   * can be trapped on it: somebody whose organisation exists and was never
+   * paid for. `null` for everybody else, which is a first-time signup —
+   * who has nothing to delete — and a browser recording a charge already
+   * made.
+   *
+   * It is `useDeleteOrganisation`'s own shape with the name beside it, so
+   * that the confirmation, the mutation and the sentence a refusal comes
+   * back with are the hook's and not this step's. `Flow` decides who gets
+   * it; nothing is decided here.
+   */
+  leaving?: (Deleting & { name: string }) | null;
+  /**
+   * How many schedules are still standing in that organisation.
+   *
+   * **The count is the label**, which is why it is a number rather than a
+   * boolean: somebody on a payment screen does not know there is automation
+   * left in there, and the number is the fact that makes the control worth
+   * pressing. Zero is both *there are none* and *the read did not answer* —
+   * `standing.ts` argues why those are one silence here rather than two.
+   */
+  standing?: number;
+  onSeeSchedules?: () => void;
 }) {
   const seatCents = seats * TEAM.centsPerSeat;
   /**
@@ -156,16 +221,24 @@ export function Pay({
         <h1>{PAY_HEADING}</h1>
       </div>
 
-      <label className="ob-label">
-        {NAME_YOUR_FIRETOWER}
-        <input
-          autoFocus
-          value={org}
-          onChange={(e) => onOrg(e.target.value)}
-          data-testid="ob-org"
-          className="fld"
-        />
-      </label>
+      {named ? (
+        /* No label over it. *Name your Firetower* is an instruction, and
+           this one is named — the only thing left to show is which. */
+        <div className="ob-named" data-testid="ob-org-name">
+          {org}
+        </div>
+      ) : (
+        <label className="ob-label">
+          {NAME_YOUR_FIRETOWER}
+          <input
+            autoFocus
+            value={org}
+            onChange={(e) => onOrg(e.target.value)}
+            data-testid="ob-org"
+            className="fld"
+          />
+        </label>
+      )}
 
       <div className="ob-receipt">
         <div className="row" data-testid="ob-seats-row">
@@ -242,6 +315,56 @@ export function Pay({
         <button disabled={busy || !org.trim()} onClick={onGo} data-testid="ob-continue" className="go">
           {busy ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} /> : CONTINUE}
         </button>
+
+        {/* **Before the delete, because it is the lesser act.** Somebody
+            who came here to stop paying may want to take the automation
+            down and keep the organisation, and an exit that only offered
+            *delete everything* would make that the first thing they are
+            shown. The order is cheapest-first, and the destructive one goes
+            at the bottom.
+
+            **Drawn only when there is something to see.** Most people here
+            abandoned a purchase and never reached the product; a control
+            promising them a list of nothing is worse than no control. */}
+        {leaving && standing > 0 && onSeeSchedules && (
+          <button
+            type="button"
+            data-testid="ob-see-schedules"
+            onClick={onSeeSchedules}
+            className="alt"
+          >
+            {seeSchedules(standing)}
+          </button>
+        )}
+
+        {/* **Quiet, and not a danger button.** The red one belongs in
+            Configuration, where somebody went looking for it. Here it is
+            the alternative to paying and must not read as the thing to
+            press — but it is named with the organisation, because a bare
+            *Delete* under a payment form is the one word somebody should
+            never press by accident. The confirmation carries the rest, and
+            it is the same confirmation Configuration opens, word for
+            word. */}
+        {leaving && (
+          <>
+            <button
+              type="button"
+              data-testid="ob-delete-organisation"
+              disabled={leaving.pending}
+              onClick={leaving.go}
+              className="alt"
+            >
+              {leaving.pending ? removing.DELETING : removing.button(leaving.name)}
+            </button>
+            {/* The server's sentence about why it refused, in the shape
+                every other refusal on this step takes. */}
+            {leaving.said && (
+              <div className="ob-told" data-testid="ob-delete-refused">
+                <b>{leaving.said}</b>
+              </div>
+            )}
+          </>
+        )}
       </div>
     </>
   );

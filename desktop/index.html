@@ -10,9 +10,106 @@
          that name unprompted besides. Both are in public/. -->
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="alternate icon" href="/favicon.ico" sizes="48x48" />
+    <!--
+      The ground, the ink and the centring, for the frames the stylesheet is
+      not there for.
+
+      **What the built page actually does, measured rather than assumed.**
+      Vite emits `src/styles.css` as a `<link rel="stylesheet">` in this head
+      — after the module script, which does not matter: a stylesheet in the
+      head blocks *painting*, so the first frame a customer sees already has
+      `.load` on it, animation and all. That is the common case and this
+      block changes nothing about it.
+
+      What it is for is the two cases where that is not true. The dev server
+      has no link at all — the CSS is imported by `main.tsx` and injected as
+      a `<style>` once the module runs — so there is a real window with this
+      document and nothing else. And a stylesheet that 404s or is evicted
+      leaves the same window permanently. In both, without this, the shell
+      below is a 144px drawing in the top-left corner of a white page.
+
+      So: the ground, the ink, and the centring. Nothing else. The animation,
+      the colours of the light and the reduced-motion guard are the
+      stylesheet's, and a second copy of them here would be a second thing to
+      keep correct.
+
+      The two literals are `--color-ground` and `--color-bone` **as the app
+      settles on them in dark**, which is `styles.css`'s `[data-theme="dark"]`
+      and not `globals.css`'s `:root`. The two disagree: the desktop lifted
+      its own dark ladder — ground `#1d1d1e` against the sheet's `#0b0b0c` —
+      and `theme.ts` always writes `data-theme`, so the ladder is what every
+      dark window actually runs in. Copying the `:root` value instead painted
+      a ground the app then stepped off, for everybody.
+
+      A light-theme customer still gets one handover, because nothing can
+      know the preference before the script that reads it runs. That is the
+      frame they have always had — the sheet's default is dark and the
+      choice is applied from JavaScript — so this moves it earlier rather
+      than adding it. `loading-surface.test.tsx` holds both values to the
+      declarations they are copied from.
+    -->
+    <style>
+      /* **In `base`, and not above it.** Unlayered rules outrank every
+         layer, so as plain declarations these went on winning after the
+         stylesheet arrived — `body` kept this dark ground in the light
+         theme, against `@layer base`'s `var(--color-ground)`. Nothing shows
+         it today only because `#root` covers the viewport, which is a fact
+         about the current layout rather than about this being right.
+
+         The order statement first, because a layer's position is fixed the
+         moment it is named: declaring `base` here without it would make
+         `base` the *first* layer and push `theme` — where `globals.css`
+         keeps the tokens — behind it. These are the four Tailwind emits, in
+         its order, so nothing moves. */
+      @layer theme, base, components, utilities;
+      @layer base {
+        html,
+        body {
+          margin: 0;
+          height: 100%;
+          background: #1d1d1e;
+          color: #eaeaeb;
+        }
+        #root {
+          height: 100%;
+        }
+        .load {
+          display: grid;
+          place-items: center;
+          height: 100%;
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <!--
+      The waiting surface, painted before any JavaScript runs.
+
+      The same markup `ui/LoadingMark.tsx` renders, which is what lets the
+      hand-over be one picture replacing itself: `createRoot` clears this
+      container on its first commit, so there is never a frame with two of
+      them and never two elements claiming `ft-loading-glow`.
+      `loading-surface.test.tsx` compares the two copies shape for shape, so
+      they cannot drift apart silently.
+    -->
+    <div id="root">
+      <div class="load" role="status" aria-label="Loading">
+        <svg viewBox="-8 0 36 21" width="144" height="84" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="ft-loading-glow" gradientUnits="userSpaceOnUse" x1="10" y1="0" x2="27" y2="0">
+              <stop stop-color="var(--color-ember, #ff6b2c)" stop-opacity=".55" />
+              <stop offset="1" stop-color="var(--color-ember, #ff6b2c)" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+          <path class="beam" d="M10 7.9L27 3.4v9z" fill="url(#ft-loading-glow)" />
+          <g stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.4 19L7 9.6M15.6 19L13 9.6M6.4 9.4h7.2v-3H6.4zM4.8 6.4L10 2.2l5.2 4.2" />
+            <path d="M6.1 14.4h7.8" stroke-width="1.1" opacity=".55" />
+          </g>
+          <circle class="lamp" cx="10" cy="7.9" r="1.15" fill="var(--color-ember, #ff6b2c)" />
+        </svg>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

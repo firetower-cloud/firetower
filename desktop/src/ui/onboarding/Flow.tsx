@@ -54,7 +54,14 @@ import {
   useRecordSubscription,
 } from "~/api/generated/organization/organization";
 import { useRentMachine } from "~/api/generated/machines/machines";
+import { useListSchedules } from "~/api/generated/schedules/schedules";
 import { outcomeOf, sentenceOf } from "~/ui/BuyOrganisation";
+/* **The delete screen's own hook and the paywall's own sentence**, not a
+   second copy of either. `useDeleteOrganisation` holds the four things
+   there are to get right after a deletion, and `standing.ts` holds the one
+   label the schedules control carries. Both were written for
+   `BuyOrganisation`, which is where this person used to be sent. */
+import { useDeleteOrganisation } from "~/ui/config/use-delete-organisation";
 import {
   heldReturn,
   leaveForTheProvider,
@@ -93,6 +100,7 @@ import { connectAgent } from "~/ui/onboarding/connect-agent";
 import { connectComputer } from "~/ui/onboarding/connect-computer";
 import { workerDidNotInstall } from "~/ui/onboarding/onboarding-copy";
 import { parseDestination } from "~/api/environments";
+import { navigate } from "~/shims/next-navigation";
 import { next, orderFor, previous, type Step } from "~/ui/onboarding/steps";
 import { openingAt, type Opening, type Organisation } from "~/ui/onboarding/resume";
 import { chosenAgentKind, offeredAgents } from "~/ui/onboarding/agents";
@@ -118,6 +126,7 @@ export function Flow({
   start = "where",
   email = "",
   paid = null,
+  unpaid = null,
   ownMachine = false,
   onSignOut,
   onLanded,
@@ -148,6 +157,38 @@ export function Flow({
    * in front of it and has no organisation to hand it.
    */
   paid?: Organisation | null;
+  /**
+   * The organisation this account is in where a subscription is still owed,
+   * and this account is the one that can pay it.
+   *
+   * **The person step 1 already happened to.** They named an organisation,
+   * the call wrote it and adopted them into it, and then they closed the
+   * tab — which is the default state of every abandoned signup, because
+   * nothing else ever writes `completed`. Walking them forward from the top
+   * used to reach **Continue to Stripe** and a `409 Conflict, you already
+   * have an organisation`, so `Gate` kept them out of this flow entirely
+   * and sent them to `BuyOrganisation` instead.
+   *
+   * Two things are spent on it and nothing else is:
+   *
+   * - `openingAt` seeds `orgId` and `org`, so [`buy`] finds an
+   *   `answers.orgId` and **skips** the call rather than being refused by
+   *   it. They can reach the provider.
+   * - `pay` carries the way out — the delete, and the schedules still
+   *   standing in there. Without it this screen is the whole application
+   *   for somebody whose answer may be *neither*, and the only other
+   *   delete control in the product lives under `#/configuration`, which
+   *   this gate replaces.
+   *
+   * `Gate` reads it from `useGate`, off the same membership row the rail
+   * names, and it is already `null` for anybody who cannot pay — the
+   * payment page is behind `administered()` on the server, so an ordinary
+   * member routed here would meet a refusal at the first button.
+   *
+   * Defaulted with [`paid`], because the dev preview mounts this flow
+   * without a `Gate` in front of it.
+   */
+  unpaid?: Organisation | null;
   /**
    * **Whether this organisation's flow is on the own-machine path**, as the
    * server has it.
@@ -209,6 +250,7 @@ export function Flow({
       returned: returnedFromTheProvider(),
       held: heldReturn(),
       paid,
+      unpaid,
       ownMachine,
     });
   }
@@ -317,7 +359,126 @@ export function Flow({
   );
   const [whyRefused, setWhyRefused] = useState<string | null>(null);
 
+  /**
+   * **The way out of `pay`, for somebody who is here because they stopped.**
+   *
+   * `BuyOrganisation` drew this and it is the client half of the owner's
+   * *"in the end, you can never delete your organisation"*: the only other
+   * delete control is a pane under `#/configuration`, and `Gate` replaces
+   * that with this flow. Routing an unpaid administrator in here without it
+   * would reinstate a fix that has shipped — which is exactly why `Gate`
+   * did not route them in until now.
+   *
+   * `useDeleteOrganisation` is the same hook the pane and the paywall call,
+   * so the confirmation, the mutation, the navigation and the cache
+   * invalidation are one copy. **Not a second deletion path**: nothing here
+   * decides who may delete, and the server checks all of it again.
+   *
+   * **And not while a payment is being recorded**, which is the one state
+   * that makes the same control catastrophic. `recording` is a browser back
+   * from the provider with a charge made and not yet written; a delete
+   * there destroys an organisation somebody has this minute paid for, and
+   * the return address is a URL that can be reloaded or landed on twice. It
+   * stays withheld after a failed record, because the money has still
+   * moved. `BuyOrganisation` holds the same line with `!returning`.
+   */
+  /**
+   * **Whether the organisation this step is about has been destroyed.**
+   *
+   * `assign` starts a navigation; it does not stop this page. Everything on
+   * the step stays mounted and pressable for as long as the reload takes —
+   * tens of milliseconds for a local document, longer for a renderer a
+   * control plane has to serve — and in that window **Continue** would post
+   * a checkout session for an organisation that has just been deleted, and
+   * draw its refusal on a screen that is disappearing.
+   *
+   * **A flag rather than a disabled control**, which is the decision rather
+   * than the shortcut. Greying **Continue** out on a payment screen says
+   * *your payment is in progress*, and that is not what is happening: the
+   * organisation is gone and the page is being replaced. The screen reads
+   * exactly as it did; the controls simply decline to act, because there is
+   * nothing left to act on.
+   *
+   * **A ref and not state**, because the whole point is a race. State is
+   * visible on the render after it is set; a ref is true the moment the
+   * delete resolves, which is the moment the window opens.
+   *
+   * It is deliberately **not** in `useDeleteOrganisation`. Guarding there on
+   * the mutation's own success would reach the Configuration pane, which
+   * keeps one hook instance across an organisation switch — so deleting one
+   * organisation would silently refuse to delete the next. The window
+   * belongs to the screen that has it.
+   */
+  const destroyed = useRef(false);
+  /** Nothing on this step may act once the organisation it is about is gone. */
+  const stillThere = () => !destroyed.current;
+
+  const theWayOut = opening.current.recording ? null : unpaid;
+  const leaving = useDeleteOrganisation(
+    theWayOut ? { id: theWayOut.orgId, name: theWayOut.name } : null,
+    /**
+     * **And where it leaves them, which is not where the other two screens
+     * go.**
+     *
+     * `useDeleteOrganisation`'s default navigates to `/` and re-asks every
+     * read, which is right for a screen that is *replaced* by the result.
+     * This one is not. `Gate` draws this same `Flow` on either side of the
+     * delete — `unpaid` drew it a moment ago, `memberless` draws it now —
+     * so React keeps the instance, and [`opening`] above is read **once,
+     * in a ref, before the first render**. Everything downstream of that
+     * decision survives: the step is still `pay` and `answers.orgId` is
+     * still the organisation that has just been destroyed. Driven, not
+     * reasoned: **Continue** answered *No such organisation.*, on the one
+     * control whose whole job is to get somebody off this screen.
+     *
+     * A reload is the smallest honest way to re-ask every read at once, and
+     * it is what `Gate`'s `onDone` and `onLanded` already do for the same
+     * reason one step on. What comes back is a `Gate` that finds this
+     * account in no organisation and mounts the flow **fresh** at its first
+     * step — which is where the screen this replaced left people, by the
+     * same mechanism: a component that had never been mounted before.
+     *
+     * It is a page somebody reaches once in the life of an account, and
+     * every piece of state on it is about a thing that no longer exists.
+     */
+    () => {
+      destroyed.current = true;
+      window.location.assign("/");
+    },
+  );
+  /**
+   * **What is still set up in the organisation they are not paying for.**
+   *
+   * The other thing an unpaid administrator may do with it, and the lesser
+   * act: an organisation whose subscription lapsed keeps its schedules and
+   * the clock refuses to fire them, so the automation is standing, costing
+   * nothing, and invisible. `GET /api/v1/schedules` is one of the three
+   * routes `auth::a_schedule_route_while_unpaid` opens, so this read is
+   * answered rather than refused — and it is the only read on this step
+   * that is.
+   *
+   * It moved here with the person. `Gate` lets `/schedules` through for
+   * exactly them, and until `BuyOrganisation` drew this control the address
+   * was reachable only by typing it; routing them into the flow without it
+   * would shut that door again.
+   *
+   * **Only for them, and a failure is silence.** Somebody buying their
+   * first organisation has none, and firing an organisation-scoped read for
+   * them would be a refusal on a screen whose job is to take money. If the
+   * read cannot be answered the control is simply not drawn, which leaves
+   * the step exactly as it was — the safe direction for a read whose only
+   * job is to offer something extra.
+   */
+  const standing = useListSchedules({
+    query: { enabled: !!theWayOut, staleTime: 60_000, retry: false },
+  });
+
   const buy = async () => {
+    /* **Before anything is posted and before the screen says it is busy.**
+       The organisation this would buy a subscription for has been deleted
+       and the window is reloading; there is nothing to send and nothing to
+       report. See [`destroyed`]. */
+    if (!stillThere()) return;
     setWhyRefused(null);
     setPayState("redirecting");
     try {
@@ -904,6 +1065,13 @@ export function Flow({
           onOrg={(v) => answer({ org: v })}
           seats={answers.seats}
           onSeats={(n) => answer({ seats: n })}
+          /* **Already named**, which is `answers.orgId` and nothing else:
+             it holds an id exactly when an organisation exists that this
+             step did not create — seeded from `unpaid`, carried in the
+             held purchase, or written by a `buy()` whose hand-off then
+             failed. In all three, typing in a name field would change the
+             blob and rename nothing. */
+          named={!!answers.orgId}
           machine={answers.size}
           /* **The catalogue's own price object, currency and all.** It was
              `.cents`, and the card then chose `"USD"` — so a euro-priced
@@ -918,6 +1086,36 @@ export function Flow({
           state={payState}
           whyRefused={whyRefused}
           onGo={() => void buy()}
+          /* **The two exits, and only for the person they belong to.**
+             `theWayOut` is null for a first-time signup — who has nothing
+             to delete and nothing standing — and for a browser recording a
+             payment. The step draws neither without it. */
+          /* **The same guard on the exit itself.** `go` is re-entrant by
+             design — the hook holds it against a delete already in flight —
+             but a delete that has already *succeeded* is a second `DELETE`
+             for an organisation that is gone, and the answer to that is a
+             404 the hook would draw as *No such organisation.* over a
+             deletion that worked. Its own note says so. */
+          leaving={
+            theWayOut
+              ? {
+                  name: theWayOut.name,
+                  ...leaving,
+                  go: () => (stillThere() ? leaving.go() : Promise.resolve()),
+                }
+              : null
+          }
+          /* **Nothing rather than zero while the read is unanswered.**
+             *Could not ask* is not *there are none*, and a control that
+             appeared on a bad read would promise a list nobody can open.
+             `?? 0` is the same silence said once. */
+          standing={standing.data?.length ?? 0}
+          /* And the lesser exit, which navigates rather than posting: a
+             hash change racing a document load is a page that may or may
+             not go where either of them said. */
+          onSeeSchedules={() => {
+            if (stillThere()) navigate("/schedules");
+          }}
         />
       )}
 

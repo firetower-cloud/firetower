@@ -31,9 +31,41 @@
  * paywall cannot draw a control the Configuration pane would not — and
  * neither of them is a security boundary in any case. The server checks all
  * of it again.
+ *
+ * ## Where it leaves you is the caller's, and that is the third screen's fix
+ *
+ * It was not a parameter, because the two screens that had this wanted the
+ * same thing: [`deleted`] navigates to `/` and re-asks every read, and both
+ * of them are *replaced* by what that produces — the pane is inside the
+ * app's body, and `Gate` stopped drawing `BuyOrganisation` the moment the
+ * organisation went.
+ *
+ * The onboarding's `pay` step is not replaced by it. `Gate` draws the same
+ * `Flow` on either side of the delete — `unpaid` drew it before, `memberless`
+ * draws it after — so React keeps the instance, and a component that decided
+ * where it was opening **once, in a ref, before its first render** goes on
+ * holding a step and an `orgId` that belong to an organisation that no longer
+ * exists. Driven: the person stayed on `pay` and **Continue** answered *No
+ * such organisation.* The one control that exists to get somebody out of that
+ * screen left them on it with less than they started with.
+ *
+ * So the destination is the caller's now, defaulted to what it has always
+ * been.
+ *
+ * **Why the flow reloads rather than being re-keyed.** A `key` on `<Flow>`
+ * is the obvious remount and it was built and rejected: every value available
+ * to key on — `unpaid`, the session's organisation, `memberless` — also
+ * changes in states where the flow must **not** restart. The sharpest is a
+ * browser back from the provider: `mustSubscribe` is still true while the
+ * subscription is being recorded, and a `/auth/me` that refetches on window
+ * focus mid-write would remount the flow with the held purchase still in
+ * `sessionStorage` — which is `recordAndRent` running twice against one
+ * payment. `purchase.ts` is explicit that this is the thing that must never
+ * happen. A reload cannot misfire: it runs on a delete that succeeded and
+ * nowhere else.
  */
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useDeleteMyOrganisation } from "~/api/generated/organization/organization";
 import { why } from "~/data";
 import { useConfirmByName } from "~/ui/Confirm";
@@ -57,7 +89,18 @@ export type Deleting = {
   said: string | null;
 };
 
-export function useDeleteOrganisation(organisation: { id: string; name: string } | null): Deleting {
+export function useDeleteOrganisation(
+  organisation: { id: string; name: string } | null,
+  /**
+   * Where the screen goes once the organisation is gone.
+   *
+   * Runs only on a delete that succeeded — it is inside the `try`, after the
+   * call — so a caller cannot reach it by cancelling the confirmation or by
+   * being refused. `deleted` is what both of the screens that had this
+   * before want, and is the default so that neither changed.
+   */
+  after: (cache: QueryClient) => Promise<void> | void = deleted,
+): Deleting {
   const confirmByName = useConfirmByName();
   const remove = useDeleteMyOrganisation();
   const cache = useQueryClient();
@@ -82,12 +125,15 @@ export function useDeleteOrganisation(organisation: { id: string; name: string }
     try {
       await remove.mutateAsync({ orgId: organisation.id });
       /* The address and the cache both, and in that order — see `deleted`.
-         Both screens belong to the organisation that has just gone, so
-         staying on either is the dead end this fixes. On the paywall it is
-         the sharper of the two: the screen is drawn by `Gate` from
-         `mustSubscribe`, so without this it would redraw the payment flow
-         for an organisation that no longer exists. */
-      await deleted(cache);
+         Every screen that draws this control belongs to the organisation
+         that has just gone, so staying on one is the dead end this fixes.
+         On a paywall it is the sharper of the two: the screen is drawn by
+         `Gate` from `mustSubscribe`, so without this it would redraw the
+         payment flow for an organisation that no longer exists.
+
+         Which of those two shapes of *leave* a screen needs is its own —
+         see the header. */
+      await after(cache);
     } catch (e) {
       setSaid(why(e));
     }

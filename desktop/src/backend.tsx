@@ -22,21 +22,35 @@ import { useBackendId } from "~/client/http";
 
 const clients = new Map<string, QueryClient>();
 
+/**
+ * **How every read in this app behaves, in one place a test can import.**
+ *
+ * It was inline in the constructor below, which is fine until something
+ * asserts on how the app behaves when a read fails — and then the assertion
+ * is made against whatever client the test happened to build.
+ * `loading-surface.test.tsx` built one with `retry: false` and went green
+ * over a product that retries: the gate it was checking oscillated for ever
+ * on a refused `/auth/me`, and nothing could see it, because the mutant and
+ * the assertion lived in the same false world.
+ *
+ * So the defaults are exported and the test imports them. Two copies of a
+ * retry policy is two policies, and only one of them ships.
+ */
+export const CACHE_DEFAULTS = {
+  queries: {
+    // The stream is the source of freshness. Turned off deliberately
+    // rather than by omission.
+    refetchInterval: false as const,
+    refetchOnWindowFocus: false,
+    staleTime: 5_000,
+    retry: 1,
+  },
+};
+
 function clientFor(id: string): QueryClient {
   let c = clients.get(id);
   if (!c) {
-    c = new QueryClient({
-      defaultOptions: {
-        queries: {
-          // The stream is the source of freshness. Turned off deliberately
-          // rather than by omission.
-          refetchInterval: false,
-          refetchOnWindowFocus: false,
-          staleTime: 5_000,
-          retry: 1,
-        },
-      },
-    });
+    c = new QueryClient({ defaultOptions: CACHE_DEFAULTS });
     clients.set(id, c);
   }
   return c;

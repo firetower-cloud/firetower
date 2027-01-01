@@ -212,6 +212,58 @@ describe("a self-hosted Firetower, after this release", () => {
    * from an **answered** self-hosted `/bootstrap`, which is every self-hosted
    * page load that is working at all.
    */
+  /**
+   * **What a self-hoster sees while the gate is still asking, which is the
+   * one thing on this surface that moved and is not a decision.**
+   *
+   * Every golden above is taken from an **answered** `/auth/me` and
+   * `/setup`, which is every self-hosted page load that is working at all —
+   * so they are unchanged, byte for byte, and which screen this deployment
+   * draws is unchanged with them. What is different is the frames before
+   * that: the gate drew the product there and now draws a waiting surface,
+   * on a self-hosted box exactly as on the cloud.
+   *
+   * **It is the same change for both, which is what makes it not a
+   * regression.** The rule this file exists for is that a cloud feature
+   * must not alter what a self-hoster is shown; this is not a cloud
+   * feature. It is the app's own default, and the default was the product
+   * being revealed before anything had been decided and then taken away.
+   *
+   * Recorded here rather than left to `ui/loading-surface.test.tsx` because
+   * that file asks whether the surface works and this one asks what a
+   * self-hoster gets, and the answer to the second is a decision somebody
+   * made rather than a consequence nobody looked at.
+   */
+  it("waits rather than revealing the product, while its own reads are in flight", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, enabled: false } },
+    });
+    /* Nothing seeded but the deployment: `/auth/me` and `/setup` are in
+       flight, which is the first paint of every self-hosted load. */
+    client.setQueryData(getBootstrapQueryKey(), SELF_HOSTED);
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <OrgProvider backendId={BACKEND.id} reach="live">
+          <Gate backend={BACKEND} onForgot={() => {}}>
+            <div data-testid="the-work" />
+          </Gate>
+        </OrgProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-testid="loading"');
+    expect(html).not.toContain('data-testid="the-work"');
+    /* And none of the four screens either: this is the gate not having
+       decided, not the gate deciding early. */
+    expect(html).not.toContain("Name this Firetower");
+    expect(html).not.toContain("is set up");
+    /* The control: the same four states with their reads answered are the
+       goldens above, and none of them is this. */
+    expect(draw("needsNaming", SELF_HOSTED)).not.toContain('data-testid="loading"');
+    expect(draw("namedNotOnboarded", SELF_HOSTED)).not.toContain('data-testid="loading"');
+    expect(draw("memberless", SELF_HOSTED)).not.toContain('data-testid="loading"');
+    expect(draw("behindAProxy", SELF_HOSTED)).not.toContain('data-testid="loading"');
+  });
+
   it("holds at the door and at the wizard, while the deployment has not answered", () => {
     expect(draw("memberless", undefined)).toBe("");
     expect(draw("needsNaming", undefined)).toBe("");

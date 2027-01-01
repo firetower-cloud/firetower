@@ -398,3 +398,229 @@ describe("while it is leaving", () => {
 function readPay(): string {
   return readFileSync(new URL("./steps/Pay.tsx", import.meta.url), "utf8");
 }
+
+/* ── The two ways off this step that are not paying ───────────────────────
+
+   The owner, on the state these close:
+
+     When you have a subscription running, you cannot delete your
+     organisation. But when you don't have a sub, you cannot access the
+     product. So in the end, you can never delete your organisation.
+
+   Both controls were `BuyOrganisation`'s — `paywall-delete-organisation` and
+   `paywall-see-schedules` — and both moved here with the person. `Gate` now
+   mounts this flow for an administrator whose organisation exists and was
+   never paid for, and the gate replaces every screen but `/account` and
+   `/schedules`: a flow without these would be the whole application, with no
+   way forward for somebody who does not want to pay and no way out. The
+   server half of the delete is `api::selling::delete_my_organisation`, and
+   `DELETE /api/v1/organizations/{orgId}` has been exempt from the paywall
+   since the gate was written. Only the drawing was ever missing. */
+
+/** The hook's own shape, which is all this step is handed. */
+const leaving = (over: Record<string, unknown> = {}) => ({
+  name: "Kevin's Firetower",
+  go: async () => {},
+  pending: false,
+  said: null,
+  ...over,
+});
+
+describe("the way out of the step", () => {
+  /**
+   * **It is there, and it names the organisation.**
+   *
+   * A bare *Delete* under a payment form is the one word somebody should
+   * never press by accident, so the name is in it — and the name is also
+   * what a QA pass compares against the Configuration pane's own button,
+   * which reads identically because both read `delete-organisation`'s
+   * `copy.button`.
+   */
+  it("offers the way out, named", () => {
+    const html = draw({ leaving: leaving() });
+    expect(html).toContain('data-testid="ob-delete-organisation"');
+    expect(html).toContain("Delete Kevin's Firetower");
+  });
+
+  /**
+   * **The control on that**, and the one that matters most: somebody
+   * buying their first organisation has nothing to delete, so a
+   * destructive button there would be one with no object. `Flow` passes
+   * `null` for them, which is the same `null` `useGate` answers for
+   * anybody who cannot pay.
+   */
+  it("is absent where there is no organisation yet", () => {
+    const html = draw();
+    expect(html).not.toContain('data-testid="ob-delete-organisation"');
+    expect(html).not.toContain("Delete ");
+  });
+
+  /** While it runs, the control says so and cannot be pressed twice. */
+  it("says it is deleting, and will not take a second press", () => {
+    const html = draw({ leaving: leaving({ pending: true }) });
+    expect(html).toContain("Deleting…");
+    expect(html).toMatch(/data-testid="ob-delete-organisation"[^>]*disabled/);
+  });
+
+  /**
+   * **A refusal is the server's sentence**, in the shape every other
+   * refusal on this step takes. `why` reads the `message` off the
+   * `ApiError` and those are written for somebody to read: a delete refused
+   * because Firetower Cloud could not be reached says so, and says that
+   * nothing was deleted. A client that drew its own *something went wrong*
+   * over that would be throwing the only useful half away.
+   */
+  it("shows what the server said when it refused", () => {
+    const html = draw({ leaving: leaving({ said: "Firetower Cloud did not answer. Nothing was deleted." }) });
+    expect(html).toContain('data-testid="ob-delete-refused"');
+    expect(html).toContain("Firetower Cloud did not answer. Nothing was deleted.");
+    /* And nothing is said where nothing failed. */
+    expect(draw({ leaving: leaving() })).not.toContain('data-testid="ob-delete-refused"');
+  });
+});
+
+describe("the schedules still standing in it", () => {
+  /**
+   * **The count is the whole reason the label is not *See your schedules*.**
+   *
+   * Somebody on a payment screen does not know there is automation left in
+   * the organisation, and the number is the fact that makes the control
+   * worth pressing. `standing.ts` holds the argument; this step only draws
+   * what it says.
+   */
+  it("offers the schedules, counted", () => {
+    const html = draw({ leaving: leaving(), standing: 3, onSeeSchedules: () => {} });
+    expect(html).toContain('data-testid="ob-see-schedules"');
+    expect(html).toContain("See your 3 schedules");
+  });
+
+  /** One is not "1 schedules". */
+  it("says it in the singular for one", () => {
+    const html = draw({ leaving: leaving(), standing: 1, onSeeSchedules: () => {} });
+    expect(html).toContain("See your schedule");
+    expect(html).not.toContain("1 schedules");
+  });
+
+  /**
+   * **Not drawn for somebody with nothing standing**, which is most of the
+   * people who see this step: they abandoned a purchase and never reached
+   * the product. A control promising them a list of nothing is worse than
+   * no control.
+   *
+   * **This is the control on the two above.** Without it, a build that drew
+   * the button unconditionally would pass every assertion in this block
+   * that matters — and the delete is still drawn, so what is asserted is
+   * one control missing rather than the block.
+   */
+  it("is absent when there is nothing standing", () => {
+    const html = draw({ leaving: leaving(), standing: 0, onSeeSchedules: () => {} });
+    expect(html).not.toContain('data-testid="ob-see-schedules"');
+    expect(html).toContain('data-testid="ob-delete-organisation"');
+  });
+
+  /**
+   * **And never for somebody who has no organisation**, whatever the count
+   * says. `Flow` disables the read for them, so a number arriving here at
+   * all would be a stale cache entry from another account — and the
+   * schedules of an organisation this person is not in is the one list the
+   * control must never open.
+   */
+  it("is not drawn for a first purchase, whatever the count says", () => {
+    const html = draw({ standing: 3, onSeeSchedules: () => {} });
+    expect(html).not.toContain('data-testid="ob-see-schedules"');
+  });
+
+  /**
+   * **The lesser act is above the destructive one.** Somebody who came here
+   * to stop paying may want to take the automation down and keep the
+   * organisation; an exit that offered *delete everything* first would make
+   * that the thing they are shown. Asserted as an order rather than as two
+   * presences, because two presences is what a build that reversed them
+   * would also satisfy.
+   */
+  it("comes before the delete", () => {
+    const html = draw({ leaving: leaving(), standing: 2, onSeeSchedules: () => {} });
+    expect(html.indexOf('data-testid="ob-see-schedules"')).toBeLessThan(
+      html.indexOf('data-testid="ob-delete-organisation"'),
+    );
+    /* And both are under the button that pays, which is the first answer
+       to the question this step asks. */
+    expect(html.indexOf('data-testid="ob-continue"')).toBeLessThan(
+      html.indexOf('data-testid="ob-see-schedules"'),
+    );
+  });
+});
+
+/* ── The name, where the organisation already exists ───────────────────── */
+
+/**
+ * **A field that accepts a change it cannot make is worse than no field.**
+ *
+ * `register_my_organisation` is skipped for somebody whose organisation
+ * already exists, and nothing else on this step renames one — what was typed
+ * went into the held purchase carried across the provider and nowhere else.
+ * So the flow's own summary showed the typed name while the server and the
+ * rail kept the old one, with nothing on screen to say which was real.
+ *
+ * It is a bug this onboarding introduced rather than inherited: the screen it
+ * replaced opened that person at its *seat* step, with the naming step behind
+ * them and deliberately unreachable.
+ *
+ * **Not a disabled field and not a sentence.** A greyed-out box is a question
+ * the screen is refusing to answer, and a line explaining that the name
+ * cannot be changed here is the product explaining itself. The organisation
+ * is named; the name is shown.
+ */
+describe("the Firetower's name", () => {
+  it("is asked for when this step is the one that makes the organisation", () => {
+    const html = draw();
+    expect(html).toContain('data-testid="ob-org"');
+    expect(html).toContain(copy.NAME_YOUR_FIRETOWER);
+    expect(html).not.toContain('data-testid="ob-org-name"');
+  });
+
+  /**
+   * **And shown when it is not.** Still on the screen, because this is also
+   * where a payment is recorded and one that cannot name the organisation it
+   * is charging for is the thing it may never be.
+   */
+  it("is shown, not asked for, once the organisation exists", () => {
+    const html = draw({ named: true, org: "Kevin's Firetower" });
+    expect(html).toContain('data-testid="ob-org-name"');
+    expect(html).toContain("Kevin's Firetower");
+    expect(html, "a name field was offered for an organisation that exists").not.toContain(
+      'data-testid="ob-org"',
+    );
+    /* The instruction goes with the field: this one is named, and the only
+       thing left to say is which. */
+    expect(html).not.toContain(copy.NAME_YOUR_FIRETOWER);
+  });
+
+  /**
+   * **And nothing is said about it.** The absence of an explanation is the
+   * decision, so it is asserted rather than left to whoever edits this next.
+   */
+  it("says nothing about why it cannot be changed", () => {
+    const html = draw({ named: true, org: "Kevin's Firetower" });
+    for (const excuse of ["cannot", "can't", "rename", "Contact", "support", "changed"]) {
+      expect(html, `the step explains itself: ${excuse}`).not.toContain(excuse);
+    }
+  });
+
+  /**
+   * **The button is not held by a field that is not there.** `Continue` is
+   * disabled until the Firetower is named, and for this person it already
+   * is — a guard written against the input rather than against the answer
+   * would leave them unable to pay.
+   */
+  it("does not hold Continue when the name is a fact rather than a field", () => {
+    /* The whole tag rather than a lookahead: React writes `disabled` before
+       `data-testid` here, and a regex that assumed the order would read as
+       *not disabled* for every state. */
+    const theButton = (html: string) =>
+      html.match(/<button[^>]*data-testid="ob-continue"[^>]*>/)?.[0] ?? "";
+    expect(theButton(draw({ named: true, org: "Kevin's Firetower" }))).not.toContain("disabled");
+    /* The control: an unnamed first purchase is still held. */
+    expect(theButton(draw({ org: "" }))).toContain("disabled");
+  });
+});

@@ -1,5 +1,12 @@
 /**
- * Where the flow opens, as a table over the three facts that decide it.
+ * Where the flow opens, as a table over the facts that decide it.
+ *
+ * Three of them are below as all eight of their combinations — the return
+ * address, the held purchase, and an organisation with nothing outstanding.
+ * The two that arrived later are asserted in blocks of their own, because
+ * each is about one person: `ownMachine` is which of the two step orders a
+ * reload comes back onto, and `unpaid` is an organisation that exists and
+ * owes a subscription.
  *
  * ## The defect, and why a table is what catches it
  *
@@ -35,13 +42,16 @@ const HELD: Held = {
   own: false,
 };
 const PAID: Organisation = { orgId: "o_acme", name: "Kevin's Firetower" };
+/** The same organisation with the subscription still owed on it. */
+const UNPAID: Organisation = { orgId: "o_acme", name: "Kevin's Firetower" };
 
 const open = (
   returned: boolean,
   held: Held | null,
   paid: Organisation | null,
   ownMachine = false,
-) => openingAt({ start: "where", returned, held, paid, ownMachine });
+  unpaid: Organisation | null = null,
+) => openingAt({ start: "where", returned, held, paid, unpaid, ownMachine });
 
 describe("where the flow opens", () => {
   /**
@@ -142,8 +152,14 @@ describe("what the first render knows", () => {
   it("opens a fresh flow on nothing", () => {
     expect(open(false, null, null).answers).toEqual(NOTHING);
     expect(
-      openingAt({ start: "code", returned: false, held: null, paid: null, ownMachine: false })
-        .step,
+      openingAt({
+        start: "code",
+        returned: false,
+        held: null,
+        paid: null,
+        unpaid: null,
+        ownMachine: false,
+      }).step,
     ).toBe("code");
   });
 });
@@ -257,5 +273,92 @@ describe("a reload lands on the order the flow is actually on", () => {
   it("does not move somebody who has not been anywhere", () => {
     expect(open(false, null, null, true).step).toBe("where");
     expect(open(false, null, null, true).answers).toEqual(NOTHING);
+  });
+});
+
+/**
+ * **The organisation that exists and was never paid for.**
+ *
+ * The fifth fact, and the state `paid` could not describe: it is `null` for
+ * somebody in no organisation *and* for somebody whose organisation owes a
+ * subscription, which are two people with nothing in common. The second of
+ * them was kept out of this flow entirely, because walking forward from the
+ * top reached **Continue to Stripe**, which calls
+ * `POST /organizations/for-me`, which answers *409 Conflict, you already
+ * have an organisation*. No way forward and — until `pay` carried a delete —
+ * no way out.
+ *
+ * What it buys is the **answers** and never the step: step 1 is behind them
+ * and the payment is in front.
+ */
+describe("an organisation that exists and was never paid for", () => {
+  /**
+   * **The organisation is what the first render knows.**
+   *
+   * `orgId` is the whole fix: `Flow`'s `buy()` reads `answers.orgId ||
+   * createOrg(…)`, so a seeded id is the call being skipped rather than
+   * made and refused. `org` is the name on the field beside it, which is the
+   * same organisation the rail is already drawing.
+   */
+  it("opens knowing the organisation it is finishing", () => {
+    expect(open(false, null, null, false, UNPAID).answers).toEqual({
+      ...NOTHING,
+      orgId: "o_acme",
+      org: "Kevin's Firetower",
+    });
+  });
+
+  /**
+   * **And nothing else.** Seats, the machine and the path were held in the
+   * browser and the browser is gone; the server knows the organisation and
+   * that is all this may say it knows. `own` in particular is **not** taken
+   * from `ownMachine` here, unlike the reload above: `useGate` answers
+   * `ready` for this person before `/setup` comes back, so the value this
+   * table would read is `false`-until-it-is-not rather than an answer. They
+   * are opening on the step that asks the question.
+   */
+  it("invents no machine, no path and no seats", () => {
+    const a = open(false, null, null, true, UNPAID).answers;
+    expect([a.own, a.shape, a.size, a.seats, a.hostId]).toEqual([false, "", "", 1, ""]);
+  });
+
+  /**
+   * **The step does not move, and that is the half a fix could get wrong.**
+   *
+   * Being past step 1 is not being past `pay`: the machine was never bought
+   * and the subscription was never taken, so both steps in front of them are
+   * still owed. Placing them after `pay` — the shape the `paid` rule has —
+   * would walk somebody past the payment this whole screen exists to take.
+   */
+  it("leaves them at the top of the flow, with the payment still ahead", () => {
+    expect(open(false, null, null, false, UNPAID).step).toBe("where");
+    expect(open(true, null, null, false, UNPAID).step).toBe("where");
+    expect(open(false, null, null, false, UNPAID).recording).toBe(false);
+  });
+
+  /**
+   * **A held purchase still beats it**, which is the precedence that cannot
+   * move: they have been charged and the record is not written. An unpaid
+   * administrator who walks to the provider and comes back is exactly this
+   * pair of facts at once — `mustSubscribe` is still true until the
+   * subscription is recorded — and the blob is what says there is money to
+   * account for.
+   */
+  it("is beaten by a purchase that has not been recorded", () => {
+    const o = open(true, HELD, null, false, UNPAID);
+    expect([o.step, o.recording]).toEqual(["pay", true]);
+    /* And the blob's own organisation is what it opens on, not this one. */
+    expect(o.answers.orgId).toBe(HELD.orgId);
+  });
+
+  /**
+   * **The control: without it, nothing is seeded.** A first-time signup
+   * opens on nothing at all, which is the row that makes every assertion
+   * above a reading rather than a constant — a build that seeded `orgId`
+   * from somewhere else would satisfy them and fail this.
+   */
+  it("seeds nothing for somebody who has no organisation", () => {
+    expect(open(false, null, null).answers).toEqual(NOTHING);
+    expect(open(false, null, null).answers.orgId).toBe("");
   });
 });
