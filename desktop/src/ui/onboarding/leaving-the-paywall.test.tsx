@@ -149,6 +149,12 @@ function controlPlane(url: string, init?: RequestInit) {
       organization: gone ? null : ACME,
       ownMachine: false,
     });
+  /* **Automation left standing in it**, which is what draws the other exit
+     on this step. One of the three routes the server opens from behind the
+     paywall, so it is answered rather than refused — and empty once the
+     organisation it belongs to has gone. */
+  if (path.startsWith("/api/v1/schedules"))
+    return body(gone ? [] : [{ id: "sch_1", name: "Nightly" }, { id: "sch_2", name: "Weekly" }]);
   /* **The organisation the flow would make next**, which is the whole of
      what *somewhere a person can act* means here: a memberless account at
      the top of the flow buys a new one, and this is the call that does it. */
@@ -505,5 +511,127 @@ describe("the same gesture, from everywhere else it can be made", () => {
     /* And the hook's own default is the one they are relying on. */
     const hook = bare(readFileSync(`${here}/src/ui/config/use-delete-organisation.ts`, "utf8"));
     expect(hook).toMatch(/after:\s*\(cache: QueryClient\) => Promise<void> \| void = deleted/);
+  });
+});
+
+/**
+ * **The window between the delete and the reload.**
+ *
+ * `window.location.assign` starts a navigation; it does not stop this page.
+ * Every control on the step stays mounted and pressable for as long as the
+ * reload takes — tens of milliseconds for a local document, longer for a
+ * renderer a control plane has to serve — and all three of them act on an
+ * organisation that has just been destroyed.
+ *
+ * It is a transient on a page that is disappearing, and it was nearly left
+ * alone. What settled it is that the refusal is *legible*: somebody who
+ * presses **Continue** in that window watches the screen say *No such
+ * organisation.* about the thing they meant to delete, which reads as the
+ * delete having gone wrong. The deletion worked.
+ *
+ * **The controls are not disabled.** Greying **Continue** out on a payment
+ * screen says *your payment is in progress*, and no payment is in progress.
+ * The screen reads exactly as it did and the handlers decline to act.
+ *
+ * jsdom performs no navigation, so the window here is permanent rather than
+ * sub-second — which is the right shape for the assertion: what is being
+ * checked is that the guard holds, not how long it has to hold for.
+ */
+describe("the window between the delete and the reload", () => {
+  /** Walk to `pay`, destroy the organisation, and stay on the dead page. */
+  async function afterTheDelete() {
+    await open();
+    await press("ob-continue");
+    await deleteIt();
+    expect(went, "the reload was never asked for, so this is not that window").toEqual(["/"]);
+    expect(find("ob-continue"), "the step is gone, so there is no window to test").toBeTruthy();
+    asked = [];
+  }
+
+  /**
+   * **Continue posts nothing**, which is the one that matters: it is the
+   * control that would otherwise reach `checkout-session` for a destroyed
+   * organisation and draw the 404 as a refusal.
+   */
+  it("starts no purchase for an organisation that is gone", async () => {
+    await afterTheDelete();
+    await press("ob-continue");
+    await settle();
+    expect(paths(), "a purchase was started against a deleted organisation").toEqual([]);
+    /* And it does not pretend to be working, either: no refusal drawn and
+       no spinner, because nothing was attempted. */
+    expect(find("ob-refused")).toBeNull();
+  });
+
+  /**
+   * **And the exit does not delete it twice.** `go` is held against a delete
+   * already *in flight* by the hook, which is not this: this is one that has
+   * already succeeded, and a second `DELETE` answers 404 — which the hook
+   * would draw as *No such organisation.* over a deletion that worked. Its
+   * own note says exactly that about the in-flight case.
+   */
+  it("does not send a second delete for what it has already deleted", async () => {
+    await afterTheDelete();
+    await press("ob-delete-organisation");
+    await settle();
+    expect(
+      find("delete-organisation-confirm"),
+      "it asked again about an organisation it had already destroyed",
+    ).toBeNull();
+    expect(paths()).toEqual([]);
+    expect(find("ob-delete-refused")).toBeNull();
+  });
+
+  /**
+   * **And the lesser exit does not navigate.** A hash change racing a
+   * document load is a page that may or may not go where either of them
+   * said, and the schedules it would open belong to an organisation that no
+   * longer has any.
+   */
+  it("does not go to the schedules of an organisation that is gone", async () => {
+    gone = false;
+    await open();
+    await press("ob-continue");
+    expect(find("ob-see-schedules"), "nothing standing, so there is no control").toBeTruthy();
+    await deleteIt();
+    /* Everything from here on is the window, so the delete itself is not
+       counted against it. */
+    asked = [];
+    const at = window.location.hash;
+    await press("ob-see-schedules");
+    await settle();
+    expect(window.location.hash, "it navigated out of a page that is reloading").toBe(at);
+    expect(paths().filter((p) => p.includes("o_acme"))).toEqual([]);
+  });
+
+  /**
+   * **The control on all three**, and it is what makes them assertions
+   * rather than a build that has stopped responding to anything. The same
+   * presses on the same screen **before** the delete all act.
+   */
+  it("the control: every one of them acts while the organisation exists", async () => {
+    gone = false;
+    await open();
+    await press("ob-continue");
+    expect(find("ob-see-schedules")).toBeTruthy();
+
+    await press("ob-see-schedules");
+    expect(window.location.hash).toBe("#/schedules");
+    window.location.hash = "#/";
+    await act(async () => {
+      window.dispatchEvent(new Event("hashchange"));
+    });
+    await settle();
+
+    await press("ob-continue");
+    asked = [];
+    await press("ob-continue");
+    await settle();
+    expect(paths(), "Continue did nothing on a live organisation").toContain(
+      "/api/v1/organizations/o_acme/checkout-session",
+    );
+
+    await press("ob-delete-organisation");
+    expect(find("delete-organisation-confirm")).toBeTruthy();
   });
 });

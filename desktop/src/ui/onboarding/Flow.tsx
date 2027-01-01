@@ -382,6 +382,37 @@ export function Flow({
    * stays withheld after a failed record, because the money has still
    * moved. `BuyOrganisation` holds the same line with `!returning`.
    */
+  /**
+   * **Whether the organisation this step is about has been destroyed.**
+   *
+   * `assign` starts a navigation; it does not stop this page. Everything on
+   * the step stays mounted and pressable for as long as the reload takes —
+   * tens of milliseconds for a local document, longer for a renderer a
+   * control plane has to serve — and in that window **Continue** would post
+   * a checkout session for an organisation that has just been deleted, and
+   * draw its refusal on a screen that is disappearing.
+   *
+   * **A flag rather than a disabled control**, which is the decision rather
+   * than the shortcut. Greying **Continue** out on a payment screen says
+   * *your payment is in progress*, and that is not what is happening: the
+   * organisation is gone and the page is being replaced. The screen reads
+   * exactly as it did; the controls simply decline to act, because there is
+   * nothing left to act on.
+   *
+   * **A ref and not state**, because the whole point is a race. State is
+   * visible on the render after it is set; a ref is true the moment the
+   * delete resolves, which is the moment the window opens.
+   *
+   * It is deliberately **not** in `useDeleteOrganisation`. Guarding there on
+   * the mutation's own success would reach the Configuration pane, which
+   * keeps one hook instance across an organisation switch — so deleting one
+   * organisation would silently refuse to delete the next. The window
+   * belongs to the screen that has it.
+   */
+  const destroyed = useRef(false);
+  /** Nothing on this step may act once the organisation it is about is gone. */
+  const stillThere = () => !destroyed.current;
+
   const theWayOut = opening.current.recording ? null : unpaid;
   const leaving = useDeleteOrganisation(
     theWayOut ? { id: theWayOut.orgId, name: theWayOut.name } : null,
@@ -410,7 +441,10 @@ export function Flow({
      * It is a page somebody reaches once in the life of an account, and
      * every piece of state on it is about a thing that no longer exists.
      */
-    () => window.location.assign("/"),
+    () => {
+      destroyed.current = true;
+      window.location.assign("/");
+    },
   );
   /**
    * **What is still set up in the organisation they are not paying for.**
@@ -440,6 +474,11 @@ export function Flow({
   });
 
   const buy = async () => {
+    /* **Before anything is posted and before the screen says it is busy.**
+       The organisation this would buy a subscription for has been deleted
+       and the window is reloading; there is nothing to send and nothing to
+       report. See [`destroyed`]. */
+    if (!stillThere()) return;
     setWhyRefused(null);
     setPayState("redirecting");
     try {
@@ -1044,13 +1083,32 @@ export function Flow({
              `theWayOut` is null for a first-time signup — who has nothing
              to delete and nothing standing — and for a browser recording a
              payment. The step draws neither without it. */
-          leaving={theWayOut ? { name: theWayOut.name, ...leaving } : null}
+          /* **The same guard on the exit itself.** `go` is re-entrant by
+             design — the hook holds it against a delete already in flight —
+             but a delete that has already *succeeded* is a second `DELETE`
+             for an organisation that is gone, and the answer to that is a
+             404 the hook would draw as *No such organisation.* over a
+             deletion that worked. Its own note says so. */
+          leaving={
+            theWayOut
+              ? {
+                  name: theWayOut.name,
+                  ...leaving,
+                  go: () => (stillThere() ? leaving.go() : Promise.resolve()),
+                }
+              : null
+          }
           /* **Nothing rather than zero while the read is unanswered.**
              *Could not ask* is not *there are none*, and a control that
              appeared on a bad read would promise a list nobody can open.
              `?? 0` is the same silence said once. */
           standing={standing.data?.length ?? 0}
-          onSeeSchedules={() => navigate("/schedules")}
+          /* And the lesser exit, which navigates rather than posting: a
+             hash change racing a document load is a page that may or may
+             not go where either of them said. */
+          onSeeSchedules={() => {
+            if (stillThere()) navigate("/schedules");
+          }}
         />
       )}
 
