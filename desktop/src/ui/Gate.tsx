@@ -95,7 +95,6 @@ import { useGate } from "~/data";
 import { useBootstrap } from "~/api/generated/meta/meta";
 import { usePathname } from "~/shims/next-navigation";
 import { NoOrganisation } from "~/ui/NoOrganisation";
-import { BuyOrganisation } from "~/ui/BuyOrganisation";
 import { Setup } from "~/ui/Setup";
 import { Flow } from "~/ui/onboarding/Flow";
 import { ReplacePassword } from "~/ui/ReplacePassword";
@@ -134,15 +133,17 @@ export function Gate({
     return <ReplacePassword username={backend.user} onForgot={onForgot} />;
   }
 
-  /* **Buying an organisation, and in front of the no-organisation door.**
+  /* **Coming back from the provider, and in front of the no-organisation
+   * door.**
    *
-   * Two addresses, and they are reached by two different people:
-   *
-   * `/organisation/pay` is where the door's control goes, and where the
-   * provider sends somebody who backed out. Nothing was charged, and the
-   * screen they land on is the one they left. Only somebody **in no
-   * organisation** gets it — it is the door one step through, and the door
-   * is who it is for.
+   * **One address now, and it was two.** `/organisation/pay` was the door's
+   * own control one step through, and it had a term of its own while
+   * `BuyOrganisation` was the screen at the end of it. The flow is reached
+   * from the **state** rather than from an address — `memberless` already
+   * covers everybody who used to press that control — so the address is a
+   * path nothing branches on, and it keeps working for that reason rather
+   * than by being named. `NoOrganisation` still routes to it for a
+   * self-hoster, for whom nothing about this changed.
    *
    * `/organisation/paid` is where the provider sends somebody who **paid**,
    * and it is deliberately not behind that condition. Step 1 of the flow
@@ -153,10 +154,13 @@ export function Gate({
    * subscription they had just paid for was never recorded. That is what
    * driving a real payment in a browser found.
    *
-   * **Both addresses named, not one `startsWith` over the pair.**
-   * `/organisation/paid` does not begin with `/organisation/pay` — `pai` and
-   * `pay` part at the third letter — so a prefix match over the shorter one
-   * silently covers neither case properly.
+   * **It is matched exactly and not by a prefix over the pair.**
+   * `/organisation/paid` does not begin with `/organisation/pay` — `pai`
+   * and `pay` part at the third letter — so a prefix match over the shorter
+   * one silently covers neither case properly. The distinction outlives the
+   * second term: a `startsWith("/organisation/pay")` here would claim the
+   * return address as well, which is the one address that must reach the
+   * screen that records a payment.
    *
    * **And only where this deployment sells organisations**, which is the
    * hardest rule in the brief. `billingUrl` is the one flag, read off
@@ -167,7 +171,81 @@ export function Gate({
    * "this deployment sells nothing", so both hold here rather than
    * guessing. */
   const payingForAnOrganisation = path.startsWith("/organisation/paid");
-  const buyingAnOrganisation = path.startsWith("/organisation/pay") && !payingForAnOrganisation;
+
+  /* **The two addresses an unpaid administrator is let through to**, and
+   * they are a pair rather than a list.
+   *
+   * `/account` has always been one: signing out and forgetting the server
+   * live there, and both are legitimate answers to being stuck.
+   *
+   * `/schedules` is the second, and it is owed rather than offered. An
+   * organisation whose subscription lapsed keeps its schedules, and the
+   * clock refuses to fire them (`schedules::due`) — so the automation is
+   * standing, costing nothing, and invisible. The server opens exactly three
+   * routes from behind the paywall for it: the list, one schedule, and the
+   * delete (`auth::a_schedule_route_while_unpaid`). **Those three reached
+   * nobody**, because the gate held the person at a payment screen on every
+   * path but one: the capability existed and no human could get to it.
+   *
+   * **It is this condition and not a new screen.** Letting the path through
+   * draws the ordinary shell — rail, sheet and all — which is exactly what
+   * `/account` has been doing for an unpaid administrator since this rule
+   * was written. The rail's other destinations refuse, as they already do
+   * there; the payment screen carries the control that points here, so
+   * nobody arrives by guessing the address. **That control moved with the
+   * person**: it was `BuyOrganisation`'s `paywall-see-schedules` and it is
+   * the flow's `pay` step now, drawn from the same count and the same
+   * sentence.
+   *
+   * **And it opens nothing the server has not.** `/schedules/<id>/runs` and
+   * `/schedule-runs` are still refused, and both panels built on them say so
+   * rather than drawing an empty list — `ScheduleDetail`'s `History` and
+   * `SchedulesPage`'s `AllRuns`. Widening this prefix does not widen the
+   * paywall: the routes are the server's decision and this is only which
+   * screen is drawn over them.
+   *
+   * ## `/schedules/runs` is inside this, deliberately
+   *
+   * It is the one face of this screen whose whole content comes from a
+   * refused read, so *do not open a screen we cannot populate* is a real
+   * argument for leaving it out. It was not taken, for three reasons:
+   *
+   * **The panel had to be fixed either way.** `AllRuns` drew *Nothing has
+   * run yet.* for every failed read, which it has been doing for paying
+   * customers since it was written — a 500 or a dropped connection says it
+   * too. So the blank face is not a consequence of opening this address,
+   * and keeping the address shut would have left the defect in place for
+   * everybody else.
+   *
+   * **These are one screen, not three.** `Routes` matches `/schedules`,
+   * `/schedules/runs` and `/schedules/<id>` to a single `SchedulesPage`
+   * with three faces, and the control that moves between the first two is
+   * on the screen itself. A prefix that admitted two of the three would
+   * mean a tab on a page somebody is permitted to be on throws them onto a
+   * payment form — which is a worse answer to the same question, and a
+   * half-open door of exactly the kind this programme keeps paying for.
+   *
+   * **The decision was about schedules and this face is not one.** True,
+   * and it is why the face is *answered* rather than populated: it says the
+   * organisation has no subscription and shows nothing. What the decision
+   * refuses is the data, and the data is still refused — by the server,
+   * which is the only thing that can refuse it. */
+  /* **The path, or a path under it — not the prefix.** `startsWith` was
+     what this read, and the comment beside it claimed `/schedulesomething`
+     could not be reached while nothing ran that case. It could. Nothing was
+     permitted by it — the router matches the same prefix and the server's
+     allowlist is a separate decision — but a false sentence inside a change
+     about exactly this distinction is the thing that has cost this
+     repository days. `a_selling_route_for_one_organisation` writes its own
+     version of this down one file over, and it is the same mistake it
+     documents.
+
+     **Read here rather than beside the branch that holds it**, because the
+     screen an unpaid administrator is held at moved up the file and the
+     exemption had to move with it. Same rule, same person; only the screen
+     it holds them away from is different. */
+  const seeingSchedulesWhileUnpaid =
+    path === "/schedules" || path.startsWith("/schedules/");
 
   /* **And the third person this screen is for: somebody whose organisation
    * exists and was never paid for.**
@@ -210,55 +288,66 @@ export function Gate({
    * rather than the work: in no organisation, in one that has not finished
    * being set up, or back from the provider with a payment to record.
    *
-   * ## `unpaid` is **not** one of them, and that is the one narrowing here
+   * ## `unpaid` **is** one of them now, and the two things that blocked it
+   * are gone
    *
-   * An organisation that exists and was never paid for keeps going to
-   * `BuyOrganisation`. The specification says the flow replaces the
-   * `NoOrganisation` → `BuyOrganisation` → `Setup` chain, and this is one
-   * state of that chain it cannot take yet. Driven in a browser rather than
-   * argued: somebody who abandoned at the provider and came back got the
-   * flow at `task`, walked to `pay`, pressed **Continue to Stripe** and was
-   * refused — `POST /organizations/for-me` answers `409 Conflict, you
-   * already have an organisation`, because step 1 already wrote theirs and
-   * the flow's `answers.orgId` does not survive a reload. There is no way
-   * forward.
+   * It was the one state of the chain the flow could not take, and the
+   * reason was not routing. Driven in a browser rather than argued:
+   * somebody who abandoned at the provider and came back got the flow,
+   * walked to `pay`, pressed **Continue to Stripe** and was refused —
+   * `POST /organizations/for-me` answers `409 Conflict, you already have
+   * an organisation`, because step 1 had written theirs and the flow's
+   * `answers.orgId` does not survive a reload. No way forward. And no way
+   * out either: `BuyOrganisation` drew `paywall-delete-organisation` for
+   * exactly this person — the client half of the owner's *"in the end, you
+   * can never delete your organisation"* — and the flow's `pay` step had
+   * no equivalent.
    *
-   * And no way out either. `BuyOrganisation` draws
-   * `paywall-delete-organisation` for exactly this person, which is the
-   * client half of the owner's *"in the end, you can never delete your
-   * organisation"* — the only other delete control is a pane under
-   * `#/configuration`, which this gate replaces. The flow's `pay` step has
-   * no equivalent, so routing them into it would reinstate a fix that has
-   * shipped.
+   * Both halves are built. `onboarding/resume.ts` takes `unpaid` as a
+   * fourth fact and seeds `orgId` and `org` from it, so step 1 is
+   * **skipped** rather than refused — the walk forward reaches the
+   * provider. `pay` carries the delete, and the schedules still standing,
+   * from the same hook and the same sentences the paywall used. So the
+   * flow replaces the whole `NoOrganisation` → `BuyOrganisation` →
+   * `Setup` chain, which is what the specification asks of it.
    *
-   * **What it would take to move them**, when somebody wants to: `Flow`
-   * seeding `orgId` and `org` from `unpaid` so step 1 is skipped rather
-   * than refused, and `pay` carrying the delete escape. Both are `T6`'s
-   * file, neither is routing, and until they exist this is where that
-   * person is owed a screen that works. The branch below is therefore
-   * reached by `unpaid` and by nothing else.
+   * **And this branch is where that person is claimed, exactly once.** The
+   * term came off the `BuyOrganisation` branch rather than being left
+   * there behind this one — two branches that can both claim one person
+   * are two answers to one question, and the one that never runs is the
+   * one nobody reads. That left the branch with no reachable term at all,
+   * so it is gone; the note where it stood says what is left of the
+   * component. §6 and §7 of `buy-organisation.test.tsx` are re-pointed at
+   * the screen this person actually gets.
    *
-   * **`!unpaid` guards the whole disjunction and not just its own term**,
-   * which is the order below restored rather than a second rule. `setup`
-   * is true for an unpaid administrator: `useGate` disables the `/setup`
-   * read for them, but *disabled* only stops a refetch, and the read has
-   * already been fired on the first render — before `/auth/me` answers,
-   * nothing is memberless and nothing is unpaid yet. The answer stays in
-   * the cache. `BuyOrganisation` used to win anyway because it was the
-   * branch in front; putting this one in front of it without the guard
-   * silently reversed that. Driven, not reasoned: without it the person
-   * above reached `pay` and was refused by the server.
+   * **`setup` is still excluded, and that is the narrowing that stays.**
+   * It is the server's answer to *has this organisation finished
+   * onboarding*, which is a different question that mostly agreed — see
+   * the branch's own note below. It is also true of an unpaid
+   * administrator for a reason worth keeping: `useGate` disables the
+   * `/setup` read for them, but *disabled* only stops a refetch and the
+   * read has already been fired on the first render, so the answer stays
+   * in the cache. `unpaid` is the term that claims them, and `setup`
+   * claims nobody.
    *
-   * **`memberless && buyingAnOrganisation` is not a term, and that is the
-   * one condition below that is not reproduced.** `/organisation/pay` was
-   * the door one step through, and the door and the step were two surfaces;
-   * the onboarding is one, reached from the state rather than from an
-   * address, and `memberless` already covers everybody who used to press
-   * that control. The address keeps working — it is `memberless` at a path
+   * **`/schedules` is held out of it**, which is the one exemption carried
+   * over whole. An organisation whose subscription lapsed keeps its
+   * schedules and the server opens exactly three routes for them from
+   * behind the paywall; the gate held them at `BuyOrganisation` on every
+   * path but `/account`, and moving the screen without moving the
+   * exemption would shut that door again. `pay` carries the control that
+   * points at it, as the paywall did.
+   *
+   * **`/organisation/pay` is not a term**, and it is the one condition the
+   * screen this replaced had that is not reproduced. It was the door one
+   * step through, and the door and the step were two surfaces; the
+   * onboarding is one, reached from the state rather than from an address,
+   * and `memberless` already covers everybody who used to press that
+   * control. The address keeps working — it is `memberless` at a path
    * nothing branches on — and `NoOrganisation` still routes to it for a
    * self-hoster, for whom nothing about this changed.
    *
-   * **`/organisation/paid` is a term**, for the reason the branch below
+   * **`/organisation/paid` is a term**, for the reason the note below
    * gives in full: somebody coming back from the provider has paid and is
    * not recorded yet, and the screen that records it has to be the one that
    * wins. `Flow` resumes a held return itself — `heldReturn()`, then
@@ -321,11 +410,22 @@ export function Gate({
    * `/organisation/paid` is the second term, and it is the one person with
    * a membership who belongs here: step 1 of the flow wrote it a moment ago
    * and the held purchase proves it. See below.
+   *
+   * **And `unpaid` is the third, which is a membership too and is the same
+   * kind of fact.** An organisation that exists and was never paid for is
+   * one step 1 wrote and nobody finished, so the person in it is past the
+   * question this branch asks and short of the one `pay` asks. It is
+   * deliberately **not** `setup`, which is the value that happens to agree
+   * with it for an abandoned signup and disagrees for every colleague of
+   * every owner who closed that tab. `useGate` has already decided that
+   * `unpaid` is null for anybody who cannot pay.
    */
   if (
     ready &&
     boot.data?.billingUrl &&
-    (payingForAnOrganisation || (memberless && !path.startsWith("/account")))
+    (payingForAnOrganisation ||
+      ((memberless || (!!unpaid && !seeingSchedulesWhileUnpaid)) &&
+        !path.startsWith("/account")))
   ) {
     {
       return (
@@ -342,6 +442,19 @@ export function Gate({
              `null` for the memberless person this branch's other term is
              for, so nothing changes for a first-time signup. */
           paid={paid}
+          /* **And the same organisation when it still owes a
+             subscription**, which is the other half of the same fact and
+             the one that stops the flow asking for an organisation that
+             exists. `useGate` reads both off the same membership row
+             against the same field, so they cannot both be null for
+             somebody who is plainly one or the other — and a second
+             reading of `organizations.length` here would be a fourth
+             answer free to disagree with the name on the rail.
+
+             It is what `pay` draws the delete and the schedules from too:
+             one organisation, named once, for the routing and for the way
+             out of it. */
+          unpaid={unpaid}
           /* **And which of the two step orders that flow is on**, which is
              the other thing a reload cannot reconstruct: `own` rode in the
              same spent blob. `ready` already waits on `/setup`, so this has
@@ -362,102 +475,25 @@ export function Gate({
     }
   }
 
-  /* **The two addresses an unpaid administrator is let through to**, and
-     they are a pair rather than a list.
-   *
-   * `/account` has always been here: signing out and forgetting the server
-   * live there, and both are legitimate answers to being stuck.
-   *
-   * `/schedules` is the second, and it is owed rather than offered. An
-   * organisation whose subscription lapsed keeps its schedules, and the
-   * clock refuses to fire them (`schedules::due`) — so the automation is
-   * standing, costing nothing, and invisible. The server opens exactly three
-   * routes from behind the paywall for it: the list, one schedule, and the
-   * delete (`auth::a_schedule_route_while_unpaid`). **Those three reached
-   * nobody**, because this branch held the person at `BuyOrganisation` on
-   * every path but one: the capability existed and no human could get to it.
-   *
-   * **It is this condition and not a new screen.** Letting the path through
-   * draws the ordinary shell — rail, sheet and all — which is exactly what
-   * `/account` has been doing for an unpaid administrator since this branch
-   * was written. The rail's other destinations refuse, as they already do
-   * there; `BuyOrganisation` carries the control that points here, so
-   * nobody arrives by guessing the address.
-   *
-   * **And it opens nothing the server has not.** `/schedules/<id>/runs` and
-   * `/schedule-runs` are still refused, and both panels built on them say so
-   * rather than drawing an empty list — `ScheduleDetail`'s `History` and
-   * `SchedulesPage`'s `AllRuns`. Widening this prefix does not widen the
-   * paywall: the routes are the server's decision and this is only which
-   * screen is drawn over them.
-   *
-   * ## `/schedules/runs` is inside this, deliberately
-   *
-   * It is the one face of this screen whose whole content comes from a
-   * refused read, so *do not open a screen we cannot populate* is a real
-   * argument for leaving it out. It was not taken, for three reasons:
-   *
-   * **The panel had to be fixed either way.** `AllRuns` drew *Nothing has
-   * run yet.* for every failed read, which it has been doing for paying
-   * customers since it was written — a 500 or a dropped connection says it
-   * too. So the blank face is not a consequence of opening this address,
-   * and keeping the address shut would have left the defect in place for
-   * everybody else.
-   *
-   * **These are one screen, not three.** `Routes` matches `/schedules`,
-   * `/schedules/runs` and `/schedules/<id>` to a single `SchedulesPage`
-   * with three faces, and the control that moves between the first two is
-   * on the screen itself. A prefix that admitted two of the three would
-   * mean a tab on a page somebody is permitted to be on throws them onto a
-   * payment form — which is a worse answer to the same question, and a
-   * half-open door of exactly the kind this programme keeps paying for.
-   *
-   * **The decision was about schedules and this face is not one.** True,
-   * and it is why the face is *answered* rather than populated: it says the
-   * organisation has no subscription and shows nothing. What the decision
-   * refuses is the data, and the data is still refused — by the server,
-   * which is the only thing that can refuse it. */
-  /* **The path, or a path under it — not the prefix.** `startsWith` was
-     what this read, and the comment beside it claimed `/schedulesomething`
-     could not be reached while nothing ran that case. It could. Nothing was
-     permitted by it — the router matches the same prefix and the server's
-     allowlist is a separate decision — but a false sentence inside a change
-     about exactly this distinction is the thing that has cost this
-     repository days. `a_selling_route_for_one_organisation` writes its own
-     version of this down one file over, and it is the same mistake it
-     documents. */
-  const seeingSchedulesWhileUnpaid =
-    path === "/schedules" || path.startsWith("/schedules/");
+  /* **And `BuyOrganisation` is no longer mounted here at all**, which is
+     the end of the chain the flow was specified to replace rather than a
+     branch being tidied away.
 
-  if (
-    ready &&
-    boot.data?.billingUrl &&
-    (payingForAnOrganisation ||
-      (memberless && buyingAnOrganisation) ||
-      (unpaid && !path.startsWith("/account") && !seeingSchedulesWhileUnpaid))
-  ) {
-    return (
-      <BuyOrganisation
-        email={email}
-        unpaid={unpaid}
-        /* **Where Back from the first step goes**, and it is two
-           destinations because there are two people here. Somebody buying
-           their first organisation came from the no-organisation door and
-           goes back to it. Somebody whose organisation already exists has
-           no door to go back to — `/` is this screen again — so they go to
-           the one page that is reachable from behind every gate in this
-           file, which is where signing out lives. */
-        onLeave={() => navigate(unpaid ? "/account" : "/")}
-        onDone={() => {
-          /* The membership and the subscription are written; what is stale
-             is this client's idea of both. A reload is the smallest honest
-             way to re-ask every read at once, and it is a screen somebody
-             reaches twice in a lifetime. */
-          window.location.assign("/");
-        }}
-      />
-    );
-  }
+     Three terms reached this component. Two of them — `/organisation/paid`
+     and a memberless session at `/organisation/pay` — have been shadowed
+     by the branch above since that branch was written: both are subsets of
+     its condition, so neither could fire. `unpaid` was the one live term
+     and it has moved up there, because the two things that kept it here
+     are built. What is left over is nothing, and a branch reached by
+     nothing is the shape this file has paid for twice already.
+
+     **The component is not deleted and neither are its tests.** `Flow` and
+     `pay` import `TEAM`, `MAX_SEATS`, `outcomeOf` and `sentenceOf` from
+     it, the purchase sequence both flows run is `purchase.ts`, and
+     removing a 1,600-line screen is a decision with its own blast radius
+     rather than a consequence of this one. What has gone is the route, and
+     `buy-organisation.test.tsx` now asserts the screen this person really
+     gets. */
 
   /* **Before `Setup`.** See the header: a memberless session answers
      `completed: false`, so leaving this second would draw the wizard for

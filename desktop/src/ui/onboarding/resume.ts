@@ -45,6 +45,36 @@
  * `BuyOrganisation` opens on the same shape of decision and in the same
  * order, which is not a coincidence — this is that rule, for a flow that
  * has somewhere to be afterwards.
+ *
+ * ## And a fifth fact: an organisation that exists and owes a subscription
+ *
+ * [`paid`] is `null` for two people who have nothing else in common — one
+ * who is in no organisation, and one whose organisation exists and was
+ * never paid for — so it could say *past `pay`* and could not say anything
+ * about the second of them. That person was kept out of this flow
+ * altogether and sent to `BuyOrganisation`, because walking them forward
+ * from the top reached **Continue to Stripe**, which calls
+ * `POST /organizations/for-me`, which answers *409 Conflict, you already
+ * have an organisation* — step 1 wrote theirs before they abandoned.
+ *
+ * [`unpaid`] is that fact, named. It does not move the step: they have a
+ * payment to make and `where` is still the question in front of it — the
+ * machine was never bought, so the screen that chooses one is still owed.
+ * What it changes is what the first render **knows**: `orgId` and `org`,
+ * so `Flow`'s `buy()` finds an `answers.orgId` and skips the call that
+ * would be refused. The organisation is not created a second time and
+ * nothing in the flow asks for one.
+ *
+ * **It does not seed `own` the way [`paid`] does, and that is deliberate.**
+ * `ownMachine` is the same server field for both, but `useGate().ready`
+ * waits on `/setup` only for somebody it has not already decided about —
+ * an unpaid administrator is `ready` the moment `/auth/me` answers, with
+ * that read still in flight. So for this person `ownMachine` is `false`
+ * until it is not, and `Flow` reads this table once, before the first
+ * render. Seeding from it would be the rented order asserted on somebody
+ * the server has not been asked about yet — the same guess the section
+ * above exists to delete, one person over. They are opening on the step
+ * that asks the question, so it is asked.
  */
 import { NOTHING, type Answers } from "~/ui/onboarding/answers";
 import { next, type Step } from "~/ui/onboarding/steps";
@@ -73,6 +103,7 @@ export function openingAt({
   returned,
   held,
   paid,
+  unpaid,
   ownMachine,
 }: {
   /** Where a flow with nothing behind it opens. `Flow`'s own default is `where`. */
@@ -87,6 +118,19 @@ export function openingAt({
    * subscription.
    */
   paid: Organisation | null;
+  /**
+   * The organisation this account is in where a subscription is still owed
+   * on it, and this account can pay. `null` for everybody else, which
+   * includes somebody in no organisation and somebody whose organisation
+   * has nothing outstanding — [`paid`] is that one.
+   *
+   * **What it is spent on is the answers and never the step.** Step 1 of
+   * the purchase already happened for this person, so the flow opens
+   * knowing the organisation and skips the call that would make a second
+   * one. The payment did not happen, so they open where the payment is
+   * still ahead of them.
+   */
+  unpaid: Organisation | null;
   /**
    * **Whether this organisation's flow is on the own-machine path**, from
    * the server — `GET /api/v1/setup`'s `ownMachine`, written at the hand-off
@@ -166,6 +210,19 @@ export function openingAt({
     return { step: next("pay", answers.own), answers, recording: false };
   }
 
-  /* **3 · The top of the flow**, which is everybody else. */
-  return { step: start, answers: NOTHING, recording: false };
+  /* **3 · The top of the flow**, which is everybody else — knowing the
+     organisation where one already exists.
+
+     The step is `start` either way, and the two people it is for are a
+     first-time signup and somebody whose organisation was never paid for.
+     Nothing about the second is further on: they have a machine to choose
+     and a subscription to buy, which are the two steps in front of them.
+     What is behind them is the organisation, and seeding it here is what
+     makes the walk forward reach the provider rather than a 409 — see the
+     header's fifth fact. */
+  return {
+    step: start,
+    answers: unpaid ? { ...NOTHING, orgId: unpaid.orgId, org: unpaid.name } : NOTHING,
+    recording: false,
+  };
 }
