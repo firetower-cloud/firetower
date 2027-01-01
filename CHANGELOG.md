@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.99.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.98.2...firetower-v0.99.0) (2027-01-01)
+
+
+### Features
+
+* **desktop:** the Diff and Ship tabs go, and a changed file in the transcript opens the file ([#851](https://github.com/firetower-cloud/firetower/issues/851)) ([80bace9](https://github.com/firetower-cloud/firetower/commit/80bace9c55c87971dca24b5452e1943403ff159c))
+
+
+### Bug Fixes
+
+* **desktop:** an unpaid organisation resumes into the onboarding, and the app is not revealed before the gate ([#849](https://github.com/firetower-cloud/firetower/issues/849)) ([5f59d1b](https://github.com/firetower-cloud/firetower/commit/5f59d1be4ead6229e303d5fd550be3a45b20868d))
+
 ## [0.98.2](https://github.com/firetower-cloud/firetower/compare/firetower-v0.98.1...firetower-v0.98.2) (2026-12-31)
 
 
