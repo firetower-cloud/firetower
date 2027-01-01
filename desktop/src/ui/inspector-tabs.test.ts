@@ -52,16 +52,21 @@ describe("the tab actually drawn", () => {
   });
 
   /**
-   * **A tab the build no longer has at all, which is what both removed ones
-   * now are.**
+   * **The fallback, which nothing in the product can currently reach.**
    *
-   * `TabId` is read off `TABS`, so a removed tab stops being spellable the
-   * moment it leaves that array and the cast is how this asks the question
-   * anyway. It is not hypothetical: whatever a workspace was last showing is
-   * carried as a value until it is matched, and the answer has to be a tab
-   * that is drawn rather than an empty panel under a strip that does not
-   * list it. With no gated tabs left this is the *only* way the fallback can
-   * be reached, which is why it is the case that has to stay.
+   * Said plainly because the casts below are doing real work and would
+   * otherwise look like a formality. `TabId` is read off `TABS`, and
+   * `Workbench` only ever remembers a drawn tab's id — so with no gated tab
+   * left there is no honest caller that can hand `shownTab` something it
+   * will not find, and a cast is the only way in. These two assert the
+   * guard's behaviour, not a path a person can walk today.
+   *
+   * They are kept because the guard is: a tab gated on something, or a
+   * remembered tab that survives a reload, puts a real caller back on this
+   * line, and both are ordinary next changes. `Inspector.tsx`'s note on
+   * `shownTab` has the argument. If the guard is ever deleted, these go with
+   * it — what must not happen is these being deleted while it stays, which
+   * would leave it unexercised.
    */
   test("falls back to Overview when the remembered tab is gone", () => {
     expect(shownTab(tabsFor(), "diff" as TabId)).toBe("overview");

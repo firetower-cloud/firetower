@@ -412,11 +412,28 @@ describe("the workbench keyboard, once the effect has run", () => {
    * behind — satisfies one of them. Keeping the pair is what makes this fail
    * when the value is wrong rather than merely absent, which was the
    * original defect and is the reason this case is still here at all.
+   *
+   * **And each half presses a key, which it did not when this was rehomed.**
+   * `thrown()` is fed by `window.onerror`, so it only ever sees an error
+   * raised *inside the listener* — and a case that presses nothing collects
+   * an empty array whatever the listener does. Both halves asserted it and
+   * neither could fail: the two assertions read as coverage of the defect
+   * this file exists for while covering nothing at all. ⌃2 is the chord,
+   * because it is the one left that reaches the listener and it is not
+   * gated, so a viewer must get the same answer a writer does — which is
+   * itself worth saying: the inspector's tabs are not a writer's privilege.
+   *
+   * The viewer's mount is the half worth pressing. It is the only fixture in
+   * this file with `mayWrite: false`, so it is where a permission read put
+   * back into the listener, and got wrong on the loading render, would
+   * throw.
    */
   it("offers a writer the workspace's controls and a viewer none of them", async () => {
     const writer = await mount({ mayWrite: true });
     expect(writer.acts()).toEqual(["Another agent here", "Terminal", "Rename"]);
     expect(writer.name()).toBe("the readiness panel");
+    await writer.press(CTRL("2"));
+    expect(writer.rail()).toBe("files");
     expect(writer.thrown()).toEqual([]);
 
     await act(() => root!.unmount());
@@ -428,6 +445,8 @@ describe("the workbench keyboard, once the effect has run", () => {
        the fact. A viewer who cannot tell which workspace they are in is a
        worse screen than one who cannot rename it. */
     expect(viewer.name()).toBe("the readiness panel");
+    await viewer.press(CTRL("2"));
+    expect(viewer.rail()).toBe("files");
     expect(viewer.thrown()).toEqual([]);
   });
 

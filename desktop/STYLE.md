@@ -392,9 +392,17 @@ Two were missing and the file viewer simply would not scroll.
 
 ## Ways into a file
 
-Four, because wanting the file under discussion is the commonest thing anybody
-does here: the tree, the diff list's open-file control, a `read` in the
-transcript, and `⌘P`.
+Wanting the file under discussion is the commonest thing anybody does here, so
+there are five ways to it: the Files tree; a path written in the agent's
+prose; a tool row that names one; a **changed** row in the transcript, which
+opens the file it edited; and a path printed in the terminal.
+
+Two have gone and neither was replaced. `⌘P` opened a finder scoped to the
+workspace and was deprecated; the diff list's open-file control went with the
+Diff tab. ⌘P is left unbound rather than pointed at something else — see the
+note on modifiers above — so the count is five rather than seven, and **none
+of the five is typing a name**. The tree is the only route to a file
+nothing on screen has mentioned.
 
 ## Two quantities on the composer bar
 

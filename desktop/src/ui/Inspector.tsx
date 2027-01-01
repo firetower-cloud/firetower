@@ -14,10 +14,11 @@
  * was already saying what changed, file by file, in the rows the agent writes
  * as it works — a second, narrower place to read the same thing. A changed
  * file in the transcript opens *the file* in a tab now, where there is room
- * for it, and the gutter there marks the session's own edits. The
- * keeping-a-note control that lived on a diff row went with it; noting a line
- * of a file is `Annotate.tsx`, the other half of the same gesture and always
- * the one with the room.
+ * for it, and the gutter there marks what is not committed yet (see the note
+ * on `since` below, which is the one thing this costs). The keeping-a-note
+ * control that lived on a diff row went with it; noting a line of a file is
+ * `Annotate.tsx`, the other half of the same gesture and always the one with
+ * the room.
  *
  * **Ship** committed the working tree, pushed the branch and opened the pull
  * request, off `session_work` — so with it gone there is no way to do any of
@@ -25,13 +26,30 @@
  * deliberately, not an oversight, and `scripts/check-hook-delta.mjs`'s
  * `REMOVED` is where the record lives.
  *
- * **Both APIs are kept and neither is an orphan.** `api/ship.ts` reduces a
- * session's checkouts to one stage and one honest label, which is the part of
- * that screen that was hard to get right and is not recoverable from the
- * endpoints; `session_diff` and `useDiff` still answer, and the tree below
- * reads them for the added/modified marks while `FileTab` reads them for the
- * gutter. The server routes are untouched throughout. What went is the two
- * panels, not the two capabilities underneath them.
+ * **Both APIs are kept.** `api/ship.ts` reduces a session's checkouts to one
+ * stage and one honest label, which is the part of that screen that was hard
+ * to get right and is not recoverable from the endpoints. `session_diff` and
+ * `useDiff` still answer, the tree below reads them for the added/modified
+ * marks and `FileTab` reads them for an open file's gutter, and every server
+ * route is untouched.
+ *
+ * **But `since=Base` is no longer asked for anywhere, and that is a real
+ * loss.** `DiffSince` has two answers (`ft-core/src/lib.rs`): `Base` is
+ * everything since the branch left its base, committed or not — what a pull
+ * request would carry — and `Head` is the working tree alone, what an editor
+ * marks. The Diff tab was the only caller that ever asked for `Base`. Both
+ * surviving callers pass `"Head"`, so **a file the agent changed and then
+ * committed mid-session stops being marked**: it is not in the tree's marks
+ * and not in that file's gutter, because as far as the working tree is
+ * concerned it is no longer changed. On a long session that commits as it
+ * goes, the marks say what has happened since the last commit and not what
+ * the session has done.
+ *
+ * That follows from removing the panel rather than being a defect in what is
+ * left, and it is written down here so somebody meeting it finds it said
+ * rather than thinking they have found a bug. Putting the branch's view back
+ * is `useDiff(session)` — the default is still `Base` — and a surface to draw
+ * it in.
  *
  * On a connected server the tree reads the worker one directory at a time off
  * `list_files`, and its change marks off `session_diff`.
@@ -90,10 +108,28 @@ export function tabsFor(): typeof TABS[number][] {
 /**
  * The tab to draw, given the one that was remembered.
  *
- * A tab is remembered across sessions, so somebody last on Diff in a workspace
- * with a repository in it must not open a bare one to a tab that is not drawn.
- * Falling back to the first one still standing keeps `TABS` the only place the
- * order is written down.
+ * **Its fallback cannot fire in the product as it stands, and it is kept
+ * anyway.** Saying so rather than leaving somebody to work it out: `TabId` is
+ * read off `TABS`, `tabsFor` returns all of `TABS`, and `Workbench` holds the
+ * remembered tab in a `useState<Side>` that only ever takes a drawn tab's id
+ * — from the tab strip or from `⌃2`. So every value this can be handed is in
+ * the list, and it returns its argument.
+ *
+ * Two things would make it fire again, and both are ordinary: **a tab gated
+ * on something** — which is what Diff and Ship were until this release, and
+ * is how the fallback earned its place — or **the remembered tab being
+ * persisted**, which it is not today but is the obvious next request, because
+ * `side` resets to Overview on every reload. Either one reintroduces a tab
+ * that is remembered and not drawn, which is an empty panel under a strip
+ * that does not list it.
+ *
+ * It is a guard rather than a check: a guard that never fires costs a line,
+ * and the cost of not having it is a blank pane nobody can explain.
+ * `inspector-tabs.test.ts` exercises it with casts, which is the only way in
+ * now, and says so.
+ *
+ * Falling back to the first one still standing keeps `TABS` the only place
+ * the order is written down.
  */
 export function shownTab(tabs: readonly { id: TabId }[], remembered: TabId): TabId {
   return tabs.some((t) => t.id === remembered) ? remembered : (tabs[0]?.id ?? "files");

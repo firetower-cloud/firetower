@@ -29,7 +29,7 @@ it was mandatory in two forms and nowhere else.
 | `Session::repo`, `::branch`, `::base` | set | `None` |
 | `workspace_repos` rows | one per checkout | none |
 | Commit, push, pull request | yes | refused, saying why |
-| Changed files | the Files panel marks each one added or modified, off `session_diff` | nothing to mark |
+| Uncommitted files | the Files panel marks each one added or modified, off `session_diff` at `Head` | nothing to mark |
 | Rail | filed under its repository | filed under *no repository* |
 | Environment | the repository's variables | none — see below |
 | How work leaves | `git push` | a download |
@@ -38,13 +38,23 @@ it was mandatory in two forms and nowhere else.
 session is created so the screen has the shape of the work before the worker
 has said anything.
 
-The *Changed files* row read **Diff** until the rail had a Diff tab, which was
-drawn only where there was a repository — with no checkout it could only ever
-say nothing. The tab has since been removed outright, at the user's request.
-`session_diff` is unchanged and still answers the same question; what reads it
-is the Files panel's marks and an open file's gutter. So the row is still a
-difference between a bare workspace and one with a repository, and no longer a
-tab that appears and disappears.
+The *Uncommitted files* row read **Diff** until the rail had a Diff tab, which
+was drawn only where there was a repository — with no checkout it could only
+ever say nothing. The tab has since been removed outright, at the user's
+request. `session_diff` is unchanged and still answers both of its questions;
+what reads it now is the Files panel's marks and an open file's gutter. So the
+row is still a difference between a bare workspace and one with a repository,
+and no longer a tab that appears and disappears.
+
+**The row is narrower than it was, and the name says so.** `DiffSince` has two
+answers: `Base` is everything since the branch left its base, committed or
+not, and `Head` is the working tree alone. The Diff tab was the only thing
+that ever asked for `Base`; both callers left ask for `Head`. So what a
+workspace with a repository shows is *uncommitted* change — a file the agent
+wrote and then committed mid-session is no longer marked, because the working
+tree no longer differs. That is a consequence of removing the panel, not a
+defect in the marks, and it is here so that meeting it reads as documented
+rather than broken.
 
 ## How work leaves one
 
