@@ -252,8 +252,27 @@
    retires it is named: when web and mobile opt into light, the whole sheet is
    re-derived and these move into `globals.css` as its dark branch.
 
-   `data-theme="dark"` is always written, so this is safe to scope. */
-[data-theme="dark"] {
+   **Scoped to *not light* rather than to dark, which is the frames before
+   the attribute exists.** It was `[data-theme="dark"]`, on the reasoning
+   that `data-theme` is always written — and it is, by `theme.ts`, which is
+   JavaScript. Every frame between this stylesheet landing and the bundle
+   running has no attribute at all, so the root resolved `globals.css`'s
+   unlifted values and the window then stepped onto the ladder: ground
+   `#0b0b0c` to `#1d1d1e`, under whatever was on screen.
+
+   Nothing was on screen before, so nobody could see it. There is a tower on
+   that screen now — `ui/Loading.tsx` — and a ground that changes colour
+   under a stationary drawing is a small copy of the defect the waiting
+   surface exists to remove.
+
+   `:root:not([data-theme="light"])` is the same branch asked as a question
+   about the only state that must *not* have it. A light window is still
+   light, and is still one handover away from it: nothing can know that
+   preference before the script that reads it runs.
+
+   `ui/boot-theme.test.ts` holds the rule and says what it cannot see;
+   `pnpm measure:boot` is the part that has to be watched on a built page. */
+:root:not([data-theme="light"]) {
   --color-ground: #1d1d1e;
   --color-panel: #232325;
   --color-raise: #2a2a2d;

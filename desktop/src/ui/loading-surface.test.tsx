@@ -641,7 +641,13 @@ describe("the surface that is painted before JavaScript runs", () => {
    * does not touch it, so `:root` really is where it is answered.
    */
   it("paints the ground and the ink the app settles on in dark", () => {
-    const darkLadder = STYLES.slice(STYLES.indexOf('[data-theme="dark"] {'));
+    /* The desk's dark ladder, found by the selector it is written under —
+       `:root:not([data-theme="light"])`, because the frames before
+       `theme.ts` writes an attribute are dark as well. The guard below is
+       what stops a rename turning this into a case about nothing. */
+    const opensTheLadder = STYLES.indexOf(':root:not([data-theme="light"]) {');
+    expect(opensTheLadder, "the desk's dark ladder has been renamed").toBeGreaterThan(-1);
+    const darkLadder = STYLES.slice(opensTheLadder);
     const lifted = (name: string) =>
       darkLadder.match(new RegExp(`--color-${name}:\\s*(#[0-9a-f]{3,8})`, "i"))?.[1];
     const inGlobals = (name: string) =>
