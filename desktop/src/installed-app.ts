@@ -62,8 +62,10 @@
  * **Not touched, because they are not what was meant.** Escape, `⏎` / `⇧⏎` and
  * `⌘⏎` in a composer, the arrow keys, `⌘C` on a selection — in-field editing
  * and the platform's own clipboard rather than the window's shortcuts. Nor the
- * inspector's `⌃1`–`⌃3`, which are the *local* modifier `platform.ts` keeps
- * deliberately apart from the window's, and which no browser claims.
+ * inspector's `⌃1`–`⌃2`, which are the *local* modifier `platform.ts` keeps
+ * deliberately apart from the window's, and which no browser claims. (`⌃3`
+ * was the third tab, Ship, and is unbound since that tab was removed — left
+ * quiet rather than repointed, for ⌘P's reason above.)
  *
  * ## One predicate, not eleven reads of `bridge.native`
  *

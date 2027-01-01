@@ -341,30 +341,21 @@ export const SHOTS = [
       await pause(p, 700);
     },
   },
-  {
-    id: "in-a-workspace__ship-uncommitted",
-    /* One checkout, which is what the drawing's single-repository Ship is. */
-    scene: "one-repo",
-    go: async (p) => {
-      await inspectorTab(p, "Ship");
-      await pause(p, 900);
-    },
-  },
-  {
-    id: "in-a-workspace__ship-two-repositories",
-    go: async (p) => {
-      await inspectorTab(p, "Ship");
-      await pause(p, 900);
-    },
-  },
-  {
-    id: "in-a-workspace__ship-merged",
-    scene: "merged",
-    go: async (p) => {
-      await inspectorTab(p, "Ship");
-      await pause(p, 900);
-    },
-  },
+  /* **The drawing's three Ship states, which this build can no longer be
+     driven into.** The tab has been removed — the owner asked for it — so
+     there is no Ship in the inspector's strip to click and the three states
+     below have no screen behind them. They stay here as `skip` rather than
+     being deleted, which is this table's whole rule: the drawing still draws
+     them, and a reconciliation that quietly stopped listing them would report
+     a build and a drawing that agree. `scripts/check-hook-delta.mjs` carries
+     the removal itself; these are the three pictures it costs.
+
+     The mock's `one-repo` and `merged` scenes are left in `mock-server.mjs`:
+     they are what the drawing's single-repository and merged Ship were posed
+     against, and putting the tab back means posing them again. */
+  { id: "in-a-workspace__ship-uncommitted", skip: "the Ship tab has been removed from the inspector; the drawing still has it" },
+  { id: "in-a-workspace__ship-two-repositories", skip: "as above — no Ship tab to open" },
+  { id: "in-a-workspace__ship-merged", skip: "as above — no Ship tab to open" },
   {
     id: "in-a-workspace__which-skills",
     go: async (p) => {

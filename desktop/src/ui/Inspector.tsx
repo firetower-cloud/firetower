@@ -1,17 +1,28 @@
 /**
- * The right rail: what changed, what's in there, and shipping it.
+ * The right rail: what changed and what's in there.
  *
  * Three tabs rather than three panes, because they are three answers to the
  * same question — what has this agent actually done to my repository — and you
  * want one of them at a time while you read the conversation beside it.
  *
- * On a connected server every tab reads the worker: the tree one directory at
- * a time off `list_files`, the diff off `session_diff`, the commit off
- * `session_work`.
+ * On a connected server both of the repository tabs read the worker: the tree
+ * one directory at a time off `list_files`, the diff off `session_diff`.
+ *
+ * **There was a fourth, Ship, and it is gone.** It committed, pushed and
+ * opened a pull request from here, off `session_work` — so with it removed
+ * there is no way to do any of those three from this application at all. That
+ * is a capability dropped on the owner's instruction rather than an oversight,
+ * and `scripts/check-hook-delta.mjs`'s `REMOVED` is where the record lives.
+ *
+ * **`api/ship.ts` is deliberately still here with nothing calling it.** It
+ * reduces a session's checkouts to one stage and one honest label, which is
+ * the part of that screen that was hard to get right and is not recoverable
+ * from the endpoints; the server routes are untouched for the same reason.
+ * Deleting it as an orphan is the thing not to do.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, FileCode2, FileDiff, FolderDown, FolderTree, Loader2, MessageSquarePlus, PanelRightClose, Ship as ShipIcon, TriangleAlert } from "lucide-react";
+import { ChevronRight, FileCode2, FileDiff, FolderDown, FolderTree, Loader2, MessageSquarePlus, PanelRightClose, TriangleAlert } from "lucide-react";
 import { useListFiles } from "~/api/generated/sessions/sessions";
 import type { Artifact, FileEntry, Session } from "~/api/generated/model";
 import type { Member } from "~/ui/team-tree";
@@ -22,7 +33,6 @@ import { asMessage } from "~/api/notes";
 import { useDiff } from "~/data";
 import { fromPatch } from "~/patch";
 import { why } from "~/data";
-import { Ship } from "~/ui/Ship";
 import { FileGlyph } from "~/ui/FileGlyph";
 import { ContextMenu, useMenu } from "~/ui/ContextMenu";
 import { downloadArchive, downloadFile, type SavePhase } from "~/api/download";
@@ -33,9 +43,6 @@ const TABS = [
   { id: "overview", label: "Overview", icon: OverviewIcon },
   { id: "diff", label: "Diff", icon: FileDiff },
   { id: "files", label: "Files", icon: FolderTree },
-  /* **Ship**, which is what the drawing calls it and what the panel does:
-     commit, push, open a pull request. "Commit" names the first of three. */
-  { id: "ship", label: "Ship", icon: ShipIcon },
 ] as const;
 
 export type TabId = (typeof TABS)[number]["id"];
@@ -43,38 +50,36 @@ export type TabId = (typeof TABS)[number]["id"];
 /**
  * Which tabs this workspace has.
  *
- * **Diff and Commit are about a repository, not about the workspace.** With
- * nothing checked out the diff is empty by construction and the server refuses
- * a commit outright, so both are panels that can only ever say nothing — drawn
- * beside the one tab that has the work in it. A bare agent is left with Files,
- * which is the whole of what it has.
+ * **Diff is about a repository, not about the workspace.** With nothing
+ * checked out it is empty by construction, so it is a panel that can only ever
+ * say nothing — drawn beside the tabs that have something in them. A bare
+ * agent is left with Overview and Files, which is the whole of what it has.
  *
- * Both come back the moment a repository is checked in, because this reads the
+ * It comes back the moment a repository is checked in, because this reads the
  * checkouts and those arrive with the session the list is already polling.
  *
- * `ship` additionally wants `mayAct`: committing goes out under the session
- * owner's git identity, so it is the owner's and not the workspace's.
+ * **It took a second argument, `mayAct`, and that was Ship's alone**: a commit
+ * goes out under the session owner's git identity, so the tab was the owner's
+ * and not the workspace's. Nothing left in the rail is gated on who is
+ * looking, so the argument goes rather than sit here unread — and the only
+ * caller was reading `maySpeak` off the session to supply it.
  *
  * **Overview is on every workspace**, and comes first. There is always
  * something for it to hold — the plan the agent is following, the branch, the
  * links — and once a workspace delegates, its team and their spend as well. So
  * it is the one tab that is never gated, and the one a workspace opens on.
  */
-export function tabsFor(hasRepo: boolean, mayAct: boolean): typeof TABS[number][] {
-  return TABS.filter((t) => {
-    if (t.id === "diff") return hasRepo;
-    if (t.id === "ship") return hasRepo && mayAct;
-    return true;
-  });
+export function tabsFor(hasRepo: boolean): typeof TABS[number][] {
+  return TABS.filter((t) => (t.id === "diff" ? hasRepo : true));
 }
 
 /**
  * The tab to draw, given the one that was remembered.
  *
- * A tab is remembered across sessions, so somebody last on Commit in their own
- * workspace must not open somebody else's to an empty panel — nor a bare
- * workspace to a tab that is not drawn. Falling back to the first one still
- * standing keeps `TABS` the only place the order is written down.
+ * A tab is remembered across sessions, so somebody last on Diff in a workspace
+ * with a repository in it must not open a bare one to a tab that is not drawn.
+ * Falling back to the first one still standing keeps `TABS` the only place the
+ * order is written down.
  */
 export function shownTab(tabs: readonly { id: TabId }[], remembered: TabId): TabId {
   return tabs.some((t) => t.id === remembered) ? remembered : (tabs[0]?.id ?? "files");
@@ -83,7 +88,6 @@ export function shownTab(tabs: readonly { id: TabId }[], remembered: TabId): Tab
 export function Inspector({
   session,
   workspace,
-  branch,
   tab,
   onTab,
   onOpenFile,
@@ -97,7 +101,6 @@ export function Inspector({
 }: {
   session: Session;
   workspace: string;
-  branch?: string;
   tab: TabId;
   onTab: (t: TabId) => void;
   onOpenFile: (path: string, keep?: boolean) => void;
@@ -116,23 +119,16 @@ export function Inspector({
   publishing?: Unpublished[];
   onOpenArtifact?: (id: string, title: string) => void;
 }) {
-  /* Committing, pushing a branch and opening a pull request all go out under
-     the *session owner's* git identity, so they are the owner's and not the
-     workspace's — `maySpeak`, not `mayWrite`. Somebody with writer here has
-     their own agent to push from. The diff and the file tree are what watching
-     the work means; this tab is not part of it. */
-  const mayAct = session.maySpeak !== false;
-  /* **Nothing checked out, so there is nothing to diff and nothing to commit.**
-     Both tabs are about a repository rather than about the workspace: the diff
-     of no checkouts is empty by construction, and the server refuses a commit
-     on a bare agent outright. Drawn anyway they are two panels that can only
-     ever say nothing, next to the one tab that has the work in it.
+  /* **Nothing checked out, so there is nothing to diff.** Diff is about a
+     repository rather than about the workspace: of no checkouts it is empty by
+     construction, so drawn anyway it is a panel that can only ever say nothing,
+     next to the tabs that have the work in them.
 
      Read off `checkouts` rather than `repo`, because that is what the rest of
      this panel acts on — and it is what comes back when a repository is
-     checked in later, which is why the tabs reappear on their own. */
+     checked in later, which is why the tab reappears on its own. */
   const hasRepo = (session.checkouts ?? []).length > 0;
-  const tabs = useMemo(() => tabsFor(hasRepo, mayAct), [hasRepo, mayAct]);
+  const tabs = useMemo(() => tabsFor(hasRepo), [hasRepo]);
   const shown: TabId = shownTab(tabs, tab);
 
   const diff = useDiff(session);
@@ -148,24 +144,6 @@ export function Inspector({
   );
   /* The tree marks what is not committed yet — the editor's sense of "changed". */
   const changed = useMemo(() => new Map(pending.data.map((d) => [d.at, d.fresh === true])), [pending.data]);
-  /**
-   * **What the Commit sheet acts on, which is not what the Diff tab shows.**
-   *
-   * Two different questions, and they had one answer between them. The Diff
-   * tab asks what this branch changed — `since=Base` — and is right to. The
-   * sheet asks what is not committed yet, and was handed the branch diff
-   * instead.
-   *
-   * On a rename that is half staged the two disagree completely: the branch
-   * diff lists the *added* file, already committed, while the working tree's
-   * only change is the *deletion* of the old one. So the sheet listed a file
-   * with nothing to commit, hid the one thing there was, and committing it
-   * did nothing — leaving the count at one however many times it was pressed.
-   */
-  const uncommitted: Changed[] = useMemo(
-    () => pending.data.map((d) => ({ path: d.path, at: d.at, added: d.added, removed: d.removed, patch: d.patch, fresh: d.fresh, truncated: d.truncated })),
-    [pending.data],
-  );
   /* The pane that scrolls. The diff draws only the rows in it, so the list
      inside has to be able to ask where it has got to. */
   const scroller = useRef<HTMLDivElement>(null);
@@ -174,7 +152,7 @@ export function Inspector({
     /* A full-height column of its own, on the desk's colour — `min-h-0`
        because `.insp → .iscroll` is one of the chains that needs it. */
     <aside style={{ width: width ?? 344 }} className="flex min-h-0 shrink-0 flex-col bg-ground">
-      {/* **Plain text with an underline**, not four boxed chips with an icon
+      {/* **Plain text with an underline**, not three boxed chips with an icon
           each. The index of a panel should not compete with the panel. */}
       <div className="itabs" role="tablist">
         {tabs.map((t) => (
@@ -192,7 +170,6 @@ export function Inspector({
       <div ref={scroller} className="scroll-slim min-h-0 flex-1 overflow-y-auto">
         {shown === "diff" && <DiffList session={session} files={files} loading={diff.loading} error={diff.error} onOpenFile={onOpenFile} scroller={scroller} />}
         {shown === "files" && <LiveTree sessionId={session.id} changed={changed} onOpenFile={onOpenFile} />}
-        {shown === "ship" && <Ship session={session} branch={branch} files={uncommitted} />}
         {shown === "overview" && <OverviewTab session={session} lead={lead} team={team} artifacts={artifacts} publishing={publishing} onOpenArtifact={onOpenArtifact ?? (() => {})} />}
       </div>
     </aside>
@@ -201,8 +178,10 @@ export function Inspector({
 
 /* ── Diff ──────────────────────────────────────────────────────────────── */
 
-/** `path` as the server names it (what the ship flow sends back); `at` where the file sits in the workspace tree. */
-export type Changed = { path: string; at: string; added: number; removed: number; patch: string; fresh?: boolean; truncated?: boolean };
+/* `path` as the server names it; `at` where the file sits in the workspace
+   tree. Module-local since the Ship tab went: it was the one importer, and an
+   exported type with no importer is surface nobody is holding. */
+type Changed = { path: string; at: string; added: number; removed: number; patch: string; fresh?: boolean; truncated?: boolean };
 
 /** A note being written against one line of one file. */
 type Note = { id: string; path: string; quote: string; text: string };

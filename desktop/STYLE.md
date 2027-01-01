@@ -265,8 +265,10 @@ in a help page.
 
 **⌘ is the window's; the other modifier is one pane's.** The rail's six
 destinations took `⌘1`–`⌘6` and `⌘\` toggles its panel, so the inspector's
-tabs — which held `⌘1`–`⌘3` — moved to `⌃1`–`⌃3`, and `⌘\` inside a workspace
-is still the inspector's because that is the width being argued over there. Off
+tabs — which held `⌘1`–`⌘3` — moved to the local modifier, and `⌘\` inside a
+workspace is still the inspector's because that is the width being argued over
+there. There are three tabs and so two of them, `⌃1`–`⌃2`: `⌃3` was Ship and
+is unbound since that tab was removed. Off
 a Mac, Ctrl *is* ⌘, so the local modifier there is Alt: `platform.ts` has
 `localKey` and `isLocalMod` and nothing should work it out for itself.
 
