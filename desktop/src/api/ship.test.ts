@@ -1,3 +1,13 @@
+/**
+ * **Kept deliberately after the screen it was written for was removed.**
+ *
+ * `ui/Ship.tsx` is gone — the owner asked for the inspector's Ship tab to go —
+ * and `api/ship.ts` was kept so that putting it back is not a rewrite. A
+ * module nobody calls rots silently; this is what stops it, so deleting these
+ * as tests of dead code is deleting the only reason the module is worth
+ * keeping. `ship.ts`'s own header and `scripts/check-hook-delta.mjs` say the
+ * rest.
+ */
 import { describe, expect, it } from "vitest";
 import {
   atRisk,

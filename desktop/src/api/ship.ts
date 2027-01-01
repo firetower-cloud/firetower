@@ -10,6 +10,21 @@
  * reads every checkout and says the *next honest thing* for the session as a
  * whole, which is what lets one control name a step instead of offering every
  * verb and leaving somebody to work out which applies.
+ *
+ * ## Nothing in the interface calls this, and that is on purpose
+ *
+ * `ui/Ship.tsx` was the only caller and has been removed: the owner asked for
+ * the inspector's Ship tab to go, and allowed the API to stay so that putting
+ * it back is not a rewrite. **Do not delete this as an orphan.** Its tests in
+ * `ship.test.ts` go on running and are what keep it honest in the meantime,
+ * and `api/issues.ts` is kept alive by the import below for the same reason.
+ *
+ * The server side is untouched and still answers: `session_work`,
+ * `commit_session`, `push_session`, `describe_session` and
+ * `open_pull_request`. What is gone is the screen, not the capability — which
+ * is why the reduction below, the part that was hard to get right, is the
+ * thing worth keeping. `scripts/check-hook-delta.mjs`'s `REMOVED` carries the
+ * whole record.
  */
 
 import type { CheckoutWork, Session } from "./generated/model";

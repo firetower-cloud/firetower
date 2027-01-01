@@ -24,7 +24,7 @@ the client, not for testing it.
 
 `⌘K` palette · `⌘P` go to a file · `⌘1`–`⌘6` the rail's destinations ·
 `⌘,` settings · `⌘\` the panel, or the inspector inside a workspace ·
-`⌃1`–`⌃3` the inspector's tabs · `⌘N` a new workspace · `⌘J` shell ·
+`⌃1`–`⌃2` the inspector's tabs · `⌘N` a new workspace · `⌘J` shell ·
 `⌘W` close a tab.
 
 The inspector's tabs are on **Control**, not Command: the rail's six

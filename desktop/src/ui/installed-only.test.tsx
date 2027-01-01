@@ -1050,16 +1050,21 @@ describe("the shortcuts, where they are listened for", () => {
     expect(railKey(chord("z"), where(true))).toBeNull();
   });
 
-  it("the workbench keeps ⌃1–⌃3 in both clients and loses ⌘\\ ⌘J ⌘W in a browser", async () => {
+  it("the workbench keeps ⌃1–⌃2 in both clients and loses ⌘\\ ⌘J ⌘W in a browser", async () => {
     const { workbenchKey } = await import("~/ui/Workbench");
-    const at = (installed: boolean) => ({ installed, inTerminal: false, mayAct: true });
+    const at = (installed: boolean) => ({ installed, inTerminal: false });
     /* **The local modifier is not what was being argued about.** No browser
        claims Ctrl with a digit on a Mac, so the inspector's tabs are as real
        on a served page as in the window. */
     for (const installed of [true, false]) {
       expect(workbenchKey(local("1"), at(installed))).toEqual({ at: "side", side: "diff" });
       expect(workbenchKey(local("2"), at(installed))).toEqual({ at: "side", side: "files" });
-      expect(workbenchKey(local("3"), at(installed))).toEqual({ at: "side", side: "ship" });
+      /* **⌃3 was the Ship tab and is deliberately unbound**, the way ⌘P is
+         above: the tab is gone, and a chord somebody has muscle memory for is
+         better quiet than pointing at whatever happened to be next in the
+         strip. Asserted on both surfaces, because "it does nothing" is the
+         kind of claim that rots silently. */
+      expect(workbenchKey(local("3"), at(installed))).toBeNull();
     }
     expect(workbenchKey(chord("\\"), at(true))).toEqual({ at: "panel" });
     expect(workbenchKey(chord("j"), at(true))).toEqual({ at: "terminal" });
@@ -1069,12 +1074,15 @@ describe("the shortcuts, where they are listened for", () => {
 
   it("still refuses what the workbench always refused", async () => {
     const { workbenchKey } = await import("~/ui/Workbench");
-    // The Commit panel is not a viewer's; neither is the shortcut to it.
-    expect(workbenchKey(local("3"), { installed: true, inTerminal: false, mayAct: false })).toBeNull();
+    /* **One of these used to be a viewer being refused ⌃3**, the Commit
+       panel's chord, and `where` carried a `mayAct` for it alone. The tab has
+       gone and nothing this function decides turns on who is looking any
+       more; what a viewer may not do is still asserted, on the controls that
+       still read `mayAct`, in `workbench-keys.test.tsx`. */
     // A focused terminal owns everything but ⌘J, which is about the panel.
-    expect(workbenchKey(chord("\\"), { installed: true, inTerminal: true, mayAct: true })).toBeNull();
-    expect(workbenchKey(chord("j"), { installed: true, inTerminal: true, mayAct: true })).toEqual({ at: "terminal" });
-    expect(workbenchKey(local("1"), { installed: true, inTerminal: true, mayAct: true })).toBeNull();
+    expect(workbenchKey(chord("\\"), { installed: true, inTerminal: true })).toBeNull();
+    expect(workbenchKey(chord("j"), { installed: true, inTerminal: true })).toEqual({ at: "terminal" });
+    expect(workbenchKey(local("1"), { installed: true, inTerminal: true })).toBeNull();
   });
 
   /* The one shortcut a served page keeps, and the one removal with no button
