@@ -37,6 +37,21 @@
  * `mount` renders once with `get_session` unanswered and then answers it. A
  * fixture that seeded the session up front would reach `const mayAct` on the
  * first render, initialise the binding, and pass against the shipped code.
+ *
+ * ## `mayAct` is no longer in the listener, and this file did not shrink
+ *
+ * `⌃3` opened the inspector's Ship tab and was the one chord that asked who
+ * was looking; the tab has been removed and the chord with it, so
+ * `workbenchKey` takes no `mayAct` and the dependency list is `[]` again.
+ * **That does not make the shape of the bug unreachable** — anything else
+ * declared below the early return and read by this hook lands in the same
+ * dead zone — so every case here still presses a real key and still asserts
+ * `thrown()` is empty, which is the assertion that actually caught it.
+ *
+ * And `mayAct` is still asserted, further down, on the three header controls
+ * that read it. A test deleted with its subject is how a suite stops checking
+ * anything while staying green, and this was the only place a viewer's
+ * workbench was ever drawn.
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -78,7 +93,7 @@ vi.mock("~/bridge", () => shell);
  *
  * Each one reports the state the keyboard moves and nothing else. The
  * question here is which state a chord lands on, and mounting xterm, a
- * conversation and a diff viewer to ask it would be mounting most of the
+ * conversation and a file tree to ask it would be mounting most of the
  * application to read two booleans and a string.
  */
 vi.mock("~/ui/Inspector", () => ({
@@ -178,6 +193,13 @@ type Mounted = {
   inFront: () => string | null;
   /** Whether the conversation is the pane being drawn. */
   conversation: () => boolean;
+  /**
+   * The header controls that read `mayAct`, in the order they are drawn, by
+   * the name each is offered under. Empty is a viewer's workbench.
+   */
+  acts: () => string[];
+  /** The workspace's name in the header, however it is drawn. */
+  name: () => string | null;
   thrown: () => Error[];
 };
 
@@ -265,6 +287,17 @@ async function mount({ platform = "MacIntel", mayWrite = true } = {}): Promise<M
     inFront: () =>
       host!.querySelector('[role="tab"][aria-selected="true"] .nm')?.textContent ?? null,
     conversation: () => !!find("chat"),
+    /* `aria-label` for the two glyphs and `title` for the name, which is how
+       each is actually named on screen — `IconButton` sets both, the rename
+       is a bare `<button title="Rename">`, and a viewer's name is a `<span>`
+       with neither. Filtered rather than asserted one at a time so that the
+       viewer's answer is the empty list and cannot pass by drawing something
+       this forgot to look for. */
+    acts: () =>
+      ["Another agent here", "Terminal", "Rename"].filter(
+        (of) => !!host!.querySelector(`[aria-label="${of}"], [title="${of}"]`),
+      ),
+    name: () => host!.querySelector(".whead .nm")?.textContent ?? null,
     thrown: () => thrown,
   };
 }
@@ -317,17 +350,47 @@ describe("the workbench keyboard, once the effect has run", () => {
   });
 
   /**
-   * ⌃1–⌃3, the inspector's own tabs, on the pane's modifier.
+   * ⌃2, the inspector's one remaining tab chord, on the pane's modifier.
    *
    * In the same file as the chords above because they go through the same
    * listener and were broken by the same binding — the pure table beside
    * `workbenchKey` says nothing about whether anything calls it.
+   *
+   * It is the only one of the three left, which makes it the only chord that
+   * can prove the local modifier reaches this listener at all. The other two
+   * are the case below.
    */
-  it("switches the rail's tab on the pane chords", async () => {
+  it("switches the rail's tab on the pane chord", async () => {
     const w = await mount();
-    await w.press(CTRL("1"));
-    expect(w.rail()).toBe("diff");
     await w.press(CTRL("2"));
+    expect(w.rail()).toBe("files");
+    expect(w.thrown()).toEqual([]);
+  });
+
+  /**
+   * **⌃1 and ⌃3 are gaps, and nothing has moved into either.**
+   *
+   * ⌃1 was Diff and ⌃3 was Ship. Both tabs were removed on the owner's
+   * instruction, on two branches, and Files was left where it was on ⌃2
+   * rather than sliding down into the hole — a shortcut that quietly starts
+   * meaning something else is worse than one that has stopped meaning
+   * anything. So the assertion is that both keys do *nothing*, which is a
+   * decision and not an oversight, and it is here rather than only in the
+   * pure table because that table was green while every chord in the product
+   * threw.
+   *
+   * **Pressed from Files, not from the tab a workspace opens on.** Read off
+   * the opening state, "nothing happened" is indistinguishable from a rail
+   * that was never going to move; landing on Files first means a chord that
+   * reached anything at all would be sitting somewhere else by now.
+   */
+  it("leaves ⌃1 and ⌃3 unbound, and does not slide ⌃2 into either", async () => {
+    const w = await mount();
+    await w.press(CTRL("2"));
+    expect(w.rail()).toBe("files");
+    await w.press(CTRL("1"));
+    expect(w.rail()).toBe("files");
+    await w.press(CTRL("3"));
     expect(w.rail()).toBe("files");
     expect(w.thrown()).toEqual([]);
   });
@@ -335,24 +398,55 @@ describe("the workbench keyboard, once the effect has run", () => {
   /**
    * **`mayAct` itself, which is the binding that was in the dead zone.**
    *
-   * ⌃3 is the Commit panel and it is not a viewer's. Both answers, because
-   * a handler that read `mayAct` as a constant — or as whatever the loading
-   * render left behind — passes one of them. This is the assertion that
-   * fails if the ordering is fixed by hoisting a wrong value rather than the
-   * right one.
+   * This asked it of `⌃3` — the Commit panel, which is not a viewer's —
+   * because that chord was the only thing in the product that read `mayAct`
+   * through the listener. The Ship tab has been removed and the chord is
+   * unbound, so the question moves to what still reads it: the three
+   * controls in the workbench header. Adding an agent, opening a terminal
+   * and renaming the workspace are all a writer's, and a viewer is offered
+   * none of them — the read-only state being the *absence* of the control
+   * rather than a greyed one, which is why this counts what is drawn.
+   *
+   * **Both answers, and that is the half that matters.** A component that
+   * read `mayAct` as a constant — or as whatever the loading render left
+   * behind — satisfies one of them. Keeping the pair is what makes this fail
+   * when the value is wrong rather than merely absent, which was the
+   * original defect and is the reason this case is still here at all.
+   *
+   * **And each half presses a key, which it did not when this was rehomed.**
+   * `thrown()` is fed by `window.onerror`, so it only ever sees an error
+   * raised *inside the listener* — and a case that presses nothing collects
+   * an empty array whatever the listener does. Both halves asserted it and
+   * neither could fail: the two assertions read as coverage of the defect
+   * this file exists for while covering nothing at all. ⌃2 is the chord,
+   * because it is the one left that reaches the listener and it is not
+   * gated, so a viewer must get the same answer a writer does — which is
+   * itself worth saying: the inspector's tabs are not a writer's privilege.
+   *
+   * The viewer's mount is the half worth pressing. It is the only fixture in
+   * this file with `mayWrite: false`, so it is where a permission read put
+   * back into the listener, and got wrong on the loading render, would
+   * throw.
    */
-  it("opens Commit for a writer and refuses it to a viewer", async () => {
+  it("offers a writer the workspace's controls and a viewer none of them", async () => {
     const writer = await mount({ mayWrite: true });
-    await writer.press(CTRL("3"));
-    expect(writer.rail()).toBe("ship");
+    expect(writer.acts()).toEqual(["Another agent here", "Terminal", "Rename"]);
+    expect(writer.name()).toBe("the readiness panel");
+    await writer.press(CTRL("2"));
+    expect(writer.rail()).toBe("files");
     expect(writer.thrown()).toEqual([]);
 
     await act(() => root!.unmount());
     host?.remove();
 
     const viewer = await mount({ mayWrite: false });
-    await viewer.press(CTRL("3"));
-    expect(viewer.rail()).toBe("overview");
+    expect(viewer.acts()).toEqual([]);
+    /* The workspace is still named — it is the control that has gone, not
+       the fact. A viewer who cannot tell which workspace they are in is a
+       worse screen than one who cannot rename it. */
+    expect(viewer.name()).toBe("the readiness panel");
+    await viewer.press(CTRL("2"));
+    expect(viewer.rail()).toBe("files");
     expect(viewer.thrown()).toEqual([]);
   });
 
@@ -425,7 +519,7 @@ describe("the workbench keyboard, once the effect has run", () => {
   });
 
   /**
-   * **What the cloud actually sees, which is ⌃1–⌃3 and nothing else.**
+   * **What the cloud actually sees, which is ⌃2 and nothing else.**
    *
    * `bridge.native` is false in a browser, and `workbenchKey` returns null
    * for every window chord before it looks at the key — so ⌘J, ⌘\ and ⌘W
@@ -452,9 +546,11 @@ describe("the workbench keyboard, once the effect has run", () => {
     expect(w.tabs()).toEqual(["Conversation", "lib.rs"]);
 
     /* The control: the pane's own chords are decided before `installed` is
-       read, so they are live on every surface. */
-    await w.press(CTRL("1"));
-    expect(w.rail()).toBe("diff");
+       read, so they are live on every surface. ⌃2 because ⌃1 is unbound —
+       this has to be a chord that lands somewhere, or the browser leg proves
+       nothing. */
+    await w.press(CTRL("2"));
+    expect(w.rail()).toBe("files");
     expect(w.thrown()).toEqual([]);
   });
 

@@ -24,11 +24,14 @@ the client, not for testing it.
 
 `⌘K` palette · `⌘P` go to a file · `⌘1`–`⌘6` the rail's destinations ·
 `⌘,` settings · `⌘\` the panel, or the inspector inside a workspace ·
-`⌃1`–`⌃3` the inspector's tabs · `⌘N` a new workspace · `⌘J` shell ·
+`⌃2` the inspector's Files tab · `⌘N` a new workspace · `⌘J` shell ·
 `⌘W` close a tab.
 
 The inspector's tabs are on **Control**, not Command: the rail's six
-destinations took the global number row, and two things cannot have it.
+destinations took the global number row, and two things cannot have it. There
+were three of them. `⌃1` was Diff and `⌃3` was Ship, both tabs have been
+removed, and both chords are left unbound rather than renumbered — so `⌃2`
+stays where anybody's fingers already have it.
 
 The style guide is in the rail while developing.
 
