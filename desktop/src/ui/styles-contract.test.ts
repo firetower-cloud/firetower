@@ -256,6 +256,28 @@ const ONBOARDING = {
   ],
 };
 
+/**
+ * The waiting surface: the first thing on screen, and the last place a
+ * missing rule would be noticed.
+ *
+ * `Gate` draws this while it is still asking, so it is what a person sees on
+ * every signed-in load. Without `.load` the tower is a 144px drawing in the
+ * top-left corner of an otherwise blank page with no ground under it; without
+ * the two animation rules it is a still picture that looks deliberate and
+ * says nothing is happening. Both fail in exactly the way this file exists
+ * for — silently, on the screen nobody has a reason to open a second time.
+ *
+ * `index.html` paints the same markup before any JavaScript runs and these
+ * rules are what move it once the stylesheet lands, so losing them takes the
+ * boot copy with it. `ui/loading-surface.test.tsx` holds the two copies to
+ * each other; this holds the rules they share.
+ */
+const LOADING = {
+  file: "./Loading.tsx",
+  token: 'className="load"',
+  rules: [".load", ".load .beam", ".load .lamp"],
+};
+
 const TOWER = {
   file: "./onboarding/TowerScene.tsx",
   /* The attribute rather than the word: `sc` appears in that file's prose,
@@ -439,6 +461,7 @@ const SCREENS = [
   TAKE,
   ...ALSO,
   CODE,
+  LOADING,
   ONBOARDING,
   TOWER,
   WHERE,
@@ -494,6 +517,44 @@ describe("the rules the plugin screens are drawn with", () => {
 
   it("stops the tower for anybody who has asked for less motion", () => {
     expect(bare).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.sc \*,\s*\.wk i \{/);
+  });
+
+  /**
+   * **The three the waiting surface turns on**, which is the same argument
+   * one screen over and a sharper case of it: the gate draws that surface on
+   * every signed-in load, and a `@keyframes` that goes missing leaves a
+   * tower standing still with its light out while the application decides
+   * what to do. It renders, it is centred, it is the right colour, and it is
+   * wrong — which is the failure this file was written for.
+   */
+  it.each(["turn", "dim", "lamp"])("defines @keyframes %s", (name) => {
+    expect(css).toMatch(new RegExp(`@keyframes ${name}\\s*\\{`));
+  });
+
+  /**
+   * And its own guard, which is not the tower's: `.sc *` cannot reach a
+   * surface that is not inside the onboarding. Two blocks, two queries —
+   * asserted separately so that deleting either is a red suite.
+   */
+  it("stops the waiting surface for anybody who has asked for less motion", () => {
+    expect(bare).toMatch(
+      /@media \(prefers-reduced-motion: reduce\) \{\s*\.load \.beam,\s*\.load \.lamp \{/,
+    );
+  });
+
+  /**
+   * **The ground and the ink the surface sets for itself.**
+   *
+   * `.load` without `background` is a transparent panel over whatever the
+   * shell happens to be, and without `color` the tower's `currentColor`
+   * structure takes the body tier under `App` and nothing at all in the boot
+   * copy, which has no shell around it. Both are declarations a
+   * selector-only check would call restored.
+   */
+  it("keeps the waiting surface's own ground and ink", () => {
+    expect(declarations(".load")).toMatch(/background:\s*var\(--color-ground\)/);
+    expect(declarations(".load")).toMatch(/color:\s*var\(--color-bone\)/);
+    expect(declarations(".load")).toMatch(/place-items:\s*center/);
   });
 
   /** The scene becomes a band above the question at 860px, not a second column. */

@@ -98,6 +98,7 @@ import { NoOrganisation } from "~/ui/NoOrganisation";
 import { Setup } from "~/ui/Setup";
 import { Flow } from "~/ui/onboarding/Flow";
 import { ReplacePassword } from "~/ui/ReplacePassword";
+import { Loading } from "~/ui/Loading";
 import { navigate } from "~/shims/next-navigation";
 import type { Backend } from "~/fleet";
 
@@ -129,7 +130,41 @@ export function Gate({
   });
   const path = usePathname();
 
-  if (ready && locked && !path.startsWith("/account")) {
+  /**
+   * **Nothing of the product until this gate has an answer.**
+   *
+   * Every branch below was guarded by `ready &&` and the last line of this
+   * function was `return <>{children}</>`, so *the gate has not decided* fell
+   * through to the product. On a signed-in load that is `/auth/me` and then
+   * `/setup` — two sequential round trips — and what a person saw was the
+   * application painting and then being replaced by a door. The owner
+   * reported the yank rather than the wait, and asked for a deliberate
+   * waiting surface instead.
+   *
+   * It is the file's own mistake one level up. `ready` was read as *may the
+   * product be drawn*, and it answers *has this been decided* — a value
+   * standing in for a question it agrees with on one side only. The two come
+   * apart for exactly as long as the reads take, which is the whole of the
+   * defect.
+   *
+   * **In front of `locked` as well**, which is the one ordering choice here:
+   * `locked` is read off `/auth/me` and is false until it answers, so
+   * drawing the password form the moment `ready` turns true is already what
+   * happens — this only stops the product being drawn in front of it.
+   *
+   * **The `ready &&` terms are gone from the branches below rather than left
+   * in.** They are true wherever they are now reached, and a guard that
+   * cannot be false is a rule somebody has to re-derive before they can
+   * change the line next to it.
+   *
+   * `desktop/index.html` paints the same surface before any of this runs.
+   * Without that half, what this buys is a white gap instead of an app
+   * flash, which is a different ugly rather than a fix — the renderer is
+   * served by the control plane, so the first paint is a network away.
+   */
+  if (!ready) return <Loading />;
+
+  if (locked && !path.startsWith("/account")) {
     return <ReplacePassword username={backend.user} onForgot={onForgot} />;
   }
 
@@ -373,7 +408,7 @@ export function Gate({
     payingForAnOrganisation ||
     ((memberless || !!unpaid || setup) && !path.startsWith("/account"));
 
-  if (ready && beforeTheProduct && (boot.isPending || boot.isError)) return null;
+  if (beforeTheProduct && (boot.isPending || boot.isError)) return null;
 
   /**
    * **The flow is for somebody who has no organisation.** That is the whole
@@ -421,7 +456,6 @@ export function Gate({
    * `unpaid` is null for anybody who cannot pay.
    */
   if (
-    ready &&
     boot.data?.billingUrl &&
     (payingForAnOrganisation ||
       ((memberless || (!!unpaid && !seeingSchedulesWhileUnpaid)) &&
@@ -516,7 +550,7 @@ export function Gate({
      `/account` stays reachable, as it does for the two doors either side:
      signing out and forgetting the server live there, and both are
      legitimate answers to being stuck here. */
-  if (ready && memberless && !path.startsWith("/account")) {
+  if (memberless && !path.startsWith("/account")) {
     /* **Nothing until `/bootstrap` has answered**, which is `orgs.tsx`'s
        rule for the mark one surface along: *drawing it would be a wrong name
        corrected a moment later*. The two halves of this door are two
@@ -578,7 +612,7 @@ export function Gate({
    * `setup` as one of its terms: a pending read is undefined here too, and
    * drawing this on one would be the same flash from the other side.
    */
-  if (ready && setup && !boot.data?.billingUrl && !path.startsWith("/account")) {
+  if (setup && !boot.data?.billingUrl && !path.startsWith("/account")) {
     return <Setup onDone={() => navigate("/")} />;
   }
   return <>{children}</>;

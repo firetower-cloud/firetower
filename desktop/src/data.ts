@@ -607,10 +607,29 @@ export function useGate(): {
        Empty where there is none — `create_first_admin` is the one path in the
        product that makes an account without one. */
     email: me.data?.user?.email ?? "",
-    /* A disabled query stays `isPending` for ever, so waiting on it would
-       mean the door never drew. What has to have answered is `/auth/me`,
-       which is what decides between all three. */
-    ready: !me.isPending && (memberless || !!unpaid || !setup.isPending),
+    /**
+     * **Whether this gate has an answer yet**, which `Gate` now draws a
+     * waiting surface for rather than falling through to the product.
+     *
+     * A disabled query stays `isPending` for ever, so waiting on it would
+     * mean the door never drew. What has to have answered is `/auth/me`,
+     * which is what decides between all three.
+     *
+     * **And a refused `/auth/me` is an answer**, which is the term that
+     * keeps the waiting surface from becoming a trap. Every question this
+     * hook asks is downstream of that read: with it refused, `memberless`
+     * is false, `unpaid` is null and there is nothing left for `/setup` to
+     * decide — so waiting on `/setup` would be waiting on a read whose
+     * answer cannot change anything, and a `/setup` that never settles at
+     * all would hold a spinner on screen for ever. Driven rather than
+     * reasoned: `ui/loading-surface.test.tsx` puts a 503 in front of each
+     * read in turn and asserts that none of them ends here.
+     *
+     * What a refused `/auth/me` falls through to is the product, refused
+     * request by request, which is the honest state and the one it has
+     * always had.
+     */
+    ready: !me.isPending && (me.isError || memberless || !!unpaid || !setup.isPending),
   };
 }
 

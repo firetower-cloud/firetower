@@ -7064,6 +7064,103 @@ html[data-shell="browser"] .sheet {
 }
 
 /* ═══════════════════════════════════════════════════════════════════
+   THE WAITING SURFACE — what is there before the gate has decided
+   ═══════════════════════════════════════════════════════════════════
+
+   The owner's artwork, and the motion that belongs to it. `ui/Loading.tsx`
+   is the surface and `ui/LoadingMark.tsx` is the drawing; everything that
+   moves is here, which is `TowerScene`'s arrangement and for its reason —
+   CSS keyframes the browser owns, no JS running between frames, no library
+   and no new dependency.
+
+   **The same rules drive two copies of the same markup.** `index.html`
+   paints this inside `#root` before any JavaScript runs, so the first frame
+   of a served page is the surface rather than an empty ground; React
+   replaces it with the component when it mounts. In the built page the
+   stylesheet is a `<link>` in the head and blocks painting, so that first
+   frame already has everything below on it — including the animation, which
+   is why the boot copy moves without a line of its own. `index.html` keeps
+   a handful of declarations for the two cases where there is no link at all:
+   the dev server, which injects the CSS from JavaScript, and a stylesheet
+   that fails to load.
+
+   Both classes are under `.load` rather than loose: `beam` and `lamp` are
+   ordinary enough words to collide with, and nothing else in this sheet
+   should be able to claim them.
+   ═══════════════════════════════════════════════════════════════════ */
+@layer components {
+  .load {
+    display: grid;
+    place-items: center;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    background: var(--color-ground);
+    /* **The ink is set here rather than inherited**, and that is the one
+       decision this rule makes about the drawing. The tower's structure is
+       `currentColor`, so left alone it would take whatever it was mounted
+       inside — `--color-text` under `App`'s shell, nothing at all in the
+       boot copy, which has no shell. The artwork is drawn at full strength
+       and this is the tier that means that. */
+    color: var(--color-bone);
+  }
+  /* The turn is a horizontal flip about the lamp, which is the cheapest
+     honest sweep: the beam narrows to nothing and opens out the other side.
+     `dim` is what hides the half-turn — the beam is dark at the two moments
+     it would otherwise be a flat triangle pointing at the viewer. */
+  .load .beam {
+    transform-origin: 10px 7.9px;
+    animation:
+      turn 2s cubic-bezier(0.37, 0, 0.63, 1) infinite,
+      dim 2s linear infinite;
+  }
+  .load .lamp {
+    transform-origin: 10px 7.9px;
+    animation: lamp 2s ease-in-out infinite;
+  }
+  @keyframes turn {
+    50% {
+      transform: scaleX(-1);
+    }
+  }
+  @keyframes dim {
+    0%,
+    12%,
+    38%,
+    62%,
+    88%,
+    to {
+      opacity: 1;
+    }
+    25%,
+    75% {
+      opacity: 0;
+    }
+  }
+  @keyframes lamp {
+    0%,
+    10%,
+    40%,
+    to {
+      transform: none;
+    }
+    25% {
+      transform: scale(1.55);
+    }
+  }
+  /* Asked for less motion: the tower is still and the lamp is lit. Not
+     hidden — the surface is what says something is happening, and a blank
+     screen for somebody who turned animation down is the white gap this
+     whole change removes. */
+  @media (prefers-reduced-motion: reduce) {
+    .load .beam,
+    .load .lamp {
+      animation: none;
+    }
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
    THE HOME — a greeting, a composer, and two sections under it
    ═══════════════════════════════════════════════════════════════════
 
