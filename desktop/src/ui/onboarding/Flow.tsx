@@ -385,6 +385,32 @@ export function Flow({
   const theWayOut = opening.current.recording ? null : unpaid;
   const leaving = useDeleteOrganisation(
     theWayOut ? { id: theWayOut.orgId, name: theWayOut.name } : null,
+    /**
+     * **And where it leaves them, which is not where the other two screens
+     * go.**
+     *
+     * `useDeleteOrganisation`'s default navigates to `/` and re-asks every
+     * read, which is right for a screen that is *replaced* by the result.
+     * This one is not. `Gate` draws this same `Flow` on either side of the
+     * delete — `unpaid` drew it a moment ago, `memberless` draws it now —
+     * so React keeps the instance, and [`opening`] above is read **once,
+     * in a ref, before the first render**. Everything downstream of that
+     * decision survives: the step is still `pay` and `answers.orgId` is
+     * still the organisation that has just been destroyed. Driven, not
+     * reasoned: **Continue** answered *No such organisation.*, on the one
+     * control whose whole job is to get somebody off this screen.
+     *
+     * A reload is the smallest honest way to re-ask every read at once, and
+     * it is what `Gate`'s `onDone` and `onLanded` already do for the same
+     * reason one step on. What comes back is a `Gate` that finds this
+     * account in no organisation and mounts the flow **fresh** at its first
+     * step — which is where the screen this replaced left people, by the
+     * same mechanism: a component that had never been mounted before.
+     *
+     * It is a page somebody reaches once in the life of an account, and
+     * every piece of state on it is about a thing that no longer exists.
+     */
+    () => window.location.assign("/"),
   );
   /**
    * **What is still set up in the organisation they are not paying for.**

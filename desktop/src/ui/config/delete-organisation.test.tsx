@@ -420,18 +420,25 @@ describe("what happens once the organisation is gone", () => {
 
   /**
    * **The hook hands the whole transition over** rather than keeping half of
-   * it, and **neither screen keeps any of it.**
+   * it, and **no screen keeps any of it.**
    *
    * A caller that invalidated and navigated somewhere else, or navigated
    * and forgot to invalidate, would pass every case above — those test
    * `deleted`, and this is what makes them test the button.
    *
-   * The second half is the part this change added. There are two screens
-   * now, and the second is the paywall, where getting this wrong is worse:
-   * that screen is drawn by `Gate` from `mustSubscribe`, so a delete that
-   * did not re-read `/auth/me` would redraw the payment flow for an
-   * organisation that no longer exists — the 0.82.0 dead end again, on the
-   * one screen somebody reached *because* they were already stuck.
+   * There are three screens now and the third changed the shape of this.
+   * The hook calls whatever destination it was handed, and `deleted` is the
+   * **default** — so the two screens that pass nothing get exactly what they
+   * always got, which is what the second half below pins. The onboarding's
+   * `pay` step passes one, because it is the one screen the transition
+   * cannot repair: `Gate` draws the same `Flow` either side of the delete,
+   * so it survives a `navigate` and an invalidation still holding the step
+   * and the `orgId` of an organisation that has gone.
+   *
+   * What must not happen is a screen doing the transition **itself**. That
+   * is the 0.82.0 dead end's shape: two copies of what has to happen after a
+   * delete, one of which forgets the half that matters. Handing a
+   * destination in is not a copy of it.
    *
    * At the source, comments stripped, for the reason the typed-word case
    * above gives.
@@ -443,7 +450,11 @@ describe("what happens once the organisation is gone", () => {
         .replace(/^\s*\/\/.*$/gm, "");
 
     const hook = strip("./use-delete-organisation.ts");
-    expect(hook).toContain("await deleted(cache)");
+    /* Whatever it was handed, on a success and nowhere else. */
+    expect(hook).toContain("await after(cache)");
+    /* And `deleted` where it was handed nothing, so a caller that passes no
+       destination is a caller nothing changed for. */
+    expect(hook).toMatch(/after:\s*\(cache: QueryClient\) => Promise<void> \| void = deleted/);
     /* The two halves it must not do inline, neither of which may be left
        behind doing half the job. */
     expect(hook).not.toContain("invalidateQueries");
@@ -451,11 +462,22 @@ describe("what happens once the organisation is gone", () => {
 
     /* And no screen may do the transition itself. `deleted` is imported by
        the hook and by nothing that draws. */
-    for (const file of ["./DeleteOrganisation.tsx", "../BuyOrganisation.tsx"]) {
+    for (const file of [
+      "./DeleteOrganisation.tsx",
+      "../BuyOrganisation.tsx",
+      "../onboarding/Flow.tsx",
+    ]) {
       const source = strip(file);
-      expect(source, `${file} invalidates the cache itself`).not.toContain("invalidateQueries");
       expect(source, `${file} runs the post-delete transition itself`).not.toContain(
         "deleted(cache)",
+      );
+    }
+    /* The two that predate the destination take none, so they are on
+       `deleted` by the default above rather than by having asked. */
+    expect(strip("./DeleteOrganisation.tsx")).toContain("useDeleteOrganisation(deletable)");
+    for (const file of ["./DeleteOrganisation.tsx", "../BuyOrganisation.tsx"]) {
+      expect(strip(file), `${file} invalidates the cache itself`).not.toContain(
+        "invalidateQueries",
       );
     }
   });
