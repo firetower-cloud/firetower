@@ -8,19 +8,22 @@
  * and the band between them — 768 to 1279 — got the rail and no panel at all.
  * That band is most of the iPads there are. Every one except the 13" is under
  * 1280 in landscape, so an iPad Pro on a desk had no route to Files, Changes
- * (the Diff tab, since removed) or Ship, which is not a tablet edge case; it
- * is the tablet.
+ * or Ship, which is not a tablet edge case; it is the tablet. (Changes was
+ * the Diff tab. It and Ship have both since been removed, which is why the
+ * panel below holds one view where this paragraph counts three.)
  *
  * So the two questions are separated, and neither is "is this a phone":
  *
  * - **Is there room for a rail beside the work?** Needs 236px. Below `md` it
  *   becomes a drawer.
  * - **Is there room for a panel as well?** Needs another 320px. Below `xl`
- *   the views it holds move into the pane, behind a switcher.
+ *   the view it holds moves into the pane, behind a switcher.
  *
- * The switcher is therefore not a mobile component. It is what Files and Ship
- * look like when they cannot be a side panel, which is true at 400px and at
- * 1200px alike — and one implementation serves both.
+ * The switcher is therefore not a mobile component. It is what Files looks
+ * like when it cannot be a side panel, which is true at 400px and at 1200px
+ * alike — and one implementation serves both. It was three views and is one;
+ * the switcher is kept because the *question* is about width, not about how
+ * many answers there happen to be this month.
  *
  * ## Why these are hooks and not just classes
  *

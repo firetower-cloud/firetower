@@ -265,10 +265,14 @@ in a help page.
 
 **⌘ is the window's; the other modifier is one pane's.** The rail's six
 destinations took `⌘1`–`⌘6` and `⌘\` toggles its panel, so the inspector's
-tabs — which held `⌘1`–`⌘3` — moved to `⌃1`–`⌃3`, and `⌘\` inside a workspace
-is still the inspector's because that is the width being argued over there. Off
-a Mac, Ctrl *is* ⌘, so the local modifier there is Alt: `platform.ts` has
-`localKey` and `isLocalMod` and nothing should work it out for itself.
+tabs — which held `⌘1`–`⌘3` — moved to the local modifier, and `⌘\` inside a
+workspace is still the inspector's because that is the width being argued over
+there. One of the three is left: `⌃2`, Files. `⌃1` was Diff and `⌃3` was
+Ship, both tabs were removed, and **a chord whose surface goes is left quiet
+rather than renumbered** — moving a shortcut somebody has in their fingers
+costs more than a gap in the row does. Off a Mac, Ctrl *is* ⌘, so the local
+modifier there is Alt: `platform.ts` has `localKey` and `isLocalMod` and
+nothing should work it out for itself.
 
 ## 6. Code scrolls; it never wraps
 

@@ -257,13 +257,21 @@ export const SHOTS = [
      could reach the state, so the mark was never photographed. */
   { id: "in-a-workspace__the-team-a-child-failed", scene: "team-failed", go: (p) => at(p, "/sessions/s_1", 2200) },
   { id: "in-a-workspace__a-file", go: (p) => openFile(p, { keep: true }) },
-  /* **`in-a-workspace__a-diff` was here and the screen is gone**, so there is
-     nothing for the harness to drive to. Not a `skip`: that is for a state
-     this build has and cannot be reached, and the index calls those "not
-     reachable yet", which would be a promise. The drawing still draws a diff
-     panel in the rail, so this is now a difference from the drawing rather
-     than a gap in the harness — recorded as one in
-     `docs/redesign-reconciliation.md`, under *In a workspace*. */
+  /* **The drawing's diff panel, which this build no longer has.** The Diff
+     tab was removed — the owner asked for it — so there is no Diff in the
+     inspector's strip to click and nothing behind this state. A changed file
+     in the transcript opens the file instead, which is
+     `in-a-workspace__a-file` above and not a picture of this one.
+
+     `skip` rather than deleted, which is the rule this table follows and the
+     same call the three Ship states below make: `shoot-app.mjs` checks every
+     prototype state is here exactly once, so deleting a row fails the run
+     outright — and even without that check, a reconciliation that quietly
+     stopped listing a state would report a build and a drawing that agree.
+     The index prints a skipped row as *not reachable yet*, which reads as a
+     promise this one is not making; `docs/redesign-reconciliation.md` under
+     *In a workspace* carries what actually happened. */
+  { id: "in-a-workspace__a-diff", skip: "the Diff tab has been removed from the inspector; the drawing still has it" },
   {
     id: "in-a-workspace__preview",
     go: async (p) => {
@@ -340,30 +348,21 @@ export const SHOTS = [
       await pause(p, 700);
     },
   },
-  {
-    id: "in-a-workspace__ship-uncommitted",
-    /* One checkout, which is what the drawing's single-repository Ship is. */
-    scene: "one-repo",
-    go: async (p) => {
-      await inspectorTab(p, "Ship");
-      await pause(p, 900);
-    },
-  },
-  {
-    id: "in-a-workspace__ship-two-repositories",
-    go: async (p) => {
-      await inspectorTab(p, "Ship");
-      await pause(p, 900);
-    },
-  },
-  {
-    id: "in-a-workspace__ship-merged",
-    scene: "merged",
-    go: async (p) => {
-      await inspectorTab(p, "Ship");
-      await pause(p, 900);
-    },
-  },
+  /* **The drawing's three Ship states, which this build can no longer be
+     driven into.** The tab has been removed — the owner asked for it — so
+     there is no Ship in the inspector's strip to click and the three states
+     below have no screen behind them. They stay here as `skip` rather than
+     being deleted, which is this table's whole rule: the drawing still draws
+     them, and a reconciliation that quietly stopped listing them would report
+     a build and a drawing that agree. `scripts/check-hook-delta.mjs` carries
+     the removal itself; these are the three pictures it costs.
+
+     The mock's `one-repo` and `merged` scenes are left in `mock-server.mjs`:
+     they are what the drawing's single-repository and merged Ship were posed
+     against, and putting the tab back means posing them again. */
+  { id: "in-a-workspace__ship-uncommitted", skip: "the Ship tab has been removed from the inspector; the drawing still has it" },
+  { id: "in-a-workspace__ship-two-repositories", skip: "as above — no Ship tab to open" },
+  { id: "in-a-workspace__ship-merged", skip: "as above — no Ship tab to open" },
   {
     id: "in-a-workspace__which-skills",
     go: async (p) => {

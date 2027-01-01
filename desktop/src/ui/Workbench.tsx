@@ -56,7 +56,7 @@ const RAIL_DEFAULT = 368;
 const TERM_MIN = 120;
 const TERM_DEFAULT = 256;
 
-type Side = "files" | "ship" | "overview";
+type Side = "files" | "overview";
 
 /**
  * What a keystroke means inside a workspace, or nothing.
@@ -69,20 +69,28 @@ type Side = "files" | "ship" | "overview";
  * branches that used to do it themselves.
  *
  * **The two modifiers are the whole shape of this, and only one of them
- * goes.** `⌃2`–`⌃3` are the inspector's tabs on the *local* modifier, which
- * `platform.ts` keeps deliberately apart from the window's — and they are
- * untouched on a served page, because no browser claims Ctrl with a digit on
- * a Mac or Alt with one anywhere else, and they were never part of what was
- * being argued about. `⌘\`, `⌘J` and `⌘W` are the window's and go with every
- * other ⌘ chord but `⌘F`. Each keeps a control: the rail has a glyph to show
- * it and its own tab row to hide it, the terminal has its button in the
- * header and its own close, and a tab has an × and a *Close* in its menu. See
- * `~/installed-app`.
+ * goes.** `⌃2` — the inspector's Files tab, and now the only one of the three
+ * local chords still bound — is on the *local* modifier, which `platform.ts`
+ * keeps deliberately apart from the window's, and it is untouched on a served
+ * page: no browser claims Ctrl with a digit on a Mac or Alt with one anywhere
+ * else, and the local modifier was never part of what was being argued about.
+ * `⌘\`, `⌘J` and `⌘W` are the window's and go with every other ⌘ chord but
+ * `⌘F`. Each keeps a control: the rail has a glyph to show it and its own tab
+ * row to hide it, the terminal has its button in the header and its own
+ * close, and a tab has an × and a *Close* in its menu. See `~/installed-app`.
  *
  * `inTerminal` is a boolean rather than a function, unlike `railKey`'s: this
  * handler already read it unconditionally on every keystroke, and the local
  * modifier's branch above the gate needs it, so making it lazy here would
  * change nothing and hide that.
+ *
+ * **`where` held a third answer, `mayAct`, and it was `⌃3`'s alone.** That
+ * chord opened the inspector's Ship tab — commit, push, open a pull request —
+ * which went out under the session owner's git identity and so was refused to
+ * a viewer here as well as being absent from the tab strip. The tab is gone,
+ * the chord with it, and nothing this function decides turns on who is
+ * looking any more. `Workbench` still reads `mayAct`, for the controls in its
+ * header; what it no longer does is hand it to a listener.
  */
 export type WorkbenchKey =
   | { at: "side"; side: Side }
@@ -93,23 +101,27 @@ export type WorkbenchKey =
 
 export function workbenchKey(
   e: { key: string; ctrlKey: boolean; altKey: boolean; metaKey: boolean },
-  where: { installed: boolean; inTerminal: boolean; mayAct: boolean },
+  where: { installed: boolean; inTerminal: boolean },
 ): WorkbenchKey {
   /* The inspector's tabs, on the *local* modifier. They were ⌘1–⌘3 until the
      rail took the global number row for its six destinations: a destination
      is global, a panel tab is local to one workspace, and the modifier is
      what says which.
 
-     **⌃1 is a gap, and deliberately so.** It was the Diff tab, which the user
-     asked for and which is gone. Files stays on ⌃2 and Ship on ⌃3 rather than
-     sliding up one: ⌃2 is in somebody's fingers, and a shortcut that silently
-     means something else is worse than one that has stopped meaning anything.
-     Same argument as ⌘P below. Renumbering is the user's call, not this
-     file's. */
-  const to: Record<string, Side> = { "2": "files", "3": "ship" };
+     **⌃1 and ⌃3 are both gaps, and deliberately so.** ⌃1 was Diff and ⌃3
+     was Ship; the user asked for both tabs and both are gone. Files is left
+     where it was on ⌃2 rather than sliding down to ⌃1 — ⌃2 is in somebody's
+     fingers, and a shortcut that silently starts meaning something else is
+     worse than one that has stopped meaning anything. Same argument as ⌘P
+     below, and the same one the two removals made separately. Renumbering is
+     the user's call, not this file's.
+
+     One chord in a table built for three looks like something to simplify
+     into an `if`. It is a table because the answer is a `Side` and the
+     lookup is what refuses every other digit; the shape is also what a tab
+     coming back edits. */
+  const to: Record<string, Side> = { "2": "files" };
   if (isLocalMod(e) && to[e.key] && !where.inTerminal) {
-    // The Commit panel is not a viewer's; neither is the shortcut to it.
-    if (to[e.key] === "ship" && !where.mayAct) return null;
     return { at: "side", side: to[e.key] };
   }
 
@@ -179,13 +191,17 @@ export function strippedRuns<T extends { id: string; parentId?: string | null }>
  * the one that wants you, then the first that is not a shell, because a
  * `cargo watch` running beside the work is not what you opened this to read.
  *
- * **Pure and exported for `workbenchKey`'s reason, and then for one more.**
- * It was two `const`s in the middle of the component, *after* the early
- * return — and `mayAct` is read off the answer, by a `useEffect` that is
- * necessarily before it. A hook may not live after a conditional return, so
- * the choice was either to compute the selection twice or to lift it out.
- * Twice is how the two copies drift; `publishFrom` below makes the same move
- * for the same reason and says so.
+ * **Pure and exported for `workbenchKey`'s reason**, so the order can be
+ * asked every shape of question without standing a workspace up.
+ *
+ * It was lifted out for a second reason as well, which has since gone: it was
+ * two `const`s in the middle of the component, *after* the early return, and
+ * `mayAct` was read off the answer by a `useEffect` that is necessarily
+ * before it. A hook may not live after a conditional return, so the choice
+ * was either to compute the selection twice or to lift it out — and twice is
+ * how the two copies drift. The listener stopped reading `mayAct` when `⌃3`
+ * went with the Ship tab, so there is one call again; `publishFrom` below
+ * still makes this move for the reason this one no longer needs, and says so.
  */
 export function runBeingRead<
   T extends { id: string; agent?: string; status?: string },
@@ -550,32 +566,11 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
     }
   }, [immersive]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /**
-   * **Whether this is somebody's to act in, read here rather than below.**
-   *
-   * The *place*, not the conversation — see the fuller note at `run` further
-   * down, which this is the same answer as and takes from the same function.
-   *
-   * It was a `const` after `if (!place) return`, and the listener below is a
-   * hook, so it cannot be. The first render of a workbench is the loading one
-   * — `get_session` has not answered — so that render left the scope before
-   * the declaration ran, and the listener it registered captured a binding
-   * that stayed in the temporal dead zone for good. `workbenchKey`'s argument
-   * is built before the call, so reading it threw on **every** keystroke, not
-   * only on the chords: ⌘J, ⌘\, ⌘W, ⌃1–⌃3, and every letter typed in a
-   * workspace. `workbench-keys.test.tsx` presses them.
-   *
-   * `!== false` because a control plane older than this app sends nothing,
-   * and the old behaviour is the safe default for the owner.
-   */
-  const mayAct = runBeingRead(place?.runs ?? [], reading, workspace)?.mayWrite !== false;
-
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const act = workbenchKey(e, {
         installed: installedApp(),
         inTerminal: !!(document.activeElement as HTMLElement | null)?.closest(".xterm"),
-        mayAct,
       });
       if (!act) return;
       e.preventDefault();
@@ -595,13 +590,24 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    /* **`mayAct`, and it was `[]`.** An empty list keeps the listener from
-       the first render for the life of the component, and the first render
-       is the one that knows least: `place` is still loading, so a workspace
-       somebody may only watch would have been read as one they may act in
-       until it remounted. The setters are stable and `activeRef` is a ref,
-       so this is the only value here that moves. */
-  }, [mayAct]); // eslint-disable-line react-hooks/exhaustive-deps
+    /**
+     * **`[]` again, and the reason it was wrong before is gone.**
+     *
+     * It was `[mayAct]`, because the listener read `mayAct` and an empty list
+     * keeps the listener from the first render for the life of the component
+     * — and the first render is the one that knows least. `place` is still
+     * loading there, so a workspace somebody may only watch was read as one
+     * they may act in until it remounted. Worse: `mayAct` was a `const` below
+     * the early return that this hook has to sit above, so on the loading
+     * render the listener captured a binding in the temporal dead zone and
+     * **every** keystroke in a workspace threw — not only the chords. That is
+     * what `workbench-keys.test.tsx` exists for and it still presses them all.
+     *
+     * Nothing in here moves now: the setters are stable, `activeRef` is a
+     * ref, and `closeTab` only touches those two. Put a value that changes
+     * back into this listener and this list has to grow again.
+     */
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cache = useQueryClient();
   const rename = useRenameSession();
@@ -629,12 +635,29 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
 
   /* A workspace is a checkout with several agents in it, so the conversation
      is one agent's. `runBeingRead` holds the order and says why it is a
-     function: `mayAct` above is the same answer asked before this point, and
-     two copies of the order is how the keyboard and the screen come to
+     function: two copies of it is how the parts of this screen come to
      disagree about which agent they are talking about. `place` is non-null
      here, and so is the answer — `place.runs` is never empty, since a place
      is built from the runs in it. */
   const run = runBeingRead(place.runs, reading, workspace) ?? place.runs[0];
+  /**
+   * **Whether this is somebody's to act in** — the *place*, not the
+   * conversation. Adding an agent, opening a terminal and renaming the
+   * workspace are all things a writer may do in a workspace somebody shared
+   * with them; what they may not do is type into somebody else's agent, which
+   * is `maySpeak` and lives in `Chat`.
+   *
+   * **It was a hundred lines up, above `if (!place) return`**, because the
+   * keyboard listener is a hook and read it — and that is the whole of why
+   * `workbench-keys.test.tsx` has a DOM in it. `⌃3` was the only chord that
+   * asked, it has gone with the Ship tab, and so this is off `run` beside
+   * every other control that wants it rather than a second `runBeingRead`
+   * call that has to agree with this one.
+   *
+   * `!== false` because a control plane older than this app sends nothing,
+   * and the old behaviour is the safe default for the owner.
+   */
+  const mayAct = run.mayWrite !== false;
   /* The strip of marks in the header, which is the sessions somebody started
      plus whichever one is on screen. `strippedRuns` above has the argument. */
   const switchable = strippedRuns(place.runs, run.id);
@@ -668,13 +691,6 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
   /* Checkouts belong to the workspace rather than to whichever agent is being
      read, so take them from the one the list is freshest on. */
   const checkouts = run.checkouts ?? [];
-  /* **`mayAct` is read further up**, beside the keyboard listener that needs
-     it: the *place*, not the conversation. Adding an agent, opening a
-     terminal and renaming the workspace are all things a writer may do in a
-     workspace somebody shared with them — what they may not do is type into
-     somebody else's agent, which is `maySpeak` and lives in `Chat`. The
-     controls below and the shortcuts above are the same question, so they
-     read the same answer rather than two spellings of it. */
   /* Ending the workspace destroys everybody's work in it, so it is asked of
      the path rather than of the grant: the person whose own space it sits in,
      or an administrator of the directory it has been handed to. `mayMove` is
@@ -1002,7 +1018,6 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
           width={width}
           session={run}
           workspace={place.id}
-          branch={place.branch}
           tab={side}
           onTab={setSide}
           onOpenFile={openFile}

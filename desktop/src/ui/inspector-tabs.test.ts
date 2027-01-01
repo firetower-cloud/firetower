@@ -1,70 +1,74 @@
 import { describe, expect, test } from "vitest";
 import { shownTab, tabsFor, type TabId } from "./Inspector";
 
-const ids = (hasRepo: boolean, mayAct: boolean) => tabsFor(hasRepo, mayAct).map((t) => t.id);
+const ids = () => tabsFor().map((t) => t.id);
 
 describe("which tabs a workspace has", () => {
   /* Overview leads every workspace — it always has the plan, the branch and
      the links to show, and a team once there is one. */
-  test("an ordinary one has all three, Overview first", () => {
-    expect(ids(true, true)).toEqual(["overview", "files", "ship"]);
+  test("two, Overview first", () => {
+    expect(ids()).toEqual(["overview", "files"]);
   });
 
-  /* **And no Diff, on a workspace that has every tab going.** Stated as the
-     absence rather than left to the list above, because the list is the thing
-     somebody restoring a tab would edit and this is the assertion that says
-     the removal was the point. */
-  test("and no Diff tab anywhere", () => {
-    for (const hasRepo of [true, false]) {
-      for (const mayAct of [true, false]) {
-        expect(ids(hasRepo, mayAct)).not.toContain("diff");
-      }
-    }
+  /**
+   * **Stated as the absence as well, because the list above is the thing
+   * somebody putting a tab back would edit.**
+   *
+   * Two tabs were removed on the owner's instruction, on two branches that
+   * landed together. The list says what is there; this says that the two
+   * missing ones are missing on purpose, which is the half a reinstated tab
+   * has to argue with rather than quietly satisfy.
+   */
+  test("and neither Diff nor Ship", () => {
+    expect(ids()).not.toContain("diff");
+    expect(ids()).not.toContain("ship");
   });
 
-  /* The server refuses the commit with nothing checked out, so Ship drops
-     away — but Overview and Files stay. */
-  test("a bare agent keeps Overview and Files", () => {
-    expect(ids(false, true)).toEqual(["overview", "files"]);
-  });
-
-  test("Commit still needs maySpeak, repository or not", () => {
-    expect(ids(true, false)).toEqual(["overview", "files"]);
-    expect(ids(false, false)).toEqual(["overview", "files"]);
+  /**
+   * **Both of this function's arguments have gone, and so have their
+   * cases.**
+   *
+   * `hasRepo` was Diff's: of no checkouts the diff is empty by construction,
+   * so on a bare agent it was a panel that could only ever say nothing.
+   * `mayAct` was Ship's: a commit goes out under the session owner's git
+   * identity, so the tab was the owner's and not the workspace's. Each tab
+   * took its gate with it, and neither Overview nor Files has ever been
+   * gated on anything.
+   *
+   * That is not two checks quietly dropped. Putting a gate back means giving
+   * `tabsFor` an argument again, which is a type error here at `ids` and at
+   * the one caller in `Inspector` — so the gate cannot come back without
+   * this file being opened.
+   */
+  test("and nothing it is gated on, because nothing gates it", () => {
+    expect(tabsFor()).toHaveLength(2);
   });
 });
 
 describe("the tab actually drawn", () => {
   test("is the remembered one when it is still there", () => {
-    expect(shownTab(tabsFor(true, true), "ship")).toBe("ship");
-    expect(shownTab(tabsFor(false, true), "files")).toBe("files");
-  });
-
-  /* Remembered Commit from the last workspace, opened on a bare one. Without
-     the fallback this draws a tab strip without Ship and an empty panel under
-     it — so it lands on the first tab, which is Overview. */
-  test("falls back to Overview when the remembered tab is gone", () => {
-    expect(shownTab(tabsFor(false, true), "ship")).toBe("overview");
-    expect(shownTab(tabsFor(true, false), "ship")).toBe("overview");
+    expect(shownTab(tabsFor(), "files")).toBe("files");
+    expect(shownTab(tabsFor(), "overview")).toBe("overview");
   });
 
   /**
-   * **And `"diff"` is now one of those**, which is the case the Diff tab's
-   * removal created rather than one it deleted.
+   * **A tab the build no longer has at all, which is what both removed ones
+   * now are.**
    *
-   * The remembered tab lives in `Workbench`'s own state and not in storage,
-   * so nobody is carrying a stale `"diff"` across a deploy — but it is the
-   * same shape as a tab that is gated off, and it is the one a restored Diff
-   * tab would reach for. The cast is the test: `TabId` no longer admits the
-   * string, and passing it anyway is exactly what a caller out of step with
-   * `TABS` does.
+   * `TabId` is read off `TABS`, so a removed tab stops being spellable the
+   * moment it leaves that array and the cast is how this asks the question
+   * anyway. It is not hypothetical: whatever a workspace was last showing is
+   * carried as a value until it is matched, and the answer has to be a tab
+   * that is drawn rather than an empty panel under a strip that does not
+   * list it. With no gated tabs left this is the *only* way the fallback can
+   * be reached, which is why it is the case that has to stay.
    */
-  test("and a tab that no longer exists at all lands on Overview", () => {
-    expect(shownTab(tabsFor(true, true), "diff" as TabId)).toBe("overview");
-    expect(shownTab(tabsFor(false, true), "diff" as TabId)).toBe("overview");
+  test("falls back to Overview when the remembered tab is gone", () => {
+    expect(shownTab(tabsFor(), "diff" as TabId)).toBe("overview");
+    expect(shownTab(tabsFor(), "ship" as TabId)).toBe("overview");
   });
 
   test("and an unknown tab is survivable", () => {
-    expect(shownTab(tabsFor(false, true), "nonsense" as TabId)).toBe("overview");
+    expect(shownTab(tabsFor(), "nonsense" as TabId)).toBe("overview");
   });
 });
