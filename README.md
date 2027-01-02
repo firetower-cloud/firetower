@@ -1,11 +1,11 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/header-dark.png">
-  <img src=".github/assets/header-light.png" alt="Firetower — Run AI coding teams on your own infrastructure, 24/7.">
+  <img src=".github/assets/header-light.png" alt="Firetower — Your coding agents, always on.">
 </picture>
 
-[Download](https://usefiretower.com/docs/join) · [Self-host](https://usefiretower.com/docs/install-firetower) · [Documentation](https://usefiretower.com/docs) · [Discord](https://discord.gg/YyCw4WnppE)
+[Firetower Cloud](https://cloud.usefiretower.com) · [Self-host](https://usefiretower.com/docs/install-firetower) · [Documentation](https://usefiretower.com/docs) · [Discord](https://discord.gg/YyCw4WnppE)
 
-Firetower is an open-source workspace for running teams of AI agents on infrastructure you control. Choose your agents, machines, instructions and skills. Follow their conversations and review the results in one place.
+Firetower is an open-source workspace for running teams of AI agents — in Firetower Cloud sandboxes, or on infrastructure you control. Choose your agents, machines, instructions and skills. Follow their conversations and review the results in one place.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/agent-team-dark.webp">
@@ -25,9 +25,13 @@ Firetower is an open-source workspace for running teams of AI agents on infrastr
 
 ## Get started
 
+### Start on Firetower Cloud
+
+Open [cloud.usefiretower.com](https://cloud.usefiretower.com) and sign in. Rent a machine or connect one of your own, then bring your agent subscriptions.
+
 ### Join an existing installation
 
-[Download Firetower](https://usefiretower.com/docs/join), enter your company’s Firetower address, and sign in. Desktop clients are available for macOS, Windows and Linux; mobile clients for iOS and Android.
+Open your company’s Firetower address in a browser and [sign in](https://usefiretower.com/docs/join). Firetower runs in the browser — there is nothing to install. Mobile clients for iOS and Android follow work that is already running.
 
 ### Host your own
 
